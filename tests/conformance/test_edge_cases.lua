@@ -705,6 +705,9 @@ end
 -- 23. Lua 5.1 parity: string.format %s / %q reject non-string/non-number (no __tostring coercion)
 do
   local mt = setmetatable({}, { __tostring = function() return "FROM_MT" end })
+  local ud = newproxy(false)
+  local ud_mt = newproxy(true)
+  getmetatable(ud_mt).__tostring = function() return "FROM_UD" end
   local bad_vals = {
     { {}, "table" },
     { mt, "table" },
@@ -712,6 +715,8 @@ do
     { false, "boolean" },
     { function() end, "function" },
     { coroutine.create(function() end), "thread" },
+    { ud, "userdata" },
+    { ud_mt, "userdata" },
   }
   for _, spec in ipairs({ "%s", "%10s", "%q" }) do
     for _, bv in ipairs(bad_vals) do
@@ -728,22 +733,31 @@ do
   -- Strings and numbers must still coerce identically to Lua 5.1
   assert(string.format("%s|%10s|%q|%q", "hi", 42, "a\"b", 7) == "hi|        42|\"a\\\"b\"|\"7\"")
 
-  -- Hot JIT loop warming up string.format("%s", str) then side-exiting on non-string
-  local function fmt_wrap(x)
-    return string.format("val=%s", x)
-  end
+  -- Hot JIT loops warming up %s, %10s, %q, and multi-arg format then side-exiting on numbers/non-strings
+  local function fmt_wrap(x) return string.format("val=%s", x) end
+  local function fmt_qwrap(x) return string.format("q=%q", x) end
+  local function fmt_wwrap(x) return string.format("w=%10s", x) end
+  local function fmt_2(a, b) return string.format("%s|%s", a, b) end
   for i = 1, 120 do
     assert(fmt_wrap("ok") == "val=ok")
+    assert(fmt_qwrap("a\"b") == "q=\"a\\\"b\"")
+    assert(fmt_wwrap("hi") == "w=        hi")
+    assert(fmt_2("a", "b") == "a|b")
   end
   assert(fmt_wrap(99) == "val=99")
-  local ok_j1, err_j1 = pcall(fmt_wrap, {})
-  assert(not ok_j1 and err_j1:find("string expected, got table", 1, true))
-  local ok_j2, err_j2 = pcall(fmt_wrap, mt)
-  assert(not ok_j2 and err_j2:find("string expected, got table", 1, true))
-  local ok_j3, err_j3 = pcall(fmt_wrap, nil)
-  assert(not ok_j3 and err_j3:find("string expected, got nil", 1, true))
-  local ok_j4, err_j4 = pcall(fmt_wrap, true)
-  assert(not ok_j4 and err_j4:find("string expected, got boolean", 1, true))
+  assert(fmt_qwrap(7) == "q=\"7\"")
+  assert(fmt_wwrap(42) == "w=        42")
+  assert(fmt_2(1, "b") == "1|b" and fmt_2("a", 2) == "a|2")
+  for _, fn in ipairs({ fmt_wrap, fmt_qwrap, fmt_wwrap }) do
+    for _, bv in ipairs({ { {}, "table" }, { mt, "table" }, { ud_mt, "userdata" }, { true, "boolean" } }) do
+      local ok_j, err_j = pcall(fn, bv[1])
+      assert(not ok_j and err_j:find("string expected, got " .. bv[2], 1, true))
+    end
+    local ok_jn, err_jn = pcall(fn, nil)
+    assert(not ok_jn and err_jn:find("string expected, got nil", 1, true))
+  end
+  local ok_j2, err_j2 = pcall(fmt_2, "ok", {})
+  assert(not ok_j2 and err_j2:find("#3", 1, true) and err_j2:find("string expected, got table", 1, true))
 end
 
 -- 24. Lua 5.1 parity: #t and unpack(t) on array-constructed { f() } / { ... } with nil holes
@@ -784,6 +798,9 @@ do
     local t7 = { [3] = "old", f3() }
     assert(#t7 == 3 and t7[3] == "handoff")
 
+    local t7b = { [2] = "old", f3() }
+    assert(#t7b == 3 and t7b[1] == true and t7b[2] == nil and t7b[3] == "handoff")
+
     local t8 = { [5] = true, f3() }
     assert(#t8 == 3 and t8[5] == true)
 
@@ -812,6 +829,66 @@ do
     assert(#t16 == 12)
   end
 
+  -- Side traces starting inside f() before BC_TSETM (SLOAD table, hash+TSETM, colocated separation, 3->0 ret)
+  local function f_side1(i)
+    if i > 80 then return true, nil, "handoff" else return "short" end
+  end
+  local function f_side2(i)
+    if i > 80 then
+      return 1, nil, 3, nil, 5, nil, 7, nil, 9, nil, 11, nil, 13, nil, 15, nil, 17, "eighteen"
+    else
+      return "x"
+    end
+  end
+  local function f_side3(i)
+    if i > 80 then return else return true, nil, "handoff" end
+  end
+  for i = 1, 200 do
+    local s1 = { a = i, [2] = "old", f_side1(i) }
+    assert(s1.a == i)
+    if i > 80 then
+      assert(#s1 == 3 and s1[1] == true and s1[2] == nil and s1[3] == "handoff")
+    else
+      assert(#s1 == 2 and s1[1] == "short" and s1[2] == "old")
+    end
+
+    local s2 = { "p", nil, "q", f_side2(i) }
+    if i > 80 then
+      assert(#s2 == 21 and s2[1] == "p" and s2[2] == nil and s2[3] == "q" and s2[4] == 1 and s2[5] == nil and s2[21] == "eighteen")
+    else
+      assert(#s2 == 4 and s2[1] == "p" and s2[2] == nil and s2[3] == "q" and s2[4] == "x")
+    end
+
+    local s3 = { true, nil, "pre", f_side3(i) }
+    if i > 80 then
+      assert(#s3 == 3 and s3[1] == true and s3[2] == nil and s3[3] == "pre" and s3[4] == nil)
+    else
+      assert(#s3 == 6 and s3[1] == true and s3[2] == nil and s3[3] == "pre" and s3[4] == true and s3[5] == nil and s3[6] == "handoff")
+    end
+  end
+
+  -- Aggressive GC stress: BLACK table before BC_TSETM storing freshly allocated white objects
+  collectgarbage("setpause", 0)
+  collectgarbage("setstepmul", 1000)
+  local keep = {}
+  local function f_gc(i)
+    local a = { v = i }
+    local b = { v = i + 1, s = "hello_" .. i }
+    if i % 7 == 0 then collectgarbage("step", 20) end
+    return a, nil, b, "tail_" .. i
+  end
+  for i = 1, 200 do
+    keep[i] = { k = "k_" .. i, [2] = { old = i }, f_gc(i) }
+  end
+  collectgarbage("collect")
+  for i = 1, 200 do
+    local kt = keep[i]
+    assert(#kt == 4 and kt.k == "k_" .. i and kt[1].v == i and kt[2] == nil
+           and kt[3].v == i + 1 and kt[3].s == "hello_" .. i and kt[4] == "tail_" .. i)
+  end
+  collectgarbage("setpause", 200)
+  collectgarbage("setstepmul", 200)
+
   -- >50 fixed elements + multret (Lua 5.1 OP_SETLIST batch boundary)
   local t50 = {
     1,2,3,4,5,6,7,8,9,10, 11,12,13,14,15,16,17,18,19,20,
@@ -819,6 +896,19 @@ do
     41,42,43,44,45,46,47,48,49,50, f3()
   }
   assert(#t50 == 53 and t50[51] == true and t50[52] == nil and t50[53] == "handoff")
+
+  -- >256 fixed elements + multret (BC_TSETV -> BC_TSETM path) + string.dump round-trip
+  local parts260 = { "return function()\n  local function g3() return true, nil, \"handoff\" end\n  local t = {" }
+  for i = 1, 260 do
+    parts260[#parts260 + 1] = (i == 259) and "nil," or (tostring(i) .. ",")
+  end
+  parts260[#parts260 + 1] = "g3()}\n  return #t, t[1], t[258], t[259], t[260], t[261], t[262], t[263]\nend"
+  local fn260 = assert(loadstring(table.concat(parts260)))()
+  for _, fn in ipairs({ fn260, assert(loadstring(string.dump(fn260))) }) do
+    local n, a1, a258, a259, a260, a261, a262, a263 = fn()
+    assert(n == 263 and a1 == 1 and a258 == 258 and a259 == nil and a260 == 260
+           and a261 == true and a262 == nil and a263 == "handoff")
+  end
 end
 
 print("CONFORMANCE_EDGE_CASES_OK")

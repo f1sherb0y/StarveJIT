@@ -260,7 +260,9 @@ print("COUNTS:", c_m, c_c, mn1, cn1, mn2, cn2)
     "strfmt_and_tsetm_len": """
 -- string.format %s / %q Lua 5.1 parity
 local mt = setmetatable({}, { __tostring = function() return "FROM_MT" end })
-local vals = { "hi", 42, 3.5, true, false, {}, mt, function() end }
+local ud = newproxy(true)
+getmetatable(ud).__tostring = function() return "FROM_UD" end
+local vals = { "hi", 42, 3.5, true, false, {}, mt, ud, function() end }
 for _, spec in ipairs({ "%s", "%8s", "%q" }) do
   local row = {}
   for i = 1, #vals do
@@ -271,11 +273,13 @@ for _, spec in ipairs({ "%s", "%8s", "%q" }) do
   row[#row+1] = okn and ("OK:" .. rn) or ("ERR:" .. (rn:match("%((.-)%)") or rn))
   print("FMT", spec, table.concat(row, "|"))
 end
--- Hot loop side-exit parity for string.format("%s", x)
+-- Hot loop side-exit parity for string.format("%s", x) and "%q"
 local function fw(x) return string.format("=%s=", x) end
-for i = 1, 100 do assert(fw("a") == "=a=") end
+local function fq(x) return string.format("[%q]", x) end
+for i = 1, 100 do assert(fw("a") == "=a=" and fq("a") == '["a"]') end
 local okw, errw = pcall(fw, mt)
-print("FMT_JIT:", okw, errw:match("%((.-)%)"), fw(7))
+local okq, errq = pcall(fq, ud)
+print("FMT_JIT:", okw, errw:match("%((.-)%)"), fw(7), okq, errq:match("%((.-)%)"), fq(7))
 
 -- #t / unpack / pairs parity for { f() } / { ... } with nil holes
 local function f0() end
@@ -284,6 +288,9 @@ local function f3() return true, nil, "handoff" end
 local function f5() return true, nil, nil, nil, "end" end
 local function fnil() return true, nil, nil end
 local function fvar(...) return { ... } end
+local function fside(i)
+  if i > 80 then return true, nil, "handoff" else return "short" end
+end
 local function pairs_sig(t)
   local p = {}
   for k, v in pairs(t) do p[#p+1] = tostring(k) .. "=" .. tostring(v) end
@@ -298,16 +305,18 @@ for iter = 1, 150 do
   local t5 = { fnil() }
   local t6 = { a = 1, b = 2, f3() }
   local t7 = { [3] = "old", f3() }
+  local t7b = { [2] = "old", f3() }
   local t8 = { [5] = true, f3() }
   local t9 = { [4] = true, f3() }
   local t10 = { [3] = "old", f1() }
   local t11 = fvar(true, nil, "handoff")
   local t12 = { 1, 2, 3, 4, 5, 6, 7, nil, 9, f0() }
   local t13 = { 1, 2, 3, 4, 5, 6, 7, nil, 9, f3() }
+  local ts = { a = iter, [2] = "old", fside(iter) }
   if iter == 1 or iter == 150 then
     print("LEN", iter, #t1, tostring(a), tostring(b), tostring(c),
-          #t2, #t3, #t4, #t5, #t6, #t7, #t8, #t9, #t10, #t11, #t12, #t13)
-    print("PAIRS", iter, pairs_sig(t1), "|", pairs_sig(t6), "|", pairs_sig(t7), "|", pairs_sig(t8), "|", pairs_sig(t10))
+          #t2, #t3, #t4, #t5, #t6, #t7, #t7b, tostring(t7b[2]), #t8, #t9, #t10, #t11, #t12, #t13, #ts, tostring(ts[2]))
+    print("PAIRS", iter, pairs_sig(t1), "|", pairs_sig(t6), "|", pairs_sig(t7), "|", pairs_sig(t7b), "|", pairs_sig(t8), "|", pairs_sig(t10), "|", pairs_sig(ts))
   end
 end
 """,
