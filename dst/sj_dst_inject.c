@@ -218,8 +218,11 @@ static int sj_dst_panic_wrap(lua_State *L)
 
 static lua_CFunction sj_dst_atpanic_hook(lua_State *L, lua_CFunction panicf)
 {
-  g_orig_panic = panicf;
-  return lua_atpanic(L, sj_dst_panic_wrap);
+  lua_CFunction prev = g_orig_panic;
+  if (panicf != sj_dst_panic_wrap)
+    g_orig_panic = panicf;
+  lua_atpanic(L, sj_dst_panic_wrap);
+  return prev;
 }
 
 static int sj_dst_pcall_hook(lua_State *L, int nargs, int nresults, int errfunc)

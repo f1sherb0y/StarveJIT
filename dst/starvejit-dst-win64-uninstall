@@ -21,8 +21,9 @@ if [ -f "$TARGET_DLL.bak" ]; then
 fi
 
 if [ -f "$USER_REG" ]; then
-    if pgrep -f "compatdata/322330.*wineserver" >/dev/null 2>&1; then
-        echo "WARNING: A Proton wineserver for app 322330 is currently running; close DST first so user.reg is not overwritten." >&2
+    COMPAT_ABS="$(cd "$COMPAT_DIR" 2>/dev/null && pwd || echo "$COMPAT_DIR")"
+    if pgrep -f "${COMPAT_ABS}.*wineserver" >/dev/null 2>&1; then
+        echo "WARNING: A Proton/Wine wineserver for $COMPAT_ABS is currently running; close DST first so user.reg is not overwritten." >&2
     fi
     python3 - "$USER_REG" <<'PY'
 import re, sys
@@ -34,14 +35,30 @@ sections = [
     r"[Software\\Wine\\AppDefaults\\dontstarve_steam_x64.exe\\DllOverrides]",
     r"[Software\\Wine\\AppDefaults\\dontstarve_dedicated_server_nullrenderer_x64.exe\\DllOverrides]",
 ]
+dbghelp_re = re.compile(r'^\s*"dbghelp"\s*=', re.IGNORECASE)
+value_re = re.compile(r'^\s*(?:"[^"]*"|@)\s*=')
+
 for sec in sections:
-    pat = re.compile(r"(?m)\n?" + re.escape(sec) + r"[^\n]*\n(?:(?!\[).*\n?)*")
-    text = pat.sub("\n", text)
+    pat = re.compile(r"(?m)^(" + re.escape(sec) + r"[^\n]*\n)((?:(?!\[).*\n?)*)")
+    m = pat.search(text)
+    if not m:
+        continue
+    header = m.group(1)
+    body = m.group(2)
+    kept = [ln for ln in body.splitlines() if not dbghelp_re.match(ln)]
+    while kept and kept[-1].strip() == "":
+        kept.pop()
+    has_other_values = any(value_re.match(ln) for ln in kept)
+    if has_other_values:
+        replacement = header + "\n".join(kept) + "\n\n"
+    else:
+        replacement = ""
+    text = text[:m.start()] + replacement + text[m.end():]
 
 with open(reg_path, "w", encoding="utf-8", errors="surrogateescape") as f:
     f.write(text)
 PY
-    echo "Removed StarveJIT per-app Wine DllOverrides from $USER_REG"
+    echo "Removed StarveJIT dbghelp DllOverrides from $USER_REG"
 fi
 
 echo "StarveJIT Win64 uninstalled cleanly."

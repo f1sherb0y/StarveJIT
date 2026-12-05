@@ -71,7 +71,7 @@ dst-win64: vm-win64
 test: vm dst
 	@python3 $(ROOT)/tests/run_tests.py
 
-test-win64: vm-win64
+test-win64: dst-win64
 	@python3 $(ROOT)/tests/run_tests_win64.py
 
 diff-test: vm

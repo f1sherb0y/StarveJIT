@@ -35,8 +35,9 @@ cp -f "$PROXY_DLL" "$TARGET_DLL"
 echo "Installed StarveJIT Win64 proxy DLL -> $TARGET_DLL"
 
 if [ -f "$USER_REG" ]; then
-    if pgrep -f "compatdata/322330.*wineserver" >/dev/null 2>&1; then
-        echo "WARNING: A Proton wineserver for app 322330 is currently running; close DST first so user.reg is not overwritten." >&2
+    COMPAT_ABS="$(cd "$COMPAT_DIR" 2>/dev/null && pwd || echo "$COMPAT_DIR")"
+    if pgrep -f "${COMPAT_ABS}.*wineserver" >/dev/null 2>&1; then
+        echo "WARNING: A Proton/Wine wineserver for $COMPAT_ABS is currently running; close DST first so user.reg is not overwritten." >&2
     fi
     if [ ! -f "$USER_REG.starvejit.bak" ]; then
         cp -a "$USER_REG" "$USER_REG.starvejit.bak"
@@ -52,16 +53,38 @@ sections = [
     r"[Software\\Wine\\AppDefaults\\dontstarve_dedicated_server_nullrenderer_x64.exe\\DllOverrides]",
 ]
 now = int(time.time())
+dbghelp_line = '"dbghelp"="native,builtin"'
+dbghelp_re = re.compile(r'^\s*"dbghelp"\s*=', re.IGNORECASE)
 
 for sec in sections:
-    pat = re.compile(r"(?m)^" + re.escape(sec) + r"[^\n]*\n(?:(?!\[).*\n?)*")
-    block = f'{sec} {now}\n"dbghelp"="native,builtin"\n\n'
-    if pat.search(text):
-        text = pat.sub(lambda _: block, text, count=1)
+    pat = re.compile(r"(?m)^(" + re.escape(sec) + r"[^\n]*\n)((?:(?!\[).*\n?)*)")
+    m = pat.search(text)
+    if m:
+        header = m.group(1)
+        body = m.group(2)
+        lines = body.splitlines()
+        # Strip trailing blank lines before editing, restore blank separator after
+        while lines and lines[-1].strip() == "":
+            lines.pop()
+        replaced = False
+        new_lines = []
+        for ln in lines:
+            if dbghelp_re.match(ln):
+                if not replaced:
+                    new_lines.append(dbghelp_line)
+                    replaced = True
+            else:
+                new_lines.append(ln)
+        if not replaced:
+            new_lines.append(dbghelp_line)
+        replacement = header + "\n".join(new_lines) + "\n\n"
+        text = text[:m.start()] + replacement + text[m.end():]
     else:
-        if not text.endswith("\n"):
+        if text and not text.endswith("\n"):
             text += "\n"
-        text += "\n" + block
+        if text and not text.endswith("\n\n"):
+            text += "\n"
+        text += f"{sec} {now}\n{dbghelp_line}\n\n"
 
 with open(reg_path, "w", encoding="utf-8", errors="surrogateescape") as f:
     f.write(text)

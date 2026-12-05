@@ -54,6 +54,7 @@
 
 void *g_dbghelp_procs[SJ_DBGHELP_NUM_EXPORTS] = { 0 };
 static HMODULE volatile g_real_dbghelp = NULL;
+static HMODULE g_self_module = NULL;
 
 void *sj_resolve_dbghelp(uint32_t idx)
 {
@@ -74,6 +75,11 @@ void *sj_resolve_dbghelp(uint32_t idx)
     HMODULE loaded = LoadLibraryA(path);
     if (!loaded)
       return NULL;
+    if (loaded == g_self_module) {
+      /* Guard against self-recursion if system32 resolves back to this proxy. */
+      FreeLibrary(loaded);
+      return NULL;
+    }
     HMODULE prev = (HMODULE)InterlockedCompareExchangePointer(
         (PVOID volatile *)&g_real_dbghelp, loaded, NULL);
     if (prev != NULL) {
@@ -86,6 +92,13 @@ void *sj_resolve_dbghelp(uint32_t idx)
 
   fn = GetProcAddress(mod, g_dbghelp_names[idx]);
   if (fn) {
+    HMODULE fn_mod = NULL;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)(uintptr_t)fn, &fn_mod) &&
+        fn_mod == g_self_module) {
+      return NULL;
+    }
     InterlockedExchangePointer(&g_dbghelp_procs[idx], (PVOID)fn);
   }
   return (void *)fn;
@@ -288,8 +301,11 @@ static int sj_dst_panic_wrap(lua_State *L)
 
 static lua_CFunction sj_dst_atpanic_hook(lua_State *L, lua_CFunction panicf)
 {
-  g_orig_panic = panicf;
-  return lua_atpanic(L, sj_dst_panic_wrap);
+  lua_CFunction prev = g_orig_panic;
+  if (panicf != sj_dst_panic_wrap)
+    g_orig_panic = panicf;
+  lua_atpanic(L, sj_dst_panic_wrap);
+  return prev;
 }
 
 static int sj_dst_pcall_hook(lua_State *L, int nargs, int nresults, int errfunc)
@@ -625,7 +641,8 @@ static void starvejit_dst_inject_init(void)
     return;
   }
 
-  /* 3. Patch every hook site with a 5-byte `jmp rel32` -> 16-byte abs64 stub. */
+  /* 2b. Verify every rel32 displacement is in range and build trampoline stubs
+         BEFORE modifying a single byte in the host executable. */
   for (i = 0; i < nhooks; i++) {
     uintptr_t rva = prof->is_client ? g_hooks_765779[i].client_rva
                                     : g_hooks_765779[i].server_rva;
@@ -633,13 +650,12 @@ static void starvejit_dst_inject_init(void)
     uint8_t *stub = tramp + i * 16;
     uintptr_t target = (uintptr_t)g_hooks_765779[i].target;
     intptr_t rel = (intptr_t)(stub - (site + 5));
-    int32_t rel32;
 
     if (rel < INT32_MIN || rel > INT32_MAX) {
       sj_log("Abort inject (%s): rel32 out of range for %s", prof->name, g_hooks_765779[i].name);
+      VirtualFree(tramp, 0, MEM_RELEASE);
       return;
     }
-    rel32 = (int32_t)rel;
 
     /* Trampoline stub: jmp qword ptr [rip+0]; <uint64_t target>; nop; nop */
     stub[0] = 0xff;
@@ -651,18 +667,45 @@ static void starvejit_dst_inject_init(void)
     memcpy(stub + 6, &target, sizeof(target));
     stub[14] = 0x90;
     stub[15] = 0x90;
+  }
 
-    if (!VirtualProtect(site, 16, PAGE_EXECUTE_READWRITE, &old_prot)) {
-      sj_log("Abort inject (%s): VirtualProtect RWX failed at %s (err=%lu)",
-             prof->name, g_hooks_765779[i].name, (unsigned long)GetLastError());
-      return;
+  /* 3. Patch every hook site with a 5-byte `jmp rel32` -> 16-byte abs64 stub.
+        Save original 5 bytes so any mid-loop VirtualProtect failure rolls back cleanly. */
+  {
+    uint8_t saved[sizeof(g_hooks_765779) / sizeof(g_hooks_765779[0])][5];
+    for (i = 0; i < nhooks; i++) {
+      uintptr_t rva = prof->is_client ? g_hooks_765779[i].client_rva
+                                      : g_hooks_765779[i].server_rva;
+      uint8_t *site = (uint8_t *)(g_exe_base + rva);
+      uint8_t *stub = tramp + i * 16;
+      int32_t rel32 = (int32_t)((intptr_t)(stub - (site + 5)));
+
+      memcpy(saved[i], site, 5);
+      if (!VirtualProtect(site, 16, PAGE_EXECUTE_READWRITE, &old_prot)) {
+        size_t j;
+        sj_log("Abort inject (%s): VirtualProtect RWX failed at %s (err=%lu), rolling back %zu hooks",
+               prof->name, g_hooks_765779[i].name, (unsigned long)GetLastError(), i);
+        for (j = 0; j < i; j++) {
+          uintptr_t jrva = prof->is_client ? g_hooks_765779[j].client_rva
+                                           : g_hooks_765779[j].server_rva;
+          uint8_t *jsite = (uint8_t *)(g_exe_base + jrva);
+          DWORD jprot = 0;
+          if (VirtualProtect(jsite, 16, PAGE_EXECUTE_READWRITE, &jprot)) {
+            memcpy(jsite, saved[j], 5);
+            FlushInstructionCache(GetCurrentProcess(), jsite, 16);
+            VirtualProtect(jsite, 16, jprot, &jprot);
+          }
+        }
+        VirtualFree(tramp, 0, MEM_RELEASE);
+        return;
+      }
+
+      site[0] = 0xe9;
+      memcpy(site + 1, &rel32, sizeof(rel32));
+
+      FlushInstructionCache(GetCurrentProcess(), site, 16);
+      VirtualProtect(site, 16, old_prot, &old_prot);
     }
-
-    site[0] = 0xe9;
-    memcpy(site + 1, &rel32, sizeof(rel32));
-
-    FlushInstructionCache(GetCurrentProcess(), site, 16);
-    VirtualProtect(site, 16, old_prot, &old_prot);
   }
 
   VirtualProtect(tramp, nhooks * 16, PAGE_EXECUTE_READ, &old_prot);
@@ -693,6 +736,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
 {
   (void)lpvReserved;
   if (fdwReason == DLL_PROCESS_ATTACH) {
+    g_self_module = (HMODULE)hinstDLL;
     DisableThreadLibraryCalls(hinstDLL);
     starvejit_dst_inject_init();
   }

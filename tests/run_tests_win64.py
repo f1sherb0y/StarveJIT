@@ -16,6 +16,10 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SJ_EXE = os.path.join(ROOT, "bin", "starvejit.exe")
+PROXY_DLL = os.path.join(ROOT, "lib", "win64", "dbghelp.dll")
+INSTALL_SH = os.path.join(ROOT, "dst", "starvejit-dst-win64-install")
+UNINSTALL_SH = os.path.join(ROOT, "dst", "starvejit-dst-win64-uninstall")
+WIN64_CC = shutil.which("x86_64-w64-mingw32-gcc")
 LUAC51 = "luac5.1"
 LUA51 = "lua5.1"
 
@@ -157,6 +161,120 @@ def test_jit_speedup():
     print(f"  [PASS] Win64 JIT active & fast: JIT={dt_jit:.4f}s vs interp={dt_int:.4f}s ({ratio:.1f}x speedup)")
 
 
+def test_dbghelp_proxy():
+    if not os.path.isfile(PROXY_DLL) or not WIN64_CC:
+        print("  [SKIP] Win64 dbghelp.dll proxy forwarding test (missing dbghelp.dll or mingw gcc)")
+        return
+    c_src = r"""
+#include <windows.h>
+#include <dbghelp.h>
+#include <stdio.h>
+
+static int g_cb_count = 0;
+
+static BOOL CALLBACK my_cb(PVOID param, PMINIDUMP_CALLBACK_INPUT input,
+                           PMINIDUMP_CALLBACK_OUTPUT output) {
+  (void)input; (void)output;
+  if (param == (PVOID)0x12345678ULL) g_cb_count++;
+  return TRUE;
+}
+
+int main(void) {
+  HMODULE h = GetModuleHandleA("dbghelp.dll");
+  char modpath[MAX_PATH] = {0};
+  GetModuleFileNameA(h, modpath, MAX_PATH);
+  if (!strstr(modpath, "proxy_test")) {
+    printf("FAIL: unexpected dbghelp path: %s\n", modpath);
+    return 10;
+  }
+  BOOL init_ok = SymInitialize(GetCurrentProcess(), NULL, FALSE);
+  MINIDUMP_CALLBACK_INFORMATION cbi;
+  cbi.CallbackRoutine = my_cb;
+  cbi.CallbackParam = (PVOID)0x12345678ULL;
+  HANDLE hf = CreateFileA("proxy_test.dmp", GENERIC_WRITE, 0, NULL,
+                          CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (hf == INVALID_HANDLE_VALUE) return 11;
+  BOOL dump_ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(),
+                                   hf, MiniDumpNormal, NULL, NULL, &cbi);
+  DWORD sz = GetFileSize(hf, NULL);
+  CloseHandle(hf);
+  BOOL clean_ok = SymCleanup(GetCurrentProcess());
+  printf("PROXY_OK init=%d dump=%d sz=%lu cb=%d clean=%d\n",
+         init_ok, dump_ok, (unsigned long)sz, g_cb_count, clean_ok);
+  return (init_ok && dump_ok && sz > 0 && g_cb_count > 0 && clean_ok) ? 0 : 12;
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="sj_proxy_test_") as td:
+        pdir = os.path.join(td, "proxy_test")
+        os.makedirs(pdir)
+        shutil.copy2(PROXY_DLL, os.path.join(pdir, "dbghelp.dll"))
+        c_path = os.path.join(pdir, "t.c")
+        exe_path = os.path.join(pdir, "t.exe")
+        open(c_path, "w").write(c_src)
+        run([WIN64_CC, "-O2", c_path, "-ldbghelp", "-o", exe_path])
+        env = wine_env()
+        env["WINEDLLOVERRIDES"] = "dbghelp=n,b"
+        res = subprocess.run([WINE, exe_path], cwd=pdir, env=env,
+                             capture_output=True, text=True, timeout=30)
+        assert res.returncode == 0, f"dbghelp proxy test failed ({res.returncode}): {res.stdout}\n{res.stderr}"
+        assert "PROXY_OK" in res.stdout, f"Missing PROXY_OK: {res.stdout}"
+        # Also verify native-only override (no builtin system32 dbghelp) returns cleanly without infinite loop
+        env_n = wine_env()
+        env_n["WINEDLLOVERRIDES"] = "dbghelp=n"
+        res_n = subprocess.run([WINE, exe_path], cwd=pdir, env=env_n,
+                               capture_output=True, text=True, timeout=15)
+        assert res_n.returncode == 12, f"Expected clean rc=12 with dbghelp=n, got {res_n.returncode}"
+    print("  [PASS] Win64 dbghelp.dll proxy forwarding (SymInitialize, 7-arg MiniDumpWriteDump + callback, SymCleanup, no-loop guard)")
+
+
+def test_install_uninstall_scripts():
+    if not os.path.isfile(PROXY_DLL):
+        print("  [SKIP] Win64 install/uninstall script test (missing dbghelp.dll)")
+        return
+    with tempfile.TemporaryDirectory(prefix="sj_inst_test_") as td:
+        dst_dir = os.path.join(td, "dst")
+        os.makedirs(os.path.join(dst_dir, "bin64"))
+        open(os.path.join(dst_dir, "bin64", "dontstarve_steam_x64.exe"), "wb").write(b"MZ")
+        compat_dir = os.path.join(td, "compat")
+        os.makedirs(os.path.join(compat_dir, "pfx"))
+        reg_path = os.path.join(compat_dir, "pfx", "user.reg")
+        orig_reg = (
+            'WINE REGISTRY Version 2\n'
+            '[Software\\\\Wine\\\\AppDefaults\\\\dontstarve_steam_x64.exe\\\\DllOverrides] 1700000000\n'
+            '#time=1da000000000000\n'
+            '"dinput8"="native,builtin"\n'
+            '"winmm"="native"\n'
+            '\n'
+            '[Software\\\\Wine\\\\DllOverrides] 1700000000\n'
+            '"foo"="bar"\n'
+        )
+        open(reg_path, "w").write(orig_reg)
+
+        run([INSTALL_SH, dst_dir, compat_dir])
+        after1 = open(reg_path).read()
+        assert os.path.isfile(os.path.join(dst_dir, "bin64", "dbghelp.dll"))
+        assert '"dinput8"="native,builtin"' in after1, "install wiped dinput8!"
+        assert '"winmm"="native"' in after1, "install wiped winmm!"
+        assert '#time=1da000000000000' in after1, "install wiped #time!"
+        assert after1.count('"dbghelp"="native,builtin"') == 2, f"expected 2 dbghelp entries:\n{after1}"
+
+        # Idempotency check
+        run([INSTALL_SH, dst_dir, compat_dir])
+        after2 = open(reg_path).read()
+        assert after2 == after1, "install is not idempotent!"
+
+        # Uninstall must preserve dinput8/winmm section while removing empty server section
+        run([UNINSTALL_SH, dst_dir, compat_dir])
+        after_un = open(reg_path).read()
+        assert not os.path.exists(os.path.join(dst_dir, "bin64", "dbghelp.dll"))
+        assert '"dbghelp"' not in after_un, f"uninstall left dbghelp:\n{after_un}"
+        assert '"dinput8"="native,builtin"' in after_un, f"uninstall wiped dinput8:\n{after_un}"
+        assert '"winmm"="native"' in after_un, f"uninstall wiped winmm:\n{after_un}"
+        assert 'dontstarve_dedicated_server_nullrenderer_x64.exe' not in after_un, f"uninstall left empty server section:\n{after_un}"
+        assert '"foo"="bar"' in after_un
+    print("  [PASS] Win64 install/uninstall scripts (preserves existing DllOverrides, idempotent, clean removal)")
+
+
 def main():
     print(f"=== StarveJIT Windows x86-64 Conformance Suite (wine={WINE}) ===")
     assert os.path.isfile(SJ_EXE), f"Missing {SJ_EXE} — run 'make vm-win64' first"
@@ -172,6 +290,8 @@ def main():
     test_hostile_luac()
     test_cross_vm_dump_and_260k()
     test_jit_speedup()
+    test_dbghelp_proxy()
+    test_install_uninstall_scripts()
     print("=== ALL WIN64 CONFORMANCE TESTS PASSED! ===")
 
 
