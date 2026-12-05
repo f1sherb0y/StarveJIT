@@ -35,7 +35,7 @@ dst: vm
 	@chmod +x $(BIN_DIR)/starvejit-dst-launch
 	@echo "Built $(STARVEJIT_DST_SO), $(LIB_DIR)/libstarvejit_dst_bindings.a, $(BIN_DIR)/starvejit-dst-launch"
 
-test: vm
+test: vm dst
 	@python3 $(ROOT)/tests/run_tests.py
 
 diff-test: vm
@@ -47,4 +47,4 @@ bench: vm
 clean:
 	$(MAKE) -C $(VM_DIR) clean
 	@if [ -f $(DST_DIR)/Makefile ]; then $(MAKE) -C $(DST_DIR) clean; fi
-	@rm -f $(STARVEJIT_BIN) $(STARVEJIT_A) $(STARVEJIT_SO) $(STARVEJIT_DST_SO)
+	@rm -f $(STARVEJIT_BIN) $(STARVEJIT_A) $(STARVEJIT_SO) $(STARVEJIT_DST_SO) $(LIB_DIR)/libstarvejit_dst_bindings.a $(BIN_DIR)/starvejit-dst-launch

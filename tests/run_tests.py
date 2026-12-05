@@ -113,14 +113,70 @@ print("REAL_DST_SCRIPTS_OK")
     print("  [PASS] Real DST scripts/strict.lua + scripts/dumper.lua (function serialization!)")
 
 
+def test_require_luac():
+    with tempfile.TemporaryDirectory() as td:
+        mod_src = os.path.join(td, "mymod_src.lua")
+        mod_luac = os.path.join(td, "mymod.lua")
+        open(mod_src, "w").write("local M = {}; function M.add(a, b) return a + b end; return M\n")
+        run([LUAC51, "-o", mod_luac, mod_src])
+        script = f"""
+package.path = {os.path.join(td, '?.lua')!r} .. ";" .. package.path
+local M = require("mymod")
+assert(M.add(19, 23) == 42)
+print("REQUIRE_LUAC_OK")
+"""
+        assert run([SJ, "-e", script]).strip() == "REQUIRE_LUAC_OK"
+        assert run([SJ, "-joff", "-e", script]).strip() == "REQUIRE_LUAC_OK"
+    print("  [PASS] FR-2 require() loading precompiled .luac module via package.loaders")
+
+
+def test_dst_bindings():
+    src = os.path.join(ROOT, "tests", "dst", "test_dst_bindings.c")
+    vm_inc = os.path.join(ROOT, "vm", "src")
+    dst_inc = os.path.join(ROOT, "dst")
+    dst_lib = os.path.join(ROOT, "lib", "libstarvejit_dst_bindings.a")
+    sj_lib = os.path.join(ROOT, "lib", "libstarvejit.a")
+    with tempfile.TemporaryDirectory() as td:
+        data_root = os.path.join(td, "data")
+        mods_root = os.path.join(td, "mods")
+        os.makedirs(os.path.join(data_root, "scripts"), exist_ok=True)
+        os.makedirs(os.path.join(data_root, "unsafedata"), exist_ok=True)
+        os.makedirs(os.path.join(mods_root, "testmod"), exist_ok=True)
+
+        open(os.path.join(data_root, "scripts", "hello.lua"), "w").write(
+            "local x = ...; return (x or 0) + 42\n"
+        )
+        open(os.path.join(data_root, "scripts", "bad_syntax.lua"), "w").write(
+            "local x = ((\n"
+        )
+        mod_src = os.path.join(td, "modmain_src.lua")
+        mod_luac = os.path.join(mods_root, "testmod", "modmain.lua")
+        open(mod_src, "w").write(
+            "local function f(...) return (arg[1] or 0) + (arg[3] or 0) end\n"
+            "return f(...)\n"
+        )
+        run([LUAC51, "-o", mod_luac, mod_src])
+
+        test_bin = os.path.join(td, "test_dst_bindings")
+        run(["gcc", "-O2", f"-I{vm_inc}", f"-I{dst_inc}", src, dst_lib, sj_lib,
+             "-lm", "-ldl", "-o", test_bin])
+        out = run([test_bin, data_root, mods_root])
+        assert "DST_BINDINGS_OK" in out
+    print("  [PASS] PR-7 DST bindings (kleiloadlua .lua/.luac, kleifileexists, kleiregistermods, io.open sandbox, crash traceback)")
+
+
 def main():
     print("=== StarveJIT Standalone Conformance Suite (VER-1) ===")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_lua51_core.lua"),
                   "CONFORMANCE_LUA51_CORE_OK")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_dst_quirks.lua"),
                   "CONFORMANCE_DST_QUIRKS_OK")
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_edge_cases.lua"),
+                  "CONFORMANCE_EDGE_CASES_OK")
+    test_require_luac()
     test_260k_constants()
     test_c_api_embed()
+    test_dst_bindings()
     test_real_dst_scripts()
     print("=== ALL CONFORMANCE TESTS PASSED! ===")
 

@@ -166,6 +166,32 @@ def main():
                 f"{t_l51/t_sj_off:7.1f}x"
             )
 
+        # PERF-3: GC frame-pacing microbenchmark (300 frames of table/closure churn)
+        gc_src = r"""
+local live = {}
+for i = 1, 2000 do live[i] = { id = i, x = i * 0.5, z = -i * 0.25, tags = { a = true } } end
+local max_ms, sum_ms = 0, 0
+for frame = 1, 300 do
+  local t0 = os.clock()
+  for k = 1, 400 do
+    local tmp = { x = k, y = frame, fn = function() return k end }
+    live[(k * 7 + frame) % 2000 + 1] = tmp
+  end
+  collectgarbage("step", 50)
+  local dt = (os.clock() - t0) * 1000.0
+  if dt > max_ms then max_ms = dt end
+  sum_ms = sum_ms + dt
+end
+print(string.format("%.3f %.3f", sum_ms / 300.0, max_ms))
+"""
+        gcp = os.path.join(td, "gc_pacing.lua")
+        open(gcp, "w").write(gc_src)
+        l51_gc = subprocess.check_output([LUA51, gcp], text=True).strip().split()
+        sj_gc = subprocess.check_output([SJ, gcp], text=True).strip().split()
+        print("\n=== PERF-3 GC Frame Pacing (300 frames x 400 allocs + incremental GC) ===")
+        print(f"  PUC-Rio Lua 5.1 : mean={float(l51_gc[0]):6.3f} ms/frame, max_pause={float(l51_gc[1]):6.3f} ms")
+        print(f"  StarveJIT (JIT) : mean={float(sj_gc[0]):6.3f} ms/frame, max_pause={float(sj_gc[1]):6.3f} ms")
+
 
 if __name__ == "__main__":
     main()
