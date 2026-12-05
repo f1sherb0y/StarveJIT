@@ -28,8 +28,12 @@ vm:
 
 dst: vm
 	$(MAKE) -C $(DST_DIR) ROOT=$(ROOT)
-	@mkdir -p $(LIB_DIR)
+	@mkdir -p $(BIN_DIR) $(LIB_DIR)
 	@cp -f $(DST_DIR)/libstarvejit_dst.so $(STARVEJIT_DST_SO)
+	@cp -f $(DST_DIR)/libstarvejit_dst_bindings.a $(LIB_DIR)/libstarvejit_dst_bindings.a
+	@cp -f $(DST_DIR)/starvejit-dst-launch $(BIN_DIR)/starvejit-dst-launch
+	@chmod +x $(BIN_DIR)/starvejit-dst-launch
+	@echo "Built $(STARVEJIT_DST_SO), $(LIB_DIR)/libstarvejit_dst_bindings.a, $(BIN_DIR)/starvejit-dst-launch"
 
 test: vm
 	@python3 $(ROOT)/tests/run_tests.py
