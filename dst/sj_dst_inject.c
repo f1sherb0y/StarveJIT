@@ -244,18 +244,26 @@ static int sj_dst_gc(lua_State *L, int what, int data)
   return lua_gc(L, what, data);
 }
 
-static int g_io_sandboxed = 1;
+static const char SJ_IO_SANDBOX_KEY = 0;
 
 static int sj_dst_is_io_sandboxed(lua_State *L)
 {
-  (void)L;
-  return g_io_sandboxed;  /* Enforce DST's unsafedata/ write sandbox. */
+  int res = 1;  /* Default: enforce DST's unsafedata/ write sandbox. */
+  if (!L) return 1;
+  lua_pushlightuserdata(L, (void *)&SJ_IO_SANDBOX_KEY);
+  lua_rawget(L, LUA_REGISTRYINDEX);
+  if (lua_isboolean(L, -1))
+    res = lua_toboolean(L, -1);
+  lua_pop(L, 1);
+  return res;
 }
 
 static void sj_dst_set_io_sandboxed(lua_State *L, int enabled)
 {
-  (void)L;
-  g_io_sandboxed = enabled ? 1 : 0;
+  if (!L) return;
+  lua_pushlightuserdata(L, (void *)&SJ_IO_SANDBOX_KEY);
+  lua_pushboolean(L, enabled ? 1 : 0);
+  lua_rawset(L, LUA_REGISTRYINDEX);
 }
 
 /* StarveJIT-safe replacement for DST's debug.getsize(val) helper (0x1c8960),
