@@ -1,0 +1,31 @@
+# Build outputs
+bin/
+lib/
+build/
+*.o
+*.a
+*.so
+*.so.*
+*.luac
+*.tmp
+
+# LuaJIT generated build artifacts
+vm/src/luajit
+vm/src/luajit.h
+vm/src/libluajit.a
+vm/src/libluajit.so
+vm/src/lj_bcdef.h
+vm/src/lj_ffdef.h
+vm/src/lj_libdef.h
+vm/src/lj_recdef.h
+vm/src/lj_folddef.h
+vm/src/lj_vm.S
+vm/src/lj_vm.s
+vm/src/host/buildvm
+vm/src/host/buildvm_arch.h
+vm/src/host/minilua
+vm/src/jit/vmdef.lua
+vm/src/starvejit/vmdef.lua
+
+# Reference Lua 5.1.4 build (optional local)
+third_party/
