@@ -184,6 +184,78 @@ debug.sethook(h, "c")
 local ok, fn = pcall(loadstring, "return 111")
 debug.sethook()
 print("HOOK:", table.concat(seen, "|"), ok, fn and fn())
+-- Anonymous builtin traceback parity ([C]: ?)
+pcall(table.foreach, {1}, function()
+  local tb = debug.traceback("TB")
+  print("ANON_TB:", tb:find("\n\t[C]: ?\n\t[C]: in function 'pcall'", 1, true) ~= nil,
+        tb:find(" at 0x", 1, true) == nil)
+end)
+-- Call hook local slots on table.remove(t) vs table.remove(t, 1)
+local tr_out = {}
+debug.sethook(function()
+  local inf = debug.getinfo(2, "f")
+  if inf and inf.func == table.remove then
+    local n1, v1 = debug.getlocal(2, 1)
+    local n2, v2 = debug.getlocal(2, 2)
+    local n3, v3 = debug.getlocal(2, 3)
+    tr_out[#tr_out+1] = string.format("%s:%s|%s:%s|%s:%s",
+      tostring(n1), type(v1), tostring(n2), type(v2), tostring(n3), type(v3))
+  end
+end, "c")
+table.remove({10, 20})
+table.remove({10, 20}, 1)
+debug.sethook()
+print("TR_HOOK:", table.concat(tr_out, " // "))
+-- Line hook non-duplication across builtins + callbacks
+local lines = {}
+local function cb() return nil end
+debug.sethook(function(ev, ln) lines[#lines+1] = ln end, "l")
+local _a = string.len("abc") + string.len("def")
+local _b = table.foreach({1}, cb); local _x = 1
+local _c = math.deg(1) + math.rad(2)
+local _d = pcall(string.len, "xyz"); local _y = 2
+debug.sethook()
+print("LINES:", table.concat(lines, ","))
+-- Per-thread concurrent hook masks, empty mask, counts, negative counts
+local co = coroutine.create(function()
+  local v = 1
+  v = v + 1
+  coroutine.yield(v)
+  local s = 0
+  for i = 1, 20 do s = s + i end
+  return s
+end)
+local me, ce = {}, {}
+local function hm(ev) me[ev] = (me[ev] or 0) + 1 end
+local function hc(ev) ce[ev] = (ce[ev] or 0) + 1 end
+debug.sethook(hm, "c")
+debug.sethook(co, hc, "")
+me = {}
+local function ping() local p = 1; return p + 1 end
+ping()
+local _, mm1, mc1 = debug.gethook()
+local _, cm1, cc1 = debug.gethook(co)
+print("EMPTY_CO:", mm1, mc1, cm1, cc1, (me.call or 0) > 0)
+debug.sethook(co, hc, "l")
+me, ce = {}, {}
+ping()
+coroutine.resume(co)
+local _, mm2, _ = debug.gethook()
+local _, cm2, _ = debug.gethook(co)
+debug.sethook(co)
+local _, mm3, _ = debug.gethook()
+print("DIFF_MASK:", mm2, cm2, mm3, (me.call or 0) > 0, me.line or 0, ce.call or 0, (ce.line or 0) > 0)
+debug.sethook(hm, "", 5)
+debug.sethook(co, hc, "", 2)
+local _, _, c_m = debug.gethook()
+local _, _, c_c = debug.gethook(co)
+debug.sethook(co)
+debug.sethook(hm, "c", -5)
+local _, mn1, cn1 = debug.gethook()
+debug.sethook(hm, "", -7)
+local _, mn2, cn2 = debug.gethook()
+debug.sethook()
+print("COUNTS:", c_m, c_c, mn1, cn1, mn2, cn2)
 """,
 }
 

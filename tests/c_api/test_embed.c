@@ -146,6 +146,7 @@ int main(int argc, char **argv)
       {"table", "foreachi"},
       {"table", "getn"},
       {"table", "remove"},
+      {"table", "move"},
     };
     size_t i;
     for (i = 0; i < sizeof(builtins) / sizeof(builtins[0]); i++) {
@@ -168,6 +169,20 @@ int main(int argc, char **argv)
       assert(lua_tointeger(L, -1) == 123);
       lua_pop(L, 2);
     }
+    /* C API lua_sethook(L, NULL, 0, 0) clears active Lua hooks and must not resurrect
+    ** stale per-thread masks when another thread later installs a Lua hook. */
+    assert(luaL_dostring(L,
+      "_G._m_hits = 0; "
+      "debug.sethook(function() _G._m_hits = _G._m_hits + 1 end, 'c')") == 0);
+    lua_sethook(L, NULL, 0, 0);
+    assert(luaL_dostring(L,
+      "local _, m, c = debug.gethook(); assert(m == '' and c == 0); "
+      "local co = coroutine.create(function() return 1 end); "
+      "debug.sethook(co, function() end, 'l'); "
+      "_G._m_hits = 0; "
+      "local function ping() return 1 end; ping(); "
+      "debug.sethook(co); debug.sethook(); "
+      "assert(_G._m_hits == 0)") == 0);
   }
 
   lua_close(L);

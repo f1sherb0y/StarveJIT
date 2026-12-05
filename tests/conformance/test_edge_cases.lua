@@ -445,6 +445,9 @@ do
     { "table.getn", table.getn },
     { "table.remove", table.remove },
   }
+  if table.move then
+    builtins[#builtins + 1] = { "table.move", table.move }
+  end
   for _, b in ipairs(builtins) do
     local name, fn = b[1], b[2]
     local info = debug.getinfo(fn, "SlufL")
@@ -477,6 +480,61 @@ do
          caller_info.lastlinedefined == -1 and caller_info.currentline == -1)
   assert(not string.find(tb_str, "[builtin:", 1, true), "traceback leaked builtin: " .. tb_str)
   assert(string.find(tb_str, "[C]: in function 'foreach'", 1, true), "bad traceback: " .. tb_str)
+
+  -- Anonymous table.foreach traceback must not OOB-read fn->c.f or emit [builtin#] / at 0x
+  local anon_tb
+  pcall(table.foreach, { 1 }, function()
+    anon_tb = debug.traceback("ANON")
+  end)
+  assert(string.find(anon_tb, "\n\t[C]: ?\n\t[C]: in function 'pcall'", 1, true),
+         "bad anonymous builtin traceback: " .. anon_tb)
+  assert(not string.find(anon_tb, " at 0x", 1, true), "traceback leaked pointer: " .. anon_tb)
+  assert(not string.find(anon_tb, "[builtin", 1, true), "traceback leaked builtin: " .. anon_tb)
+
+  -- Line hooks must NOT fire duplicate line events after returning from LJLIB_LUA builtins
+  local seen_lines = {}
+  local function noop_cb() return nil end
+  debug.sethook(function(ev, ln)
+    if ev == "line" then seen_lines[#seen_lines + 1] = ln end
+  end, "l")
+  local _la = string.len("abc") + string.len("def")
+  local _lb = math.deg(1) + math.rad(2)
+  local _lc = table.foreach({ 1 }, noop_cb); local _lc2 = 1
+  local _ld, _ldv = pcall(string.len, "xyz"); local _ld2 = _ldv + 1
+  debug.sethook()
+  assert(_la == 6 and _lb > 0 and _lc == nil and _lc2 == 1 and _ld and _ld2 == 4)
+  -- Verify no adjacent duplicate line numbers were emitted on the builtin lines
+  for idx = 2, #seen_lines do
+    assert(seen_lines[idx] ~= seen_lines[idx - 1],
+           "duplicate line hook emitted for line " .. tostring(seen_lines[idx]))
+  end
+
+  -- Call hook on LJLIB_LUA builtin with omitted optional arg (table.remove(t)) must not
+  -- pad an extra nil local before the PUC-Rio Lua 5.1 hook table slot
+  local tr_slots = {}
+  local tr_hook
+  tr_hook = function()
+    local inf = debug.getinfo(2, "f")
+    if inf and inf.func == table.remove then
+      local n1, v1 = debug.getlocal(2, 1)
+      local n2, v2 = debug.getlocal(2, 2)
+      local n3, v3 = debug.getlocal(2, 3)
+      tr_slots[#tr_slots + 1] = { n1, type(v1), n2, type(v2), n3, type(v3) }
+    end
+  end
+  debug.sethook(tr_hook, "c")
+  table.remove({ 10, 20 })
+  table.remove({ 10, 20 }, 1)
+  debug.sethook()
+  assert(#tr_slots == 2)
+  -- 1-arg call: slot 1 = t (table), slot 2 = hook_table (table), slot 3 = nil
+  assert(tr_slots[1][1] == "(*temporary)" and tr_slots[1][2] == "table" and
+         tr_slots[1][3] == "(*temporary)" and tr_slots[1][4] == "table" and
+         tr_slots[1][5] == nil)
+  -- 2-arg call: slot 1 = t (table), slot 2 = pos (number), slot 3 = hook_table (table)
+  assert(tr_slots[2][1] == "(*temporary)" and tr_slots[2][2] == "table" and
+         tr_slots[2][3] == "(*temporary)" and tr_slots[2][4] == "number" and
+         tr_slots[2][5] == "(*temporary)" and tr_slots[2][6] == "table")
 
   -- Debug hooks ("crl") must report C frame and never emit line=0 inside builtins
   local bad_line_in_builtin = false
@@ -573,21 +631,73 @@ do
   assert(seen_tbl_ok, "debug.getlocal(2, 2) missing PUC-Rio Lua 5.1 hook table entry")
   assert(seen_slot3_nil, "debug.getlocal(2, 3) should be nil")
 
-  -- Per-thread gethook/sethook isolation
-  local co = coroutine.create(function() coroutine.yield(1) return 2 end)
-  local main_hits = 0
-  local main_hook = function() main_hits = main_hits + 1 end
+  -- Per-thread gethook/sethook isolation (masks, empty mask, counts, and negative counts)
+  local co = coroutine.create(function()
+    local x = 1
+    x = x + 1
+    coroutine.yield(x)
+    local s = 0
+    for i = 1, 20 do s = s + i end
+    return s
+  end)
+  local main_evs, co_evs = {}, {}
+  local main_hook = function(ev) main_evs[ev] = (main_evs[ev] or 0) + 1 end
+  local co_hook = function(ev) co_evs[ev] = (co_evs[ev] or 0) + 1 end
   debug.sethook(main_hook, "c")
   local f_m, m_m, c_m = debug.gethook()
   assert(f_m == main_hook and m_m == "c" and c_m == 0)
   local f_co, m_co, c_co = debug.gethook(co)
   assert(f_co == nil and m_co == "" and c_co == 0)
-  -- Clearing co's (unset) hook must not disable main thread's hook
-  debug.sethook(co)
-  local before = main_hits
-  local function ping() return 1 end
+  -- Setting an empty mask on co must NOT kill main's active hook
+  debug.sethook(co, co_hook, "")
+  main_evs = {}
+  local function ping() local a = 1; local b = 2; return a + b end
   ping()
-  assert(main_hits > before, "clearing co hook disabled main hook")
+  assert((main_evs.call or 0) > 0, "setting empty mask on co killed main hook")
+  local f_m2, m_m2, c_m2 = debug.gethook()
+  assert(f_m2 == main_hook and m_m2 == "c" and c_m2 == 0)
+  -- Setting a different mask ("l") on co must NOT clobber main's "c" mask or leak line events
+  debug.sethook(co, co_hook, "l")
+  main_evs, co_evs = {}, {}
+  local fm3, mm3, cm3 = debug.gethook()
+  local fc3, mc3, cc3 = debug.gethook(co)
+  assert(fm3 == main_hook and mm3 == "c" and cm3 == 0)
+  assert(fc3 == co_hook and mc3 == "l" and cc3 == 0)
+  ping()
+  local ok_r1, v_r1 = coroutine.resume(co)
+  assert(ok_r1 and v_r1 == 2)
+  assert((main_evs.call or 0) > 0 and (main_evs.line or 0) == 0,
+         "main hook contaminated by co line mask")
+  assert((co_evs.call or 0) == 0 and (co_evs.line or 0) > 0,
+         "co hook contaminated by main call mask")
+  -- Clearing co's hook must preserve main's "c" hook and mask
+  debug.sethook(co)
+  local fm4, mm4, cm4 = debug.gethook()
+  assert(fm4 == main_hook and mm4 == "c" and cm4 == 0)
+  main_evs = {}
+  ping()
+  assert((main_evs.call or 0) > 0 and (main_evs.line or 0) == 0,
+         "clearing co hook broke main hook")
+  -- Concurrent differing count hooks on main (5) and co (2)
+  local m_cnt, c_cnt = 0, 0
+  debug.sethook(function() m_cnt = m_cnt + 1 end, "", 5)
+  debug.sethook(co, function() c_cnt = c_cnt + 1 end, "", 2)
+  local _, _, mc5 = debug.gethook()
+  local _, _, cc5 = debug.gethook(co)
+  assert(mc5 == 5 and cc5 == 2)
+  local acc_m = 0
+  for i = 1, 20 do acc_m = acc_m + i end
+  local ok_r2, v_r2 = coroutine.resume(co)
+  assert(ok_r2 and v_r2 == 210 and acc_m == 210)
+  assert(m_cnt > 0 and c_cnt > 0)
+  debug.sethook(co)
+  -- Negative count preservation
+  debug.sethook(main_hook, "c", -5)
+  local fn_neg, mn_neg, cn_neg = debug.gethook()
+  assert(fn_neg == main_hook and mn_neg == "c" and cn_neg == -5)
+  debug.sethook(main_hook, "", -7)
+  local fn_neg2, mn_neg2, cn_neg2 = debug.gethook()
+  assert(fn_neg2 == main_hook and mn_neg2 == "" and cn_neg2 == -7)
   debug.sethook()
   assert(debug.gethook() == nil)
 end
