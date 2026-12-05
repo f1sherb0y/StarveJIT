@@ -257,6 +257,60 @@ local _, mn2, cn2 = debug.gethook()
 debug.sethook()
 print("COUNTS:", c_m, c_c, mn1, cn1, mn2, cn2)
 """,
+    "strfmt_and_tsetm_len": """
+-- string.format %s / %q Lua 5.1 parity
+local mt = setmetatable({}, { __tostring = function() return "FROM_MT" end })
+local vals = { "hi", 42, 3.5, true, false, {}, mt, function() end }
+for _, spec in ipairs({ "%s", "%8s", "%q" }) do
+  local row = {}
+  for i = 1, #vals do
+    local ok, r = pcall(string.format, spec, vals[i])
+    row[#row+1] = ok and ("OK:" .. r) or ("ERR:" .. (r:match("%((.-)%)") or r))
+  end
+  local okn, rn = pcall(string.format, spec, nil)
+  row[#row+1] = okn and ("OK:" .. rn) or ("ERR:" .. (rn:match("%((.-)%)") or rn))
+  print("FMT", spec, table.concat(row, "|"))
+end
+-- Hot loop side-exit parity for string.format("%s", x)
+local function fw(x) return string.format("=%s=", x) end
+for i = 1, 100 do assert(fw("a") == "=a=") end
+local okw, errw = pcall(fw, mt)
+print("FMT_JIT:", okw, errw:match("%((.-)%)"), fw(7))
+
+-- #t / unpack / pairs parity for { f() } / { ... } with nil holes
+local function f0() end
+local function f1() return "z" end
+local function f3() return true, nil, "handoff" end
+local function f5() return true, nil, nil, nil, "end" end
+local function fnil() return true, nil, nil end
+local function fvar(...) return { ... } end
+local function pairs_sig(t)
+  local p = {}
+  for k, v in pairs(t) do p[#p+1] = tostring(k) .. "=" .. tostring(v) end
+  return table.concat(p, ",")
+end
+for iter = 1, 150 do
+  local t1 = { f3() }
+  local a, b, c = unpack(t1)
+  local t2 = { f5() }
+  local t3 = { f0() }
+  local t4 = { true, nil, "handoff", f0() }
+  local t5 = { fnil() }
+  local t6 = { a = 1, b = 2, f3() }
+  local t7 = { [3] = "old", f3() }
+  local t8 = { [5] = true, f3() }
+  local t9 = { [4] = true, f3() }
+  local t10 = { [3] = "old", f1() }
+  local t11 = fvar(true, nil, "handoff")
+  local t12 = { 1, 2, 3, 4, 5, 6, 7, nil, 9, f0() }
+  local t13 = { 1, 2, 3, 4, 5, 6, 7, nil, 9, f3() }
+  if iter == 1 or iter == 150 then
+    print("LEN", iter, #t1, tostring(a), tostring(b), tostring(c),
+          #t2, #t3, #t4, #t5, #t6, #t7, #t8, #t9, #t10, #t11, #t12, #t13)
+    print("PAIRS", iter, pairs_sig(t1), "|", pairs_sig(t6), "|", pairs_sig(t7), "|", pairs_sig(t8), "|", pairs_sig(t10))
+  end
+end
+""",
 }
 
 

@@ -702,4 +702,123 @@ do
   assert(debug.gethook() == nil)
 end
 
+-- 23. Lua 5.1 parity: string.format %s / %q reject non-string/non-number (no __tostring coercion)
+do
+  local mt = setmetatable({}, { __tostring = function() return "FROM_MT" end })
+  local bad_vals = {
+    { {}, "table" },
+    { mt, "table" },
+    { true, "boolean" },
+    { false, "boolean" },
+    { function() end, "function" },
+    { coroutine.create(function() end), "thread" },
+  }
+  for _, spec in ipairs({ "%s", "%10s", "%q" }) do
+    for _, bv in ipairs(bad_vals) do
+      local ok, err = pcall(string.format, spec, bv[1])
+      assert(not ok and type(err) == "string" and err:find("string expected, got " .. bv[2], 1, true),
+             "expected Lua 5.1 error for " .. spec .. " with " .. bv[2] .. ", got: " .. tostring(ok) .. " " .. tostring(err))
+    end
+    local ok_nil, err_nil = pcall(string.format, spec, nil)
+    assert(not ok_nil and err_nil:find("string expected, got nil", 1, true),
+           "expected string expected, got nil for " .. spec .. ", got: " .. tostring(err_nil))
+    local ok_miss = pcall(string.format, spec)
+    assert(not ok_miss, "expected error for missing arg with " .. spec)
+  end
+  -- Strings and numbers must still coerce identically to Lua 5.1
+  assert(string.format("%s|%10s|%q|%q", "hi", 42, "a\"b", 7) == "hi|        42|\"a\\\"b\"|\"7\"")
+
+  -- Hot JIT loop warming up string.format("%s", str) then side-exiting on non-string
+  local function fmt_wrap(x)
+    return string.format("val=%s", x)
+  end
+  for i = 1, 120 do
+    assert(fmt_wrap("ok") == "val=ok")
+  end
+  assert(fmt_wrap(99) == "val=99")
+  local ok_j1, err_j1 = pcall(fmt_wrap, {})
+  assert(not ok_j1 and err_j1:find("string expected, got table", 1, true))
+  local ok_j2, err_j2 = pcall(fmt_wrap, mt)
+  assert(not ok_j2 and err_j2:find("string expected, got table", 1, true))
+  local ok_j3, err_j3 = pcall(fmt_wrap, nil)
+  assert(not ok_j3 and err_j3:find("string expected, got nil", 1, true))
+  local ok_j4, err_j4 = pcall(fmt_wrap, true)
+  assert(not ok_j4 and err_j4:find("string expected, got boolean", 1, true))
+end
+
+-- 24. Lua 5.1 parity: #t and unpack(t) on array-constructed { f() } / { ... } with nil holes
+do
+  local function f0() end
+  local function f1() return "z" end
+  local function f3() return true, nil, "handoff" end
+  local function f5() return true, nil, nil, nil, "end" end
+  local function fnil() return true, nil, nil end
+  local function f20()
+    return 1, nil, 3, nil, 5, nil, 7, nil, 9, nil, 11, nil, 13, nil, 15, nil, 17, nil, 19, "twenty"
+  end
+  local function fvar(...) return { ... } end
+  local function fvar_mix(...) return { true, nil, "a", ... } end
+
+  -- Exercise both interpreter and JIT-compiled hot loops (including colocated array separation & hash keys)
+  for iter = 1, 200 do
+    local t1 = { f3() }
+    local a, b, c = unpack(t1)
+    assert(#t1 == 3 and a == true and b == nil and c == "handoff",
+           "iter=" .. iter .. " #t1=" .. #t1)
+
+    local t2 = { f5() }
+    assert(#t2 == 5 and t2[1] == true and t2[5] == "end")
+
+    local t3 = { f0() }
+    assert(#t3 == 0)
+
+    local t4 = { true, nil, "handoff", f0() }
+    assert(#t4 == 3)
+
+    local t5 = { fnil() }
+    assert(#t5 == 1)
+
+    local t6 = { a = 1, b = 2, f3() }
+    assert(#t6 == 3 and t6.a == 1 and t6.b == 2 and t6[3] == "handoff")
+
+    local t7 = { [3] = "old", f3() }
+    assert(#t7 == 3 and t7[3] == "handoff")
+
+    local t8 = { [5] = true, f3() }
+    assert(#t8 == 3 and t8[5] == true)
+
+    local t9 = { [4] = true, f3() }
+    assert(#t9 == 4 and t9[4] == true)
+
+    local t10 = { [3] = "old", f1() }
+    assert(#t10 == 1 and t10[1] == "z" and t10[3] == "old")
+
+    local t11 = { "p", "q", f20() }
+    assert(#t11 == 22 and t11[1] == "p" and t11[2] == "q" and t11[3] == 1 and t11[4] == nil and t11[22] == "twenty")
+
+    local t12 = fvar(true, nil, "handoff")
+    assert(#t12 == 3 and t12[3] == "handoff")
+
+    local t13 = fvar_mix()
+    assert(#t13 == 3 and t13[3] == "a")
+
+    local t14 = fvar_mix(nil, "tail")
+    assert(#t14 == 5 and t14[5] == "tail")
+
+    local t15 = { 1, 2, 3, 4, 5, 6, 7, nil, 9, f0() }
+    assert(#t15 == 9)
+
+    local t16 = { 1, 2, 3, 4, 5, 6, 7, nil, 9, f3() }
+    assert(#t16 == 12)
+  end
+
+  -- >50 fixed elements + multret (Lua 5.1 OP_SETLIST batch boundary)
+  local t50 = {
+    1,2,3,4,5,6,7,8,9,10, 11,12,13,14,15,16,17,18,19,20,
+    21,22,23,24,25,26,27,28,29,30, 31,32,33,34,35,36,37,38,39,40,
+    41,42,43,44,45,46,47,48,49,50, f3()
+  }
+  assert(#t50 == 53 and t50[51] == true and t50[52] == nil and t50[53] == "handoff")
+end
+
 print("CONFORMANCE_EDGE_CASES_OK")
