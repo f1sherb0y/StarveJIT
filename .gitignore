@@ -6,12 +6,20 @@ build/
 *.a
 *.so
 *.so.*
+*.dll
+*.exe
 *.luac
 *.tmp
+__pycache__/
+dst/win64/
+dst/win64_out/
 
 # LuaJIT generated build artifacts
+vm/src/.target
 vm/src/luajit
+vm/src/luajit.exe
 vm/src/luajit.h
+vm/src/luajit_relver.txt
 vm/src/libluajit.a
 vm/src/libluajit.so
 vm/src/lj_bcdef.h
