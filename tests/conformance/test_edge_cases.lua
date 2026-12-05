@@ -308,4 +308,130 @@ do
   assert(f2(false) == 5)
 end
 
+-- 16. PR-1/PR-3: Open upvalues stay open during C/fast tail-calls and close on RETM / Lua tail-call
+do
+  local saved_get, saved_set, saved_lua
+  local function clobber(a, b, c, d, e) return a + b + c + d + e end
+
+  local function f_getlocal()
+    local x = 10
+    local function inc()
+      x = x + 5
+      local n, v = debug.getlocal(3, 1)
+      return n, v, x
+    end
+    saved_get = function() return x end
+    return pcall(inc)
+  end
+  local ok1, n1, v1, x1 = f_getlocal()
+  clobber(1, 2, 3, 4, 5)
+  assert(ok1 and n1 == "x" and v1 == 15 and x1 == 15 and saved_get() == 15,
+         "open upvalue closed prematurely before C tailcall getlocal")
+
+  local function f_setlocal()
+    local x = 10
+    local function mutate()
+      debug.setlocal(3, 1, 99)
+      return x
+    end
+    saved_set = function() return x end
+    return pcall(mutate)
+  end
+  local ok2, x2 = f_setlocal()
+  clobber(1, 2, 3, 4, 5)
+  assert(ok2 and x2 == 99 and saved_set() == 99,
+         "open upvalue closed prematurely before C tailcall setlocal")
+
+  -- PROTO_FIXUP_RETURN variant: C tailcall before later closure
+  local function f_fixup_upval(flag)
+    local x = 10
+    if flag then
+      return pcall(function()
+        x = x + 7
+        local n, v = debug.getlocal(3, 2)
+        return n, v, x
+      end)
+    end
+    local c = function() return x end
+    return c()
+  end
+  local ok3, n3, v3, x3 = f_fixup_upval(true)
+  assert(ok3 and n3 == "x" and v3 == 17 and x3 == 17 and f_fixup_upval(false) == 10)
+
+  -- Lua tailcall must still close open upvalues before frame collapse
+  local function lua_callee(cb)
+    local a, b, c = 999, 888, 777
+    return cb() + a - a + b - b + c - c
+  end
+  local function lua_tail_close()
+    local x = 42
+    saved_lua = function() return x end
+    return lua_callee(saved_lua)
+  end
+  assert(lua_tail_close() == 42 and saved_lua() == 42)
+
+  -- Hot JIT loop with PROTO_CHILD C and Lua tailcalls
+  local closures = {}
+  local function id(v) return v end
+  local function hot_c(i)
+    local x = i
+    closures[i] = function() return x end
+    return pcall(function() x = x + 1; return x end)
+  end
+  local function hot_l(i)
+    local x = i * 10
+    closures[1000 + i] = function() return x end
+    return id(x)
+  end
+  local s1, s2 = 0, 0
+  for i = 1, 200 do
+    local okh, vh = hot_c(i)
+    assert(okh)
+    s1 = s1 + vh
+    s2 = s2 + hot_l(i)
+  end
+  for i = 1, 200 do
+    assert(closures[i]() == i + 1 and closures[1000 + i]() == i * 10)
+  end
+  assert(s1 == 20300 and s2 == 201000)
+end
+
+-- 17. PR-4: string.dump() must not corrupt captured locals mutated by __newindex
+do
+  local function f_newindex()
+    local k = 1
+    local t = setmetatable({}, {
+      __newindex = function() k = 99999 end,
+    })
+    k = 32767
+    t[k] = 1
+    k = 32768
+    return k
+  end
+  assert(f_newindex() == 32768)
+  local dumped = assert(string.dump(f_newindex))
+  local f2 = assert(loadstring(dumped))
+  assert(f2() == 32768, "string.dump() corrupted captured local across __newindex")
+end
+
+-- 18. FR-2/PR-4: Adjacent independent MULTRES chains (forward .luac + reverse string.dump)
+do
+  local function adjacent_chains()
+    local src = "return 10, 20"
+    local function g(a, b, c, d)
+      return tostring(a) .. ":" .. tostring(b) .. ":" .. tostring(c) .. ":" .. tostring(d)
+    end
+    local function h(x, y, z) return x, y, z end
+    return g("H1", h("H2", assert(loadstring(src))()))
+  end
+  assert(adjacent_chains() == "H1:H2:10:20")
+  local dumped = assert(string.dump(adjacent_chains))
+  local f2 = assert(loadstring(dumped))
+  assert(f2() == "H1:H2:10:20", "adjacent MULTRES chains corrupted by string.dump()")
+
+  local src2 = "return 77, 88"
+  local function join3(a, b, c) return a .. ":" .. tostring(b) .. ":" .. tostring(c) end
+  assert(join3("HDR", assert(loadstring(src2))()) == "HDR:77:88")
+end
+
 print("CONFORMANCE_EDGE_CASES_OK")
