@@ -19,7 +19,7 @@ MAKE_JOBS ?= $(shell nproc 2>/dev/null || echo 4)
 all: vm
 
 vm:
-	$(MAKE) -C $(VM_DIR) -j$(MAKE_JOBS) BUILDMODE=mixed XCFLAGS="$(VM_XCFLAGS)"
+	$(MAKE) -C $(VM_DIR) -j$(MAKE_JOBS) BUILDMODE=mixed TARGET_SONAME=libstarvejit.so XCFLAGS="$(VM_XCFLAGS)"
 	@mkdir -p $(BIN_DIR) $(LIB_DIR)
 	@cp -f $(VM_DIR)/luajit $(STARVEJIT_BIN)
 	@cp -f $(VM_DIR)/libluajit.a $(STARVEJIT_A)

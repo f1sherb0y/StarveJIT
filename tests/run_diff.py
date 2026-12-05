@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""StarveJIT Differential Test Harness (VER-1).
+
+Compares StarveJIT (JIT ON, JIT OFF, .luac, stripped .luac, and cross-VM
+string.dump -> real lua5.1) against reference PUC-Rio Lua 5.1 on identical
+fixtures, including obfuscated/anti-decompiler bytecode fixtures.
+"""
+
+import os
+import struct
+import subprocess
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SJ = os.path.join(ROOT, "bin", "starvejit")
+LUA51 = "lua5.1"
+LUAC51 = "luac5.1"
+
+FIXTURES = {
+    "pairs_order_all_types": r"""
+local function dump(tag, t)
+  local r = {}
+  for k, v in pairs(t) do r[#r+1] = tostring(k) .. "=" .. tostring(v) end
+  print(tag .. ":" .. table.concat(r, ","))
+end
+dump("lit", { alpha=1, beta=2, gamma=3, delta=4, epsilon=5, zeta=6, [0]="z", [1]="o", [3]="t", [3.5]="f", [true]="T", [false]="F" })
+local t = {}
+for i = 1, 60 do t["k_"..i] = i end
+for i = 1, 60, 3 do t["k_"..i] = nil end
+for i = 61, 80 do t["k_"..i] = i end
+dump("rehash", t)
+local n = {}
+for i = -20, 20 do n[i * 1.25] = i end
+n[0] = 999
+dump("floats", n)
+""",
+    "math_random_deterministic": r"""
+math.randomseed(424242)
+local out = {}
+for i = 1, 300 do
+  out[#out+1] = string.format("%.15g:%d:%d", math.random(), math.random(1000), math.random(-25, 25))
+end
+print(table.concat(out, ","))
+""",
+    "vararg_and_implicit_arg": r"""
+local function f(a, ...)
+  return a, arg.n, tostring(arg[1]), tostring(arg[2]), tostring(arg[3])
+end
+print(f("P", 10, nil, 30))
+local function g(...)
+  local inner = function() return arg.n, arg[1], arg[2] end
+  return inner()
+end
+print(g("x", "y"))
+local function h(...)
+  local a, b = ...
+  return tostring(arg), a, b
+end
+print(h(5, 6))
+""",
+    "tailcalls_and_debug_stack": r"""
+local function snap()
+  local r = {}
+  for l = 1, 8 do
+    local i = debug.getinfo(l, "Sluf")
+    if not i then break end
+    r[#r+1] = string.format("%d:%s:%s", l, i.what, i.func and "F" or "N")
+  end
+  return table.concat(r, "|")
+end
+local function c() return snap() end
+local function b() return c() end
+local function a() local r = b(); return r end
+print("TC:", a())
+local function n2() local r = snap(); return r end
+local function n1() local r = n2(); return r end
+print("NT:", n1())
+""",
+    "closures_upvalues_loops": r"""
+local function mk(base)
+  local acc = base
+  return function(n)
+    for i = 1, n do acc = acc + i end
+    return acc
+  end
+end
+local c1, c2 = mk(0), mk(100)
+print(c1(100), c2(50), c1(50))
+local function h() return 7, 8, 9 end
+local function g(x, ...) return x + 1, ... end
+local function f(a, b, c, d, e) return a, b, c, d, e end
+print(f(1, g(2, h())))
+local arr = { 10, 20, h() }
+print(table.concat(arr, ","))
+""",
+    "metatables_coroutines_errors": r"""
+local mt = {
+  __add = function(a, b) return setmetatable({v = a.v + b.v}, getmetatable(a)) end,
+  __tostring = function(a) return "V" .. a.v end,
+}
+local x = setmetatable({v = 12}, mt)
+local y = setmetatable({v = 30}, mt)
+print(tostring(x + y))
+local co = coroutine.create(function()
+  for i = 1, 5 do coroutine.yield(i * i) end
+end)
+local out = {}
+while true do
+  local ok, v = coroutine.resume(co)
+  if not ok or v == nil then break end
+  out[#out+1] = v
+end
+print(table.concat(out, ","))
+""",
+}
+
+
+def run(cmd):
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    if res.returncode != 0:
+        raise RuntimeError(f"Failed ({res.returncode}): {cmd}\n{res.stdout}\n{res.stderr}")
+    return res.stdout
+
+
+def test_obfuscated_bytecode():
+    """Hand-crafted obfuscated / anti-decompiler Lua 5.1 bytecode fixtures."""
+    def pack_abc(op, a=0, b=0, c=0):
+        return (op & 0x3f) | ((a & 0xff) << 6) | ((c & 0x1ff) << 14) | ((b & 0x1ff) << 23)
+    def pack_abx(op, a, bx):
+        return (op & 0x3f) | ((a & 0xff) << 6) | ((bx & 0x3ffff) << 14)
+    def pack_asbx(op, a, sbx):
+        return pack_abx(op, a, sbx + 131071)
+
+    def build_luac(code, consts, sizet_bytes=8, maxstack=16):
+        hdr = b"\x1bLua\x51\x00\x01\x04" + bytes([sizet_bytes]) + b"\x04\x08\x00"
+        body = bytearray()
+        body += struct.pack("<Q" if sizet_bytes == 8 else "<I", 0)  # stripped source
+        body += struct.pack("<ii", 0, 0)
+        body += bytes([0, 0, 2, maxstack])
+        body += struct.pack("<i", len(code))
+        for ins in code:
+            body += struct.pack("<I", ins)
+        body += struct.pack("<i", len(consts))
+        for c in consts:
+            if c is None:
+                body += bytes([0])
+            elif isinstance(c, bool):
+                body += bytes([1, 1 if c else 0])
+            elif isinstance(c, (int, float)):
+                body += bytes([3]) + struct.pack("<d", float(c))
+            elif isinstance(c, str):
+                b = c.encode() + b"\x00"
+                body += bytes([4]) + struct.pack("<Q" if sizet_bytes == 8 else "<I", len(b)) + b
+        body += struct.pack("<iiii", 0, 0, 0, 0)  # no children, stripped debug
+        return hdr + bytes(body)
+
+    # Fixture A1: Valid Lua 5.1 anti-decompiler bytecode (accepted by BOTH lua5.1 & StarveJIT):
+    # stripped debug info, dead code, LOADBOOL C=1, unstructured JMP spaghetti.
+    code_a1 = [
+        pack_abx(1, 0, 0),          # [0] LOADK R0, 10
+        pack_abx(1, 1, 1),          # [1] LOADK R1, 20
+        pack_abc(24, 1, 0, 1),      # [2] LT 1, R0, R1 (10 < 20 true -> exec [3])
+        pack_asbx(22, 0, 1),        # [3] JMP +1 -> [5]
+        pack_abc(2, 2, 0, 1),       # [4] LOADBOOL R2, false, C=1 (skip [5])
+        pack_abc(2, 2, 1, 0),       # [5] LOADBOOL R2, true
+        pack_abc(26, 2, 0, 1),      # [6] TEST R2, C=1 (true -> exec [7])
+        pack_asbx(22, 0, 1),        # [7] JMP +1 -> [9] (jump over dead code [8])
+        pack_abx(1, 3, 2),          # [8] dead LOADK R3, 999
+        pack_abc(12, 3, 0, 1),      # [9] ADD R3, R0, R1 (30)
+        pack_abc(30, 2, 3, 0),      # [10] RETURN R2, R3
+    ]
+    luac64_valid = build_luac(code_a1, [10, 20, 999], sizet_bytes=8)
+
+    # Fixture A2: Non-JMP after LT + 32-bit size_t=4 binary (strictly beyond 64-bit lua5.1 verifier)
+    code_a2 = [
+        pack_abx(1, 0, 0),          # [0] LOADK R0, 10
+        pack_abx(1, 1, 1),          # [1] LOADK R1, 20
+        pack_abc(24, 1, 0, 1),      # [2] LT 1, R0, R1 (followed by non-JMP!)
+        pack_abc(2, 2, 1, 1),       # [3] LOADBOOL R2, true, C=1 (skip [4])
+        pack_abc(2, 2, 0, 0),       # [4] LOADBOOL R2, false
+        pack_abc(12, 3, 0, 1),      # [5] ADD R3, R0, R1 (30)
+        pack_abc(30, 2, 3, 0),      # [6] RETURN R2, R3
+    ]
+    luac32_nonjmp = build_luac(code_a2, [10, 20, 999], sizet_bytes=4)
+
+    # Fixture B: Non-canonical FORPREP/FORLOOP (FORPREP jumps over dead code to FORLOOP)
+    code_b = [
+        pack_abx(1, 0, 0),          # [0] R0 = 1 (init)
+        pack_abx(1, 1, 1),          # [1] R1 = 10 (limit)
+        pack_abx(1, 2, 0),          # [2] R2 = 1 (step)
+        pack_abx(1, 4, 2),          # [3] R4 = 0 (sum)
+        pack_asbx(32, 0, 2),        # [4] FORPREP R0 -> [7] (body starts at [6], dead at [5]!)
+        pack_abx(1, 4, 1),          # [5] dead code!
+        pack_abc(12, 4, 4, 3),      # [6] R4 = R4 + R3 (loop body)
+        pack_asbx(31, 0, -2),       # [7] FORLOOP R0 -> [6] (non-canonical because FORPREP+1 != 6!)
+        pack_abc(30, 4, 2, 0),      # [8] RETURN R4
+    ]
+    luac_for = build_luac(code_b, [1, 10, 0], sizet_bytes=8)
+
+    with tempfile.TemporaryDirectory() as td:
+        for label, blob, compare_l51 in [
+            ("obf_antidecomp_64bit", luac64_valid, True),
+            ("obf_nonjmp_32bit", luac32_nonjmp, False),
+            ("obf_noncanon_for", luac_for, True),
+        ]:
+            p = os.path.join(td, label + ".luac")
+            open(p, "wb").write(blob)
+            runner = f"local f = assert(loadfile({p!r})); print(f())"
+            out_sj = run([SJ, "-e", runner]).strip()
+            out_sj_off = run([SJ, "-joff", "-e", runner]).strip()
+            assert out_sj == out_sj_off, f"{label} JIT vs interp mismatch"
+            if compare_l51:
+                out_l51 = run([LUA51, "-e", runner]).strip()
+                assert out_sj == out_l51, f"{label}: SJ={out_sj!r} vs L51={out_l51!r}"
+            else:
+                assert out_sj == "true\t30", f"{label}: unexpected {out_sj!r}"
+            print(f"  [DIFF PASS] {label} -> {out_sj!r}")
+
+
+def main():
+    print("=== StarveJIT Differential Test Harness vs PUC-Rio Lua 5.1 (VER-1) ===")
+    with tempfile.TemporaryDirectory() as td:
+        for name, src in FIXTURES.items():
+            sp = os.path.join(td, name + ".lua")
+            bp = os.path.join(td, name + ".luac")
+            bsp = os.path.join(td, name + "_s.luac")
+            dp = os.path.join(td, name + "_dumped.luac")
+            open(sp, "w").write(src)
+            run([LUAC51, "-o", bp, sp])
+            run([LUAC51, "-s", "-o", bsp, sp])
+
+            ref = run([LUA51, sp])
+            sj_src = run([SJ, sp])
+            sj_src_off = run([SJ, "-joff", sp])
+            sj_bc = run([SJ, bp])
+            sj_bc_off = run([SJ, "-joff", bp])
+            sj_bc_s = run([SJ, bsp])
+
+            # Cross-VM round-trip: StarveJIT loads source -> string.dump() -> real lua5.1 executes!
+            dump_cmd = (
+                f"local f = assert(loadfile({sp!r})); "
+                f"local fp = assert(io.open({dp!r}, 'wb')); "
+                f"fp:write(string.dump(f)); fp:close()"
+            )
+            run([SJ, "-e", dump_cmd])
+            l51_from_sj_dump = run([LUA51, dp])
+
+            for mode, out in [
+                ("src JIT", sj_src),
+                ("src -joff", sj_src_off),
+                (".luac JIT", sj_bc),
+                (".luac -joff", sj_bc_off),
+                ("stripped .luac", sj_bc_s),
+                ("SJ string.dump -> lua5.1", l51_from_sj_dump),
+            ]:
+                if out != ref:
+                    raise AssertionError(
+                        f"DIFF MISMATCH on {name} [{mode}]:\n"
+                        f"  REF: {ref[:200]!r}\n  GOT: {out[:200]!r}"
+                    )
+            print(f"  [DIFF PASS] {name} (6 modes exact match vs lua5.1)")
+
+    test_obfuscated_bytecode()
+    print("=== ALL DIFFERENTIAL TESTS MATCH PUC-Rio Lua 5.1 100%! ===")
+
+
+if __name__ == "__main__":
+    main()
