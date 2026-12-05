@@ -15,19 +15,34 @@ See [REQUIREMENTS.md](REQUIREMENTS.md) for the authoritative requirement specifi
   - **PR-4**: Standard PUC-Rio Lua 5.1 (`\x1bLuaQ`) emitter for `string.dump()` and `lua_dump()`.
   - **PR-5**: Deterministic `math.random` / `math.randomseed` parity (glibc `srand`/`rand` standalone; Klei's thread-local PCG32 PRNG via `starvejit_set_prng_hooks` when injected into DST).
   - **PR-6**: Bit-for-bit PUC-Rio Lua 5.1 `pairs()` / `next()` iteration order (PUC-Rio string hash in `GCstr->sid`, 1-based array partition with key `0` in hash part, PUC-Rio `hashnum` `(lo + hi) % (hmask | 1)` in both interpreter and x86-64 JIT `asm_href`).
-- **`dst/`** — PR-7 & VER-2 DST Engine Integration:
+- **`dst/`** — PR-7, VER-2 & PLAT-2 DST Engine Integration:
   - `sj_dst_bindings.c/.h` -> `lib/libstarvejit_dst_bindings.a`: Standalone/embeddable DST parity bindings (`kleiloadlua`, `kleifileexists`, `kleiregistermods`, sandboxed `io.open`, restricted `os`, crash-reporter `debug.traceback` integration).
   - `sj_dst_inject.c` -> `lib/libstarvejit_dst.so` + `bin/starvejit-dst-launch`: Linux x86-64 `LD_PRELOAD` injector that verifies the DST Dedicated Server GNU Build-ID (build `765779`) and detours its 112 statically-linked Lua 5.1 C API & Klei helper entrypoints directly into StarveJIT while preserving Klei's native VFS/sandboxed `io`, restricted `os`, and shared thread-local PCG32 PRNG.
-- **`tests/` & `benchmarks/`** — VER-1 conformance suite, differential harness vs `lua5.1`, PR-7 DST bindings tests, C-API embed tests, and repeatable performance + GC pacing benchmarks.
+  - `sj_dst_inject_win64.c` + `dbghelp_proxy.S/.h` + `dbghelp.def` -> `lib/win64/dbghelp.dll` + `bin/starvejit-dst-win64-{install,uninstall}`: Windows x86-64 (native & Proton/Wine) non-destructive `dbghelp.dll` lazy-forwarding proxy injector supporting **both** `dontstarve_steam_x64.exe` (client) and `dontstarve_dedicated_server_nullrenderer_x64.exe` (dedicated & client-hosted worlds, build `765779`). Verifies PE `TimeDateStamp` + `SizeOfImage` + `AddressOfEntryPoint` + all 111 4-byte function prologues before detouring.
+- **`tests/` & `benchmarks/`** — VER-1 conformance suite (Linux & Win64 via Wine/Proton), differential harness vs `lua5.1`, PR-7 DST bindings tests, C-API embed tests, and repeatable performance + GC pacing benchmarks.
 
 ## Building & Testing
 
 ```bash
-make            # Builds bin/starvejit, lib/libstarvejit.a, lib/libstarvejit.so
-make dst        # Builds lib/libstarvejit_dst.so, lib/libstarvejit_dst_bindings.a, bin/starvejit-dst-launch
+make            # Builds Linux bin/starvejit, lib/libstarvejit.a, lib/libstarvejit.so
+make dst        # Builds Linux lib/libstarvejit_dst.so, lib/libstarvejit_dst_bindings.a, bin/starvejit-dst-launch
 make test       # Runs VER-1 conformance, edge-case, 260k-constant, C-API embed, PR-7 DST bindings, & real DST strict/dumper tests
 make diff-test  # Differential verification against system PUC-Rio lua5.1 across 6 modes + obfuscated .luac fixtures
 make bench      # Benchmarks .lua, .luac, -joff, and PERF-3 GC frame pacing vs lua5.1
+
+# Windows x86-64 cross-compilation (requires x86_64-w64-mingw32-gcc)
+make vm-win64   # Builds bin/starvejit.exe and lib/libstarvejit_win64.a
+make dst-win64  # Builds self-contained lib/win64/dbghelp.dll + install/uninstall scripts
+make test-win64 # Runs Win64 conformance + JIT speedup suite under Wine/Proton
+```
+
+## Running Windows x86-64 / Proton DST Client & Hosted Worlds with StarveJIT
+
+```bash
+make dst-win64
+./bin/starvejit-dst-win64-install     # Installs bin64/dbghelp.dll & per-app Proton DllOverrides
+# Launch DST normally via Steam ("Play") or `steam -applaunch 322330`!
+./bin/starvejit-dst-win64-uninstall   # Cleanly removes dbghelp.dll & Proton overrides
 ```
 
 ## Running Linux x86-64 DST Dedicated Server with StarveJIT
@@ -38,10 +53,11 @@ make bench      # Benchmarks .lua, .luac, -joff, and PERF-3 GC frame pacing vs l
   -cluster Cluster_1 -shard Master
 ```
 
-Environment flags:
+Environment flags (Linux & Windows/Proton):
 - `STARVEJIT_DST_JIT=0` — Run with JIT disabled (assembly interpreter fallback).
 - `STARVEJIT_DST_OWN_ALLOC=1` — Use StarveJIT's allocator instead of DST's `lua_Alloc`.
-- `STARVEJIT_DST_DISABLE=1` — Bypass injection without removing `LD_PRELOAD`.
+- `STARVEJIT_DST_DISABLE=1` — Bypass injection without removing `LD_PRELOAD` or `dbghelp.dll`.
+- `STARVEJIT_DST_DEBUG=1` — Enable verbose panic/pcall/crash diagnostics.
 
 ## Verified Performance Highlights (Linux x86-64)
 

@@ -1,0 +1,700 @@
+/*
+** StarveJIT Windows x86-64 DST Client & Dedicated Server Injector (PLAT-2)
+**
+** Built as a non-destructive proxy `dbghelp.dll` placed in DST's `bin64/`
+** directory (loaded via Wine/Proton per-app DllOverrides or native Windows
+** search order). Forwards all 200 dbghelp.dll exports (including
+** MiniDumpWriteDump) lazily to `%SystemRoot%\System32\dbghelp.dll`.
+**
+** Supports BOTH:
+**   - dontstarve_steam_x64.exe (DST Client, build 765779)
+**   - dontstarve_dedicated_server_nullrenderer_x64.exe (DST Server, build 765779)
+**
+** Safety guarantees:
+**   1. Verifies PE TimeDateStamp + SizeOfImage + AddressOfEntryPoint of the
+**      host executable before touching anything (no-ops cleanly in any other
+**      process or unmatched DST build).
+**   2. Verifies the exact 4-byte machine-code prologue of every single one of
+**      the 111 hooked functions before patching a single byte.
+**   3. Allocates a near trampoline island within +/-1.5GB of .text and patches
+**      each 16-byte-aligned target with a 5-byte `jmp rel32` to a 16-byte
+**      `jmp qword ptr [rip+0]; <abs64>` stub.
+**   4. Preserves all Klei custom Lua 5.1 extensions:
+**        - lua_setfuncsource / lua_getfuncsource
+**        - luaL_checkboolean / luaL_optboolean
+**        - Custom io (VFS + unsafedata/ write sandbox) & restricted os library
+**        - Custom luaL_loadfile (VFS reader feeding hooked StarveJIT lua_load)
+**        - Custom lua_gc(L, 8, flag) auto-GC toggle
+**        - Custom debug.getsize (preserving exact +1 stack balance)
+**        - Klei thread-local PCG32 PRNG (shared with WorldSim)
+**   5. Supports environment toggles:
+**        - STARVEJIT_DST_DISABLE=1    Bypass StarveJIT injection
+**        - STARVEJIT_DST_JIT=0        Disable JIT compiler (interpreter mode)
+**        - STARVEJIT_DST_OWN_ALLOC=1  Use StarveJIT's allocator instead of DST's
+**        - STARVEJIT_DST_DEBUG=1      Verbose panic/pcall/crash diagnostics
+**        - STARVEJIT_DST_LOG=<path>   Override log file path
+*/
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "lua.h"
+#include "lauxlib.h"
+#include "lualib.h"
+#include "luajit.h"
+#include "sj_dst_bindings.h"
+#include "dbghelp_proxy.h"
+
+/* --- Lazy-forwarding proxy for real system32\dbghelp.dll ----------------- */
+
+void *g_dbghelp_procs[SJ_DBGHELP_NUM_EXPORTS] = { 0 };
+static HMODULE volatile g_real_dbghelp = NULL;
+
+void *sj_resolve_dbghelp(uint32_t idx)
+{
+  HMODULE mod;
+  FARPROC fn;
+
+  if (idx >= SJ_DBGHELP_NUM_EXPORTS)
+    return NULL;
+
+  mod = (HMODULE)g_real_dbghelp;
+  if (!mod) {
+    char sysdir[MAX_PATH];
+    char path[MAX_PATH + 32];
+    UINT n = GetSystemDirectoryA(sysdir, (UINT)sizeof(sysdir));
+    if (n == 0 || n >= sizeof(sysdir) - 16)
+      return NULL;
+    snprintf(path, sizeof(path), "%s\\dbghelp.dll", sysdir);
+    HMODULE loaded = LoadLibraryA(path);
+    if (!loaded)
+      return NULL;
+    HMODULE prev = (HMODULE)InterlockedCompareExchangePointer(
+        (PVOID volatile *)&g_real_dbghelp, loaded, NULL);
+    if (prev != NULL) {
+      FreeLibrary(loaded);
+      mod = prev;
+    } else {
+      mod = loaded;
+    }
+  }
+
+  fn = GetProcAddress(mod, g_dbghelp_names[idx]);
+  if (fn) {
+    InterlockedExchangePointer(&g_dbghelp_procs[idx], (PVOID)fn);
+  }
+  return (void *)fn;
+}
+
+/* --- Target binary profiles (DST build 765779, Windows x86-64) ----------- */
+
+typedef struct DstProfile {
+  const char *name;
+  int is_client;
+  uint32_t timestamp;
+  uint32_t size_of_image;
+  uint32_t entry_point;
+  uintptr_t off_luaopen_io;
+  uintptr_t off_luaopen_os;
+  uintptr_t off_klei_srand;
+  uintptr_t off_klei_rand;
+} DstProfile;
+
+static const DstProfile g_profiles[] = {
+  {
+    "DST Client x64 (build 765779)",
+    1,
+    0x6b0f537aU,
+    0x00773000U,
+    0x004acb7cU,
+    0x49da10UL,  /* luaopen_io */
+    0x4955f0UL,  /* luaopen_os */
+    0x3d2b80UL,  /* klei_srand (PCG32 TLS) */
+    0x3d29c0UL   /* klei_rand  (PCG32 TLS) */
+  },
+  {
+    "DST Dedicated Server x64 (build 765779)",
+    0,
+    0x6b0f53a4U,
+    0x006d4000U,
+    0x0043a0acU,
+    0x436ba0UL,  /* luaopen_io */
+    0x42e780UL,  /* luaopen_os */
+    0x36b8b0UL,  /* klei_srand (PCG32 TLS) */
+    0x36b6f0UL   /* klei_rand  (PCG32 TLS) */
+  }
+};
+
+static uintptr_t g_exe_base = 0;
+static const DstProfile *g_profile = NULL;
+static int g_dst_hooked = 0;
+static int g_dst_debug = 0;
+static lua_CFunction g_orig_panic = NULL;
+
+/* --- Logging ------------------------------------------------------------- */
+
+static void sj_log(const char *fmt, ...)
+{
+  char msg[1024];
+  char line[1152];
+  va_list ap;
+  DWORD pid = GetCurrentProcessId();
+
+  va_start(ap, fmt);
+  vsnprintf(msg, sizeof(msg), fmt, ap);
+  va_end(ap);
+
+  snprintf(line, sizeof(line), "[StarveJIT pid=%lu] %s\n",
+           (unsigned long)pid, msg);
+
+  fputs(line, stderr);
+  fflush(stderr);
+  OutputDebugStringA(line);
+
+  {
+    const char *log_env = getenv("STARVEJIT_DST_LOG");
+    char path[MAX_PATH + 64];
+    FILE *fp = NULL;
+    if (log_env && log_env[0]) {
+      fp = fopen(log_env, "ab");
+    } else {
+      DWORD n = GetTempPathA((DWORD)sizeof(path) - 32, path);
+      if (n > 0 && n < sizeof(path) - 32) {
+        strcat(path, "starvejit_dst.log");
+        fp = fopen(path, "ab");
+      }
+    }
+    if (fp) {
+      fputs(line, fp);
+      fclose(fp);
+    }
+  }
+}
+
+static int sj_env_is_true(const char *name)
+{
+  const char *v = getenv(name);
+  return (v && v[0] != '\0' && strcmp(v, "0") != 0);
+}
+
+static LONG WINAPI sj_crash_filter(EXCEPTION_POINTERS *ep)
+{
+  if (ep && ep->ExceptionRecord && ep->ContextRecord) {
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code == EXCEPTION_ACCESS_VIOLATION ||
+        code == EXCEPTION_ILLEGAL_INSTRUCTION ||
+        code == EXCEPTION_PRIV_INSTRUCTION ||
+        code == EXCEPTION_INT_DIVIDE_BY_ZERO ||
+        code == EXCEPTION_STACK_OVERFLOW) {
+      uintptr_t rip = (uintptr_t)ep->ContextRecord->Rip;
+      uintptr_t rsp = (uintptr_t)ep->ContextRecord->Rsp;
+      void *addr = ep->ExceptionRecord->ExceptionAddress;
+      sj_log("CRASH exc=0x%08lx addr=%p RIP=0x%llx (exe+0x%llx) RSP=0x%llx",
+             (unsigned long)code, addr,
+             (unsigned long long)rip,
+             (unsigned long long)(rip >= g_exe_base ? rip - g_exe_base : 0),
+             (unsigned long long)rsp);
+    }
+  }
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
+/* --- Klei custom wrappers ------------------------------------------------ */
+
+static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
+{
+  lua_State *L = NULL;
+  const char *jit_env = getenv("STARVEJIT_DST_JIT");
+
+  if (g_dst_debug)
+    sj_log("sj_dst_newstate(f=%p, ud=%p)", (void *)f, ud);
+
+  if (sj_env_is_true("STARVEJIT_DST_OWN_ALLOC")) {
+    L = luaL_newstate();
+  } else {
+    L = lua_newstate(f, ud);
+    if (!L) L = luaL_newstate();
+  }
+
+  if (L && jit_env && strcmp(jit_env, "0") == 0) {
+    luaJIT_setmode(L, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
+  }
+  if (g_dst_debug)
+    sj_log("sj_dst_newstate -> L=%p", (void *)L);
+  return L;
+}
+
+static void sj_dst_openlibs(lua_State *L)
+{
+  static const luaL_Reg sj_libs[] = {
+    { "",                   luaopen_base },
+    { LUA_LOADLIBNAME,      luaopen_package },
+    { LUA_TABLIBNAME,       luaopen_table },
+    { LUA_STRLIBNAME,       luaopen_string },
+    { LUA_MATHLIBNAME,      luaopen_math },
+    { LUA_DBLIBNAME,        luaopen_debug },
+    { LUA_BITLIBNAME,       luaopen_bit },
+    { LUA_STARVEJITLIBNAME, luaopen_starvejit },
+    { NULL, NULL }
+  };
+  const luaL_Reg *lib;
+  lua_CFunction dst_open_io = (lua_CFunction)(g_exe_base + g_profile->off_luaopen_io);
+  lua_CFunction dst_open_os = (lua_CFunction)(g_exe_base + g_profile->off_luaopen_os);
+  const char *jit_env = getenv("STARVEJIT_DST_JIT");
+
+  if (g_dst_debug)
+    sj_log("sj_dst_openlibs(L=%p)", (void *)L);
+
+  for (lib = sj_libs; lib->func; lib++) {
+    lua_pushcfunction(L, lib->func);
+    lua_pushstring(L, lib->name);
+    lua_call(L, 1, 0);
+  }
+
+  /* Open Klei's native sandboxed io and restricted os libraries on top of
+     StarveJIT's hooked Lua 5.1 C API. */
+  lua_pushcfunction(L, dst_open_io);
+  lua_pushliteral(L, LUA_IOLIBNAME);
+  lua_call(L, 1, 0);
+
+  lua_pushcfunction(L, dst_open_os);
+  lua_pushliteral(L, LUA_OSLIBNAME);
+  lua_call(L, 1, 0);
+
+  if (jit_env && strcmp(jit_env, "0") == 0) {
+    luaJIT_setmode(L, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
+  }
+
+  if (g_dst_debug)
+    sj_log("sj_dst_openlibs done");
+}
+
+static int sj_dst_panic_wrap(lua_State *L)
+{
+  if (g_dst_debug) {
+    int top = lua_gettop(L);
+    const char *msg = lua_tostring(L, -1);
+    sj_log("PANIC: %s (top=%d)", msg ? msg : "(non-string)", top);
+  }
+  if (g_orig_panic)
+    return g_orig_panic(L);
+  return 0;
+}
+
+static lua_CFunction sj_dst_atpanic_hook(lua_State *L, lua_CFunction panicf)
+{
+  g_orig_panic = panicf;
+  return lua_atpanic(L, sj_dst_panic_wrap);
+}
+
+static int sj_dst_pcall_hook(lua_State *L, int nargs, int nresults, int errfunc)
+{
+  int rc = lua_pcall(L, nargs, nresults, errfunc);
+  if (rc != 0 && g_dst_debug) {
+    const char *msg = lua_tostring(L, -1);
+    sj_log("lua_pcall failed rc=%d err=%s", rc, msg ? msg : "(non-string)");
+  }
+  return rc;
+}
+
+static int sj_dst_gc(lua_State *L, int what, int data)
+{
+  /* Klei extension: what == 8 toggles automatic GC on/off. */
+  if (what == 8) {
+    if (data) lua_gc(L, LUA_GCRESTART, -1);
+    else      lua_gc(L, LUA_GCSTOP, 0);
+    return 0;
+  }
+  return lua_gc(L, what, data);
+}
+
+static const char SJ_IO_SANDBOX_KEY = 0;
+
+static int sj_dst_is_io_sandboxed(lua_State *L)
+{
+  int res = 1;  /* Default: enforce DST's unsafedata/ write sandbox. */
+  if (!L) return 1;
+  lua_pushlightuserdata(L, (void *)&SJ_IO_SANDBOX_KEY);
+  lua_rawget(L, LUA_REGISTRYINDEX);
+  if (lua_isboolean(L, -1))
+    res = lua_toboolean(L, -1);
+  lua_pop(L, 1);
+  return res;
+}
+
+static void sj_dst_set_io_sandboxed(lua_State *L, int enabled)
+{
+  if (!L) return;
+  lua_pushlightuserdata(L, (void *)&SJ_IO_SANDBOX_KEY);
+  lua_pushboolean(L, enabled ? 1 : 0);
+  lua_rawset(L, LUA_REGISTRYINDEX);
+}
+
+/* StarveJIT-safe replacement for DST's debug.getsize(val) helper,
+   which otherwise inspects PUC-Rio Lua 5.1 internal TValue/Table structs. */
+static int l_sj_debug_getsize(lua_State *L)
+{
+  int t = lua_type(L, 1);
+  size_t sz = 0;
+  if (t == LUA_TSTRING) {
+    size_t len = 0;
+    lua_tolstring(L, 1, &len);
+    sz = 24 + len + 1;
+  } else if (t == LUA_TTABLE) {
+    sz = 64 + lua_objlen(L, 1) * 8;
+  } else if (t == LUA_TUSERDATA) {
+    sz = 48 + lua_objlen(L, 1);
+  } else if (t == LUA_TFUNCTION) {
+    sz = 48;
+  } else if (t == LUA_TTHREAD) {
+    sz = 128;
+  }
+  lua_pushinteger(L, (lua_Integer)sz);
+  return 1;
+}
+
+static void sj_dst_register_debug_getsize(lua_State *L)
+{
+  lua_getfield(L, LUA_GLOBALSINDEX, "debug");
+  if (lua_istable(L, -1)) {
+    lua_pushcfunction(L, l_sj_debug_getsize);
+    lua_setfield(L, -2, "getsize");
+  }
+  /* NOTE: DST's original helper (0x139940 client / 0x129010 server) pushes
+     `debug` and an unused table, sets debug.getsize, and pops only 1 item,
+     leaving `debug` (+1) on the stack to balance a matching pop in the caller.
+     Preserve exact stack balance! */
+}
+
+/* --- Verified 111-entry hook table (Client + Server build 765779) --------
+**
+** Note: lua_gethook and lua_gethookcount are intentionally omitted because
+** MSVC /OPT:ICF folded them with unrelated C++ member getters in the binary,
+** and DST C++ never calls either function (debug.gethook is supplied directly
+** by StarveJIT's luaopen_debug).
+*/
+
+typedef struct WinHookEntry {
+  uintptr_t client_rva;
+  uintptr_t server_rva;
+  uint8_t sig[4];
+  void *target;
+  const char *name;
+} WinHookEntry;
+
+static const WinHookEntry g_hooks_765779[] = {
+  /* DST C++ helpers touching PUC-Rio Lua 5.1 internals */
+  { 0x129f80, 0x11cec0, {0x88, 0x91, 0xc1, 0x00}, (void *)sj_dst_set_io_sandboxed,       "dst_set_io_sandboxed" },
+  { 0x139940, 0x129010, {0x40, 0x53, 0x48, 0x83}, (void *)sj_dst_register_debug_getsize, "dst_register_debug_getsize" },
+
+  /* lapi.obj */
+  { 0x482b00, 0x41bc80, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_checkstack,        "lua_checkstack" },
+  { 0x482ba0, 0x41bd20, {0x4c, 0x8b, 0xda, 0x4c}, (void *)lua_xmove,             "lua_xmove" },
+  { 0x482c10, 0x41bd90, {0x4c, 0x8b, 0x41, 0x20}, (void *)sj_dst_atpanic_hook,   "lua_atpanic" },
+  { 0x482c30, 0x41bdb0, {0x40, 0x53, 0x48, 0x83}, (void *)lua_newthread,         "lua_newthread" },
+  { 0x482c80, 0x41be00, {0x48, 0x8b, 0x41, 0x10}, (void *)lua_gettop,            "lua_gettop" },
+  { 0x482c90, 0x41be10, {0x4c, 0x8b, 0xc1, 0x85}, (void *)lua_settop,            "lua_settop" },
+  { 0x482cf0, 0x41be70, {0x48, 0x83, 0xec, 0x28}, (void *)lua_remove,            "lua_remove" },
+  { 0x482d40, 0x41bec0, {0x48, 0x83, 0xec, 0x28}, (void *)lua_insert,            "lua_insert" },
+  { 0x482da0, 0x41bf20, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_replace,           "lua_replace" },
+  { 0x482e70, 0x41bff0, {0x48, 0x83, 0xec, 0x28}, (void *)lua_pushvalue,         "lua_pushvalue" },
+  { 0x482ea0, 0x41c020, {0x48, 0x83, 0xec, 0x28}, (void *)lua_type,              "lua_type" },
+  { 0x482ed0, 0x41c050, {0x83, 0xfa, 0xff, 0x75}, (void *)lua_typename,          "lua_typename" },
+  { 0x482ef0, 0x41c070, {0x48, 0x83, 0xec, 0x28}, (void *)lua_iscfunction,       "lua_iscfunction" },
+  { 0x482f20, 0x41c0a0, {0x48, 0x83, 0xec, 0x38}, (void *)lua_isnumber,          "lua_isnumber" },
+  { 0x482f50, 0x41c0d0, {0x48, 0x83, 0xec, 0x28}, (void *)lua_isstring,          "lua_isstring" },
+  { 0x482f90, 0x41c110, {0x40, 0x53, 0x48, 0x83}, (void *)lua_rawequal,          "lua_rawequal" },
+  { 0x482fe0, 0x41c160, {0x40, 0x53, 0x48, 0x83}, (void *)lua_equal,             "lua_equal" },
+  { 0x483040, 0x41c1c0, {0x40, 0x53, 0x48, 0x83}, (void *)lua_lessthan,          "lua_lessthan" },
+  { 0x483090, 0x41c210, {0x48, 0x83, 0xec, 0x38}, (void *)lua_tonumber,          "lua_tonumber" },
+  { 0x4830d0, 0x41c250, {0x48, 0x83, 0xec, 0x38}, (void *)lua_tointeger,         "lua_tointeger" },
+  { 0x483100, 0x41c280, {0x48, 0x83, 0xec, 0x28}, (void *)lua_toboolean,         "lua_toboolean" },
+  { 0x483130, 0x41c2b0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_tolstring,         "lua_tolstring" },
+  { 0x4831e0, 0x41c360, {0x40, 0x53, 0x48, 0x83}, (void *)lua_objlen,            "lua_objlen" },
+  { 0x483260, 0x41c3e0, {0x48, 0x83, 0xec, 0x28}, (void *)lua_tocfunction,       "lua_tocfunction" },
+  { 0x483290, 0x41c410, {0x48, 0x83, 0xec, 0x28}, (void *)lua_touserdata,        "lua_touserdata" },
+  { 0x4832d0, 0x41c450, {0x48, 0x83, 0xec, 0x28}, (void *)lua_tothread,          "lua_tothread" },
+  { 0x4832f0, 0x41c470, {0x48, 0x83, 0xec, 0x28}, (void *)lua_topointer,         "lua_topointer" },
+  { 0x483360, 0x41c4e0, {0x48, 0x8b, 0x41, 0x10}, (void *)lua_pushnil,           "lua_pushnil" },
+  { 0x483380, 0x41c500, {0x48, 0x8b, 0x41, 0x10}, (void *)lua_pushnumber,        "lua_pushnumber" },
+  { 0x4833a0, 0x41c520, {0x48, 0x8b, 0x41, 0x10}, (void *)lua_pushinteger,       "lua_pushinteger" },
+  { 0x4833c0, 0x41c540, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_pushlstring,       "lua_pushlstring" },
+  { 0x483430, 0x41c5b0, {0x48, 0x83, 0xec, 0x28}, (void *)lua_pushstring,        "lua_pushstring" },
+  { 0x483480, 0x41c600, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_pushvfstring,      "lua_pushvfstring" },
+  { 0x4834e0, 0x41c660, {0x48, 0x89, 0x54, 0x24}, (void *)lua_pushfstring,       "lua_pushfstring" },
+  { 0x483530, 0x41c6b0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_pushcclosure,      "lua_pushcclosure" },
+  { 0x483610, 0x41c790, {0x4c, 0x8b, 0x41, 0x10}, (void *)lua_pushboolean,       "lua_pushboolean" },
+  { 0x483630, 0x41c7b0, {0x48, 0x8b, 0x41, 0x10}, (void *)lua_pushlightuserdata, "lua_pushlightuserdata" },
+  { 0x483650, 0x41c7d0, {0x48, 0x8b, 0x41, 0x10}, (void *)lua_pushthread,        "lua_pushthread" },
+  { 0x483680, 0x41c800, {0x48, 0x83, 0xec, 0x28}, (void *)lua_gettable,          "lua_gettable" },
+  { 0x4836b0, 0x41c830, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_getfield,          "lua_getfield" },
+  { 0x483720, 0x41c8a0, {0x40, 0x53, 0x48, 0x83}, (void *)lua_rawget,            "lua_rawget" },
+  { 0x483760, 0x41c8e0, {0x40, 0x53, 0x48, 0x83}, (void *)lua_rawgeti,           "lua_rawgeti" },
+  { 0x4837a0, 0x41c920, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_createtable,       "lua_createtable" },
+  { 0x483810, 0x41c990, {0x48, 0x83, 0xec, 0x28}, (void *)lua_getmetatable,      "lua_getmetatable" },
+  { 0x483870, 0x41c9f0, {0x48, 0x83, 0xec, 0x28}, (void *)lua_getfenv,           "lua_getfenv" },
+  { 0x4838f0, 0x41ca70, {0x40, 0x53, 0x48, 0x83}, (void *)lua_settable,          "lua_settable" },
+  { 0x483920, 0x41caa0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_setfield,          "lua_setfield" },
+  { 0x4839a0, 0x41cb20, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_rawset,            "lua_rawset" },
+  { 0x483a20, 0x41cba0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_rawseti,           "lua_rawseti" },
+  { 0x483aa0, 0x41cc20, {0x40, 0x53, 0x48, 0x83}, (void *)lua_setmetatable,      "lua_setmetatable" },
+  { 0x483b60, 0x41cce0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_setfenv,           "lua_setfenv" },
+  { 0x483c00, 0x41cd80, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_call,              "lua_call" },
+  { 0x483c60, 0x41cde0, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_dst_pcall_hook,     "lua_pcall" },
+  { 0x483cf0, 0x41ce70, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_load,              "lua_load" },
+  { 0x483d40, 0x41cec0, {0x48, 0x83, 0xec, 0x38}, (void *)lua_dump,              "lua_dump" },
+  { 0x483d90, 0x41cf10, {0x0f, 0xb6, 0x41, 0x0a}, (void *)lua_status,            "lua_status" },
+  { 0x483da0, 0x41cf20, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_dst_gc,             "lua_gc" },
+  { 0x483f60, 0x41d0e0, {0x48, 0x83, 0xec, 0x28}, (void *)lua_error,             "lua_error" },
+  { 0x483f70, 0x41d0f0, {0x40, 0x53, 0x48, 0x83}, (void *)lua_next,              "lua_next" },
+  { 0x483fb0, 0x41d130, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_concat,            "lua_concat" },
+  { 0x484050, 0x41d1d0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_newuserdata,       "lua_newuserdata" },
+  { 0x4840d0, 0x41d250, {0x48, 0x83, 0xec, 0x28}, (void *)lua_getupvalue,        "lua_getupvalue" },
+  { 0x484160, 0x41d2e0, {0x40, 0x57, 0x48, 0x83}, (void *)lua_setupvalue,        "lua_setupvalue" },
+  { 0x4842d0, 0x41d450, {0x48, 0x89, 0x5c, 0x24}, (void *)starvejit_setfuncsource, "lua_setfuncsource" },
+  { 0x484340, 0x41d4c0, {0x48, 0x83, 0xec, 0x28}, (void *)starvejit_getfuncsource, "lua_getfuncsource" },
+
+  /* lauxlib.obj (excluding Klei's VFS luaL_loadfile and static tag_error) */
+  { 0x484380, 0x41d500, {0x40, 0x53, 0x48, 0x81}, (void *)luaL_where,            "luaL_where" },
+  { 0x484410, 0x41d590, {0x48, 0x89, 0x54, 0x24}, (void *)luaL_error,            "luaL_error" },
+  { 0x484470, 0x41d5f0, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_newmetatable,     "luaL_newmetatable" },
+  { 0x4844f0, 0x41d670, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_checkstack,       "luaL_checkstack" },
+  { 0x484530, 0x41d6b0, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_getmetafield,     "luaL_getmetafield" },
+  { 0x4845b0, 0x41d730, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_callmeta,         "luaL_callmeta" },
+  { 0x484630, 0x41d7b0, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_findtable,        "luaL_findtable" },
+  { 0x484810, 0x41d990, {0x40, 0x57, 0x48, 0x83}, (void *)luaL_prepbuffer,       "luaL_prepbuffer" },
+  { 0x484870, 0x41d9f0, {0x4d, 0x85, 0xc0, 0x0f}, (void *)luaL_addlstring,       "luaL_addlstring" },
+  { 0x484910, 0x41da90, {0x40, 0x57, 0x48, 0x83}, (void *)luaL_pushresult,       "luaL_pushresult" },
+  { 0x484960, 0x41dae0, {0x48, 0x89, 0x74, 0x24}, (void *)luaL_addvalue,         "luaL_addvalue" },
+  { 0x484a20, 0x41dba0, {0x48, 0x8d, 0x42, 0x18}, (void *)luaL_buffinit,         "luaL_buffinit" },
+  { 0x484a40, 0x41dbc0, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_ref,              "luaL_ref" },
+  { 0x484b10, 0x41dc90, {0x45, 0x85, 0xc0, 0x78}, (void *)luaL_unref,            "luaL_unref" },
+  { 0x484ee0, 0x41e060, {0x48, 0x83, 0xec, 0x38}, (void *)luaL_loadbuffer,       "luaL_loadbuffer" },
+  { 0x484f10, 0x41e090, {0x40, 0x57, 0x48, 0x83}, (void *)luaL_loadstring,       "luaL_loadstring" },
+  { 0x484f60, 0x41e0e0, {0x40, 0x53, 0x55, 0x41}, (void *)luaL_argerror,         "luaL_argerror" },
+  { 0x4850e0, 0x41e260, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_checkudata,       "luaL_checkudata" },
+  { 0x4851a0, 0x41e320, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_checktype,        "luaL_checktype" },
+  { 0x4851e0, 0x41e360, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_checkany,         "luaL_checkany" },
+  { 0x485220, 0x41e3a0, {0x48, 0x89, 0x6c, 0x24}, (void *)luaL_checklstring,     "luaL_checklstring" },
+  { 0x4852b0, 0x41e430, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_optlstring,       "luaL_optlstring" },
+  { 0x485330, 0x41e4b0, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_checknumber,      "luaL_checknumber" },
+  { 0x485390, 0x41e510, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_optnumber,        "luaL_optnumber" },
+  { 0x485400, 0x41e580, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_checkinteger,     "luaL_checkinteger" },
+  { 0x485450, 0x41e5d0, {0x48, 0x89, 0x74, 0x24}, (void *)starvejit_dst_checkboolean, "luaL_checkboolean" },
+  { 0x4854d0, 0x41e650, {0x48, 0x89, 0x5c, 0x24}, (void *)starvejit_dst_optboolean,   "luaL_optboolean" },
+  { 0x485520, 0x41e6a0, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_optinteger,       "luaL_optinteger" },
+  { 0x485590, 0x41e710, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_openlib,          "luaL_openlib" },
+  { 0x485710, 0x41e890, {0x4c, 0x8b, 0xdc, 0x48}, (void *)luaL_gsub,             "luaL_gsub" },
+  { 0x485b70, 0x41ecf0, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_checkoption,      "luaL_checkoption" },
+  { 0x485c30, 0x41edb0, {0x45, 0x33, 0xc9, 0xe9}, (void *)luaL_register,         "luaL_register" },
+
+  /* ldebug.obj */
+  { 0x485c90, 0x41ee10, {0x41, 0x8b, 0xc0, 0x48}, (void *)lua_sethook,           "lua_sethook" },
+  { 0x485cd0, 0x41ee50, {0x0f, 0xb6, 0x41, 0x64}, (void *)lua_gethookmask,       "lua_gethookmask" },
+  { 0x485ce0, 0x41ee70, {0x4c, 0x8b, 0x49, 0x28}, (void *)lua_getstack,          "lua_getstack" },
+  { 0x485e10, 0x41efa0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_getlocal,          "lua_getlocal" },
+  { 0x485e80, 0x41f010, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_setlocal,          "lua_setlocal" },
+  { 0x486d40, 0x41fed0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_getinfo,           "lua_getinfo" },
+
+  /* ldo.obj */
+  { 0x489390, 0x422520, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_yield,             "lua_yield" },
+  { 0x489ac0, 0x422c50, {0x40, 0x53, 0x48, 0x83}, (void *)lua_resume,            "lua_resume" },
+
+  /* lstate.obj & linit.obj */
+  { 0x48a060, 0x4231f0, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_dst_newstate,       "lua_newstate" },
+  { 0x48a240, 0x4233d0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_close,             "lua_close" },
+  { 0x48a2d0, 0x423460, {0x8a, 0x81, 0xc1, 0x00}, (void *)sj_dst_is_io_sandboxed,"lua_is_io_sandboxed" },
+  { 0x48a2e0, 0x423470, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_dst_openlibs,       "luaL_openlibs" }
+};
+
+/* --- PE matching & near trampoline allocation ---------------------------- */
+
+static const DstProfile *match_host_pe(uintptr_t base)
+{
+  const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
+  const IMAGE_NT_HEADERS64 *nt;
+  size_t i;
+
+  if (!dos || dos->e_magic != IMAGE_DOS_SIGNATURE)
+    return NULL;
+  nt = (const IMAGE_NT_HEADERS64 *)(base + (uintptr_t)dos->e_lfanew);
+  if (nt->Signature != IMAGE_NT_SIGNATURE ||
+      nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64)
+    return NULL;
+
+  for (i = 0; i < sizeof(g_profiles) / sizeof(g_profiles[0]); i++) {
+    if (nt->FileHeader.TimeDateStamp == g_profiles[i].timestamp &&
+        nt->OptionalHeader.SizeOfImage == g_profiles[i].size_of_image &&
+        nt->OptionalHeader.AddressOfEntryPoint == g_profiles[i].entry_point) {
+      return &g_profiles[i];
+    }
+  }
+  return NULL;
+}
+
+static uint8_t *alloc_near_trampoline(uintptr_t near_addr, size_t sz)
+{
+  SYSTEM_INFO si;
+  uintptr_t gran, map_sz, off;
+  const uintptr_t max_off = 0x60000000UL;  /* +/- 1.5 GB */
+
+  GetSystemInfo(&si);
+  gran = (uintptr_t)(si.dwAllocationGranularity ? si.dwAllocationGranularity : 0x10000U);
+  map_sz = (sz + gran - 1) & ~(gran - 1);
+
+  for (off = gran; off <= max_off; off += gran) {
+    uintptr_t candidates[2];
+    int n = 0, k;
+    candidates[n++] = (near_addr + off) & ~(gran - 1);
+    if (near_addr > off + 0x100000UL)
+      candidates[n++] = (near_addr - off) & ~(gran - 1);
+
+    for (k = 0; k < n; k++) {
+      MEMORY_BASIC_INFORMATION mbi;
+      uintptr_t cand = candidates[k];
+      if (VirtualQuery((LPCVOID)cand, &mbi, sizeof(mbi)) == 0)
+        continue;
+      if (mbi.State != MEM_FREE)
+        continue;
+      if (mbi.RegionSize < map_sz)
+        continue;
+
+      void *mem = VirtualAlloc((LPVOID)cand, map_sz,
+                               MEM_RESERVE | MEM_COMMIT,
+                               PAGE_EXECUTE_READWRITE);
+      if (!mem)
+        continue;
+      intptr_t diff = (intptr_t)((uintptr_t)mem - near_addr);
+      if (diff >= -0x70000000LL && diff <= 0x70000000LL) {
+        return (uint8_t *)mem;
+      }
+      VirtualFree(mem, 0, MEM_RELEASE);
+    }
+  }
+  return NULL;
+}
+
+static void starvejit_dst_inject_init(void)
+{
+  HMODULE hExe;
+  const DstProfile *prof;
+  size_t nhooks = sizeof(g_hooks_765779) / sizeof(g_hooks_765779[0]);
+  uint8_t *tramp;
+  DWORD old_prot = 0;
+  size_t i;
+
+  if (sj_env_is_true("STARVEJIT_DST_DISABLE")) {
+    sj_log("Bypassed (STARVEJIT_DST_DISABLE)");
+    return;
+  }
+
+  hExe = GetModuleHandleA(NULL);
+  if (!hExe)
+    return;
+
+  g_exe_base = (uintptr_t)hExe;
+  prof = match_host_pe(g_exe_base);
+  if (!prof) {
+    /* Not a matched DST binary (e.g., CrashReporter.exe or other process). */
+    return;
+  }
+  g_profile = prof;
+
+  /* 1. Verify exact 4-byte prologue at EVERY hook site before modifying anything. */
+  for (i = 0; i < nhooks; i++) {
+    uintptr_t rva = prof->is_client ? g_hooks_765779[i].client_rva
+                                    : g_hooks_765779[i].server_rva;
+    const uint8_t *p = (const uint8_t *)(g_exe_base + rva);
+    if (memcmp(p, g_hooks_765779[i].sig, 4) != 0) {
+      sj_log("Abort inject (%s): unexpected prologue at %s (rva=0x%llx got %02x %02x %02x %02x)",
+             prof->name, g_hooks_765779[i].name, (unsigned long long)rva,
+             p[0], p[1], p[2], p[3]);
+      return;
+    }
+  }
+
+  /* 2. Allocate near trampoline island within +/-1.5GB of .text. */
+  tramp = alloc_near_trampoline(g_exe_base + 0x420000UL, nhooks * 16);
+  if (!tramp) {
+    sj_log("Abort inject (%s): failed to VirtualAlloc near trampoline", prof->name);
+    return;
+  }
+
+  /* 3. Patch every hook site with a 5-byte `jmp rel32` -> 16-byte abs64 stub. */
+  for (i = 0; i < nhooks; i++) {
+    uintptr_t rva = prof->is_client ? g_hooks_765779[i].client_rva
+                                    : g_hooks_765779[i].server_rva;
+    uint8_t *site = (uint8_t *)(g_exe_base + rva);
+    uint8_t *stub = tramp + i * 16;
+    uintptr_t target = (uintptr_t)g_hooks_765779[i].target;
+    intptr_t rel = (intptr_t)(stub - (site + 5));
+    int32_t rel32;
+
+    if (rel < INT32_MIN || rel > INT32_MAX) {
+      sj_log("Abort inject (%s): rel32 out of range for %s", prof->name, g_hooks_765779[i].name);
+      return;
+    }
+    rel32 = (int32_t)rel;
+
+    /* Trampoline stub: jmp qword ptr [rip+0]; <uint64_t target>; nop; nop */
+    stub[0] = 0xff;
+    stub[1] = 0x25;
+    stub[2] = 0x00;
+    stub[3] = 0x00;
+    stub[4] = 0x00;
+    stub[5] = 0x00;
+    memcpy(stub + 6, &target, sizeof(target));
+    stub[14] = 0x90;
+    stub[15] = 0x90;
+
+    if (!VirtualProtect(site, 16, PAGE_EXECUTE_READWRITE, &old_prot)) {
+      sj_log("Abort inject (%s): VirtualProtect RWX failed at %s (err=%lu)",
+             prof->name, g_hooks_765779[i].name, (unsigned long)GetLastError());
+      return;
+    }
+
+    site[0] = 0xe9;
+    memcpy(site + 1, &rel32, sizeof(rel32));
+
+    FlushInstructionCache(GetCurrentProcess(), site, 16);
+    VirtualProtect(site, 16, old_prot, &old_prot);
+  }
+
+  VirtualProtect(tramp, nhooks * 16, PAGE_EXECUTE_READ, &old_prot);
+  FlushInstructionCache(GetCurrentProcess(), tramp, nhooks * 16);
+
+  /* 4. Route StarveJIT's math.random / math.randomseed through Klei's
+        thread-local PCG32 PRNG (shared with WorldSim) for 100% seed parity. */
+  starvejit_set_prng_hooks(
+      (void (*)(unsigned int))(g_exe_base + prof->off_klei_srand),
+      (unsigned int (*)(void))(g_exe_base + prof->off_klei_rand),
+      4294967295.0);
+
+  if (sj_env_is_true("STARVEJIT_DST_DEBUG")) {
+    g_dst_debug = 1;
+    SetUnhandledExceptionFilter(sj_crash_filter);
+  }
+
+  g_dst_hooked = 1;
+  {
+    const char *jit_env = getenv("STARVEJIT_DST_JIT");
+    int jit_on = !(jit_env && strcmp(jit_env, "0") == 0);
+    sj_log("Injected into %s: %zu Lua 5.1 C API entrypoints redirected -> StarveJIT (JIT=%s)",
+           prof->name, nhooks, jit_on ? "ON" : "OFF");
+  }
+}
+
+BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
+{
+  (void)lpvReserved;
+  if (fdwReason == DLL_PROCESS_ATTACH) {
+    DisableThreadLibraryCalls(hinstDLL);
+    starvejit_dst_inject_init();
+  }
+  return TRUE;
+}

@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DEFAULT_DST_DIR="/mnt/data/SteamLibrary/steamapps/common/Don't Starve Together"
+DST_DIR="${1:-${DST_DIR:-$DEFAULT_DST_DIR}}"
+COMPAT_DIR="${2:-${COMPAT_DIR:-/mnt/data/SteamLibrary/steamapps/compatdata/322330}}"
+BIN64_DIR="$DST_DIR/bin64"
+TARGET_DLL="$BIN64_DIR/dbghelp.dll"
+USER_REG="$COMPAT_DIR/pfx/user.reg"
+
+if [ -f "$TARGET_DLL" ]; then
+    rm -f "$TARGET_DLL"
+    echo "Removed $TARGET_DLL"
+else
+    echo "Not present: $TARGET_DLL"
+fi
+
+if [ -f "$TARGET_DLL.bak" ]; then
+    mv -f "$TARGET_DLL.bak" "$TARGET_DLL"
+    echo "Restored backup $TARGET_DLL.bak -> $TARGET_DLL"
+fi
+
+if [ -f "$USER_REG" ]; then
+    if pgrep -f "compatdata/322330.*wineserver" >/dev/null 2>&1; then
+        echo "WARNING: A Proton wineserver for app 322330 is currently running; close DST first so user.reg is not overwritten." >&2
+    fi
+    python3 - "$USER_REG" <<'PY'
+import re, sys
+
+reg_path = sys.argv[1]
+text = open(reg_path, "r", encoding="utf-8", errors="surrogateescape").read()
+
+sections = [
+    r"[Software\\Wine\\AppDefaults\\dontstarve_steam_x64.exe\\DllOverrides]",
+    r"[Software\\Wine\\AppDefaults\\dontstarve_dedicated_server_nullrenderer_x64.exe\\DllOverrides]",
+]
+for sec in sections:
+    pat = re.compile(r"(?m)\n?" + re.escape(sec) + r"[^\n]*\n(?:(?!\[).*\n?)*")
+    text = pat.sub("\n", text)
+
+with open(reg_path, "w", encoding="utf-8", errors="surrogateescape") as f:
+    f.write(text)
+PY
+    echo "Removed StarveJIT per-app Wine DllOverrides from $USER_REG"
+fi
+
+echo "StarveJIT Win64 uninstalled cleanly."

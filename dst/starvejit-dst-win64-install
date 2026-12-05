@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+PROXY_DLL="$ROOT_DIR/lib/win64/dbghelp.dll"
+
+DEFAULT_DST_DIR="/mnt/data/SteamLibrary/steamapps/common/Don't Starve Together"
+DST_DIR="${1:-${DST_DIR:-$DEFAULT_DST_DIR}}"
+COMPAT_DIR="${2:-${COMPAT_DIR:-/mnt/data/SteamLibrary/steamapps/compatdata/322330}}"
+BIN64_DIR="$DST_DIR/bin64"
+TARGET_DLL="$BIN64_DIR/dbghelp.dll"
+USER_REG="$COMPAT_DIR/pfx/user.reg"
+
+if [ ! -f "$PROXY_DLL" ]; then
+    echo "Error: $PROXY_DLL not found. Run 'make dst-win64' in $ROOT_DIR first." >&2
+    exit 1
+fi
+
+if [ ! -f "$BIN64_DIR/dontstarve_steam_x64.exe" ]; then
+    echo "Error: DST client not found at $BIN64_DIR/dontstarve_steam_x64.exe" >&2
+    echo "Usage: $0 [DST_GAME_DIR] [PROTON_COMPATDATA_DIR]" >&2
+    exit 1
+fi
+
+# Non-destructive check: back up any pre-existing non-StarveJIT dbghelp.dll
+if [ -f "$TARGET_DLL" ] && ! grep -qa "StarveJIT" "$TARGET_DLL" 2>/dev/null; then
+    if [ ! -f "$TARGET_DLL.bak" ]; then
+        cp -a "$TARGET_DLL" "$TARGET_DLL.bak"
+        echo "Backed up existing $TARGET_DLL -> $TARGET_DLL.bak"
+    fi
+fi
+
+cp -f "$PROXY_DLL" "$TARGET_DLL"
+echo "Installed StarveJIT Win64 proxy DLL -> $TARGET_DLL"
+
+if [ -f "$USER_REG" ]; then
+    if pgrep -f "compatdata/322330.*wineserver" >/dev/null 2>&1; then
+        echo "WARNING: A Proton wineserver for app 322330 is currently running; close DST first so user.reg is not overwritten." >&2
+    fi
+    if [ ! -f "$USER_REG.starvejit.bak" ]; then
+        cp -a "$USER_REG" "$USER_REG.starvejit.bak"
+    fi
+    python3 - "$USER_REG" <<'PY'
+import re, sys, time
+
+reg_path = sys.argv[1]
+text = open(reg_path, "r", encoding="utf-8", errors="surrogateescape").read()
+
+sections = [
+    r"[Software\\Wine\\AppDefaults\\dontstarve_steam_x64.exe\\DllOverrides]",
+    r"[Software\\Wine\\AppDefaults\\dontstarve_dedicated_server_nullrenderer_x64.exe\\DllOverrides]",
+]
+now = int(time.time())
+
+for sec in sections:
+    pat = re.compile(r"(?m)^" + re.escape(sec) + r"[^\n]*\n(?:(?!\[).*\n?)*")
+    block = f'{sec} {now}\n"dbghelp"="native,builtin"\n\n'
+    if pat.search(text):
+        text = pat.sub(lambda _: block, text, count=1)
+    else:
+        if not text.endswith("\n"):
+            text += "\n"
+        text += "\n" + block
+
+with open(reg_path, "w", encoding="utf-8", errors="surrogateescape") as f:
+    f.write(text)
+PY
+    echo "Configured per-app Wine DllOverrides (dbghelp=native,builtin) in $USER_REG"
+else
+    echo "Note: Proton user.reg not found at $USER_REG."
+    echo "      If running under Proton/Wine, set WINEDLLOVERRIDES=\"dbghelp=n,b\"."
+fi
+
+echo ""
+echo "StarveJIT is now installed for DST Client & Hosted/Dedicated Server (Win64)."
+echo "Environment toggles (optional):"
+echo "  STARVEJIT_DST_DISABLE=1    Bypass StarveJIT injection"
+echo "  STARVEJIT_DST_JIT=0        Disable JIT compiler (interpreter mode)"
+echo "  STARVEJIT_DST_OWN_ALLOC=1  Use StarveJIT's allocator instead of DST's"
+echo "  STARVEJIT_DST_DEBUG=1      Enable verbose panic/pcall/crash diagnostics"
