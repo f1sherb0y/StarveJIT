@@ -212,4 +212,100 @@ do
   assert(string.find(tb, "in function 'my_func'", 1, true), "bad traceback funcname: " .. tb)
 end
 
+-- 14. PR-3 / PR-1: Tail-calling C / fast functions preserves Lua caller frame
+do
+  -- 14a. getfenv(1) in C tailcall
+  local custom = { tag = "MY_MOD", getfenv = getfenv }
+  local function c_tail_fenv() return getfenv(1) end
+  setfenv(c_tail_fenv, custom)
+  assert(c_tail_fenv().tag == "MY_MOD", "C tailcall getfenv(1) lost caller frame")
+
+  -- 14b. debug.getinfo(1, "Sn") in C tailcall
+  local function c_tail_info() return debug.getinfo(1, "Sn") end
+  local info = c_tail_info()
+  assert(info.what == "Lua" and info.name == "c_tail_info",
+         "C tailcall debug.getinfo(1) got " .. tostring(info.what) .. "/" .. tostring(info.name))
+
+  -- 14c. pcall() in C tailcall preserves caller at level 3
+  local function c_tail_pcall()
+    return pcall(function()
+      local i = debug.getinfo(3, "Sn")
+      return i and i.name or "nil"
+    end)
+  end
+  local ok_p, nm_p = c_tail_pcall()
+  assert(ok_p == true and nm_p == "c_tail_pcall",
+         "C tailcall pcall lost caller frame: " .. tostring(nm_p))
+
+  -- 14d. Lua tailcall -> Lua callee -> C tailcall preserves both callee and virtual tail frame
+  local function inner_c()
+    return debug.getinfo(1, "Sn"), debug.getinfo(2, "Sn")
+  end
+  local function outer_l() return inner_c() end
+  local i1, i2 = outer_l()
+  assert(i1.what == "Lua" and i1.name == nil, "tail-called callee should have nil name")
+  assert(i2.what == "tail" and i2.name == "", "virtual tail frame missing")
+
+  -- 14e. Vararg caller tail-calling C function
+  local function varg_c(...) return debug.getinfo(1, "Sn") end
+  local vi = varg_c(10, 20, 30)
+  assert(vi.what == "Lua" and vi.name == "varg_c")
+
+  -- 14f. PROTO_FIXUP_RETURN: C tailcall BEFORE first nested closure
+  local function fixup_c_tail(flag)
+    if flag then return debug.getinfo(1, "Sn") end
+    local x = 77
+    local closure = function() return x end
+    return closure()
+  end
+  local fi = fixup_c_tail(true)
+  assert(fi.what == "Lua" and fi.name == "fixup_c_tail")
+  assert(fixup_c_tail(false) == 77)
+
+  -- 14g. Hot JIT loop with fast-function tailcall & pcall side-exit
+  local function hot_abs(v) return math.abs(v) end
+  local acc = 0
+  for k = 1, 2000 do acc = acc + hot_abs(-k) end
+  assert(acc == 2001000)
+
+  local function hot_pcall(fn, k) return pcall(fn, k) end
+  local side_name
+  for k = 1, 2000 do
+    local ok_h, v = hot_pcall(function(x)
+      if x == 1999 then return debug.getinfo(3, "Sn").name end
+      return x + 1
+    end, k)
+    assert(ok_h)
+    if k == 1999 then side_name = v end
+  end
+  assert(side_name == "hot_pcall", "JIT pcall tailcall side-exit lost caller: " .. tostring(side_name))
+
+  -- 14h. Coroutine yield in C tailcall
+  local co = coroutine.create(function()
+    local function helper() return coroutine.yield("ping") end
+    return helper()
+  end)
+  local ok1, v1 = coroutine.resume(co)
+  local ok2, v2 = coroutine.resume(co, "pong")
+  assert(ok1 and v1 == "ping" and ok2 and v2 == "pong")
+end
+
+-- 15. PR-4: string.dump() on PROTO_FIXUP_RETURN with BC_CALLMT (cozy_bunnymanbrain pattern)
+do
+  local function pair_vals() return 10, 20 end
+  local function add_two(a, b) return a + b end
+  local function callmt_before_closure(flag)
+    local captured = 5
+    if flag then
+      return add_two(pair_vals())
+    end
+    local f = function() return captured end
+    return f()
+  end
+  local dumped = assert(string.dump(callmt_before_closure))
+  assert(dumped:sub(1, 5) == "\27LuaQ")
+  local f2 = assert(loadstring(dumped))
+  assert(f2(false) == 5)
+end
+
 print("CONFORMANCE_EDGE_CASES_OK")

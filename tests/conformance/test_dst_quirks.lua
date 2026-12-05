@@ -16,6 +16,14 @@ do
   assert(package.preload["jit.util"] == nil, "package.preload['jit.util'] leaked")
   assert(not pcall(require, "jit"), "require('jit') must fail")
   assert(not pcall(require, "ffi"), "require('ffi') must fail")
+  assert(not package.path:lower():find("luajit"), "luajit leaked in package.path: " .. package.path)
+  assert(not package.cpath:lower():find("luajit"), "luajit leaked in package.cpath: " .. package.cpath)
+  local ok_req_jit, err_req_jit = pcall(require, "jit")
+  assert(not ok_req_jit and not tostring(err_req_jit):lower():find("luajit"),
+         "luajit leaked in require('jit') error: " .. tostring(err_req_jit))
+  local ok_req_ffi, err_req_ffi = pcall(require, "ffi")
+  assert(not ok_req_ffi and not tostring(err_req_ffi):lower():find("luajit"),
+         "luajit leaked in require('ffi') error: " .. tostring(err_req_ffi))
   for k in pairs(_G) do
     local s = tostring(k)
     assert(s ~= "jit" and s ~= "ffi" and not s:match("%.jit$"), "Leaked global: " .. s)

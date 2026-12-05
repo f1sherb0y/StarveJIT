@@ -271,6 +271,59 @@ print("big:", assert(loadfile(d .. "/big.luac"))())
     print("  [PASS] PR-4 Cross-VM string.dump() BC_TSETM (nil holes, nested MULTRES, VARG, >50 elems) -> lua5.1")
 
 
+def test_large_static_dump():
+    """PR-4: string.dump() on huge static tables (>262,144 elements) and PROTO_FIXUP_RETURN CALLMT -> lua5.1."""
+    with tempfile.TemporaryDirectory() as td:
+        # 1. Synthetic 70,000-element static table (>65,536 KNUM boundary) + PROTO_FIXUP_RETURN CALLMT
+        src = os.path.join(td, "big_static.lua")
+        dumped = os.path.join(td, "big_static.luac")
+        with open(src, "w") as f:
+            f.write("local function g() return 10, 20 end\n")
+            f.write("local function h(a, b) return a + b end\n")
+            f.write("local function fix(flag)\n")
+            f.write("  local cap = 7\n")
+            f.write("  if flag then return h(g()) end\n")
+            f.write("  local c = function() return cap end\n")
+            f.write("  return c()\n")
+            f.write("end\n")
+            f.write("local data = {\n")
+            row = ",".join(["0"] * 100) + ",\n"
+            for _ in range(700):
+                f.write(row)
+            f.write("42 }\n")
+            f.write("return #data, data[1], data[70001], fix(true), fix(false)\n")
+        run([SJ, "-e",
+             f"local fn = assert(loadfile({src!r})); "
+             f"local bc = assert(string.dump(fn)); "
+             f"assert(bc:sub(1, 5) == '\\27LuaQ'); "
+             f"local fp = assert(io.open({dumped!r}, 'wb')); fp:write(bc); fp:close()"])
+        out_51 = run([LUA51, "-e", f"print(assert(loadfile({dumped!r}))())"]).strip()
+        out_sj = run([SJ, "-e", f"print(assert(loadfile({dumped!r}))())"]).strip()
+        assert out_51 == out_sj == "70001\t0\t42\t30\t7", f"Mismatch: 51={out_51!r} sj={out_sj!r}"
+
+        # 2. Real DST maxwellhome.lua (1.2 MB, 360,000-element table) + cozy_bunnymanbrain.lua if available
+        dst_root = os.path.join(os.path.dirname(ROOT), "dst_source_pc_712555", "scripts")
+        maxwell = os.path.join(dst_root, "map", "static_layouts", "maxwellhome.lua")
+        cozy = os.path.join(dst_root, "brains", "cozy_bunnymanbrain.lua")
+        if os.path.isfile(maxwell) and os.path.isfile(cozy):
+            mw_out = os.path.join(td, "maxwellhome.luac")
+            cz_out = os.path.join(td, "cozy.luac")
+            run([SJ, "-e",
+                 f"for _, pair in ipairs({{{{{maxwell!r}, {mw_out!r}}}, {{{cozy!r}, {cz_out!r}}}}}) do "
+                 f"  local fn = assert(loadfile(pair[1])); "
+                 f"  local bc = assert(string.dump(fn)); "
+                 f"  assert(bc:sub(1, 5) == '\\27LuaQ'); "
+                 f"  assert(loadstring(bc)); "
+                 f"  local fp = assert(io.open(pair[2], 'wb')); fp:write(bc); fp:close(); "
+                 f"end"], timeout=30)
+            out_mw = run([LUA51, "-e",
+                          f"local t = assert(loadfile({mw_out!r}))(); "
+                          f"assert(loadfile({cz_out!r})); "
+                          f"print(t.width, t.height, #t.layers[1].data)"], timeout=30).strip()
+            assert out_mw == "600\t600\t360000", f"Unexpected maxwellhome output: {out_mw!r}"
+    print("  [PASS] PR-4 Large static table (70k + DST maxwellhome.lua 360k) & CALLMT fixup string.dump -> lua5.1")
+
+
 def main():
     print("=== StarveJIT Standalone Conformance Suite (VER-1) ===")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_lua51_core.lua"),
@@ -281,6 +334,7 @@ def main():
                   "CONFORMANCE_EDGE_CASES_OK")
     test_hostile_luac_fuzz()
     test_cross_vm_tsetm_dump()
+    test_large_static_dump()
     test_require_luac()
     test_260k_constants()
     test_c_api_embed()

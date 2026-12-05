@@ -75,6 +75,25 @@ print("TC:", a())
 local function n2() local r = snap(); return r end
 local function n1() local r = n2(); return r end
 print("NT:", n1())
+-- C / fast function tail-call frame preservation (PR-1/PR-3)
+local custom = { tag = "MY_MOD", getfenv = getfenv }
+local function c_tail_fenv() return getfenv(1) end
+setfenv(c_tail_fenv, custom)
+print("CFENV:", c_tail_fenv().tag)
+local function c_tail_info() return debug.getinfo(1, "Sn") end
+local ci = c_tail_info()
+print("CINFO:", ci.what, ci.name)
+local function c_tail_pcall()
+  return pcall(function()
+    local i = debug.getinfo(3, "Sn")
+    return i and i.name or "nil"
+  end)
+end
+print("CPCALL:", c_tail_pcall())
+local function inner_c() return debug.getinfo(1, "Sn"), debug.getinfo(2, "Sn") end
+local function outer_l() return inner_c() end
+local i1, i2 = outer_l()
+print("L2C:", i1.what, tostring(i1.name), i2.what, string.format("%q", tostring(i2.name)))
 """,
     "closures_upvalues_loops": r"""
 local function mk(base)
@@ -230,6 +249,7 @@ def main():
             run([LUAC51, "-s", "-o", bsp, sp])
 
             ref = run([LUA51, sp])
+            ref_s = run([LUA51, bsp])
             sj_src = run([SJ, sp])
             sj_src_off = run([SJ, "-joff", sp])
             sj_bc = run([SJ, bp])
@@ -245,18 +265,18 @@ def main():
             run([SJ, "-e", dump_cmd])
             l51_from_sj_dump = run([LUA51, dp])
 
-            for mode, out in [
-                ("src JIT", sj_src),
-                ("src -joff", sj_src_off),
-                (".luac JIT", sj_bc),
-                (".luac -joff", sj_bc_off),
-                ("stripped .luac", sj_bc_s),
-                ("SJ string.dump -> lua5.1", l51_from_sj_dump),
+            for mode, out, expected in [
+                ("src JIT", sj_src, ref),
+                ("src -joff", sj_src_off, ref),
+                (".luac JIT", sj_bc, ref),
+                (".luac -joff", sj_bc_off, ref),
+                ("stripped .luac", sj_bc_s, ref_s),
+                ("SJ string.dump -> lua5.1", l51_from_sj_dump, ref),
             ]:
-                if out != ref:
+                if out != expected:
                     raise AssertionError(
                         f"DIFF MISMATCH on {name} [{mode}]:\n"
-                        f"  REF: {ref[:200]!r}\n  GOT: {out[:200]!r}"
+                        f"  REF: {expected[:200]!r}\n  GOT: {out[:200]!r}"
                     )
             print(f"  [DIFF PASS] {name} (6 modes exact match vs lua5.1)")
 
