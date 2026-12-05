@@ -68,13 +68,28 @@ static int sj_dst_has_error(void)
   return ((dst_geterror_fn)(g_pie_base + DST_OFF_LUA_GETERROR))() != NULL;
 }
 
-static int sj_dst_pcall_hook(lua_State *L, int nargs, int nresults, int errfunc);
+static int sj_dst_pcall_checked(lua_State *L, int nargs, int nresults, int errfunc)
+{
+  int rc = lua_pcall(L, nargs, nresults, errfunc);
+  if (rc == 0 && sj_dst_has_error())
+    rc = LUA_ERRRUN;
+  return rc;
+}
+
+static int sj_dst_load_hook(lua_State *L, lua_Reader reader, void *dt,
+                            const char *chunkname)
+{
+  int rc = lua_load(L, reader, dt, chunkname);
+  if (rc == 0 && sj_dst_has_error())
+    rc = LUA_ERRRUN;
+  return rc;
+}
 
 static int sj_dst_lua_pcall(lua_State *L)
 {
   int status;
   luaL_checkany(L, 1);
-  status = sj_dst_pcall_hook(L, lua_gettop(L) - 1, LUA_MULTRET, 0);
+  status = sj_dst_pcall_checked(L, lua_gettop(L) - 1, LUA_MULTRET, 0);
   lua_pushboolean(L, (status == 0));
   lua_insert(L, 1);
   return lua_gettop(L);
@@ -86,7 +101,7 @@ static int sj_dst_lua_xpcall(lua_State *L)
   luaL_checkany(L, 2);
   lua_settop(L, 2);
   lua_insert(L, 1);  /* put error function under function to be called */
-  status = sj_dst_pcall_hook(L, 0, LUA_MULTRET, 1);
+  status = sj_dst_pcall_checked(L, 0, LUA_MULTRET, 1);
   lua_pushboolean(L, (status == 0));
   lua_replace(L, 1);
   return lua_gettop(L);
@@ -244,7 +259,9 @@ static int sj_dst_panic_wrap(lua_State *L)
     void *bt[20];
     int n = backtrace(bt, 20);
     int top = lua_gettop(L);
-    fprintf(stderr, "[StarveJIT-DBG] PANIC: %s (top=%d)\n", lua_tostring(L, -1), top);
+    const char *pmsg = (top > 0 && lua_type(L, -1) == LUA_TSTRING)
+                         ? lua_tostring(L, -1) : "(non-string)";
+    fprintf(stderr, "[StarveJIT-DBG] PANIC: %s (top=%d)\n", pmsg, top);
     for (int k = 1; k <= top; k++) {
       int t = lua_type(L, k);
       fprintf(stderr, "  stack[%d] = %s (%s)\n", k, lua_typename(L, t),
@@ -278,11 +295,10 @@ static lua_CFunction sj_dst_atpanic_hook(lua_State *L, lua_CFunction panicf)
 
 static int sj_dst_pcall_hook(lua_State *L, int nargs, int nresults, int errfunc)
 {
-  int rc = lua_pcall(L, nargs, nresults, errfunc);
-  if (rc == 0 && sj_dst_has_error())
-    rc = LUA_ERRRUN;
+  int rc = sj_dst_pcall_checked(L, nargs, nresults, errfunc);
   if (rc != 0 && g_dst_debug) {
-    const char *msg = lua_tostring(L, -1);
+    const char *msg = (lua_gettop(L) > 0 && lua_type(L, -1) == LUA_TSTRING)
+                        ? lua_tostring(L, -1) : NULL;
     fprintf(stderr, "[StarveJIT-DBG] lua_pcall failed rc=%d err=%s\n",
             rc, msg ? msg : "(non-string)");
   }
@@ -424,7 +440,7 @@ static const HookEntry g_hooks_765779[] = {
   { 0x421100, (void *)lua_setfenv,           "lua_setfenv" },
   { 0x4211a0, (void *)lua_call,              "lua_call" },
   { 0x421200, (void *)sj_dst_pcall_hook,     "lua_pcall" },
-  { 0x4212b0, (void *)lua_load,              "lua_load" },
+  { 0x4212b0, (void *)sj_dst_load_hook,      "lua_load" },
   { 0x421320, (void *)lua_dump,              "lua_dump" },
   { 0x421360, (void *)lua_status,            "lua_status" },
   { 0x421370, (void *)sj_dst_gc,             "lua_gc" },
@@ -598,6 +614,7 @@ static void starvejit_dst_inject_init(void)
         fprintf(stderr,
                 "[StarveJIT] Abort inject: unexpected prologue at %s (0x%lx)\n",
                 extra_names[i], (unsigned long)extra_offs[i]);
+        g_pie_base = 0;
         return;
       }
     }
@@ -609,6 +626,7 @@ static void starvejit_dst_inject_init(void)
       fprintf(stderr,
               "[StarveJIT] Abort inject: unexpected prologue at %s (0x%lx)\n",
               g_hooks_765779[i].name, (unsigned long)g_hooks_765779[i].offset);
+      g_pie_base = 0;
       return;
     }
     if (addr < min_addr) min_addr = addr;

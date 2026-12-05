@@ -256,13 +256,28 @@ static int sj_dst_has_error(void)
   return ((dst_geterror_fn)(g_exe_base + g_profile->off_lua_geterror))() != NULL;
 }
 
-static int sj_dst_pcall_hook(lua_State *L, int nargs, int nresults, int errfunc);
+static int sj_dst_pcall_checked(lua_State *L, int nargs, int nresults, int errfunc)
+{
+  int rc = lua_pcall(L, nargs, nresults, errfunc);
+  if (rc == 0 && sj_dst_has_error())
+    rc = LUA_ERRRUN;
+  return rc;
+}
+
+static int sj_dst_load_hook(lua_State *L, lua_Reader reader, void *dt,
+                            const char *chunkname)
+{
+  int rc = lua_load(L, reader, dt, chunkname);
+  if (rc == 0 && sj_dst_has_error())
+    rc = LUA_ERRRUN;
+  return rc;
+}
 
 static int sj_dst_lua_pcall(lua_State *L)
 {
   int status;
   luaL_checkany(L, 1);
-  status = sj_dst_pcall_hook(L, lua_gettop(L) - 1, LUA_MULTRET, 0);
+  status = sj_dst_pcall_checked(L, lua_gettop(L) - 1, LUA_MULTRET, 0);
   lua_pushboolean(L, (status == 0));
   lua_insert(L, 1);
   return lua_gettop(L);
@@ -274,7 +289,7 @@ static int sj_dst_lua_xpcall(lua_State *L)
   luaL_checkany(L, 2);
   lua_settop(L, 2);
   lua_insert(L, 1);  /* put error function under function to be called */
-  status = sj_dst_pcall_hook(L, 0, LUA_MULTRET, 1);
+  status = sj_dst_pcall_checked(L, 0, LUA_MULTRET, 1);
   lua_pushboolean(L, (status == 0));
   lua_replace(L, 1);
   return lua_gettop(L);
@@ -345,7 +360,8 @@ static int sj_dst_panic_wrap(lua_State *L)
 {
   if (g_dst_debug) {
     int top = lua_gettop(L);
-    const char *msg = lua_tostring(L, -1);
+    const char *msg = (top > 0 && lua_type(L, -1) == LUA_TSTRING)
+                        ? lua_tostring(L, -1) : NULL;
     sj_log("PANIC: %s (top=%d)", msg ? msg : "(non-string)", top);
   }
   if (g_orig_panic)
@@ -364,11 +380,10 @@ static lua_CFunction sj_dst_atpanic_hook(lua_State *L, lua_CFunction panicf)
 
 static int sj_dst_pcall_hook(lua_State *L, int nargs, int nresults, int errfunc)
 {
-  int rc = lua_pcall(L, nargs, nresults, errfunc);
-  if (rc == 0 && sj_dst_has_error())
-    rc = LUA_ERRRUN;
+  int rc = sj_dst_pcall_checked(L, nargs, nresults, errfunc);
   if (rc != 0 && g_dst_debug) {
-    const char *msg = lua_tostring(L, -1);
+    const char *msg = (lua_gettop(L) > 0 && lua_type(L, -1) == LUA_TSTRING)
+                        ? lua_tostring(L, -1) : NULL;
     sj_log("lua_pcall failed rc=%d err=%s", rc, msg ? msg : "(non-string)");
   }
   return rc;
@@ -518,7 +533,7 @@ static const WinHookEntry g_hooks_765779[] = {
   { 0x483b60, 0x41cce0, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_setfenv,           "lua_setfenv" },
   { 0x483c00, 0x41cd80, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_call,              "lua_call" },
   { 0x483c60, 0x41cde0, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_dst_pcall_hook,     "lua_pcall" },
-  { 0x483cf0, 0x41ce70, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_load,              "lua_load" },
+  { 0x483cf0, 0x41ce70, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_dst_load_hook,      "lua_load" },
   { 0x483d40, 0x41cec0, {0x48, 0x83, 0xec, 0x38}, (void *)lua_dump,              "lua_dump" },
   { 0x483d90, 0x41cf10, {0x0f, 0xb6, 0x41, 0x0a}, (void *)lua_status,            "lua_status" },
   { 0x483da0, 0x41cf20, {0x48, 0x89, 0x5c, 0x24}, (void *)sj_dst_gc,             "lua_gc" },
@@ -687,12 +702,14 @@ static void starvejit_dst_inject_init(void)
       sj_log("Abort inject (%s): unexpected prologue at db_errorfb (rva=0x%llx got %02x %02x %02x %02x)",
              prof->name, (unsigned long long)prof->off_db_errorfb,
              p_tb[0], p_tb[1], p_tb[2], p_tb[3]);
+      g_exe_base = 0; g_profile = NULL;
       return;
     }
     if (memcmp(p_ge, lua_geterror_sig, 3) != 0) {
       sj_log("Abort inject (%s): unexpected prologue at lua_geterror (rva=0x%llx got %02x %02x %02x)",
              prof->name, (unsigned long long)prof->off_lua_geterror,
              p_ge[0], p_ge[1], p_ge[2]);
+      g_exe_base = 0; g_profile = NULL;
       return;
     }
   }
@@ -704,6 +721,7 @@ static void starvejit_dst_inject_init(void)
       sj_log("Abort inject (%s): unexpected prologue at %s (rva=0x%llx got %02x %02x %02x %02x)",
              prof->name, g_hooks_765779[i].name, (unsigned long long)rva,
              p[0], p[1], p[2], p[3]);
+      g_exe_base = 0; g_profile = NULL;
       return;
     }
   }
