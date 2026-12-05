@@ -51,11 +51,46 @@ static uintptr_t g_pie_base = 0;
 static int g_dst_hooked = 0;
 
 /* Klei original library openers (pure Lua 5.1 C API -> ABI-safe on StarveJIT) */
-#define DST_OFF_LUAOPEN_IO  0x430c60UL
-#define DST_OFF_LUAOPEN_OS  0x431340UL
+#define DST_OFF_LUAOPEN_IO   0x430c60UL
+#define DST_OFF_LUAOPEN_OS   0x431340UL
+/* Klei native debug.traceback (db_errorfb) and engine error-flag getter. */
+#define DST_OFF_DB_ERRORFB   0x435fd0UL
+#define DST_OFF_LUA_GETERROR 0x423b10UL
 /* Klei custom thread-local PCG32 srand/rand shared by WorldSim and math.random */
-#define DST_OFF_KLEI_SRAND  0x34af10UL
-#define DST_OFF_KLEI_RAND   0x34af50UL
+#define DST_OFF_KLEI_SRAND   0x34af10UL
+#define DST_OFF_KLEI_RAND    0x34af50UL
+
+typedef const char *(*dst_geterror_fn)(void);
+
+static int sj_dst_has_error(void)
+{
+  if (!g_pie_base) return 0;
+  return ((dst_geterror_fn)(g_pie_base + DST_OFF_LUA_GETERROR))() != NULL;
+}
+
+static int sj_dst_pcall_hook(lua_State *L, int nargs, int nresults, int errfunc);
+
+static int sj_dst_lua_pcall(lua_State *L)
+{
+  int status;
+  luaL_checkany(L, 1);
+  status = sj_dst_pcall_hook(L, lua_gettop(L) - 1, LUA_MULTRET, 0);
+  lua_pushboolean(L, (status == 0));
+  lua_insert(L, 1);
+  return lua_gettop(L);
+}
+
+static int sj_dst_lua_xpcall(lua_State *L)
+{
+  int status;
+  luaL_checkany(L, 2);
+  lua_settop(L, 2);
+  lua_insert(L, 1);  /* put error function under function to be called */
+  status = sj_dst_pcall_hook(L, 0, LUA_MULTRET, 1);
+  lua_pushboolean(L, (status == 0));
+  lua_replace(L, 1);
+  return lua_gettop(L);
+}
 
 /* --- Klei custom wrappers ------------------------------------------------ */
 
@@ -145,6 +180,7 @@ static void sj_dst_openlibs(lua_State *L)
   const luaL_Reg *lib;
   lua_CFunction dst_open_io = (lua_CFunction)(g_pie_base + DST_OFF_LUAOPEN_IO);
   lua_CFunction dst_open_os = (lua_CFunction)(g_pie_base + DST_OFF_LUAOPEN_OS);
+  lua_CFunction dst_db_errorfb = (lua_CFunction)(g_pie_base + DST_OFF_DB_ERRORFB);
 
   if (g_dst_debug) fprintf(stderr, "[StarveJIT-DBG] sj_dst_openlibs(L=%p)\n", (void*)L);
 
@@ -153,6 +189,21 @@ static void sj_dst_openlibs(lua_State *L)
     lua_pushstring(L, lib->name);
     lua_call(L, 1, 0);
   }
+
+  /* Restore Klei's native debug.traceback (db_errorfb) which flags DST's engine
+     error buffer, and route pcall/xpcall through sj_dst_pcall_hook to mirror
+     Klei's luaD_pcall error-flag check. */
+  lua_getfield(L, LUA_GLOBALSINDEX, LUA_DBLIBNAME);
+  if (lua_istable(L, -1)) {
+    lua_pushcfunction(L, dst_db_errorfb);
+    lua_setfield(L, -2, "traceback");
+  }
+  lua_pop(L, 1);
+
+  lua_pushcfunction(L, sj_dst_lua_pcall);
+  lua_setfield(L, LUA_GLOBALSINDEX, "pcall");
+  lua_pushcfunction(L, sj_dst_lua_xpcall);
+  lua_setfield(L, LUA_GLOBALSINDEX, "xpcall");
 
   if (g_dst_debug) fprintf(stderr, "[StarveJIT-DBG] opening DST io & os\n");
 
@@ -228,6 +279,8 @@ static lua_CFunction sj_dst_atpanic_hook(lua_State *L, lua_CFunction panicf)
 static int sj_dst_pcall_hook(lua_State *L, int nargs, int nresults, int errfunc)
 {
   int rc = lua_pcall(L, nargs, nresults, errfunc);
+  if (rc == 0 && sj_dst_has_error())
+    rc = LUA_ERRRUN;
   if (rc != 0 && g_dst_debug) {
     const char *msg = lua_tostring(L, -1);
     fprintf(stderr, "[StarveJIT-DBG] lua_pcall failed rc=%d err=%s\n",
@@ -536,6 +589,19 @@ static void starvejit_dst_inject_init(void)
 
   /* Verify every target function starts with endbr64 (f3 0f 1e fa) before
      modifying any executable bytes. */
+  {
+    const uintptr_t extra_offs[2] = { DST_OFF_DB_ERRORFB, DST_OFF_LUA_GETERROR };
+    const char *extra_names[2] = { "db_errorfb", "lua_geterror" };
+    for (i = 0; i < 2; i++) {
+      const uint8_t *p = (const uint8_t *)(g_pie_base + extra_offs[i]);
+      if (p[0] != 0xf3 || p[1] != 0x0f || p[2] != 0x1e || p[3] != 0xfa) {
+        fprintf(stderr,
+                "[StarveJIT] Abort inject: unexpected prologue at %s (0x%lx)\n",
+                extra_names[i], (unsigned long)extra_offs[i]);
+        return;
+      }
+    }
+  }
   for (i = 0; i < nhooks; i++) {
     uintptr_t addr = g_pie_base + g_hooks_765779[i].offset;
     const uint8_t *p = (const uint8_t *)addr;
