@@ -434,4 +434,162 @@ do
   assert(join3("HDR", assert(loadstring(src2))()) == "HDR:77:88")
 end
 
+-- 19. PR-3/PR-4: Bytecode builtins (LJLIB_LUA) must behave as Lua 5.1 C functions
+do
+  local builtins = {
+    { "string.len", string.len },
+    { "math.deg", math.deg },
+    { "math.rad", math.rad },
+    { "table.foreach", table.foreach },
+    { "table.foreachi", table.foreachi },
+    { "table.getn", table.getn },
+    { "table.remove", table.remove },
+  }
+  for _, b in ipairs(builtins) do
+    local name, fn = b[1], b[2]
+    local info = debug.getinfo(fn, "SlufL")
+    assert(info.what == "C", name .. " what=" .. tostring(info.what))
+    assert(info.source == "=[C]", name .. " source=" .. tostring(info.source))
+    assert(info.short_src == "[C]", name .. " short_src=" .. tostring(info.short_src))
+    assert(info.linedefined == -1, name .. " linedefined=" .. tostring(info.linedefined))
+    assert(info.lastlinedefined == -1, name .. " lastlinedefined=" .. tostring(info.lastlinedefined))
+    assert(info.currentline == -1, name .. " currentline=" .. tostring(info.currentline))
+    assert(info.nups == 0, name .. " nups=" .. tostring(info.nups))
+    assert(info.activelines == nil, name .. " activelines should be nil")
+    assert(info.func == fn)
+
+    local ok_d = pcall(string.dump, fn)
+    assert(not ok_d, name .. " should not be dumpable via string.dump")
+
+    local ok_s = pcall(setfenv, fn, {})
+    assert(not ok_s, name .. " should reject setfenv")
+    assert(getfenv(fn) == getfenv(0), name .. " getfenv mismatch")
+  end
+
+  -- Active frame introspection and traceback inside table.foreach
+  local caller_info, tb_str
+  table.foreach({ 1 }, function()
+    caller_info = debug.getinfo(2, "Sl")
+    tb_str = debug.traceback("CHK")
+  end)
+  assert(caller_info.what == "C" and caller_info.source == "=[C]" and
+         caller_info.short_src == "[C]" and caller_info.linedefined == -1 and
+         caller_info.lastlinedefined == -1 and caller_info.currentline == -1)
+  assert(not string.find(tb_str, "[builtin:", 1, true), "traceback leaked builtin: " .. tb_str)
+  assert(string.find(tb_str, "[C]: in function 'foreach'", 1, true), "bad traceback: " .. tb_str)
+
+  -- Debug hooks ("crl") must report C frame and never emit line=0 inside builtins
+  local bad_line_in_builtin = false
+  local saw_len_call, saw_len_ret = false, false
+  local function exercise_builtins()
+    local a = string.len("abcd")
+    local b = math.deg(1)
+    local t = { 1, 2 }
+    table.remove(t)
+    return a + math.floor(b) + #t
+  end
+  debug.sethook(function(ev, line)
+    local i = debug.getinfo(2, "nSl")
+    if i and i.name == "len" then
+      if ev == "line" then bad_line_in_builtin = true end
+      assert(i.what == "C" and i.short_src == "[C]" and i.currentline == -1)
+      if ev == "call" then saw_len_call = true end
+      if ev == "return" then saw_len_ret = true end
+    end
+    if ev == "line" and line == 0 then bad_line_in_builtin = true end
+  end, "crl")
+  local ex_res = exercise_builtins()
+  debug.sethook()
+  assert(ex_res == 62)
+  assert(not bad_line_in_builtin, "bogus line hook inside builtin")
+  assert(saw_len_call and saw_len_ret, "missing call/return hook for string.len")
+
+  -- Count hook must not fire inside builtins and must not wrap hookcount
+  local count_hits = 0
+  local count_in_builtin = false
+  debug.sethook(function()
+    count_hits = count_hits + 1
+    local i = debug.getinfo(2, "S")
+    if i and i.what == "C" then count_in_builtin = true end
+  end, "", 1)
+  local s_acc = 0
+  for k = 1, 10 do s_acc = s_acc + string.len("xyz") + math.floor(math.deg(0)) end
+  debug.sethook()
+  assert(s_acc == 30)
+  assert(not count_in_builtin, "count hook fired inside C/builtin frame")
+  assert(count_hits >= 10, "count hook stopped firing after builtin")
+end
+
+-- 20. PR-3: debug.getupvalue / debug.setupvalue must return nothing for C functions (Lua 5.1)
+do
+  local cfuncs = {
+    print, math.random, math.randomseed, pairs, ipairs, type, newproxy,
+    string.len, table.remove, pcall, loadstring, debug.getinfo,
+  }
+  for _, fn in ipairs(cfuncs) do
+    assert(select("#", debug.getupvalue(fn, 1)) == 0)
+    assert(select("#", debug.setupvalue(fn, 1, "nope")) == 0)
+  end
+  -- Ensure C upvalues were not corrupted
+  assert(type(math.random()) == "number")
+  assert(type(42) == "number")
+  -- Lua closures still work normally
+  local x = 10
+  local function cl() return x end
+  local n, v = debug.getupvalue(cl, 1)
+  assert(n == "x" and v == 10)
+  assert(debug.setupvalue(cl, 1, 99) == "x")
+  assert(cl() == 99)
+end
+
+-- 21. PR-3: PUC-Rio Lua 5.1 hookf hook-table stack slot & per-thread gethook/sethook
+do
+  local seen_arg1, seen_tbl_ok, seen_slot3_nil = nil, false, false
+  local hook_fn
+  hook_fn = function()
+    local inf = debug.getinfo(2, "f")
+    if inf and inf.func == loadstring then
+      local n1, v1 = debug.getlocal(2, 1)
+      seen_arg1 = (n1 == "(*temporary)" and v1 == "return 12345")
+      assert(debug.setlocal(2, 1, "return 54321") == "(*temporary)")
+      local n2, v2 = debug.getlocal(2, 2)
+      if n2 == "(*temporary)" and type(v2) == "table" then
+        for k, v in pairs(v2) do
+          if type(k) == "userdata" and v == hook_fn then
+            seen_tbl_ok = true
+          end
+        end
+      end
+      local n3 = debug.getlocal(2, 3)
+      seen_slot3_nil = (n3 == nil)
+    end
+  end
+  debug.sethook(hook_fn, "c")
+  local ok_ls, fn_ls = pcall(loadstring, "return 12345")
+  debug.sethook()
+  assert(ok_ls and type(fn_ls) == "function")
+  assert(fn_ls() == 54321, "debug.setlocal in call hook did not modify loadstring arg")
+  assert(seen_arg1, "debug.getlocal(2, 1) mismatch")
+  assert(seen_tbl_ok, "debug.getlocal(2, 2) missing PUC-Rio Lua 5.1 hook table entry")
+  assert(seen_slot3_nil, "debug.getlocal(2, 3) should be nil")
+
+  -- Per-thread gethook/sethook isolation
+  local co = coroutine.create(function() coroutine.yield(1) return 2 end)
+  local main_hits = 0
+  local main_hook = function() main_hits = main_hits + 1 end
+  debug.sethook(main_hook, "c")
+  local f_m, m_m, c_m = debug.gethook()
+  assert(f_m == main_hook and m_m == "c" and c_m == 0)
+  local f_co, m_co, c_co = debug.gethook(co)
+  assert(f_co == nil and m_co == "" and c_co == 0)
+  -- Clearing co's (unset) hook must not disable main thread's hook
+  debug.sethook(co)
+  local before = main_hits
+  local function ping() return 1 end
+  ping()
+  assert(main_hits > before, "clearing co hook disabled main hook")
+  debug.sethook()
+  assert(debug.gethook() == nil)
+end
+
 print("CONFORMANCE_EDGE_CASES_OK")

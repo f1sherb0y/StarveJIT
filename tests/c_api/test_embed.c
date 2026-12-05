@@ -136,6 +136,40 @@ int main(int argc, char **argv)
   assert(lua_toboolean(L, -1) == 1);
   lua_pop(L, 1);
 
+  /* 7. Bytecode builtins (LJLIB_LUA) must report lua_iscfunction()==1 and fail lua_dump(). */
+  {
+    const char *builtins[][2] = {
+      {"string", "len"},
+      {"math", "deg"},
+      {"math", "rad"},
+      {"table", "foreach"},
+      {"table", "foreachi"},
+      {"table", "getn"},
+      {"table", "remove"},
+    };
+    size_t i;
+    for (i = 0; i < sizeof(builtins) / sizeof(builtins[0]); i++) {
+      lua_getglobal(L, builtins[i][0]);
+      lua_getfield(L, -1, builtins[i][1]);
+      assert(lua_isfunction(L, -1));
+      assert(lua_iscfunction(L, -1) == 1);
+      memset(&acc, 0, sizeof(acc));
+      assert(lua_dump(L, dump_writer, &acc) != 0);
+      free(acc.buf);
+      lua_pop(L, 2);
+    }
+    /* C API lua_getupvalue still works on C closures with upvalues (Lua 5.1 C API parity). */
+    lua_pushinteger(L, 123);
+    lua_pushcclosure(L, c_add, 1);
+    assert(lua_iscfunction(L, -1) == 1);
+    {
+      const char *uname = lua_getupvalue(L, -1, 1);
+      assert(uname != NULL && strcmp(uname, "") == 0);
+      assert(lua_tointeger(L, -1) == 123);
+      lua_pop(L, 2);
+    }
+  }
+
   lua_close(L);
   printf("C_API_EMBED_OK\n");
   return 0;

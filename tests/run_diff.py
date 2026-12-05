@@ -131,6 +131,60 @@ while true do
 end
 print(table.concat(out, ","))
 """,
+    "builtin_c_parity_and_hooks": r"""
+local list = {
+  {"string.len", string.len},
+  {"math.deg", math.deg},
+  {"math.rad", math.rad},
+  {"table.foreach", table.foreach},
+  {"table.foreachi", table.foreachi},
+  {"table.getn", table.getn},
+  {"table.remove", table.remove},
+  {"print", print},
+  {"pairs", pairs},
+  {"ipairs", ipairs},
+  {"math.random", math.random},
+  {"type", type},
+}
+for _, item in ipairs(list) do
+  local nm, fn = item[1], item[2]
+  local info = debug.getinfo(fn, "SlL")
+  local ok_d = pcall(string.dump, fn)
+  local ok_s = pcall(setfenv, fn, {})
+  local up_n = select("#", debug.getupvalue(fn, 1))
+  print(string.format("%s:%s:%s:%s:%d:%d:%d:%s:%s:%s:%d",
+    nm, info.what, info.source, info.short_src,
+    info.linedefined, info.lastlinedefined, info.currentline,
+    tostring(info.activelines), tostring(ok_d), tostring(ok_s), up_n))
+end
+table.foreach({1}, function()
+  local ci = debug.getinfo(2, "Sl")
+  print("FE:", ci.what, ci.source, ci.short_src, ci.linedefined, ci.lastlinedefined, ci.currentline)
+end)
+local h
+local seen = {}
+h = function()
+  local inf = debug.getinfo(2, "f")
+  if inf and inf.func == loadstring then
+    local n1, v1 = debug.getlocal(2, 1)
+    local r1 = debug.setlocal(2, 1, "return 777")
+    local n2, v2 = debug.getlocal(2, 2)
+    local has_h = false
+    if type(v2) == "table" then
+      for k, v in pairs(v2) do
+        if type(k) == "userdata" and v == h then has_h = true end
+      end
+    end
+    local n3 = debug.getlocal(2, 3)
+    seen[#seen+1] = string.format("%s:%s:%s:%s:%s:%s:%s",
+      tostring(n1), tostring(v1), tostring(r1), tostring(n2), type(v2), tostring(has_h), tostring(n3))
+  end
+end
+debug.sethook(h, "c")
+local ok, fn = pcall(loadstring, "return 111")
+debug.sethook()
+print("HOOK:", table.concat(seen, "|"), ok, fn and fn())
+""",
 }
 
 
