@@ -33,6 +33,18 @@ static int dump_writer(lua_State *L, const void *p, size_t sz, void *ud)
   return 0;
 }
 
+static int g_c_hook_hits = 0;
+
+static void c_count_hook(lua_State *L, lua_Debug *ar)
+{
+  (void)ar;
+  g_c_hook_hits++;
+  if (g_c_hook_hits >= 5) {
+    lua_sethook(L, NULL, 0, 0);
+    luaL_error(L, "C_HOOK_STOP");
+  }
+}
+
 static int c_add(lua_State *L)
 {
   lua_Number a = luaL_checknumber(L, 1);
@@ -91,6 +103,38 @@ int main(int argc, char **argv)
     assert(lua_tonumber(L, -1) == 55.0);
     lua_pop(L, 1);
   }
+
+  /* 5. C-API lua_sethook must flush already-compiled JIT traces and fire reliably. */
+  assert(luaL_loadstring(L,
+    "function hot_sum(n) local s = 0; for i = 1, n do s = s + i end; return s end\n"
+    "return hot_sum(2000)") == 0);
+  assert(lua_pcall(L, 0, 1, 0) == 0);
+  assert(lua_tonumber(L, -1) == 2001000.0);
+  lua_pop(L, 1);
+
+  g_c_hook_hits = 0;
+  lua_sethook(L, c_count_hook, LUA_MASKCOUNT, 20);
+  assert(luaL_loadstring(L, "return hot_sum(1000000)") == 0);
+  assert(lua_pcall(L, 0, 1, 0) != 0);
+  assert(g_c_hook_hits >= 5);
+  assert(strstr(lua_tostring(L, -1), "C_HOOK_STOP") != NULL);
+  lua_pop(L, 1);
+
+  /* 6. C-API lua_pcall unwinding a deep Lua tail-call error must not leak tail frames. */
+  assert(luaL_loadstring(L,
+    "function tc_boom(n) if n == 0 then error({}) end; return tc_boom(n - 1) end\n"
+    "function chk_clean() return debug.getinfo(2, 'S') == nil end\n") == 0);
+  assert(lua_pcall(L, 0, 0, 0) == 0);
+
+  lua_getglobal(L, "tc_boom");
+  lua_pushinteger(L, 5);
+  assert(lua_pcall(L, 1, 0, 0) != 0);
+  lua_pop(L, 1);
+
+  lua_getglobal(L, "chk_clean");
+  assert(lua_pcall(L, 0, 1, 0) == 0);
+  assert(lua_toboolean(L, -1) == 1);
+  lua_pop(L, 1);
 
   lua_close(L);
   printf("C_API_EMBED_OK\n");

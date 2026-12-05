@@ -122,4 +122,94 @@ do
   assert(outer_tail(5) == 99)
 end
 
+-- 8. Uninitialized local registers in .luac (luac5.1 elides LOADNIL at pc==0)
+do
+  local function dirty(a, b, c, d) return a + b + c + d end
+  local function fresh_uninit()
+    local x, y, z
+    return x, y, z
+  end
+  local function ret_leading_nil()
+    return nil, 200, nil, 400
+  end
+  dirty(111, 222, 333, 444)
+  local x, y, z = fresh_uninit()
+  assert(x == nil and y == nil and z == nil, "stale stack slots leaked into uninitialized locals")
+  local a, b, c, d = ret_leading_nil()
+  assert(a == nil and b == 200 and c == nil and d == 400, "stale stack slot leaked into leading nil return")
+end
+
+-- 9. string.dump() BC_TSETM with nil holes, nested MULTRES, and varargs
+do
+  _G.__sj_ret_holes = function() return nil, 20, nil, 40, nil end
+  _G.__sj_ret_nested = function(a, b, ...) return a, b, ... end
+  local function make_holes()
+    return { 10, _G.__sj_ret_holes() }
+  end
+  local function make_nested()
+    return { 10, 20, _G.__sj_ret_nested(30, 40, _G.__sj_ret_holes()) }
+  end
+  local function make_varg(...)
+    return { 10, 20, ... }
+  end
+  local f1 = assert(loadstring(string.dump(make_holes)))
+  local t1 = f1()
+  assert(t1[1] == 10 and t1[2] == nil and t1[3] == 20 and t1[4] == nil and t1[5] == 40 and t1[6] == nil)
+
+  local f2 = assert(loadstring(string.dump(make_nested)))
+  local t2 = f2()
+  assert(t2[1] == 10 and t2[2] == 20 and t2[3] == 30 and t2[4] == 40 and t2[5] == nil and t2[6] == 20 and t2[7] == nil and t2[8] == 40)
+
+  local f3 = assert(loadstring(string.dump(make_varg)))
+  local t3 = f3(nil, 200, nil, 400)
+  assert(t3[1] == 10 and t3[2] == 20 and t3[3] == nil and t3[4] == 200 and t3[5] == nil and t3[6] == 400)
+  _G.__sj_ret_holes = nil
+  _G.__sj_ret_nested = nil
+end
+
+-- 10. Child proto string.dump() preserves inherited parent chunk source (both .lua & .luac)
+do
+  local function child_boom() error("boom_src_check") end
+  local info_orig = debug.getinfo(child_boom, "S")
+  local f2 = assert(loadstring(string.dump(child_boom)))
+  local info_dump = debug.getinfo(f2, "S")
+  assert(info_dump.source == info_orig.source,
+         "dumped child source mismatch: " .. tostring(info_dump.source) .. " vs " .. tostring(info_orig.source))
+end
+
+-- 11. math.randomseed() with unsigned 32-bit seeds >= 2^31 (no 32-bit signed saturation!)
+do
+  math.randomseed(3000000000)
+  local a1, a2 = math.random(), math.random()
+  math.randomseed(3500000000)
+  local b1, b2 = math.random(), math.random()
+  assert(a1 ~= b1 or a2 ~= b2, "seeds >= 2^31 collapsed to identical PRNG sequence")
+  math.randomseed(3000000000)
+  assert(math.random() == a1 and math.random() == a2, "seed 3000000000 not deterministic")
+end
+
+-- 12. JIT tail-call side-exit preserves Lua 5.1 virtual (tail call) frame
+do
+  local function tb(i)
+    if i == 200 then return debug.getinfo(2, "S").what end
+    return i + 1
+  end
+  local function ta(i) return tb(i) end
+  local res
+  for i = 1, 200 do res = ta(i) end
+  assert(res == "tail", "JIT tail-call side-exit lost tail frame: got " .. tostring(res))
+end
+
+-- 13. locvars PC mapping accuracy in .luac tracebacks (no premature next-local name)
+do
+  local function callee_fail() error("locvar_err") end
+  local ok, tb = xpcall(function()
+    local my_func = callee_fail
+    local next_local = my_func()
+    return next_local
+  end, debug.traceback)
+  assert(not ok)
+  assert(string.find(tb, "in function 'my_func'", 1, true), "bad traceback funcname: " .. tb)
+end
+
 print("CONFORMANCE_EDGE_CASES_OK")

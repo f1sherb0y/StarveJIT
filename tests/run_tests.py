@@ -2,6 +2,7 @@
 """StarveJIT Standalone Conformance & Regression Test Runner (VER-1)."""
 
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -165,6 +166,111 @@ def test_dst_bindings():
     print("  [PASS] PR-7 DST bindings (kleiloadlua .lua/.luac, kleifileexists, kleiregistermods, io.open sandbox, crash traceback)")
 
 
+def test_hostile_luac_fuzz():
+    def make_luac(insns, consts=None, maxstack=10, nups=0, numparams=0, is_vararg=0, sizep=0):
+        consts = consts or []
+        hdr = b"\x1bLua\x51\x00\x01\x04\x08\x04\x08\x00"
+        body = bytearray()
+        body += struct.pack("<Q", 0)
+        body += struct.pack("<iiBBBB", 0, 0, nups, numparams, is_vararg, maxstack)
+        body += struct.pack("<i", len(insns))
+        for i in insns:
+            body += struct.pack("<I", i)
+        body += struct.pack("<i", len(consts))
+        for c in consts:
+            if c is None:
+                body += b"\x00"
+            elif isinstance(c, bool):
+                body += struct.pack("<BB", 1, 1 if c else 0)
+            elif isinstance(c, (int, float)):
+                body += struct.pack("<Bd", 3, float(c))
+            elif isinstance(c, bytes):
+                body += struct.pack("<BQ", 4, len(c) + 1) + c + b"\x00"
+        body += struct.pack("<i", sizep)
+        body += struct.pack("<iii", 0, 0, 0)
+        return hdr + bytes(body)
+
+    def pack_abc(op, a, b, c):
+        return (op & 0x3f) | ((a & 0xff) << 6) | ((c & 0x1ff) << 14) | ((b & 0x1ff) << 23)
+
+    def pack_abx(op, a, bx):
+        return (op & 0x3f) | ((a & 0xff) << 6) | ((bx & 0x3ffff) << 14)
+
+    must_reject = [
+        ("oob_reg_move", make_luac([pack_abc(0, 250, 251, 0), pack_abc(30, 0, 1, 0)], maxstack=2)),
+        ("oob_upval", make_luac([pack_abc(4, 0, 200, 0), pack_abc(30, 0, 1, 0)], maxstack=2, nups=0)),
+        ("huge_nups_200", make_luac([pack_abc(30, 0, 1, 0)], maxstack=2, nups=200)),
+        ("oob_jump_neg", make_luac([pack_abx(22, 0, 0), pack_abc(30, 0, 1, 0)], maxstack=2)),
+        ("oob_jump_pos", make_luac([pack_abx(22, 0, 262143), pack_abc(30, 0, 1, 0)], maxstack=2)),
+        ("setlist_c0_trunc", make_luac([pack_abc(34, 0, 1, 0)], maxstack=2)),
+        ("bad_gettable_k", make_luac([pack_abc(6, 0, 0, 256 + 99), pack_abc(30, 0, 1, 0)], maxstack=2)),
+        ("maxstack_255", make_luac([pack_abc(0, 240, 241, 0), pack_abc(30, 0, 1, 0)], maxstack=255)),
+        ("tforloop_a250", make_luac([pack_abc(33, 250, 0, 2), pack_abc(30, 0, 1, 0)], maxstack=255)),
+        ("bad_string_sz", b"\x1bLua\x51\x00\x01\x04\x08\x04\x08\x00" + struct.pack("<Q", 0xffffffffffffffff)),
+    ]
+    with tempfile.TemporaryDirectory() as td:
+        for name, blob in must_reject:
+            p = os.path.join(td, name + ".luac")
+            open(p, "wb").write(blob)
+            out = run([SJ, "-e", f"local f, e = loadfile({p!r}); assert(f == nil and type(e) == 'string', {name!r})"], timeout=5)
+            assert out == ""
+    print(f"  [PASS] FR-3 Hostile/malformed .luac fuzz safety ({len(must_reject)} cases rejected cleanly)")
+
+
+def test_cross_vm_tsetm_dump():
+    dump_script = r"""
+function ret_holes() return nil, 20, nil, 40, nil end
+function ret_nested(a, b, ...) return a, b, ... end
+function gh(x) return x, x+1, x+2 end
+local function test_holes()
+  local t = { 10, ret_holes() }
+  return t[1], t[2], t[3], t[4], t[5], t[6]
+end
+local function test_nested()
+  local t = { 10, 20, ret_nested(30, 40, ret_holes()) }
+  return t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8]
+end
+local function test_varg(...)
+  local t = { 10, 20, ... }
+  return t[1], t[2], t[3], t[4], t[5], t[6]
+end
+local function test_big()
+  local t = {
+    1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,
+    21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,
+    41,42,43,44,45,46,47,48,49,50,51,52,53,54,55, gh(56)
+  }
+  return #t, t[1], t[50], t[51], t[55], t[56], t[57], t[58]
+end
+local outdir = arg[1]
+for name, fn in pairs({holes=test_holes, nested=test_nested, varg=test_varg, big=test_big}) do
+  local f = assert(io.open(outdir .. "/" .. name .. ".luac", "wb"))
+  f:write(string.dump(fn))
+  f:close()
+end
+"""
+    run_script = r"""
+function ret_holes() return nil, 20, nil, 40, nil end
+function ret_nested(a, b, ...) return a, b, ... end
+function gh(x) return x, x+1, x+2 end
+local d = arg[1]
+print("holes:", assert(loadfile(d .. "/holes.luac"))())
+print("nested:", assert(loadfile(d .. "/nested.luac"))())
+print("varg:", assert(loadfile(d .. "/varg.luac"))(nil, 200, nil, 400))
+print("big:", assert(loadfile(d .. "/big.luac"))())
+"""
+    with tempfile.TemporaryDirectory() as td:
+        s1 = os.path.join(td, "dump.lua")
+        s2 = os.path.join(td, "run.lua")
+        open(s1, "w").write(dump_script)
+        open(s2, "w").write(run_script)
+        run([SJ, s1, td])
+        out_51 = run([LUA51, s2, td])
+        out_sj = run([SJ, s2, td])
+        assert out_51 == out_sj, f"Cross-VM TSETM dump mismatch:\n{out_51}\nvs\n{out_sj}"
+    print("  [PASS] PR-4 Cross-VM string.dump() BC_TSETM (nil holes, nested MULTRES, VARG, >50 elems) -> lua5.1")
+
+
 def main():
     print("=== StarveJIT Standalone Conformance Suite (VER-1) ===")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_lua51_core.lua"),
@@ -173,6 +279,8 @@ def main():
                   "CONFORMANCE_DST_QUIRKS_OK")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_edge_cases.lua"),
                   "CONFORMANCE_EDGE_CASES_OK")
+    test_hostile_luac_fuzz()
+    test_cross_vm_tsetm_dump()
     test_require_luac()
     test_260k_constants()
     test_c_api_embed()
