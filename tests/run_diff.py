@@ -320,6 +320,105 @@ for iter = 1, 150 do
   end
 end
 """,
+    "stage_a_jit_and_gsub": r"""
+-- Differential test for BC_FNEW, BC_UCLO, PROTO_CHILD tailcalls, BC_VARG MULTRES, debug.setlocal, string.gsub
+local puv = 7
+local fns = {}
+local holder = {}
+local sum = 0
+for i = 1, 150 do
+  local a = i * 2
+  fns[i] = function() return a + puv end
+  holder[(i % 3) + 1] = function() return a end
+  sum = sum + holder[(i % 3) + 1]()
+end
+print("FNEW", sum, fns[1](), fns[75](), fns[150]())
+
+-- local function self-recursion
+local rsum = 0
+for i = 1, 120 do
+  local base = i
+  local function rec(n)
+    if n <= 0 then return base end
+    return n + rec(n - 1)
+  end
+  rsum = rsum + rec(3)
+end
+print("SELF", rsum)
+
+-- BC_UCLO boundary with outer open upvalue & inner open upvalue after warmup
+local function uclo_diff()
+  local om = 0
+  local og = function() return om end
+  local cap = {}
+  local function step(i)
+    if i > 90 then
+      local m0 = i * 3
+      local m1 = i * 5
+      cap[#cap+1] = function() m0 = m0 + 1; m1 = m1 + 2; return m0, m1 end
+      m0 = m0 + 10
+      return m0 + m1
+    else
+      local imm = i * 2
+      return (function() return imm end)()
+    end
+  end
+  local s = 0
+  for i = 1, 140 do om = i; s = s + step(i) end
+  local a1, b1 = cap[1]()
+  local a2, b2 = cap[#cap]()
+  print("UCLO", og(), s, #cap, a1, b1, a2, b2)
+end
+uclo_diff()
+
+-- BC_VARG MULTRES at framedepth == 0
+local function varg_loop(n, ...)
+  local function f(...) return select("#", ...), select(1, ...), select(3, ...) end
+  local acc = 0
+  for i = 1, n do
+    local c, x, z = f(...)
+    acc = acc + c + (x or 0) + (z or 0)
+  end
+  return acc
+end
+print("VARG", varg_loop(120), varg_loop(120, 5), varg_loop(120, 5, nil, 7))
+
+-- debug.setlocal on local captured by closure (interpreter parity)
+local function setloc_test()
+  local x = 10
+  local f = function() return x end
+  debug.setlocal(1, 1, 99)
+  return x, f()
+end
+print("SETLOC", setloc_test())
+
+-- string.gsub edge cases
+local cases = {
+  { "hello", "z", "X" },
+  { "hello", "z", "%2" },
+  { 12345, "9", "X" },
+  { "a\\b\\\"c", "\\", "\\\\" },
+  { "1.2.3.4", "%.", "-", 2 },
+  { "a%b%c", "%%", "" },
+  { "abc", "b", "[%0][%%]" },
+  { "a\0b\0a", "a", "X" },
+  { "a\0b", "\0", "!" },
+  { "a\0b", "%z", "!" },
+  { "ababa", "a", { a = "A" } },
+  { "ababa", "a", function(m) return m:upper() end, 2 },
+  { "abc", ".", "x" },
+  { "aaa", "a", "b", 0 },
+  { "aaa", "a", "b", -1 },
+}
+for idx = 1, #cases do
+  local c = cases[idx]
+  local r, n
+  for iter = 1, 100 do
+    r, n = string.gsub(c[1], c[2], c[3], c[4])
+  end
+  print("GSUB", idx, #r, r:gsub("%z", "<NUL>"), n)
+end
+""",
 }
 
 

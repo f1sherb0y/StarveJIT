@@ -70,6 +70,18 @@ def test_c_api_embed():
     print("  [PASS] C-API embeddable library (libstarvejit.a + libstarvejit.so)")
 
 
+def test_recff_c():
+    src = os.path.join(ROOT, "tests", "c_api", "test_recff_c.c")
+    inc = os.path.join(ROOT, "vm", "src")
+    lib_a = os.path.join(ROOT, "lib", "libstarvejit.a")
+    with tempfile.TemporaryDirectory() as td:
+        bin_f = os.path.join(td, "test_recff_c")
+        run(["gcc", "-O2", f"-I{inc}", src, lib_a, "-lm", "-ldl", "-o", bin_f])
+        out = run([bin_f], timeout=30)
+        assert "RECFF_C_STRESS_OK" in out, f"Unexpected output: {out!r}"
+    print("  [PASS] Stage B recff_c direct leaf C-call stress suite (13 adversarial cases)")
+
+
 def test_260k_constants():
     with tempfile.TemporaryDirectory() as td:
         p = os.path.join(td, "bigk.lua")
@@ -338,6 +350,7 @@ def main():
     test_require_luac()
     test_260k_constants()
     test_c_api_embed()
+    test_recff_c()
     test_dst_bindings()
     test_real_dst_scripts()
     print("=== ALL CONFORMANCE TESTS PASSED! ===")

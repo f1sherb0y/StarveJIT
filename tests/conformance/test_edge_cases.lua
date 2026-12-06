@@ -911,4 +911,342 @@ do
   end
 end
 
+-- =========================================================================
+-- Stage A JIT Regression Tests: BC_FNEW, BC_UCLO, PROTO_CHILD tailcall/RETM,
+-- BC_VARG MULTRES at framedepth==0, and string.gsub 1-byte fast path
+-- =========================================================================
+do
+  -- 1. BC_FNEW: zero, parent, and immutable local upvalues in hot loops
+  local parent_uv = 100
+  local fns_zero, fns_local, fns_mixed = {}, {}, {}
+  for i = 1, 200 do
+    local a = i * 2
+    local b = "s" .. i
+    fns_zero[i] = function() return 42 end
+    fns_local[i] = function() return a, b end
+    fns_mixed[i] = function(k) return parent_uv + a + k end
+  end
+  for i = 1, 200 do
+    assert(fns_zero[i]() == 42)
+    local ra, rb = fns_local[i]()
+    assert(ra == i * 2 and rb == "s" .. i)
+    assert(fns_mixed[i](3) == 100 + i * 2 + 3)
+  end
+
+  -- 2. BC_FNEW stored into table / passed through dynamic slot & called on-trace
+  -- (Exercises rec_upvalue preclosed detection & non-constification)
+  local holder = {}
+  local sum_tbl = 0
+  for i = 1, 200 do
+    local x = i * 3
+    holder[(i % 4) + 1] = function() return x end
+    local f = holder[(i % 4) + 1]
+    sum_tbl = sum_tbl + f()
+  end
+  assert(sum_tbl == 3 * 200 * 201 / 2)
+
+  -- 2b. Nested outer -> mid -> inner closures capturing preclosed local upvalue
+  -- (inner captures x as a parent upvalue, NOT PROTO_UV_PRECLOSE, must still emit UREFC)
+  local nested_sum = 0
+  for i = 1, 200 do
+    local x = i * 5
+    local function mid()
+      local function inner()
+        return x
+      end
+      return inner()
+    end
+    nested_sum = nested_sum + mid()
+  end
+  assert(nested_sum == 5 * 200 * 201 / 2)
+
+  -- 2c. Pre-existing open upvalue on immutable local BEFORE loop + closure inside loop
+  local function pre_open_loop(val)
+    local pre = function() return val end
+    local tbl = {}
+    local s = 0
+    for i = 1, 200 do
+      tbl[1] = function() return val + i end
+      s = s + tbl[1]()
+    end
+    return pre(), s
+  end
+  local pv, ps = pre_open_loop(10)
+  assert(pv == 10 and ps == 200 * 10 + 200 * 201 / 2)
+
+  -- 3. local function f() self-recursion & nested capture (VSTACK_SELF_FN)
+  local rec_sum = 0
+  for i = 1, 200 do
+    local base = i
+    local function fact_add(n)
+      if n <= 0 then return base end
+      return n + fact_add(n - 1)
+    end
+    local function outer_self()
+      return function() return outer_self end
+    end
+    rec_sum = rec_sum + fact_add(4)
+    assert(outer_self()() == outer_self)
+  end
+  assert(rec_sum == 200 * 10 + 200 * 201 / 2)
+
+  -- 4. for-loop closures: immutable loop var vs mutated loop var vs generic for
+  local for_imm = {}
+  for i = 1, 150 do
+    for_imm[i] = function() return i end
+  end
+  for i = 1, 150 do assert(for_imm[i]() == i) end
+
+  local for_mut = {}
+  for i = 1, 150 do
+    local v = i
+    for_mut[i] = function() return v end
+    v = v + 1000
+  end
+  for i = 1, 150 do assert(for_mut[i]() == i + 1000) end
+
+  local gsrc = { a = 10, b = 20, c = 30, d = 40 }
+  for iter = 1, 100 do
+    local gres = {}
+    for k, v in pairs(gsrc) do
+      gres[k] = function() return k, v + iter end
+    end
+    for k, v in pairs(gsrc) do
+      local rk, rv = gres[k]()
+      assert(rk == k and rv == v + iter)
+    end
+  end
+
+  -- 5. BC_UCLO / rec_guard_no_openuv boundary: active open upvalue at ra / ra+1 / below ra
+  local function test_uclo_boundary()
+    local outer_mut = 0
+    local outer_get = function() return outer_mut end
+    local captured = {}
+    local function inner(i)
+      -- Slot 0 (i) is below inner block locals; slot 1 (m0) and slot 2 (m1) are in inner block
+      local dummy = 0
+      if i > 120 then
+        local m0 = i * 10
+        local m1 = i * 100
+        captured[#captured + 1] = function()
+          m0 = m0 + 1
+          m1 = m1 + 2
+          return m0, m1
+        end
+        m0 = m0 + 5
+        m1 = m1 + 6
+      else
+        local imm = i * 7
+        dummy = (function() return imm end)()
+      end
+      return dummy
+    end
+    local dsum = 0
+    for i = 1, 200 do
+      outer_mut = i
+      dsum = dsum + inner(i)
+    end
+    assert(outer_get() == 200)
+    assert(dsum == 7 * 120 * 121 / 2)
+    assert(#captured == 80)
+    for idx = 1, 80 do
+      local i = 120 + idx
+      local a, b = captured[idx]()
+      assert(a == i * 10 + 6 and b == i * 100 + 8)
+      local a2, b2 = captured[idx]()
+      assert(a2 == i * 10 + 7 and b2 == i * 100 + 10)
+    end
+  end
+  test_uclo_boundary()
+
+  -- 6. PROTO_CHILD tailcalls and BC_RETM (with and without open upvalues)
+  local function tail_target(x, y) return x + y, x - y end
+  local function proto_child_tc(i, capture_mut)
+    local a = i
+    if capture_mut then
+      local mut = i * 2
+      local f = function() return mut end
+      mut = mut + 1
+      return f, tail_target(a, 1)
+    end
+    local cb = function() return a end
+    return tail_target(cb(), 5)
+  end
+  for i = 1, 200 do
+    if i <= 150 then
+      local s, d = proto_child_tc(i, false)
+      assert(s == i + 5 and d == i - 5)
+    else
+      local f, s, d = proto_child_tc(i, true)
+      assert(f() == i * 2 + 1 and s == i + 1 and d == i - 1)
+    end
+  end
+
+  -- 7. BC_VARG MULTRES at framedepth == 0 (0, <numparams, 1, 3, nil holes, mixed types)
+  local function pack_varg(a, b, ...)
+    local function collect(...) return select("#", ...), { ... } end
+    return a, b, collect(...)
+  end
+  -- Also test direct loop inside vararg function (framedepth == 0 root trace!)
+  local function loop_varg_multres(n, ...)
+    local function sink(...)
+      local c = select("#", ...)
+      local s = c
+      if c >= 1 and type(select(1, ...)) == "number" then s = s + select(1, ...) end
+      if c >= 3 and type(select(3, ...)) == "number" then s = s + select(3, ...) end
+      return s
+    end
+    local acc = 0
+    for i = 1, n do
+      acc = acc + sink(...)
+    end
+    return acc
+  end
+  assert(loop_varg_multres(150) == 0)
+  assert(loop_varg_multres(150, 10) == 150 * 11)
+  assert(loop_varg_multres(150, 10, nil, 20) == 150 * 33)
+  assert(loop_varg_multres(150, "str", nil, 5, true, {}) == 150 * 10)
+  for i = 1, 150 do
+    local a, b, cnt, t = pack_varg(1)
+    assert(a == 1 and b == nil and cnt == 0 and #t == 0)
+    local a2, b2, cnt2, t2 = pack_varg(1, 2, 10, nil, "z")
+    assert(a2 == 1 and b2 == 2 and cnt2 == 3 and t2[1] == 10 and t2[2] == nil and t2[3] == "z")
+  end
+
+  -- 8. GC stress inside rec_fnew loops (verifies IR_OBAR & as->gcsteps on preclosed upvalues)
+  collectgarbage("setpause", 0)
+  collectgarbage("setstepmul", 1000)
+  local gc_fns = {}
+  for i = 1, 400 do
+    local tab = { v = i, tag = "tag_" .. i }
+    local str = "str_" .. i
+    gc_fns[i] = function() return tab.v, tab.tag, str end
+    if i % 13 == 0 then collectgarbage("step", 10) end
+  end
+  collectgarbage("collect")
+  for i = 1, 400 do
+    local v, tag, s = gc_fns[i]()
+    assert(v == i and tag == "tag_" .. i and s == "str_" .. i)
+  end
+  collectgarbage("setpause", 200)
+  collectgarbage("setstepmul", 200)
+
+  -- 9. string.gsub 1-byte literal fast path edge cases
+  for i = 1, 150 do
+    -- Zero matches (including invalid %2 repl which must not error on 0 matches, and number arg1)
+    local r, n = string.gsub("hello world", "z", "X")
+    assert(r == "hello world" and n == 0)
+    r, n = string.gsub("hello", "z", "%2")
+    assert(r == "hello" and n == 0)
+    r, n = string.gsub(12345, "9", "X")
+    assert(type(r) == "string" and r == "12345" and n == 0)
+    r, n = string.gsub("aaa", "a", "b", 0)
+    assert(r == "aaa" and n == 0)
+    r, n = string.gsub("aaa", "a", "b", -5)
+    assert(r == "aaa" and n == 0)
+    r, n = string.gsub("", "a", "b")
+    assert(r == "" and n == 0)
+
+    -- 1-byte literal & escaped punctuation with plain string/number/empty replacement
+    r, n = string.gsub('a\\b"c\nd', "\\", "\\\\")
+    assert(r == 'a\\\\b"c\nd' and n == 1)
+    r, n = string.gsub("1.2.3.4", "%.", "-", 2)
+    assert(r == "1-2-3.4" and n == 2)
+    r, n = string.gsub("a%b%c", "%%", "")
+    assert(r == "abc" and n == 2)
+    r, n = string.gsub("a+b+c", "%+", 9)
+    assert(r == "a9b9c" and n == 2)
+
+    -- Replacement containing % captures must NOT skip capture expansion
+    r, n = string.gsub("abc", "b", "[%0][%%]")
+    assert(r == "a[b][%]c" and n == 1)
+
+    -- NUL bytes in source and pattern
+    r, n = string.gsub("a\0b\0a", "a", "X")
+    assert(r == "X\0b\0X" and n == 2)
+    r, n = string.gsub("a\0b", "\0", "!")
+    assert(r == "!a!\0!b!" and n == 4) -- Lua 5.1: "\0" acts as empty pattern ""
+    r, n = string.gsub("a\0b", "%z", "!")
+    assert(r == "a!b" and n == 1)
+
+    -- Table and function replacements with 1-byte literal pattern
+    r, n = string.gsub("ababa", "a", { a = "A" })
+    assert(r == "AbAbA" and n == 3)
+    r, n = string.gsub("ababa", "z", function() error("should not run") end)
+    assert(r == "ababa" and n == 0)
+    r, n = string.gsub("ababa", "a", function(m) return m:upper() end, 2)
+    assert(r == "AbAba" and n == 2)
+
+    -- Magic single chars must NOT use literal fast path
+    r, n = string.gsub("abc", ".", "x")
+    assert(r == "xxx" and n == 3)
+    r, n = string.gsub("abc", "^", ">")
+    assert(r == ">abc" and n == 1)
+    r, n = string.gsub("abc", "$", "<")
+    assert(r == "abc<" and n == 1)
+  end
+
+  -- 9. Regression: stale TREF_FRAME gap clear on .luac high scratch regs + child upvals
+  do
+    local t = {}
+    for i = 1, 2000 do
+      t[i] = string.format("%d", i)
+      if i % 100 == 0 then t[i] = "x" end
+    end
+    do
+      local a0, a1, a2, a3, a4, a5, a6, a7 = 1, 2, 3, 4, 5, 6, 7, 8
+      local f = function() return a0, a1, a2, a3, a4, a5, a6, a7 end
+      local r0, _, _, _, _, _, _, r7 = f()
+      assert(r0 == 1 and r7 == 8)
+    end
+    assert(t[100] == "x" and t[101] == "101")
+  end
+
+  -- 10. Regression: string.dump(fn, true) preserves fixed prefix of { "A", f() } on .luac protos
+  do
+    _G.__sj_tsetm_prefix_h = function() return nil, "B", nil, "D", nil end
+    local function fn()
+      local t = { "A", _G.__sj_tsetm_prefix_h() }
+      return #t, t[1], t[2], t[3], t[4], t[5]
+    end
+    local function check_fn(f)
+      local n, v1, v2, v3, v4, v5 = f()
+      assert(n == 3 and v1 == "A" and v2 == nil and v3 == "B" and v4 == nil and v5 == "D")
+    end
+    check_fn(fn)
+    check_fn(assert(loadstring(string.dump(fn, false))))
+    check_fn(assert(loadstring(string.dump(fn, true))))
+    _G.__sj_tsetm_prefix_h = nil
+  end
+
+  -- 11. Regression: debug.setupvalue invalidates JIT-constified immutable upvalue (UpvalueHacker parity)
+  do
+    local x = 10
+    local function f() return x end
+    local function run(n)
+      local s = 0
+      for i = 1, n do s = s + f() end
+      return s
+    end
+    assert(run(200) == 2000)
+    debug.setupvalue(f, 1, 99)
+    assert(run(200) == 19800, "debug.setupvalue returned stale constified upvalue")
+    -- Also test on rec_fnew preclosed closure created in hot loop
+    local fns = {}
+    for i = 1, 200 do
+      local y = i
+      fns[i] = function() return y end
+    end
+    local target_fn = fns[150]
+    local function run2(n)
+      local s = 0
+      for i = 1, n do s = s + target_fn() end
+      return s
+    end
+    assert(run2(200) == 30000)
+    debug.setupvalue(target_fn, 1, 777)
+    assert(run2(200) == 155400, "debug.setupvalue on rec_fnew closure returned stale value")
+  end
+end
+
 print("CONFORMANCE_EDGE_CASES_OK")
