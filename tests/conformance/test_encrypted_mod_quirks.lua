@@ -420,9 +420,18 @@ do
       assert(n == 3 and a1 == "A" and a2 == nil and a3 == "B" and a4 == nil and a5 == "D")
       assert(f2("cl") == 223)
     end
+    -- Stripped dump directly on .luac-loaded proto (VM Bug #2 regression)
+    do
+      local dumped_s = string.dump(complex_fn, true)
+      assert(dumped_s:sub(1, 5) == "\27LuaQ")
+      local f2s = assert(loadstring(dumped_s))
+      debug.setupvalue(f2s, 1, 200)
+      assert(f2s("callmt") == 42)
+      local n, a1, a2, a3, a4, a5 = f2s("tsetm")
+      assert(n == 3 and a1 == "A" and a2 == nil and a3 == "B" and a4 == nil and a5 == "D")
+      assert(f2s("cl") == 223)
+    end
     -- Stripped dump on source-compiled proto (covers TSETM + CALLMT + closures)
-    -- TODO: once sj_luac51.c rev_dump_proto fixes BC_TSETM pre-copy timing for
-    -- .luac-loaded protos with strip=true, also test string.dump(complex_fn, true) directly.
     do
       local src_complex = assert(loadstring([[
         local up_secret = 100

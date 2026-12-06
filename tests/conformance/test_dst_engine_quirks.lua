@@ -274,9 +274,19 @@ local function test_upvaluehacker_and_mod_hooking()
     assert(hot_run(10) == 3 * 55 + 10)
   end
 
-  -- 3b. debug.setupvalue on an immutable upvalue (direct loop + top-level call)
-  -- TODO: Once lj_api.c lua_setupvalue clears uv->immutable & flushes JIT traces,
-  -- also assert hot-loop caller inlining an immutable-upval callee sees the mutation.
+  -- 3b. debug.setupvalue on an immutable upvalue (hot-loop caller inlining callee — VM Bug #3 regression)
+  do
+    local imm = 10
+    local function get_imm() return imm end
+    local function hot_caller(n)
+      local acc = 0
+      for i = 1, n do acc = acc + get_imm() end
+      return acc
+    end
+    assert(hot_caller(200) == 2000)
+    debug.setupvalue(get_imm, 1, 99)
+    assert(hot_caller(200) == 19800, "debug.setupvalue must invalidate constified JIT traces")
+  end
   do
     local imm = 10
     local function get_imm() return imm end
