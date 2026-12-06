@@ -21,6 +21,14 @@ MAKE_JOBS ?= $(shell nproc 2>/dev/null || echo 4)
 
 .PHONY: all vm dst vm-win64 dst-win64 clean test test-win64 diff-test test-upstream bench
 
+define atomic_install
+	@cp -f $(1) $(2).tmp.$$$$ && mv -f $(2).tmp.$$$$ $(2) || { rm -f $(2).tmp.$$$$; exit 1; }
+endef
+
+define atomic_install_exec
+	@cp -f $(1) $(2).tmp.$$$$ && chmod +x $(2).tmp.$$$$ && mv -f $(2).tmp.$$$$ $(2) || { rm -f $(2).tmp.$$$$; exit 1; }
+endef
+
 all: vm
 
 vm:
@@ -30,18 +38,18 @@ vm:
 	@echo linux > $(VM_DIR)/.target
 	$(MAKE) -C $(VM_DIR) -j$(MAKE_JOBS) BUILDMODE=mixed TARGET_SONAME=libstarvejit.so XCFLAGS="$(VM_XCFLAGS)"
 	@mkdir -p $(BIN_DIR) $(LIB_DIR)
-	@cp -f $(VM_DIR)/luajit $(STARVEJIT_BIN)
-	@cp -f $(VM_DIR)/libluajit.a $(STARVEJIT_A)
-	@cp -f $(VM_DIR)/libluajit.so $(STARVEJIT_SO)
+	$(call atomic_install_exec,$(VM_DIR)/luajit,$(STARVEJIT_BIN))
+	$(call atomic_install,$(VM_DIR)/libluajit.a,$(STARVEJIT_A))
+	$(call atomic_install,$(VM_DIR)/libluajit.so,$(STARVEJIT_SO))
+	$(call atomic_install_exec,$(ROOT)/tools/starvejit-prof,$(BIN_DIR)/starvejit-prof)
 	@echo "Built $(STARVEJIT_BIN), $(STARVEJIT_A), $(STARVEJIT_SO)"
 
 dst: vm
 	$(MAKE) -C $(DST_DIR) ROOT=$(ROOT)
 	@mkdir -p $(BIN_DIR) $(LIB_DIR)
-	@cp -f $(DST_DIR)/libstarvejit_dst.so $(STARVEJIT_DST_SO)
-	@cp -f $(DST_DIR)/libstarvejit_dst_bindings.a $(LIB_DIR)/libstarvejit_dst_bindings.a
-	@cp -f $(DST_DIR)/starvejit-dst-launch $(BIN_DIR)/starvejit-dst-launch
-	@chmod +x $(BIN_DIR)/starvejit-dst-launch
+	$(call atomic_install,$(DST_DIR)/libstarvejit_dst.so,$(STARVEJIT_DST_SO))
+	$(call atomic_install,$(DST_DIR)/libstarvejit_dst_bindings.a,$(LIB_DIR)/libstarvejit_dst_bindings.a)
+	$(call atomic_install_exec,$(DST_DIR)/starvejit-dst-launch,$(BIN_DIR)/starvejit-dst-launch)
 	@echo "Built $(STARVEJIT_DST_SO), $(LIB_DIR)/libstarvejit_dst_bindings.a, $(BIN_DIR)/starvejit-dst-launch"
 
 vm-win64:
@@ -55,17 +63,16 @@ vm-win64:
 		XCFLAGS="$(VM_XCFLAGS)" \
 		TARGET_LDFLAGS="-static-libgcc"
 	@mkdir -p $(BIN_DIR) $(LIB_DIR)
-	@cp -f $(VM_DIR)/luajit.exe $(STARVEJIT_WIN64_EXE)
-	@cp -f $(VM_DIR)/libluajit.a $(STARVEJIT_WIN64_A)
+	$(call atomic_install,$(VM_DIR)/luajit.exe,$(STARVEJIT_WIN64_EXE))
+	$(call atomic_install,$(VM_DIR)/libluajit.a,$(STARVEJIT_WIN64_A))
 	@echo "Built $(STARVEJIT_WIN64_EXE), $(STARVEJIT_WIN64_A)"
 
 dst-win64: vm-win64
 	$(MAKE) -C $(DST_DIR) ROOT=$(ROOT) WIN64_CC=$(WIN64_CROSS)gcc win64
 	@mkdir -p $(BIN_DIR) $(LIB_DIR)/win64
-	@cp -f $(DST_DIR)/win64_out/dbghelp.dll $(STARVEJIT_WIN64_DLL)
-	@cp -f $(DST_DIR)/starvejit-dst-win64-install $(BIN_DIR)/starvejit-dst-win64-install
-	@cp -f $(DST_DIR)/starvejit-dst-win64-uninstall $(BIN_DIR)/starvejit-dst-win64-uninstall
-	@chmod +x $(BIN_DIR)/starvejit-dst-win64-install $(BIN_DIR)/starvejit-dst-win64-uninstall
+	$(call atomic_install,$(DST_DIR)/win64_out/dbghelp.dll,$(STARVEJIT_WIN64_DLL))
+	$(call atomic_install_exec,$(DST_DIR)/starvejit-dst-win64-install,$(BIN_DIR)/starvejit-dst-win64-install)
+	$(call atomic_install_exec,$(DST_DIR)/starvejit-dst-win64-uninstall,$(BIN_DIR)/starvejit-dst-win64-uninstall)
 	@echo "Built $(STARVEJIT_WIN64_DLL), $(BIN_DIR)/starvejit-dst-win64-install, $(BIN_DIR)/starvejit-dst-win64-uninstall"
 
 test: vm dst
@@ -89,6 +96,7 @@ clean:
 	@if [ -f $(DST_DIR)/Makefile ]; then $(MAKE) -C $(DST_DIR) clean; fi
 	@rm -f $(STARVEJIT_BIN) $(STARVEJIT_A) $(STARVEJIT_SO) $(STARVEJIT_DST_SO) \
 		$(LIB_DIR)/libstarvejit_dst_bindings.a $(BIN_DIR)/starvejit-dst-launch \
+		$(BIN_DIR)/starvejit-prof \
 		$(STARVEJIT_WIN64_EXE) $(STARVEJIT_WIN64_A) $(STARVEJIT_WIN64_DLL) \
 		$(BIN_DIR)/starvejit-dst-win64-install $(BIN_DIR)/starvejit-dst-win64-uninstall
 	@rmdir $(LIB_DIR)/win64 2>/dev/null || true

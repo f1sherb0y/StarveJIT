@@ -118,6 +118,9 @@ typedef struct DstProfile {
   uintptr_t off_lua_geterror;
   uintptr_t off_klei_srand;
   uintptr_t off_klei_rand;
+  uintptr_t off_simlua_file;
+  uintptr_t off_rdata;
+  size_t    sz_rdata;
 } DstProfile;
 
 static const DstProfile g_profiles[] = {
@@ -132,7 +135,10 @@ static const DstProfile g_profiles[] = {
     0x496360UL,  /* db_errorfb (debug.traceback) */
     0x4893e0UL,  /* lua_geterror */
     0x3d2b80UL,  /* klei_srand (PCG32 TLS) */
-    0x3d29c0UL   /* klei_rand  (PCG32 TLS) */
+    0x3d29c0UL,  /* klei_rand  (PCG32 TLS) */
+    0x4d5ab8UL,  /* simluaproxy.cpp literal */
+    0x4ba000UL,  /* .rdata RVA */
+    0x0eff4fUL   /* .rdata VirtualSize */
   },
   {
     "DST Dedicated Server x64 (build 765779)",
@@ -145,7 +151,10 @@ static const DstProfile g_profiles[] = {
     0x42f4f0UL,  /* db_errorfb (debug.traceback) */
     0x422570UL,  /* lua_geterror */
     0x36b8b0UL,  /* klei_srand (PCG32 TLS) */
-    0x36b6f0UL   /* klei_rand  (PCG32 TLS) */
+    0x36b6f0UL,  /* klei_rand  (PCG32 TLS) */
+    0x45df30UL,  /* simluaproxy.cpp literal */
+    0x447000UL,  /* .rdata RVA */
+    0x0ccb07UL   /* .rdata VirtualSize */
   }
 };
 
@@ -256,9 +265,26 @@ static int sj_dst_has_error(void)
   return ((dst_geterror_fn)(g_exe_base + g_profile->off_lua_geterror))() != NULL;
 }
 
+static void sj_dst_prof_push(void *self, const char *name, const char *file, int line)
+{
+  unsigned char cat = (line == 198 && g_profile &&
+                       file == (const char *)(g_exe_base + g_profile->off_simlua_file)) ? 1 : 0;
+  (void)self;
+  starvejit_profiler_zone_push(name, file, line, cat);
+}
+
+static void sj_dst_prof_pop(void *self)
+{
+  (void)self;
+  starvejit_profiler_zone_pop();
+}
+
 static int sj_dst_pcall_checked(lua_State *L, int nargs, int nresults, int errfunc)
 {
-  int rc = lua_pcall(L, nargs, nresults, errfunc);
+  int rc;
+  starvejit_profiler_lua_enter(L);
+  rc = lua_pcall(L, nargs, nresults, errfunc);
+  starvejit_profiler_lua_leave(L);
   if (rc == 0 && sj_dst_has_error())
     rc = LUA_ERRRUN;
   return rc;
@@ -478,6 +504,10 @@ static const WinHookEntry g_hooks_765779[] = {
   /* DST C++ helpers touching PUC-Rio Lua 5.1 internals */
   { 0x129f80, 0x11cec0, {0x88, 0x91, 0xc1, 0x00}, (void *)sj_dst_set_io_sandboxed,       "dst_set_io_sandboxed" },
   { 0x139940, 0x129010, {0x40, 0x53, 0x48, 0x83}, (void *)sj_dst_register_debug_getsize, "dst_register_debug_getsize" },
+
+  /* DST native C++ cProfiler::Push / cProfiler::Pop (also covers cScopedProfile & TheSim:ProfilerPush/Pop) */
+  { 0x3cb200, 0x364700, {0x40, 0x55, 0x56, 0x41}, (void *)sj_dst_prof_push,              "dst_profiler_push" },
+  { 0x3cb410, 0x364910, {0x40, 0x57, 0x48, 0x83}, (void *)sj_dst_prof_pop,               "dst_profiler_pop" },
 
   /* lapi.obj */
   { 0x482b00, 0x41bc80, {0x48, 0x89, 0x5c, 0x24}, (void *)lua_checkstack,        "lua_checkstack" },
@@ -816,6 +846,10 @@ static void starvejit_dst_inject_init(void)
   }
 
   g_dst_hooked = 1;
+  starvejit_profiler_set_host_info(prof->is_client ? "DST-Client-Win64" : "DST-Server-Win64",
+                                   g_exe_base);
+  /* Strictly read-only PE .rdata section, never covering writable .data/.tls. */
+  starvejit_profiler_set_static_range(g_exe_base + prof->off_rdata, prof->sz_rdata);
   {
     const char *jit_env = getenv("STARVEJIT_DST_JIT");
     int jit_on = !(jit_env && strcmp(jit_env, "0") == 0);

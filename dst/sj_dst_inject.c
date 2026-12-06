@@ -59,6 +59,24 @@ static int g_dst_hooked = 0;
 /* Klei custom thread-local PCG32 srand/rand shared by WorldSim and math.random */
 #define DST_OFF_KLEI_SRAND   0x34af10UL
 #define DST_OFF_KLEI_RAND    0x34af50UL
+/* Klei native cProfiler::Push / cScopedProfile::ctor / cProfiler::Pop & simluaproxy.cpp */
+#define DST_OFF_PROF_PUSH    0x34aec0UL
+#define DST_OFF_PROF_SCOPED  0x34aee0UL
+#define DST_OFF_PROF_POP     0x34aa40UL
+#define DST_OFF_SIMLUA_FILE  0x449d30UL
+
+static void sj_dst_prof_push(void *self, const char *name, const char *file, int line)
+{
+  unsigned char cat = (line == 198 && file == (const char *)(g_pie_base + DST_OFF_SIMLUA_FILE)) ? 1 : 0;
+  (void)self;
+  starvejit_profiler_zone_push(name, file, line, cat);
+}
+
+static void sj_dst_prof_pop(void *self)
+{
+  (void)self;
+  starvejit_profiler_zone_pop();
+}
 
 typedef const char *(*dst_geterror_fn)(void);
 
@@ -70,7 +88,10 @@ static int sj_dst_has_error(void)
 
 static int sj_dst_pcall_checked(lua_State *L, int nargs, int nresults, int errfunc)
 {
-  int rc = lua_pcall(L, nargs, nresults, errfunc);
+  int rc;
+  starvejit_profiler_lua_enter(L);
+  rc = lua_pcall(L, nargs, nresults, errfunc);
+  starvejit_profiler_lua_leave(L);
   if (rc == 0 && sj_dst_has_error())
     rc = LUA_ERRRUN;
   return rc;
@@ -386,6 +407,11 @@ static const HookEntry g_hooks_765779[] = {
   { 0x1c54f0, (void *)sj_dst_set_io_sandboxed,       "dst_set_io_sandboxed" },
   { 0x1c8960, (void *)sj_dst_register_debug_getsize, "dst_register_debug_getsize" },
 
+  /* DST native C++ cProfiler::Push / cScopedProfile / cProfiler::Pop */
+  { DST_OFF_PROF_PUSH,   (void *)sj_dst_prof_push,   "dst_profiler_push" },
+  { DST_OFF_PROF_SCOPED, (void *)sj_dst_prof_push,   "dst_profiler_scoped_push" },
+  { DST_OFF_PROF_POP,    (void *)sj_dst_prof_pop,    "dst_profiler_pop" },
+
   /* lapi.o */
   { 0x41ffc0, (void *)lua_checkstack,        "lua_checkstack" },
   { 0x420060, (void *)lua_xmove,             "lua_xmove" },
@@ -683,6 +709,10 @@ static void starvejit_dst_inject_init(void)
            PROT_READ | PROT_EXEC);
 
   g_dst_hooked = 1;
+  starvejit_profiler_set_host_info("DST-Server-Linux", g_pie_base);
+  /* Strictly read-only ELF .rodata PT_LOAD segment (0x43d000..0x5138e8),
+     never covering writable .data/.bss. */
+  starvejit_profiler_set_static_range(g_pie_base + 0x43d000UL, 0x0d68e8UL);
   /* Route StarveJIT's math.random / math.randomseed through Klei's thread-local
      PCG32 PRNG (shared with DST C++ WorldSim) for 100% worldgen seed parity. */
   starvejit_set_prng_hooks(

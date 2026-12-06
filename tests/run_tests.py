@@ -82,6 +82,42 @@ def test_recff_c():
     print("  [PASS] Stage B recff_c direct leaf C-call stress suite (21 adversarial cases)")
 
 
+def test_profiler_mt():
+    src = os.path.join(ROOT, "tests", "c_api", "test_profiler_mt.c")
+    inc = os.path.join(ROOT, "vm", "src")
+    lib_a = os.path.join(ROOT, "lib", "libstarvejit.a")
+    with tempfile.TemporaryDirectory() as td:
+        bin_f = os.path.join(td, "test_profiler_mt")
+        out_p = os.path.join(td, "mt_test.sjprof")
+        run(["gcc", "-O2", "-pthread", f"-I{inc}", src, lib_a, "-lm", "-ldl", "-o", bin_f])
+        out = run([bin_f, out_p], timeout=30)
+        assert "PROFILER_MT_STRESS_OK" in out, f"Unexpected output: {out!r}"
+        # Verify multi-threaded binary capture AND live dump parse cleanly!
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import sjprof
+        prof = sjprof.parse_sjprof(out_p)
+        assert len(prof.threads) >= 2, f"Expected >=2 threads in MT capture, got {len(prof.threads)}"
+        live_prof = sjprof.parse_sjprof(out_p + ".live")
+        assert live_prof.duration_wall_ns > 0, f"Live dump duration_wall_ns must be > 0, got {live_prof.duration_wall_ns}"
+        assert len(live_prof.threads) >= 2, f"Expected >=2 threads in live dump, got {len(live_prof.threads)}"
+        recff_prof = sjprof.parse_sjprof(out_p + ".recff")
+        assert recff_prof.summary["async_vm_ticks"][2] >= 1, "Expected async C (from Lua) ticks >= 1 for Stage-B recff_c"
+        c_samples = [sp for sp in recff_prof.samples if sp.vmstate == "C"]
+        assert len(c_samples) >= 1, (
+            f"Expected synchronous samples with vmstate=='C' during Stage-B recff_c, got vmstates="
+            f"{[sp.vmstate for sp in recff_prof.samples[:20]]}"
+        )
+        assert all(sp.traceno == 0 for sp in c_samples), "Stage-B recff_c 'C' samples must have traceno==0"
+    print("  [PASS] Advanced Profiler multi-threaded C-API stress & close-while-active safety")
+
+
+def test_profiler_cli():
+    cli_test = os.path.join(ROOT, "tests", "test_sjprof_cli.py")
+    out = run([sys.executable, cli_test], timeout=30)
+    assert "PASS" in out, f"Unexpected CLI test output: {out!r}"
+    print(out.strip())
+
+
 def test_260k_constants():
     with tempfile.TemporaryDirectory() as td:
         p = os.path.join(td, "bigk.lua")
@@ -354,6 +390,8 @@ def main():
                   "CONFORMANCE_POLYMORPHIC_PIC_OK")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_gc_generational.lua"),
                   "CONFORMANCE_GC_GENERATIONAL_OK")
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_profiler.lua"),
+                  "CONFORMANCE_PROFILER_OK")
     test_hostile_luac_fuzz()
     test_cross_vm_tsetm_dump()
     test_large_static_dump()
@@ -361,6 +399,8 @@ def main():
     test_260k_constants()
     test_c_api_embed()
     test_recff_c()
+    test_profiler_mt()
+    test_profiler_cli()
     test_dst_bindings()
     test_real_dst_scripts()
     print("=== ALL CONFORMANCE TESTS PASSED! ===")
