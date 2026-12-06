@@ -317,6 +317,14 @@ static inline int sj_is_pure_client(void)
   return (net_mgr != NULL && net_mgr[0x309] == 0);
 }
 
+static inline int sj_client_done_loading_map(void)
+{
+  /* cNetworkManager::m_doneLoadingMap = [0x500] (set by TheNet:DoneLoadingMap
+     at 0x1401c8605; cleared on ctor/reset/disconnect at 0x1401c7cc8 & 0x1401c9758). */
+  uint8_t *net_mgr = *(uint8_t *const *)(g_opt_exe_base + 0x5faaf0UL);
+  return (net_mgr != NULL && net_mgr[0x500] != 0);
+}
+
 static inline int64_t sj_qpc_now(void)
 {
   LARGE_INTEGER li;
@@ -1807,8 +1815,20 @@ static int sj_pending_drain(void)
   return 1;
 }
 
-static void *g_pace_conn_seen = NULL;
-static int64_t g_pace_conn_first_qpc = 0;
+static void   *g_pace_conn_seen = NULL;
+static int     g_pace_join_complete = 0;
+static int     g_pace_saw_join_burst = 0;
+static int64_t g_pace_map_done_qpc = 0;
+static int64_t g_pace_last_join_burst_qpc = 0;
+
+static void sj_pace_reset_join_state(void)
+{
+  g_pace_conn_seen = NULL;
+  g_pace_join_complete = 0;
+  g_pace_saw_join_burst = 0;
+  g_pace_map_done_qpc = 0;
+  g_pace_last_join_burst_qpc = 0;
+}
 
 static int sj_on_frame_packet_hook(void *rm, void *pkt, uint8_t *data,
                                    uint32_t length, const SjRakNetGUID *guid,
@@ -1822,12 +1842,30 @@ static int sj_on_frame_packet_hook(void *rm, void *pkt, uint8_t *data,
   uint32_t construct_count = 0;
   uint32_t destruct_count = 0;
   uint64_t needed_bits;
+  int64_t now_qpc;
   void **replicas = NULL;
   uint64_t *net_ids = NULL;
   uint8_t *is_new = NULL;
 
-  if (!g_opt3_ready || g_pending.active || !has_construction ||
-      !sj_is_pure_client() || g_client_net_budget_ms <= 0.0) {
+  if (!g_opt3_ready || g_pending.active || !sj_is_pure_client() ||
+      g_client_net_budget_ms <= 0.0) {
+    return g_orig_on_frame_packet(rm, pkt, data, length, guid,
+                                  ignore_bytes, world_id, timestamp, has_construction);
+  }
+
+  /* While map loading / shard migration / world reset is in progress
+     (cNetworkManager::m_doneLoadingMap == 0), reset join-completion tracking
+     and always run OnFramePacket atomically. */
+  if (!sj_client_done_loading_map()) {
+    if (g_pace_conn_seen != NULL || g_pace_join_complete ||
+        g_pace_saw_join_burst || g_pace_map_done_qpc != 0) {
+      sj_pace_reset_join_state();
+    }
+    return g_orig_on_frame_packet(rm, pkt, data, length, guid,
+                                  ignore_bytes, world_id, timestamp, has_construction);
+  }
+
+  if (!has_construction) {
     return g_orig_on_frame_packet(rm, pkt, data, length, guid,
                                   ignore_bytes, world_id, timestamp, has_construction);
   }
@@ -1845,8 +1883,21 @@ static int sj_on_frame_packet_hook(void *rm, void *pkt, uint8_t *data,
   }
 
   if (conn != g_pace_conn_seen) {
+    sj_pace_reset_join_state();
     g_pace_conn_seen = conn;
-    g_pace_conn_first_qpc = sj_qpc_now();
+  }
+
+  now_qpc = sj_qpc_now();
+  if (g_pace_map_done_qpc == 0)
+    g_pace_map_done_qpc = now_qpc;
+
+  if (!g_pace_join_complete && g_qpc_freq > 0) {
+    if (g_pace_saw_join_burst) {
+      if ((now_qpc - g_pace_last_join_burst_qpc) >= g_qpc_freq * 2LL)
+        g_pace_join_complete = 1;
+    } else if ((now_qpc - g_pace_map_done_qpc) >= g_qpc_freq * 5LL) {
+      g_pace_join_complete = 1;
+    }
   }
 
   /* Peek construction + destruction counts without mutating RM3 state. */
@@ -1857,12 +1908,18 @@ static int sj_on_frame_packet_hook(void *rm, void *pkt, uint8_t *data,
   if (g_bs_read_bit(&peek_bs))
     sj_bs_read_range_u32(&peek_bs, &destruct_count);
 
-  /* Exempt small ticks and the initial 3.0s world-join loading window so
-     wilson + player_classified / inventorybar always materialize atomically
-     before HUD opens (Bullet Layer A/B/C + VisOpt still run at full speed). */
-  if (construct_count <= 16 ||
-      (g_qpc_freq > 0 &&
-       (sj_qpc_now() - g_pace_conn_first_qpc) < g_qpc_freq * 3LL)) {
+  /* Exempt small ticks and the entire initial world-join snapshot burst until
+     2.0s after the final initial-join burst packet (or 5.0s after DoneLoadingMap
+     if no >16 burst occurred). Splitting the initial join snapshot breaks
+     player_classified._parent / inventorybar / PostProcessor bloom init. */
+  if (construct_count <= 16) {
+    g_bs_dtor(&peek_bs);
+    return g_orig_on_frame_packet(rm, pkt, data, length, guid,
+                                  ignore_bytes, world_id, timestamp, has_construction);
+  }
+  if (!g_pace_join_complete) {
+    g_pace_saw_join_burst = 1;
+    g_pace_last_join_burst_qpc = now_qpc;
     g_bs_dtor(&peek_bs);
     return g_orig_on_frame_packet(rm, pkt, data, length, guid,
                                   ignore_bytes, world_id, timestamp, has_construction);
@@ -1971,8 +2028,7 @@ static void *sj_rakpeer_receive_hook(void *peer)
 static void sj_on_closed_conn_hook(void *rm, const void *sys_addr,
                                    const SjRakNetGUID *guid, int reason)
 {
-  g_pace_conn_seen = NULL;
-  g_pace_conn_first_qpc = 0;
+  sj_pace_reset_join_state();
   if (g_opt3_ready && g_pending.active && g_pending.rm == rm) {
     if (!guid || guid->g == g_pending.conn_guid.g) {
       int can_dealloc = (g_pending.peer != NULL && sj_rakpeer_is_active(g_pending.peer));
@@ -1984,8 +2040,7 @@ static void sj_on_closed_conn_hook(void *rm, const void *sys_addr,
 
 static void sj_rm3_dtor_hook(void *rm)
 {
-  g_pace_conn_seen = NULL;
-  g_pace_conn_first_qpc = 0;
+  sj_pace_reset_join_state();
   if (g_opt3_ready && g_pending.active && g_pending.rm == rm) {
     /* Never call peer->DeallocatePacket during ~ReplicaManager3 teardown. */
     sj_pending_release(0);
