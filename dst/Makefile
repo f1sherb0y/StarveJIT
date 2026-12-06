@@ -19,13 +19,16 @@ all: libstarvejit_dst_bindings.a libstarvejit_dst.so
 sj_dst_bindings.o: sj_dst_bindings.c sj_dst_bindings.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-sj_dst_inject.o: sj_dst_inject.c sj_dst_bindings.h
+sj_dst_opt_linux.o: sj_dst_opt_linux.c sj_dst_opt_linux.h
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+sj_dst_inject.o: sj_dst_inject.c sj_dst_bindings.h sj_dst_opt_linux.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 libstarvejit_dst_bindings.a: sj_dst_bindings.o
 	ar rcs $@ $^
 
-libstarvejit_dst.so: sj_dst_inject.o sj_dst_bindings.o
+libstarvejit_dst.so: sj_dst_inject.o sj_dst_bindings.o sj_dst_opt_linux.o
 	$(CC) -o $@ $^ $(LDFLAGS)
 
 win64: $(WIN64_DLL)
