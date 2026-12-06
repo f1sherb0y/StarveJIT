@@ -423,6 +423,71 @@ static int c_late_loadstring(lua_State *L) {
   return 1;
 }
 
+/* 22. All-type round-trip C function (tests unboxed sj_ccall_raw for every type + NULL lightud) */
+static int c_all_types_rt(lua_State *L) {
+  g_exec_count++;
+  /* Args: (1)num, (2)bool, (3)nil, (4)str, (5)tab, (6)udata, (7)lightud, (8)null_lightud */
+  double n = lua_tonumber(L, 1);
+  int b = lua_toboolean(L, 2);
+  int isnil = lua_isnil(L, 3);
+  size_t slen = 0;
+  const char *s = lua_tolstring(L, 4, &slen);
+  int istab = lua_istable(L, 5);
+  int *ud = (int *)lua_touserdata(L, 6);
+  void *lud = lua_touserdata(L, 7);
+  void *nlud = lua_touserdata(L, 8);
+  assert(isnil && s != NULL && slen >= 1 && istab && ud != NULL);
+  assert(lud == (void *)(uintptr_t)0x56780 && nlud == NULL);
+  lua_pushnumber(L, n + (double)(*ud) + (double)slen);
+  lua_pushboolean(L, !b);
+  lua_pushnil(L);
+  lua_pushvalue(L, 4);
+  lua_pushvalue(L, 5);
+  lua_pushvalue(L, 6);
+  lua_pushlightuserdata(L, nlud);
+  return 7;
+}
+
+/* 23. Helper pushing userdata and lightuserdata (including NULL lightuserdata) */
+static int c_make_ud_bundle(lua_State *L) {
+  int *ud = (int *)lua_newuserdata(L, sizeof(int));
+  *ud = (int)lua_tointeger(L, 1);
+  lua_pushlightuserdata(L, (void *)(uintptr_t)0x56780);
+  lua_pushlightuserdata(L, NULL);
+  return 3;
+}
+
+/* 24. Polymorphic & >7 MULTRES GC-object producer with GC step + late error unwind */
+static int c_poly_gc_ext(lua_State *L) {
+  int mode = (int)lua_tointeger(L, 1);
+  int i = (int)lua_tointeger(L, 2);
+  g_exec_count++;
+  if (mode == 0) {
+    /* Stable fast path: returns 2 numbers */
+    lua_pushinteger(L, i);
+    lua_pushinteger(L, i * 2);
+    return 2;
+  } else if (mode == 1) {
+    /* Polymorphic >7 MULTRES returning 16 freshly allocated tables + strings! */
+    int k;
+    luaL_checkstack(L, 24, "poly_gc_ext");
+    for (k = 1; k <= 16; k++) {
+      char buf[32];
+      lua_createtable(L, 2, 0);
+      snprintf(buf, sizeof(buf), "g_%d_%d", i, k);
+      lua_pushstring(L, buf);
+      lua_rawseti(L, -2, 1);
+      lua_pushinteger(L, i * 100 + k);
+      lua_rawseti(L, -2, 2);
+    }
+    return 16;
+  } else {
+    /* Throw after allocating objects to verify sj_ccall_poly_flag unwind cleanup */
+    lua_createtable(L, 4, 0);
+    return luaL_error(L, "poly_gc_err_%d", i);
+  }
+}
+
 static const char *LUA_SCRIPT =
 "local T = _G.TEST_C\n"
 "local function check_exec(exp, name)\n"
@@ -918,6 +983,121 @@ static const char *LUA_SCRIPT =
 "  check_exec(200, 'test21_late_loadstring')\n"
 "end\n"
 "\n"
+"-- Test 22 (Track B3): recff_c inside side trace AFTER IR_RETF (J->retdepth > 0, zero stitches!)\n"
+"do\n"
+"  T.reset()\n"
+"  local function inner_hot(n)\n"
+"    local s = 0\n"
+"    for i = 1, n do s = s + i end\n"
+"    return s\n"
+"  end\n"
+"  local function outer_retf_ccall(k)\n"
+"    local a = inner_hot(70)\n"
+"    -- Side trace exiting inner_hot returns via IR_RETF (retdepth=1) then calls leaf C funcs!\n"
+"    local x, y, z = T.get_pos(k)\n"
+"    local ev = T.is_even(k)\n"
+"    T.void_add(k, ev and 1 or 0)\n"
+"    return a + x + y + z\n"
+"  end\n"
+"  local prof = starvejit.profiler\n"
+"  assert(prof.start({ sample_us = 0, alloc_bytes = 0 }) == true)\n"
+"  local tot = 0\n"
+"  for k = 1, 200 do\n"
+"    tot = tot + outer_retf_ccall(k)\n"
+"  end\n"
+"  local sum = prof.stop()\n"
+"  -- Exact check: 200 calls * 3 leaf C functions = 600\n"
+"  check_exec(600, 'test22_retdepth_ccall')\n"
+"  assert(tot == 200 * (70 * 71 / 2) + 7.5 * (200 * 201 / 2))\n"
+"  assert(sum.jit.compiles >= 2 and sum.jit.aborts == 0,\n"
+"    string.format('test22 expected >=2 compiles and 0 aborts, got c=%d a=%d', sum.jit.compiles, sum.jit.aborts))\n"
+"end\n"
+"\n"
+"-- Test 23 (Track B3): Unboxed sj_ccall_raw all-type round-trip (incl. full udata & NULL lightud)\n"
+"do\n"
+"  T.reset()\n"
+"  local ud, lud, nlud = T.make_ud_bundle(33)\n"
+"  local tb = { k = 99 }\n"
+"  local s_acc = 0\n"
+"  for i = 1, 250 do\n"
+"    local b = (i % 2 == 0)\n"
+"    local str = (i % 2 == 0) and 'abcd' or 'xyz'\n"
+"    local r1, r2, r3, r4, r5, r6, r7 = T.all_types_rt(i, b, nil, str, tb, ud, lud, nlud)\n"
+"    assert(r1 == i + 33 + #str)\n"
+"    assert(r2 == (not b))\n"
+"    assert(r3 == nil)\n"
+"    assert(r4 == str)\n"
+"    assert(r5 == tb and r5.k == 99)\n"
+"    assert(r6 == ud)\n"
+"    assert(r7 == nlud)\n"
+"    s_acc = s_acc + r1\n"
+"  end\n"
+"  check_exec(250, 'test23_all_types_raw')\n"
+"  assert(s_acc > 0)\n"
+"end\n"
+"\n"
+"-- Test 24 (Track B3): sj_ccall_poly + >7 MULTRES sj_ccall_poly_ext GC rooting & error unwind\n"
+"do\n"
+"  T.reset()\n"
+"  local function pack_ext(mode, i)\n"
+"    return { T.poly_gc_ext(mode, i) }\n"
+"  end\n"
+"  local errs = 0\n"
+"  for i = 1, 260 do\n"
+"    local mode = 0\n"
+"    if i == 150 or i == 180 or i == 210 then mode = 1\n"
+"    elseif i == 165 or i == 225 then mode = 2 end\n"
+"    local ok, res = pcall(pack_ext, mode, i)\n"
+"    if mode == 2 then\n"
+"      assert(not ok and tostring(res):find('poly_gc_err_' .. i, 1, true))\n"
+"      errs = errs + 1\n"
+"    else\n"
+"      assert(ok)\n"
+"      if mode == 0 then\n"
+"        assert(#res == 2 and res[1] == i and res[2] == i * 2)\n"
+"      else\n"
+"        assert(#res == 16)\n"
+"        for k = 1, 16 do\n"
+"          assert(res[k][1] == ('g_' .. i .. '_' .. k) and res[k][2] == i * 100 + k)\n"
+"        end\n"
+"      end\n"
+"    end\n"
+"    if i % 10 == 0 then collectgarbage('step', 20) end\n"
+"  end\n"
+"  collectgarbage('collect')\n"
+"  assert(errs == 2)\n"
+"  check_exec(260, 'test24_poly_gc_ext')\n"
+"end\n"
+"\n"
+"-- Test 25 (Track B3): Fresh coroutine first-C-call headroom (LJ_STACK_START=64, +LUA_MINSTACK)\n"
+"do\n"
+"  T.reset()\n"
+"  -- Warm up hot C-call helper on main thread first\n"
+"  local function coro_tick(n)\n"
+"    local s = 0\n"
+"    for i = 1, n do\n"
+"      local x, y, z = T.get_pos(i)\n"
+"      local ev = T.is_even(i)\n"
+"      s = s + x + y + z + (ev and 1 or 0)\n"
+"    end\n"
+"    return s\n"
+"  end\n"
+"  assert(coro_tick(100) > 0)\n"
+"  T.reset()\n"
+"  -- Spawn 400 brand-new coroutines that immediately enter the already-compiled trace!\n"
+"  local tot = 0\n"
+"  for c = 1, 400 do\n"
+"    local co = coroutine.create(function()\n"
+"      return coro_tick(5)\n"
+"    end)\n"
+"    local ok, v = coroutine.resume(co)\n"
+"    assert(ok and v == 7.5 * 15 + 2)\n"
+"    tot = tot + v\n"
+"  end\n"
+"  check_exec(400 * 5 * 2, 'test25_coro_headroom')\n"
+"  assert(tot == 400 * (7.5 * 15 + 2))\n"
+"end\n"
+"\n"
 "print('RECFF_C_STRESS_OK')\n";
 
 int main(void) {
@@ -961,6 +1141,9 @@ int main(void) {
   lua_pushcfunction(L, c_multres_wild);  lua_setfield(L, -2, "multres_wild");
   lua_pushcfunction(L, c_pcall_grow_then_err); lua_setfield(L, -2, "pcall_grow_then_err");
   lua_pushcfunction(L, c_late_loadstring); lua_setfield(L, -2, "late_loadstring");
+  lua_pushcfunction(L, c_all_types_rt);    lua_setfield(L, -2, "all_types_rt");
+  lua_pushcfunction(L, c_make_ud_bundle);  lua_setfield(L, -2, "make_ud_bundle");
+  lua_pushcfunction(L, c_poly_gc_ext);     lua_setfield(L, -2, "poly_gc_ext");
   lua_setglobal(L, "TEST_C");
 
   if (luaL_loadstring(L, LUA_SCRIPT) != 0 || lua_pcall(L, 0, 0, 0) != 0) {
