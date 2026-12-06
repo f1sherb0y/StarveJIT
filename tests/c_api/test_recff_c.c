@@ -265,6 +265,164 @@ static int c_late_gc_hook(lua_State *L) {
   return 1;
 }
 
+/* 15. Allocates fresh table and returns it (tests GCROOT_SJ_CCALL_TAB write barrier) */
+static int c_alloc_ret(lua_State *L) {
+  g_exec_count++;
+  lua_createtable(L, 4, 4);
+  lua_pushinteger(L, g_exec_count);
+  lua_rawseti(L, -2, 1);
+  return 1;
+}
+
+/* 16. Late lua_resume inside recorded leaf C function */
+static int c_late_resume(lua_State *L) {
+  g_exec_count++;
+  if (g_exec_count == 100) {
+    lua_State *co = lua_tothread(L, 1);
+    int st = lua_resume(co, 0);
+    lua_settop(co, 0);
+    lua_pushinteger(L, st);
+    return 1;
+  }
+  lua_pushinteger(L, g_exec_count);
+  return 1;
+}
+
+/* 17. Late lua_setupvalue / lua_sethook / lua_setmetatable(basemt) inside sj_jit_ccall */
+static int g_line_hits = 0;
+static void line_count_hook(lua_State *L, lua_Debug *ar) {
+  (void)L; (void)ar;
+  g_line_hits++;
+}
+
+static int c_get_line_hits(lua_State *L) {
+  lua_pushinteger(L, g_line_hits);
+  return 1;
+}
+
+static int c_reset_line_hits(lua_State *L) {
+  (void)L;
+  g_line_hits = 0;
+  return 0;
+}
+
+static int c_late_setupval(lua_State *L) {
+  g_exec_count++;
+  if ((int)lua_tointeger(L, 2) == 180) {
+    lua_pushinteger(L, 99);
+    lua_setupvalue(L, 1, 1);
+  }
+  return 0;
+}
+
+static int c_late_line_hook(lua_State *L) {
+  g_exec_count++;
+  if ((int)lua_tointeger(L, 1) == 180) {
+    lua_sethook(L, line_count_hook, LUA_MASKLINE, 0);
+  }
+  return 0;
+}
+
+static int c_late_setbasemt(lua_State *L) {
+  g_exec_count++;
+  if ((int)lua_tointeger(L, 1) == 180) {
+    lua_pushboolean(L, 1);
+    lua_newtable(L);
+    lua_setmetatable(L, -2);
+    lua_pop(L, 1);
+  }
+  return 0;
+}
+
+/* 18. Stack inspection via lua_getstack/lua_getinfo/lua_getlocal */
+static int c_inspect_stack(lua_State *L) {
+  lua_Debug ar;
+  g_exec_count++;
+  if (lua_getstack(L, 1, &ar)) {
+    const char *lname;
+    int lval = -1;
+    lua_getinfo(L, "nSl", &ar);
+    lname = lua_getlocal(L, &ar, 1);
+    if (lname) {
+      lval = (int)lua_tointeger(L, -1);
+      lua_pop(L, 1);
+    }
+    lua_pushstring(L, ar.name ? ar.name : (ar.what ? ar.what : "?"));
+    lua_pushinteger(L, ar.currentline);
+    lua_pushstring(L, lname ? lname : "noloc");
+    lua_pushinteger(L, lval);
+    return 4;
+  }
+  lua_pushstring(L, "none");
+  lua_pushinteger(L, -1);
+  lua_pushstring(L, "noloc");
+  lua_pushinteger(L, -1);
+  return 4;
+}
+
+/* 19. Special return values (NaN, -0.0, userdata, thread) and wild MULTRES (0..300) */
+static int c_special_vals(lua_State *L) {
+  int mode = (int)lua_tointeger(L, 1);
+  g_exec_count++;
+  if (mode == 0) {
+    volatile double z = 0.0;
+    lua_pushnumber(L, z / z);
+    lua_pushnumber(L, -0.0);
+    return 2;
+  } else if (mode == 1) {
+    void *ud = lua_newuserdata(L, 16);
+    memset(ud, 0xAB, 16);
+    lua_pushthread(L);
+    return 2;
+  }
+  lua_pushlightuserdata(L, (void *)(uintptr_t)0x12340);
+  return 1;
+}
+
+static int c_multres_wild(lua_State *L) {
+  int mode = (int)lua_tointeger(L, 1);
+  g_exec_count++;
+  if (mode == 0) {
+    lua_pushinteger(L, 11);
+    lua_pushinteger(L, 22);
+    return 2;
+  } else if (mode == 1) {
+    return 0;
+  } else {
+    int i;
+    luaL_checkstack(L, 320, "wild");
+    for (i = 1; i <= 300; i++) lua_pushinteger(L, i);
+    return 300;
+  }
+}
+
+/* 20. Late lua_pcall growing stack + subsequent luaL_argerror */
+static int c_pcall_grow_then_err(lua_State *L) {
+  g_exec_count++;
+  if (g_exec_count == 100) {
+    lua_getglobal(L, "__sj_grow_stack_fn");
+    if (lua_pcall(L, 0, 1, 0) != 0) lua_error(L);
+    lua_pop(L, 1);
+    return luaL_argerror(L, 1, "post_grow_argerror");
+  }
+  lua_pushinteger(L, g_exec_count);
+  return 1;
+}
+
+/* 21. Late luaL_loadstring inside recorded leaf C function */
+static int c_late_loadstring(lua_State *L) {
+  int i = (int)lua_tointeger(L, 1);
+  g_exec_count++;
+  if (i == 180) {
+    if (luaL_loadstring(L, "return 4242") != 0) lua_error(L);
+    lua_pop(L, 1);
+    lua_pushinteger(L, 4242);
+    return 1;
+  }
+  lua_pushinteger(L, i);
+  return 1;
+}
+
 static const char *LUA_SCRIPT =
 "local T = _G.TEST_C\n"
 "local function check_exec(exp, name)\n"
@@ -543,6 +701,223 @@ static const char *LUA_SCRIPT =
 "  check_exec(1205, 'test13_reentrant_ccall')\n"
 "end\n"
 "\n"
+"-- Test 14: GC tri-color invariant on GCROOT_SJ_CCALL_TAB (BLACK bridge + WHITE arg/ret)\n"
+"do\n"
+"  T.reset()\n"
+"  local function run_one(t)\n"
+"    local r = T.alloc_ret(t)\n"
+"    return r[1]\n"
+"  end\n"
+"  for i = 1, 200 do run_one({i}) end\n"
+"  for round = 1, 60 do\n"
+"    collectgarbage('restart')\n"
+"    collectgarbage('setpause', 100)\n"
+"    collectgarbage('setstepmul', 200)\n"
+"    local keep = {}\n"
+"    for k = 1, 40 do keep[k] = { tostring(k), {k} } end\n"
+"    collectgarbage('step', 1)\n"
+"    collectgarbage('step', 1)\n"
+"    local v = run_one({ 'white_arg_' .. round })\n"
+"    assert(v > 0)\n"
+"    keep = nil\n"
+"    for s = 1, 25 do collectgarbage('step', 5) end\n"
+"    local junk = {}\n"
+"    for k = 1, 150 do junk[k] = string.rep(string.char((k % 26) + 65), 48) end\n"
+"    junk = nil\n"
+"    collectgarbage('collect')\n"
+"  end\n"
+"  check_exec(260, 'test14_gc_ccall_tab_barrier')\n"
+"end\n"
+"\n"
+"-- Test 15: Late lua_resume inside recorded leaf C function (cur_L & jit_base safety)\n"
+"do\n"
+"  T.reset()\n"
+"  local co = coroutine.create(function()\n"
+"    local s = 0\n"
+"    for j = 1, 200 do s = s + j end\n"
+"    collectgarbage('collect')\n"
+"    return s\n"
+"  end)\n"
+"  local last = 0\n"
+"  for i = 1, 120 do\n"
+"    last = T.late_resume(co)\n"
+"  end\n"
+"  assert(coroutine.status(co) == 'dead', 'test15 status=' .. coroutine.status(co))\n"
+"  assert(last == 120)\n"
+"  check_exec(120, 'test15_late_resume')\n"
+"end\n"
+"\n"
+"-- Test 16: Deferred trace flush on lua_setupvalue, lua_sethook, and basemt lua_setmetatable\n"
+"do\n"
+"  T.reset()\n"
+"  local function make_g()\n"
+"    local x = 10\n"
+"    return function() return x end\n"
+"  end\n"
+"  local getter = make_g()\n"
+"  local function hot_sum(g)\n"
+"    local s = 0\n"
+"    for i = 1, 200 do s = s + g() end\n"
+"    return s\n"
+"  end\n"
+"  assert(hot_sum(getter) == 2000)\n"
+"  local su = T.late_setupval\n"
+"  for i = 1, 200 do su(getter, i) end\n"
+"  assert(hot_sum(getter) == 19800, 'test16 setupval stale trace!')\n"
+"\n"
+"  local function hot_work()\n"
+"    local s = 0\n"
+"    for i = 1, 200 do s = s + i end\n"
+"    return s\n"
+"  end\n"
+"  assert(hot_work() == 20100)\n"
+"  T.reset_line_hits()\n"
+"  local sh = T.late_line_hook\n"
+"  for i = 1, 200 do sh(i) end\n"
+"  local before = T.get_line_hits()\n"
+"  assert(hot_work() == 20100)\n"
+"  local after = T.get_line_hits()\n"
+"  debug.sethook()\n"
+"  assert(after - before >= 200, 'test16 line hook missed: ' .. tostring(after - before))\n"
+"\n"
+"  local sb = T.late_setbasemt\n"
+"  for i = 1, 200 do sb(i) end\n"
+"  debug.setmetatable(true, nil)\n"
+"  check_exec(600, 'test16_deferred_flush')\n"
+"end\n"
+"\n"
+"-- Test 17: lua_getstack/lua_getinfo/lua_getlocal inside C function (blacklisted, accurate frames)\n"
+"do\n"
+"  T.reset()\n"
+"  local function inner(myarg)\n"
+"    local w, l, ln, lv = T.inspect_stack()\n"
+"    return w, l, ln, lv\n"
+"  end\n"
+"  local w0, l0, ln0, lv0 = inner(123)\n"
+"  assert(w0 == 'inner' and ln0 == 'myarg' and lv0 == 123)\n"
+"  for i = 1, 200 do\n"
+"    local w, l, ln, lv = inner(i)\n"
+"    assert(w == w0 and l == l0 and ln == ln0 and lv == i,\n"
+"      string.format('test17 mismatch at %d: (%s,%s,%s,%s)', i, tostring(w), tostring(l), tostring(ln), tostring(lv)))\n"
+"  end\n"
+"  check_exec(201, 'test17_inspect_stack')\n"
+"end\n"
+"\n"
+"-- Test 18: Deep recursion headroom boundary (-1 exit) & fresh coroutine 40-slot pre-grow\n"
+"do\n"
+"  T.reset()\n"
+"  local function deep(n)\n"
+"    if n <= 0 then return 0 end\n"
+"    local a,b,c,d,e,f,g,h = 1,2,3,4,5,6,7,8\n"
+"    local x = T.get_pos(n)\n"
+"    assert(x == n * 1.5)\n"
+"    return deep(n - 1) + a - a\n"
+"  end\n"
+"  for round = 1, 4 do deep(250) end\n"
+"  check_exec(1000, 'test18_deep_recursion_zero_double_exec')\n"
+"\n"
+"  T.reset()\n"
+"  local co = coroutine.create(function()\n"
+"    local acc = 0\n"
+"    for i = 1, 300 do\n"
+"      local x, y, z = T.get_pos(i)\n"
+"      acc = acc + x + y + z\n"
+"    end\n"
+"    return acc\n"
+"  end)\n"
+"  local ok, acc = coroutine.resume(co)\n"
+"  assert(ok and acc == (300 * 301 / 2) * 7.5)\n"
+"  check_exec(300, 'test18_fresh_coroutine_ccall')\n"
+"end\n"
+"\n"
+"-- Test 19: NaN/-0.0/userdata/thread, has_alt in MULTRES, and MULTRES 2 -> 0 -> 300\n"
+"do\n"
+"  T.reset()\n"
+"  for i = 1, 150 do\n"
+"    local a, b = T.special_vals(0)\n"
+"    assert(a ~= a and b == 0 and 1/b == -math.huge)\n"
+"    local t = { 'P', T.special_vals(0) }\n"
+"    assert(t[1] == 'P' and t[2] ~= t[2] and 1/t[3] == -math.huge)\n"
+"    local u, th = T.special_vals(1)\n"
+"    assert(type(u) == 'userdata' and type(th) == 'thread')\n"
+"    local t2 = { T.special_vals(1) }\n"
+"    assert(type(t2[1]) == 'userdata' and type(t2[2]) == 'thread')\n"
+"  end\n"
+"  check_exec(600, 'test19_special_vals')\n"
+"\n"
+"  T.reset()\n"
+"  local function retm_b(i) return 'X', T.is_even(i) end\n"
+"  local function retm_o(i, tb) return 'X', T.maybe_tab(i, tb) end\n"
+"  local function take2(a, b) return a, b end\n"
+"  for i = 1, 200 do\n"
+"    local t = { 'H', T.is_even(i) }\n"
+"    assert(t[1] == 'H' and t[2] == (i % 2 == 0))\n"
+"    local x, y = retm_b(i)\n"
+"    assert(x == 'X' and y == (i % 2 == 0))\n"
+"    local p, q = take2('K', T.is_even(i))\n"
+"    assert(p == 'K' and q == (i % 2 == 0))\n"
+"    local tb = { v = i }\n"
+"    local to = { 'H', T.maybe_tab(i, tb) }\n"
+"    if i % 3 == 0 then assert(to[2] == nil) else assert(to[2].v == i) end\n"
+"    local ox, oy = retm_o(i, tb)\n"
+"    assert(ox == 'X')\n"
+"    if i % 3 == 0 then assert(oy == nil) else assert(oy.v == i) end\n"
+"  end\n"
+"  check_exec(1000, 'test19_has_alt_multres')\n"
+"\n"
+"  T.reset()\n"
+"  local function run_wild(m)\n"
+"    local k1, k2, k3 = 'a', 'b', 'c'\n"
+"    local t = { 'P', T.multres_wild(m) }\n"
+"    assert(k1 == 'a' and k2 == 'b' and k3 == 'c')\n"
+"    return t\n"
+"  end\n"
+"  for i = 1, 150 do\n"
+"    local m = 0\n"
+"    if i == 100 then m = 1 elseif i == 105 then m = 2 end\n"
+"    local t = run_wild(m)\n"
+"    if m == 0 then assert(#t == 3 and t[1] == 'P' and t[2] == 11 and t[3] == 22)\n"
+"    elseif m == 1 then assert(#t == 1 and t[1] == 'P')\n"
+"    else assert(#t == 301 and t[1] == 'P' and t[2] == 1 and t[301] == 300) end\n"
+"  end\n"
+"  check_exec(150, 'test19_multres_wild')\n"
+"end\n"
+"\n"
+"-- Test 20: Late lua_pcall growing stack + subsequent luaL_argerror (jit_base relocation)\n"
+"do\n"
+"  T.reset()\n"
+"  _G.__sj_grow_stack_fn = function()\n"
+"    local function deep(n)\n"
+"      if n == 0 then return 1 end\n"
+"      local a,b,c,d,e,f = n,n,n,n,n,n\n"
+"      return deep(n - 1) + a - a\n"
+"    end\n"
+"    return deep(400)\n"
+"  end\n"
+"  local ok, err = pcall(function()\n"
+"    local s = 0\n"
+"    for i = 1, 150 do\n"
+"      s = s + T.pcall_grow_then_err(i)\n"
+"    end\n"
+"    return s\n"
+"  end)\n"
+"  _G.__sj_grow_stack_fn = nil\n"
+"  assert(not ok and tostring(err):find('post_grow_argerror', 1, true))\n"
+"  check_exec(100, 'test20_pcall_grow_then_err')\n"
+"end\n"
+"\n"
+"-- Test 21: Late luaL_loadstring inside recorded leaf C function\n"
+"do\n"
+"  T.reset()\n"
+"  local got180 = 0\n"
+"  for i = 1, 200 do\n"
+"    local v = T.late_loadstring(i)\n"
+"    if i == 180 then got180 = v else assert(v == i) end\n"
+"  end\n"
+"  assert(got180 == 4242)\n"
+"  check_exec(200, 'test21_late_loadstring')\n"
+"end\n"
+"\n"
 "print('RECFF_C_STRESS_OK')\n";
 
 int main(void) {
@@ -574,6 +949,18 @@ int main(void) {
   lua_pushcclosure(L, c_dispatch, 1);    lua_setfield(L, -2, "dispatch_b");
   lua_pushcfunction(L, c_yielder);       lua_setfield(L, -2, "yielder");
   lua_pushcfunction(L, c_late_gc_hook);  lua_setfield(L, -2, "late_gc_hook");
+  lua_pushcfunction(L, c_alloc_ret);     lua_setfield(L, -2, "alloc_ret");
+  lua_pushcfunction(L, c_late_resume);   lua_setfield(L, -2, "late_resume");
+  lua_pushcfunction(L, c_get_line_hits); lua_setfield(L, -2, "get_line_hits");
+  lua_pushcfunction(L, c_reset_line_hits); lua_setfield(L, -2, "reset_line_hits");
+  lua_pushcfunction(L, c_late_setupval); lua_setfield(L, -2, "late_setupval");
+  lua_pushcfunction(L, c_late_line_hook);lua_setfield(L, -2, "late_line_hook");
+  lua_pushcfunction(L, c_late_setbasemt);lua_setfield(L, -2, "late_setbasemt");
+  lua_pushcfunction(L, c_inspect_stack); lua_setfield(L, -2, "inspect_stack");
+  lua_pushcfunction(L, c_special_vals);  lua_setfield(L, -2, "special_vals");
+  lua_pushcfunction(L, c_multres_wild);  lua_setfield(L, -2, "multres_wild");
+  lua_pushcfunction(L, c_pcall_grow_then_err); lua_setfield(L, -2, "pcall_grow_then_err");
+  lua_pushcfunction(L, c_late_loadstring); lua_setfield(L, -2, "late_loadstring");
   lua_setglobal(L, "TEST_C");
 
   if (luaL_loadstring(L, LUA_SCRIPT) != 0 || lua_pcall(L, 0, 0, 0) != 0) {

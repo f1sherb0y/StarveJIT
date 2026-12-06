@@ -79,7 +79,7 @@ def test_recff_c():
         run(["gcc", "-O2", f"-I{inc}", src, lib_a, "-lm", "-ldl", "-o", bin_f])
         out = run([bin_f], timeout=30)
         assert "RECFF_C_STRESS_OK" in out, f"Unexpected output: {out!r}"
-    print("  [PASS] Stage B recff_c direct leaf C-call stress suite (13 adversarial cases)")
+    print("  [PASS] Stage B recff_c direct leaf C-call stress suite (21 adversarial cases)")
 
 
 def test_260k_constants():
