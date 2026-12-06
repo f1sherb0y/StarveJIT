@@ -40,6 +40,7 @@
 #include "lualib.h"
 #include "luajit.h"
 #include "sj_dst_bindings.h"
+#include "sj_dst_opt_linux.h"
 
 /* DST Dedicated Server Linux x86-64 build 765779 GNU Build-ID */
 static const uint8_t DST_BUILD_ID_765779[20] = {
@@ -108,6 +109,10 @@ static int sj_dst_pcall_checked(lua_State *L, int nargs, int nresults, int errfu
 static int sj_dst_load_hook(lua_State *L, lua_Reader reader, void *dt,
                             const char *chunkname)
 {
+#ifdef STARVEJIT_HAS_TNEW_PRESIZE
+  if (chunkname && strstr(chunkname, "worldgen") != NULL)
+    starvejit_set_tnew_presize(L, 0);
+#endif
   int rc = lua_load(L, reader, dt, chunkname);
   if (rc == 0 && sj_dst_has_error())
     rc = LUA_ERRRUN;
@@ -194,12 +199,23 @@ static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
 
   if (g_dst_debug) fprintf(stderr, "[StarveJIT-DBG] sj_dst_newstate(f=%p, ud=%p)\n", (void*)f, ud);
 
-  if (own_alloc && strcmp(own_alloc, "1") == 0) {
+  /* Default to StarveJIT's own allocator (luaL_newstate) unless explicitly
+     opted out with STARVEJIT_DST_OWN_ALLOC=0: Klei's 0x1a4c60 realloc wrapper
+     performs new[] + unconditional memcpy + delete[] on every allocation. */
+  if (!own_alloc || strcmp(own_alloc, "0") != 0) {
     L = luaL_newstate();
   } else {
     L = lua_newstate(f, ud);
     if (!L) L = luaL_newstate();
   }
+
+#ifdef STARVEJIT_HAS_TNEW_PRESIZE
+  if (L) starvejit_set_tnew_presize(L, 1);
+#endif
+#ifdef STARVEJIT_HAS_RODATA_RANGE
+  if (L && g_pie_base)
+    starvejit_set_rodata_range(L, g_pie_base + 0x43d000UL, 0x0d68e8UL);
+#endif
 
   if (L && !getenv("STARVEJIT_DST_AUTO_GC")) {
     /* Mirror Klei's persistent L+0xc0 == 0 default (auto-GC disabled unless
@@ -780,4 +796,5 @@ static void starvejit_dst_inject_init(void)
             "%zu Lua 5.1 C API entrypoints redirected -> StarveJIT (JIT=%s)\n",
             nhooks, jit_on ? "ON" : "OFF");
   }
+  sj_dst_opt_linux_init(g_pie_base);
 }
