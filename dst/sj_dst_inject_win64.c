@@ -121,6 +121,8 @@ typedef struct DstProfile {
   uintptr_t off_simlua_file;
   uintptr_t off_rdata;
   size_t    sz_rdata;
+  uintptr_t off_lua_gc;
+  uintptr_t off_updategc_collect_ret;
 } DstProfile;
 
 static const DstProfile g_profiles[] = {
@@ -138,7 +140,9 @@ static const DstProfile g_profiles[] = {
     0x3d29c0UL,  /* klei_rand  (PCG32 TLS) */
     0x4d5ab8UL,  /* simluaproxy.cpp literal */
     0x4ba000UL,  /* .rdata RVA */
-    0x0eff4fUL   /* .rdata VirtualSize */
+    0x0eff4fUL,  /* .rdata VirtualSize */
+    0x483da0UL,  /* lua_gc */
+    0x10181bUL   /* cSimulation::UpdateGC LUA_GCCOLLECT return RVA */
   },
   {
     "DST Dedicated Server x64 (build 765779)",
@@ -154,7 +158,9 @@ static const DstProfile g_profiles[] = {
     0x36b6f0UL,  /* klei_rand  (PCG32 TLS) */
     0x45df30UL,  /* simluaproxy.cpp literal */
     0x447000UL,  /* .rdata RVA */
-    0x0ccb07UL   /* .rdata VirtualSize */
+    0x0ccb07UL,  /* .rdata VirtualSize */
+    0x41cf20UL,  /* lua_gc */
+    0x0f3f9bUL   /* cSimulation::UpdateGC LUA_GCCOLLECT return RVA */
   }
 };
 
@@ -163,6 +169,9 @@ static const DstProfile *g_profile = NULL;
 static int g_dst_hooked = 0;
 static int g_dst_debug = 0;
 static lua_CFunction g_orig_panic = NULL;
+static float g_dst_gc_budget_sec = 0.001f;
+static int g_dst_gc_budget_armed = 0;
+static uintptr_t g_updategc_collect_ret = 0;
 
 /* --- Logging ------------------------------------------------------------- */
 
@@ -249,6 +258,11 @@ static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
     if (!L) L = luaL_newstate();
   }
 
+  if (L && !sj_env_is_true("STARVEJIT_DST_AUTO_GC")) {
+    /* Mirror Klei's persistent L+0xc0 == 0 default (auto-GC disabled unless
+       lua_gc(L, 8, 1) / -alternate_gc is requested). */
+    starvejit_gc_set_auto(L, 0);
+  }
   if (L && jit_env && strcmp(jit_env, "0") == 0) {
     luaJIT_setmode(L, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
   }
@@ -415,13 +429,29 @@ static int sj_dst_pcall_hook(lua_State *L, int nargs, int nresults, int errfunc)
   return rc;
 }
 
-static int sj_dst_gc(lua_State *L, int what, int data)
+static void sj_dst_set_gc_time_budget(float budget_sec)
 {
-  /* Klei extension: what == 8 toggles automatic GC on/off. */
+  g_dst_gc_budget_sec = budget_sec;
+  g_dst_gc_budget_armed = 1;
+}
+
+static __attribute__((noinline)) int sj_dst_gc(lua_State *L, int what, int data)
+{
+  uintptr_t ret_addr = (uintptr_t)__builtin_return_address(0);
+  /* Klei extension: what == 8 toggles persistent automatic GC gate (L+0xc0). */
   if (what == 8) {
-    if (data) lua_gc(L, LUA_GCRESTART, -1);
-    else      lua_gc(L, LUA_GCSTOP, 0);
+    starvejit_gc_set_auto(L, data ? 1 : 0);
     return 0;
+  }
+  if (what == LUA_GCSTEP && data == 0 && g_dst_gc_budget_armed) {
+    float budget = g_dst_gc_budget_sec;
+    g_dst_gc_budget_armed = 0;
+    return starvejit_gc_step_budget(L, budget);
+  }
+  if (what == LUA_GCCOLLECT && g_updategc_collect_ret &&
+      ret_addr == g_updategc_collect_ret) {
+    if (starvejit_gc_update_collect_guard(L, g_dst_gc_budget_sec))
+      return 0;
   }
   return lua_gc(L, what, data);
 }
@@ -609,6 +639,9 @@ static const WinHookEntry g_hooks_765779[] = {
   { 0x485710, 0x41e890, {0x4c, 0x8b, 0xdc, 0x48}, (void *)luaL_gsub,             "luaL_gsub" },
   { 0x485b70, 0x41ecf0, {0x48, 0x89, 0x5c, 0x24}, (void *)luaL_checkoption,      "luaL_checkoption" },
   { 0x485c30, 0x41edb0, {0x45, 0x33, 0xc9, 0xe9}, (void *)luaL_register,         "luaL_register" },
+
+  /* lgc.obj */
+  { 0x486fc0, 0x420150, {0xf3, 0x0f, 0x11, 0x05}, (void *)sj_dst_set_gc_time_budget, "lua_set_gc_time_budget" },
 
   /* ldebug.obj */
   { 0x485c90, 0x41ee10, {0x41, 0x8b, 0xc0, 0x48}, (void *)lua_sethook,           "lua_sethook" },
@@ -846,6 +879,17 @@ static void starvejit_dst_inject_init(void)
   }
 
   g_dst_hooked = 1;
+  {
+    const uint8_t *call_site = (const uint8_t *)(g_exe_base + prof->off_updategc_collect_ret - 5);
+    if (call_site[0] == 0xe8) {
+      int32_t disp = 0;
+      uintptr_t target;
+      memcpy(&disp, call_site + 1, sizeof(disp));
+      target = (g_exe_base + prof->off_updategc_collect_ret) + (intptr_t)disp;
+      if (target == g_exe_base + prof->off_lua_gc)
+        g_updategc_collect_ret = g_exe_base + prof->off_updategc_collect_ret;
+    }
+  }
   starvejit_profiler_set_host_info(prof->is_client ? "DST-Client-Win64" : "DST-Server-Win64",
                                    g_exe_base);
   /* Strictly read-only PE .rdata section, never covering writable .data/.tls. */

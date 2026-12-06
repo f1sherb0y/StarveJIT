@@ -82,6 +82,91 @@ def test_recff_c():
     print("  [PASS] Stage B recff_c direct leaf C-call stress suite (21 adversarial cases)")
 
 
+def test_gc_track_a_c():
+    src = os.path.join(ROOT, "tests", "c_api", "test_gc_track_a_c.c")
+    inc = os.path.join(ROOT, "vm", "src")
+    lib_a = os.path.join(ROOT, "lib", "libstarvejit.a")
+    with tempfile.TemporaryDirectory() as td:
+        bin_f = os.path.join(td, "test_gc_track_a_c")
+        run(["gcc", "-O2", "-Wall", "-Wextra", f"-I{inc}", src, lib_a, "-lm", "-ldl", "-o", bin_f])
+        out = run([bin_f], timeout=60)
+        assert "GC_TRACK_A_C_STRESS_OK" in out, f"Unexpected output: {out!r}"
+    print("  [PASS] Track A C-API GC stress suite (barriers, immfree C finalizers, 6 resurrection vectors, weak-key, peers, pacing)")
+
+
+def test_gc_track_a_remset_reduction():
+    """Verify precision runtime-checked write barriers eliminate false-dirtying of old tables (JIT + interp)."""
+    with tempfile.TemporaryDirectory() as td:
+        for mode_label, extra_args in [("JIT", []), ("interp", ["-joff"])]:
+            prof_path = os.path.join(td, f"remset_{mode_label}.sjprof")
+            script = f"""
+local prof = require("starvejit.profiler")
+local old_tabs = {{}}
+local old_obj = {{ tag = "old_obj" }}
+for i = 1, 3000 do
+  old_tabs[i] = {{ timer = 0.0, count = i, ref = old_obj, arr1 = 1 }}
+  old_tabs[i][1] = i
+  old_tabs[i][2] = old_obj
+end
+collectgarbage("collect")
+collectgarbage("collect")
+
+prof.start({{ vm = true, sample_hz = 0, async_hz = 0, alloc_kb = 0 }})
+-- Mutate all 3,000 old tables with ONLY numbers & old objects (0 white writes!)
+for round = 1, 4 do
+  for i = 1, 3000 do
+    local t = old_tabs[i]
+    t.timer = t.timer + 0.016
+    t.count = i + round
+    t.ref = old_obj
+    t[1] = i + round
+    t[2] = old_obj
+  end
+  -- Allocate transient garbage to trigger minor GC(s)
+  for j = 1, 3000 do
+    local tmp = {{ a = j, b = "tr_" .. round .. "_" .. j }}
+    tmp.c = j
+  end
+end
+-- Force one minor GC step cycle
+while not collectgarbage("step", 0) do end
+prof.stop({prof_path!r})
+"""
+            run([SJ] + extra_args + ["-e", script], timeout=30)
+            sys.path.insert(0, os.path.join(ROOT, "tools"))
+            import sjprof
+            p = sjprof.parse_sjprof(prof_path)
+            minor_cnt = p.summary.get("gc_minor_count", 0)
+            assert minor_cnt >= 1, f"{mode_label}: expected >=1 GC:minor event"
+            total_remset = p.summary.get("gc_minor_remset_scanned", 0)
+            # Without precision barriers, 3000 old tables x multiple minor GCs = 3000..12000+ remset scans!
+            # With precision barriers, virtually ZERO of the 3000 old tables should be dirtied!
+            assert total_remset < 50, (
+                f"{mode_label}: expected precision barriers to keep gc_minor_remset_scanned < 50 "
+                f"(3000 old tables mutated with nums/old objs), got {total_remset} across {minor_cnt} minor GCs"
+            )
+            # Positive control: storing young tables into 1,000 old tables MUST dirty remset >= 1000!
+            prof_pos = os.path.join(td, f"remset_pos_{mode_label}.sjprof")
+            pos_script = f"""
+local prof = require("starvejit.profiler")
+local old_tabs = {{}}
+for i = 1, 1000 do old_tabs[i] = {{ ref = 0 }} end
+collectgarbage("collect")
+collectgarbage("collect")
+prof.start({{ vm = true, sample_hz = 0, async_hz = 0, alloc_kb = 0 }})
+for i = 1, 1000 do old_tabs[i].ref = {{ y = i }} end
+while not collectgarbage("step", 0) do end
+prof.stop({prof_pos!r})
+"""
+            run([SJ] + extra_args + ["-e", pos_script], timeout=30)
+            p_pos = sjprof.parse_sjprof(prof_pos)
+            pos_remset = p_pos.summary.get("gc_minor_remset_scanned", 0)
+            assert pos_remset >= 1000, (
+                f"{mode_label}: positive control expected gc_minor_remset_scanned >= 1000, got {pos_remset}"
+            )
+    print("  [PASS] Track A SJProf remset verification (3,000 old tables nums/old -> <50 scans vs 1,000 young -> >=1000 in JIT & interp)")
+
+
 def test_profiler_mt():
     src = os.path.join(ROOT, "tests", "c_api", "test_profiler_mt.c")
     inc = os.path.join(ROOT, "vm", "src")
@@ -390,6 +475,8 @@ def main():
                   "CONFORMANCE_POLYMORPHIC_PIC_OK")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_gc_generational.lua"),
                   "CONFORMANCE_GC_GENERATIONAL_OK")
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_gc_track_a.lua"),
+                  "CONFORMANCE_GC_TRACK_A_OK")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_profiler.lua"),
                   "CONFORMANCE_PROFILER_OK")
     test_hostile_luac_fuzz()
@@ -399,6 +486,8 @@ def main():
     test_260k_constants()
     test_c_api_embed()
     test_recff_c()
+    test_gc_track_a_c()
+    test_gc_track_a_remset_reduction()
     test_profiler_mt()
     test_profiler_cli()
     test_dst_bindings()

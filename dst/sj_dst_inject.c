@@ -64,6 +64,14 @@ static int g_dst_hooked = 0;
 #define DST_OFF_PROF_SCOPED  0x34aee0UL
 #define DST_OFF_PROF_POP     0x34aa40UL
 #define DST_OFF_SIMLUA_FILE  0x449d30UL
+/* Klei lua_gc, lua_set_gc_time_budget, and cSimulation::UpdateGC LUA_GCCOLLECT return site */
+#define DST_OFF_LUA_GC               0x421370UL
+#define DST_OFF_SET_GC_TIME_BUDGET   0x425a40UL
+#define DST_OFF_UPDATEGC_COLLECT_RET 0x19ccf3UL
+
+static float g_dst_gc_budget_sec = 0.001f;
+static int g_dst_gc_budget_armed = 0;
+static uintptr_t g_updategc_collect_ret = 0;
 
 static void sj_dst_prof_push(void *self, const char *name, const char *file, int line)
 {
@@ -193,6 +201,11 @@ static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
     if (!L) L = luaL_newstate();
   }
 
+  if (L && !getenv("STARVEJIT_DST_AUTO_GC")) {
+    /* Mirror Klei's persistent L+0xc0 == 0 default (auto-GC disabled unless
+       lua_gc(L, 8, 1) / -alternate_gc is requested). */
+    starvejit_gc_set_auto(L, 0);
+  }
   if (L && jit_env && strcmp(jit_env, "0") == 0) {
     luaJIT_setmode(L, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
   }
@@ -326,13 +339,29 @@ static int sj_dst_pcall_hook(lua_State *L, int nargs, int nresults, int errfunc)
   return rc;
 }
 
-static int sj_dst_gc(lua_State *L, int what, int data)
+static void sj_dst_set_gc_time_budget(float budget_sec)
 {
-  /* Klei extension: what == 8 toggles automatic GC on/off. */
+  g_dst_gc_budget_sec = budget_sec;
+  g_dst_gc_budget_armed = 1;
+}
+
+static __attribute__((noinline)) int sj_dst_gc(lua_State *L, int what, int data)
+{
+  uintptr_t ret_addr = (uintptr_t)__builtin_return_address(0);
+  /* Klei extension: what == 8 toggles persistent automatic GC gate (L+0xc0). */
   if (what == 8) {
-    if (data) lua_gc(L, LUA_GCRESTART, -1);
-    else      lua_gc(L, LUA_GCSTOP, 0);
+    starvejit_gc_set_auto(L, data ? 1 : 0);
     return 0;
+  }
+  if (what == LUA_GCSTEP && data == 0 && g_dst_gc_budget_armed) {
+    float budget = g_dst_gc_budget_sec;
+    g_dst_gc_budget_armed = 0;
+    return starvejit_gc_step_budget(L, budget);
+  }
+  if (what == LUA_GCCOLLECT && g_updategc_collect_ret &&
+      ret_addr == g_updategc_collect_ret) {
+    if (starvejit_gc_update_collect_guard(L, g_dst_gc_budget_sec))
+      return 0;
   }
   return lua_gc(L, what, data);
 }
@@ -478,6 +507,9 @@ static const HookEntry g_hooks_765779[] = {
   { 0x4216c0, (void *)lua_setupvalue,        "lua_setupvalue" },
   { 0x421770, (void *)starvejit_setfuncsource, "lua_setfuncsource" },
   { 0x4217d0, (void *)starvejit_getfuncsource, "lua_getfuncsource" },
+
+  /* lgc.o */
+  { DST_OFF_SET_GC_TIME_BUDGET, (void *)sj_dst_set_gc_time_budget, "lua_set_gc_time_budget" },
 
   /* ldebug.o */
   { 0x422170, (void *)lua_sethook,           "lua_sethook" },
@@ -709,6 +741,17 @@ static void starvejit_dst_inject_init(void)
            PROT_READ | PROT_EXEC);
 
   g_dst_hooked = 1;
+  {
+    const uint8_t *call_site = (const uint8_t *)(g_pie_base + DST_OFF_UPDATEGC_COLLECT_RET - 5);
+    if (call_site[0] == 0xe8) {
+      int32_t disp = 0;
+      uintptr_t target;
+      memcpy(&disp, call_site + 1, sizeof(disp));
+      target = (g_pie_base + DST_OFF_UPDATEGC_COLLECT_RET) + (intptr_t)disp;
+      if (target == g_pie_base + DST_OFF_LUA_GC)
+        g_updategc_collect_ret = g_pie_base + DST_OFF_UPDATEGC_COLLECT_RET;
+    }
+  }
   starvejit_profiler_set_host_info("DST-Server-Linux", g_pie_base);
   /* Strictly read-only ELF .rodata PT_LOAD segment (0x43d000..0x5138e8),
      never covering writable .data/.bss. */
