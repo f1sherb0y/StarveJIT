@@ -30,7 +30,7 @@
 **   5. Supports environment toggles:
 **        - STARVEJIT_DST_DISABLE=1    Bypass StarveJIT injection
 **        - STARVEJIT_DST_JIT=0        Disable JIT compiler (interpreter mode)
-**        - STARVEJIT_DST_OWN_ALLOC=1  Use StarveJIT's allocator instead of DST's
+**        - STARVEJIT_DST_OWN_ALLOC=0  Use DST's allocator instead of StarveJIT's (default: 1)
 **        - STARVEJIT_DST_DEBUG=1      Verbose panic/pcall/crash diagnostics
 **        - STARVEJIT_DST_LOG=<path>   Override log file path
 */
@@ -48,6 +48,7 @@
 #include "lualib.h"
 #include "luajit.h"
 #include "sj_dst_bindings.h"
+#include "sj_dst_opt_win64.h"
 #include "dbghelp_proxy.h"
 
 /* --- Lazy-forwarding proxy for real system32\dbghelp.dll ----------------- */
@@ -219,6 +220,12 @@ static int sj_env_is_true(const char *name)
   return (v && v[0] != '\0' && strcmp(v, "0") != 0);
 }
 
+static int sj_env_is_false(const char *name)
+{
+  const char *v = getenv(name);
+  return (v && strcmp(v, "0") == 0);
+}
+
 static LONG WINAPI sj_crash_filter(EXCEPTION_POINTERS *ep)
 {
   if (ep && ep->ExceptionRecord && ep->ContextRecord) {
@@ -251,12 +258,21 @@ static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
   if (g_dst_debug)
     sj_log("sj_dst_newstate(f=%p, ud=%p)", (void *)f, ud);
 
-  if (sj_env_is_true("STARVEJIT_DST_OWN_ALLOC")) {
+  if (!sj_env_is_false("STARVEJIT_DST_OWN_ALLOC")) {
     L = luaL_newstate();
   } else {
     L = lua_newstate(f, ud);
     if (!L) L = luaL_newstate();
   }
+
+#ifdef STARVEJIT_HAS_TNEW_PRESIZE
+  if (L)
+    starvejit_set_tnew_presize(L, 1);
+#endif
+#ifdef STARVEJIT_HAS_RODATA_RANGE
+  if (L && g_exe_base && g_profile)
+    starvejit_set_rodata_range(L, g_exe_base + g_profile->off_rdata, g_profile->sz_rdata);
+#endif
 
   if (L && !sj_env_is_true("STARVEJIT_DST_AUTO_GC")) {
     /* Mirror Klei's persistent L+0xc0 == 0 default (auto-GC disabled unless
@@ -307,6 +323,10 @@ static int sj_dst_pcall_checked(lua_State *L, int nargs, int nresults, int errfu
 static int sj_dst_load_hook(lua_State *L, lua_Reader reader, void *dt,
                             const char *chunkname)
 {
+#ifdef STARVEJIT_HAS_TNEW_PRESIZE
+  if (L && chunkname && strstr(chunkname, "worldgen") != NULL)
+    starvejit_set_tnew_presize(L, 0);
+#endif
   int rc = lua_load(L, reader, dt, chunkname);
   if (rc == 0 && sj_dst_has_error())
     rc = LUA_ERRRUN;
@@ -900,6 +920,10 @@ static void starvejit_dst_inject_init(void)
     sj_log("Injected into %s: %zu Lua 5.1 C API entrypoints redirected -> StarveJIT (JIT=%s)",
            prof->name, nhooks, jit_on ? "ON" : "OFF");
   }
+
+  /* 5. Install Win64 DST Client native C++ engine optimizations. */
+  if (prof->is_client)
+    sj_dst_opt_win64_install(g_exe_base, prof->is_client, sj_log);
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
