@@ -1807,6 +1807,9 @@ static int sj_pending_drain(void)
   return 1;
 }
 
+static void *g_pace_conn_seen = NULL;
+static int64_t g_pace_conn_first_qpc = 0;
+
 static int sj_on_frame_packet_hook(void *rm, void *pkt, uint8_t *data,
                                    uint32_t length, const SjRakNetGUID *guid,
                                    uint8_t ignore_bytes, uint8_t world_id,
@@ -1841,6 +1844,11 @@ static int sj_on_frame_packet_hook(void *rm, void *pkt, uint8_t *data,
                                   ignore_bytes, world_id, timestamp, has_construction);
   }
 
+  if (conn != g_pace_conn_seen) {
+    g_pace_conn_seen = conn;
+    g_pace_conn_first_qpc = sj_qpc_now();
+  }
+
   /* Peek construction + destruction counts without mutating RM3 state. */
   g_bs_init_buf(&peek_bs, data, length, 0);
   g_bs_ignore_bytes(&peek_bs, ignore_bytes);
@@ -1849,7 +1857,12 @@ static int sj_on_frame_packet_hook(void *rm, void *pkt, uint8_t *data,
   if (g_bs_read_bit(&peek_bs))
     sj_bs_read_range_u32(&peek_bs, &destruct_count);
 
-  if (construct_count <= 16) {
+  /* Exempt small ticks and the initial 3.0s world-join loading window so
+     wilson + player_classified / inventorybar always materialize atomically
+     before HUD opens (Bullet Layer A/B/C + VisOpt still run at full speed). */
+  if (construct_count <= 16 ||
+      (g_qpc_freq > 0 &&
+       (sj_qpc_now() - g_pace_conn_first_qpc) < g_qpc_freq * 3LL)) {
     g_bs_dtor(&peek_bs);
     return g_orig_on_frame_packet(rm, pkt, data, length, guid,
                                   ignore_bytes, world_id, timestamp, has_construction);
@@ -1958,6 +1971,8 @@ static void *sj_rakpeer_receive_hook(void *peer)
 static void sj_on_closed_conn_hook(void *rm, const void *sys_addr,
                                    const SjRakNetGUID *guid, int reason)
 {
+  g_pace_conn_seen = NULL;
+  g_pace_conn_first_qpc = 0;
   if (g_opt3_ready && g_pending.active && g_pending.rm == rm) {
     if (!guid || guid->g == g_pending.conn_guid.g) {
       int can_dealloc = (g_pending.peer != NULL && sj_rakpeer_is_active(g_pending.peer));
@@ -1969,6 +1984,8 @@ static void sj_on_closed_conn_hook(void *rm, const void *sys_addr,
 
 static void sj_rm3_dtor_hook(void *rm)
 {
+  g_pace_conn_seen = NULL;
+  g_pace_conn_first_qpc = 0;
   if (g_opt3_ready && g_pending.active && g_pending.rm == rm) {
     /* Never call peer->DeallocatePacket during ~ReplicaManager3 teardown. */
     sj_pending_release(0);
