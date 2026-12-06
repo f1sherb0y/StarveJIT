@@ -311,6 +311,8 @@ def main():
     out_r3_int = run_sj(["-joff", r3_tnew_path], extra_env={"STARVEJIT_TNEW_PRESIZE": "1"})
     assert "CONFORMANCE_R3_TNEW_OK" in out_r3_int, "test_r3_tnew.lua (Win64 PRESIZE=1 interp) failed"
     print("  [PASS] test_r3_tnew.lua (Win64 STARVEJIT_TNEW_PRESIZE=1 JIT/interp)")
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_r8_trace_gc_safety.lua"),
+                  "CONFORMANCE_R8_TRACE_GC_SAFETY_OK")
     test_hostile_luac()
     test_cross_vm_dump_and_260k()
     test_jit_speedup()

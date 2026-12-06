@@ -70,8 +70,9 @@ void *sj_search_entity_vec(uint8_t *const *begin, uint8_t *const *end,
 void sj_bs_write_zero_bits_raw(uint32_t *bits_used, uint8_t *data,
                                uint32_t count);
 
-#define SJ_NV_MAX_VARS   256u
-#define SJ_NV_MASK_WORDS (SJ_NV_MAX_VARS / 64u)
+#define SJ_NV_MAX_VARS         256u
+#define SJ_NV_MASK_WORDS       (SJ_NV_MAX_VARS / 64u)
+#define SJ_NV_EV_DIRTY_MAX     32u
 
 typedef struct SjEntNetCache {
   void *ent;
@@ -86,15 +87,21 @@ typedef struct SjEntNetCache {
   uint8_t layout_dirty;
   uint8_t has_unknown_dirty;
   uint8_t in_wall_queue;
+  uint8_t ev_dirty_cnt;
+  uint8_t ev_dirty_overflow;
+  uint8_t ev_dirty_pad[2];
   uint8_t *inline_vars[8];
+  uint8_t **ev_dirty_list;
 } SjEntNetCache;
 
 int  sj_ent_cache_rebuild(uint8_t *ent, SjEntNetCache *c);
 void sj_ent_cache_on_set(SjEntNetCache *c, uint8_t *nv);
 void sj_ent_cache_on_set_local(SjEntNetCache *c, uint8_t *nv);
+void sj_ent_cache_on_register_nv(SjEntNetCache *c);
 void sj_ent_cache_on_post_serialize_fast(SjEntNetCache *c, uint8_t *ent_dirty,
                                          uint8_t *ent_ever);
 void sj_ent_cache_on_set_pristine(SjEntNetCache *c);
+void sj_ent_cache_clear_ev_dirty(SjEntNetCache *c);
 void sj_ent_cache_free_vars(SjEntNetCache *c);
 
 /* Opt 14: cSimulation::FixedUpdate backlog pacing kernel */
@@ -244,6 +251,122 @@ uint8_t sj_tagset_has_tag_u32(const uint32_t *arr, uint32_t n, uint32_t target);
 void    sj_bs_write_bits_raw(uint32_t *bits_used, uint8_t *data,
                              const uint8_t *in, uint32_t num_bits,
                              uint8_t right_aligned);
+
+/* Opt 25: Fast inline StringHash & single-pass RB-tree RegisterNetVar */
+uint32_t sj_string_hash_fast(const char *s);
+uint32_t sj_string_hash_fast_len(const char *s, size_t len);
+void    *sj_rbtree_find_insert_pos(void *header, uint32_t key,
+                                   int *out_insert_left, int *out_duplicate);
+
+/* Opt 26: No-op PushEvent / OnEntityWake skip decision kernels */
+int sj_push_event_skip_decide(int stock_ok, int has_any_field,
+                              int has_listener_key);
+int sj_entity_wake_skip_decide(int stock_ok, int has_any_field,
+                               int has_wake_listener, int comps_empty);
+
+/* Opt 27: Direct-Bridge Round 2 clamping & color conversion kernels */
+int32_t sj_dir_clamp_sort_order(int32_t v);
+int32_t sj_dir_clamp_final_offset(int32_t v);
+uint8_t sj_dir_light_colour_byte(double v);
+
+/* Opt 28: Bullet solver iterations & lazy btDbvt decision kernels */
+int sj_bt_sanitize_solver_iters(int requested);
+int sj_bt_compound_needs_dbvt(const void *compound_shape);
+
+/* Opt 29: cNode::mChildren O(1) hash-index kernel */
+#define SJ_CNODE_INDEX_THRESHOLD 32u
+
+typedef struct SjNodeChildSlot {
+  uintptr_t key; /* 0 = empty, 1 = tombstone, else cNode* child */
+  uint32_t idx;
+  uint32_t pad;
+} SjNodeChildSlot;
+
+typedef struct SjNodeChildIndex {
+  void *parent;
+  SjNodeChildSlot *slots;
+  uint32_t cap;
+  uint32_t size;
+  uint32_t used;
+  size_t tracked_len;
+  uint8_t ordered_only;
+} SjNodeChildIndex;
+
+void    sj_cnode_idx_init(SjNodeChildIndex *ci, void *parent);
+void    sj_cnode_idx_free(SjNodeChildIndex *ci);
+void    sj_cnode_idx_clear(SjNodeChildIndex *ci);
+void    sj_cnode_idx_rebuild(SjNodeChildIndex *ci, void *const *begin, size_t len);
+int32_t sj_cnode_idx_find(SjNodeChildIndex *ci, void *const *begin, size_t len,
+                          void *child);
+void    sj_cnode_idx_record_add(SjNodeChildIndex *ci, void *child,
+                                uint32_t new_idx, size_t new_len);
+int     sj_cnode_idx_remove(SjNodeChildIndex *ci, void **vec_begin,
+                            void ***vec_end_ptr, void *child);
+
+/* Opt 30: RakNet::NetworkIDManager O(1) hash-map & ID allocator kernel */
+typedef struct SjNetIdSlot {
+  uint64_t id;
+  void *obj; /* NULL = empty, (void*)1 = tombstone, else NetworkIDObject* */
+} SjNetIdSlot;
+
+typedef struct SjNetIdMap {
+  void *mgr;
+  SjNetIdSlot *slots;
+  uint32_t cap;
+  uint32_t size;
+  uint32_t used;
+  uint32_t dup_count;
+} SjNetIdMap;
+
+void     sj_netid_map_init(SjNetIdMap *m, void *mgr);
+void     sj_netid_map_free(SjNetIdMap *m);
+void     sj_netid_map_clear(SjNetIdMap *m);
+void    *sj_netid_map_find(const SjNetIdMap *m, uint64_t id);
+void     sj_netid_map_insert(SjNetIdMap *m, uint64_t id, void *obj);
+int      sj_netid_map_remove(SjNetIdMap *m, uint64_t id, void *obj);
+uint64_t sj_netid_mgr_get_new_id_kernel(const SjNetIdMap *m,
+                                        uint64_t *shared_id_ptr,
+                                        uint64_t min_id, uint64_t max_id);
+
+/* Opt 31: Early no-listener skip decision & tuned default wake budget (40) */
+#define SJ_WAKE_BUDGET_DEFAULT 40
+int sj_push_all_events_skip_decide(int stock_ok, int has_any_field,
+                                   int listeners_empty);
+
+/* Opt 32: Fast cEntity::CreateSceneNode "ENT_%u" SDBM hash kernel */
+uint32_t sj_ent_guid_hash(uint32_t guid);
+
+/* Opt 33: Heavy-frame adaptive OnEntityWake deferral & drain frame-cap kernels */
+#define SJ_WAKE_HEAVY_MS_DEFAULT     12
+#define SJ_WAKE_DRAIN_CAP_MS_DEFAULT 20
+int sj_wake_fifo_on_wake_ex(SjWakeFifo *q, void *sim, uint32_t guid,
+                            int sim_playing, int is_exempt,
+                            uint64_t frame_elapsed_ns,
+                            uint64_t heavy_defer_ns);
+int sj_wake_drain_should_stop(int drained, uint64_t drain_elapsed_ns,
+                              uint64_t drain_cap_ns,
+                              uint64_t frame_elapsed_ns,
+                              uint64_t frame_cap_ns);
+
+/* Opt 34: ReplicaManager OrderedList bulk kernels & net_ushortarray diff kernel */
+typedef struct SjOrderedPair {
+  void *key;
+  void *val;
+} SjOrderedPair;
+
+void     sj_ol_remove_at_index_raw(SjOrderedPair *arr, uint32_t *size_ptr,
+                                   uint32_t idx);
+uint32_t sj_ol_compact_keep_mask(SjOrderedPair *arr, uint32_t size,
+                                 const uint8_t *remove_flags);
+uint32_t sj_ol_merge_sorted_dedup(const SjOrderedPair *a, uint32_t na,
+                                  void *const *b_sorted, uint32_t nb,
+                                  SjOrderedPair *out);
+int      sj_ol_find_ptr(const SjOrderedPair *arr, uint32_t n, const void *key);
+int      sj_ushort_vec_diff(const uint16_t *old_arr, size_t old_n,
+                            const uint16_t *new_arr, size_t new_n);
+
+/* Opt 35: AnimState RGBA packing kernel (for SetAddColour / SetMultColour fast-path) */
+uint32_t sj_anim_pack_rgba(double r, double g, double b, double a);
 
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 

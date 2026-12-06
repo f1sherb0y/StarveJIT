@@ -546,6 +546,37 @@ def test_large_static_dump():
     print("  [PASS] PR-4 Large static table (70k + DST maxwellhome.lua 360k) & CALLMT fixup string.dump -> lua5.1")
 
 
+def test_r8_vm_opt():
+    """Verify Round 8A: SJ_TAB_SELFIDX_BIT, 3-shape HREFK, maxrec=2000, 64-bit asm_href, TNEW & GC budget."""
+    lua_test = os.path.join(ROOT, "tests", "conformance", "test_r8_vm_opt.lua")
+    test_lua_file(lua_test, "CONFORMANCE_R8_VM_OPT_OK")
+    env_on = os.environ.copy()
+    env_on["STARVEJIT_TNEW_PRESIZE"] = "1"
+    out_jit = run([SJ, lua_test], env=env_on, timeout=60)
+    assert "CONFORMANCE_R8_VM_OPT_OK" in out_jit
+    out_int = run([SJ, "-joff", lua_test], env=env_on, timeout=60)
+    assert "CONFORMANCE_R8_VM_OPT_OK" in out_int
+    print("  [PASS] test_r8_vm_opt.lua (STARVEJIT_TNEW_PRESIZE=1 JIT/interp)")
+
+    src = os.path.join(ROOT, "tests", "c_api", "test_r8_vm_c.c")
+    inc = os.path.join(ROOT, "vm", "src")
+    lib_a = os.path.join(ROOT, "lib", "libstarvejit.a")
+    lib_dir = os.path.join(ROOT, "lib")
+    with tempfile.TemporaryDirectory() as td:
+        bin_st = os.path.join(td, "test_r8_vm_c_static")
+        run(["gcc", "-O2", "-Wall", "-Wextra", f"-I{inc}", src, lib_a, "-lm", "-ldl", "-o", bin_st])
+        out = run([bin_st], timeout=60)
+        assert "R8_VM_C_STRESS_OK" in out, f"Unexpected output: {out!r}"
+        so_path = os.path.join(lib_dir, "libstarvejit.so")
+        if os.path.exists(so_path):
+            bin_dyn = os.path.join(td, "test_r8_vm_c_dyn")
+            run(["gcc", "-O2", "-Wall", "-Wextra", f"-I{inc}", src, f"-L{lib_dir}", "-lstarvejit",
+                 f"-Wl,-rpath,{lib_dir}", "-lm", "-ldl", "-o", bin_dyn])
+            out_dyn = run([bin_dyn], timeout=60)
+            assert "R8_VM_C_STRESS_OK" in out_dyn, f"Unexpected dyn output: {out_dyn!r}"
+    print("  [PASS] Round 8A C-API stress suite (self-index C invalidation + GC budget scaling)")
+
+
 def has_jit_compiled():
     out = run([SJ, "-e", "print(starvejit.status())"]).strip()
     return out.startswith("true")
@@ -579,6 +610,11 @@ def main():
                   "CONFORMANCE_PROFILER_OK")
     test_r1_vm_opt()
     test_r3_tnew()
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_r7_vm_opt.lua"),
+                  "CONFORMANCE_R7_VM_OPT_OK")
+    test_r8_vm_opt()
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_r8_trace_gc_safety.lua"),
+                  "CONFORMANCE_R8_TRACE_GC_SAFETY_OK")
     test_hostile_luac_fuzz()
     test_cross_vm_tsetm_dump()
     test_large_static_dump()

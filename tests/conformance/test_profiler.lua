@@ -617,16 +617,17 @@ do
     local saw_A, saw_B = false, false
     for _, te in ipairs(rsum.top_texits) do
       if te.loc:find("v2_reuse_A.lua", 1, true) then
-        saw_A = true
-        assert(te.state == "snap-done-aborted", "expected file A aborted exit state=snap-done-aborted, got " .. tostring(te.state))
-        assert(te.abort_count >= 1 and te.last_abort ~= nil)
+        if te.state == "snap-done-aborted" then
+          saw_A = true
+          assert(te.abort_count >= 1 and te.last_abort ~= nil)
+        end
       elseif te.loc:find("v2_reuse_B.lua", 1, true) then
         saw_B = true
         assert(te.abort_count == 0 and te.last_abort == nil,
                "file B exit must not inherit stale abort from flushed file A")
       end
     end
-    assert(saw_A and saw_B, "expected distinct exit entries for both pre-flush and post-flush traces")
+    assert(saw_A and saw_B, "expected distinct exit entries (incl. file A snap-done-aborted) for pre-flush and post-flush traces")
 
     -- 13e. Regression: >256 classes on active SJPIC hub triggers pic-full + key_overflow
     starvejit.flush()

@@ -295,7 +295,10 @@ static void sj_adj_remove_swap(SjBulletAdj *adj, int32_t idx, int32_t last,
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <emmintrin.h>
 #include <stdio.h>
+#include "lua.h"
+#include "luajit.h"
 #include "sj_dst_opt_win64.h"
 
 /* --- Shared state & env helpers ----------------------------------------- */
@@ -1076,7 +1079,7 @@ static int    g_opt3_ready = 0;
 static int    g_opt3_phys_defer = 0;
 static int    g_in_paced_construct = 0;
 static int    g_in_paced_serialize = 0;
-static double g_client_net_budget_ms = 8.0;
+static double g_client_net_budget_ms = 5.0;
 
 enum {
   SJ_PHASE_CONSTRUCT = 0,
@@ -2209,6 +2212,349 @@ static int sj_install_opt3_net_pacing(int *out_phys_defer)
 }
 
 /* =========================================================================
+** Opt 4: SSE2 Matrix4x4::Multiply (0x00bda0) & Matrix4x4::Transpose (0x37c900)
+** ========================================================================= */
+
+static float *sj_mat4_mul_win64(float *out, const float *a, const float *b)
+{
+  /* Row-major 4x4 multiply: out[i][j] = sum_k a[i][k] * b[k][j].
+     Unaligned SSE2 loads/stores with all 4 output rows computed before
+     writing so out == a, out == b, and out == a == b are 100% safe. */
+  __m128 b0 = _mm_loadu_ps(b + 0);
+  __m128 b1 = _mm_loadu_ps(b + 4);
+  __m128 b2 = _mm_loadu_ps(b + 8);
+  __m128 b3 = _mm_loadu_ps(b + 12);
+
+  __m128 a0 = _mm_loadu_ps(a + 0);
+  __m128 a1 = _mm_loadu_ps(a + 4);
+  __m128 a2 = _mm_loadu_ps(a + 8);
+  __m128 a3 = _mm_loadu_ps(a + 12);
+
+  __m128 r0 = _mm_add_ps(
+      _mm_add_ps(
+          _mm_add_ps(_mm_mul_ps(_mm_shuffle_ps(a0, a0, _MM_SHUFFLE(0,0,0,0)), b0),
+                     _mm_mul_ps(_mm_shuffle_ps(a0, a0, _MM_SHUFFLE(1,1,1,1)), b1)),
+          _mm_mul_ps(_mm_shuffle_ps(a0, a0, _MM_SHUFFLE(2,2,2,2)), b2)),
+      _mm_mul_ps(_mm_shuffle_ps(a0, a0, _MM_SHUFFLE(3,3,3,3)), b3));
+
+  __m128 r1 = _mm_add_ps(
+      _mm_add_ps(
+          _mm_add_ps(_mm_mul_ps(_mm_shuffle_ps(a1, a1, _MM_SHUFFLE(0,0,0,0)), b0),
+                     _mm_mul_ps(_mm_shuffle_ps(a1, a1, _MM_SHUFFLE(1,1,1,1)), b1)),
+          _mm_mul_ps(_mm_shuffle_ps(a1, a1, _MM_SHUFFLE(2,2,2,2)), b2)),
+      _mm_mul_ps(_mm_shuffle_ps(a1, a1, _MM_SHUFFLE(3,3,3,3)), b3));
+
+  __m128 r2 = _mm_add_ps(
+      _mm_add_ps(
+          _mm_add_ps(_mm_mul_ps(_mm_shuffle_ps(a2, a2, _MM_SHUFFLE(0,0,0,0)), b0),
+                     _mm_mul_ps(_mm_shuffle_ps(a2, a2, _MM_SHUFFLE(1,1,1,1)), b1)),
+          _mm_mul_ps(_mm_shuffle_ps(a2, a2, _MM_SHUFFLE(2,2,2,2)), b2)),
+      _mm_mul_ps(_mm_shuffle_ps(a2, a2, _MM_SHUFFLE(3,3,3,3)), b3));
+
+  __m128 r3 = _mm_add_ps(
+      _mm_add_ps(
+          _mm_add_ps(_mm_mul_ps(_mm_shuffle_ps(a3, a3, _MM_SHUFFLE(0,0,0,0)), b0),
+                     _mm_mul_ps(_mm_shuffle_ps(a3, a3, _MM_SHUFFLE(1,1,1,1)), b1)),
+          _mm_mul_ps(_mm_shuffle_ps(a3, a3, _MM_SHUFFLE(2,2,2,2)), b2)),
+      _mm_mul_ps(_mm_shuffle_ps(a3, a3, _MM_SHUFFLE(3,3,3,3)), b3));
+
+  _mm_storeu_ps(out + 0, r0);
+  _mm_storeu_ps(out + 4, r1);
+  _mm_storeu_ps(out + 8, r2);
+  _mm_storeu_ps(out + 12, r3);
+  return out;
+}
+
+static float *sj_mat4_transpose_win64(float *out, const float *in)
+{
+  /* Alias-safe unaligned SSE2 4x4 transpose (replaces MSVC 9-XMM-spill scalar). */
+  __m128 r0 = _mm_loadu_ps(in + 0);
+  __m128 r1 = _mm_loadu_ps(in + 4);
+  __m128 r2 = _mm_loadu_ps(in + 8);
+  __m128 r3 = _mm_loadu_ps(in + 12);
+
+  _MM_TRANSPOSE4_PS(r0, r1, r2, r3);
+
+  _mm_storeu_ps(out + 0, r0);
+  _mm_storeu_ps(out + 4, r1);
+  _mm_storeu_ps(out + 8, r2);
+  _mm_storeu_ps(out + 12, r3);
+  return out;
+}
+
+static int sj_install_opt4_mat4(int *out_mul, int *out_tr)
+{
+  static const uint8_t sig_mul[16] = {
+    0x4c, 0x8b, 0xdc, 0x48, 0x81, 0xec, 0xb8, 0x00,
+    0x00, 0x00, 0xf3, 0x0f, 0x10, 0x5a, 0x34, 0xf3
+  };
+  static const uint8_t sig_tr[16] = {
+    0x4c, 0x8b, 0xdc, 0x48, 0x81, 0xec, 0x98, 0x00,
+    0x00, 0x00, 0x8b, 0x02, 0xf3, 0x0f, 0x10, 0x6a
+  };
+  uintptr_t orig_mul = 0, orig_tr = 0;
+
+  *out_mul = sj_opt_install_detour(0x00bda0UL, sig_mul, sizeof(sig_mul), 10,
+                                   (uintptr_t)sj_mat4_mul_win64, &orig_mul,
+                                   "Matrix4x4::Multiply");
+  *out_tr  = sj_opt_install_detour(0x37c900UL, sig_tr, sizeof(sig_tr), 10,
+                                   (uintptr_t)sj_mat4_transpose_win64, &orig_tr,
+                                   "Matrix4x4::Transpose");
+  return (*out_mul || *out_tr);
+}
+
+/* =========================================================================
+** Opt 5: cEntityManager::PostUpdateComponents O(1) Filter + Noop Skip
+** ========================================================================= */
+
+/* MSVC std::vector<cEntity*> layout verified at 0x14011af48..0x14011af50. */
+typedef struct SjMsvcPtrVec {
+  void  *alloc_proxy; /* +0x00 */
+  void **begin;       /* +0x08 */
+  void **end;         /* +0x10 */
+} SjMsvcPtrVec;
+
+static inline size_t sj_pu_hash_idx(uintptr_t ptr, size_t mask)
+{
+  uint64_t h = (uint64_t)ptr * 11400714819323198485ULL;
+  h ^= h >> 32;
+  return (size_t)h & mask;
+}
+
+static void sj_pu_build_filter(const SjMsvcPtrVec *filter,
+                               uintptr_t *stack_buf, size_t stack_cap,
+                               uintptr_t **out_ht, size_t *out_mask,
+                               int *out_heap, int *out_has_null,
+                               void ***out_fbegin, void ***out_fend,
+                               size_t *out_cnt)
+{
+  void **fb = filter->begin;
+  void **fe = filter->end;
+  size_t n = (fe > fb) ? (size_t)(fe - fb) : 0;
+  size_t cap, mask, i;
+  uintptr_t *ht;
+
+  *out_fbegin = fb;
+  *out_fend = fe;
+  *out_cnt = n;
+  *out_has_null = 0;
+
+  if (n <= 4) {
+    if (*out_heap) {
+      free(*out_ht);
+      *out_heap = 0;
+    }
+    *out_ht = NULL;
+    *out_mask = 0;
+    return;
+  }
+
+  cap = 16;
+  while (cap < n * 2)
+    cap <<= 1;
+
+  if (cap <= stack_cap) {
+    if (*out_heap) {
+      free(*out_ht);
+      *out_heap = 0;
+    }
+    ht = stack_buf;
+    memset(ht, 0, cap * sizeof(uintptr_t));
+  } else {
+    if (*out_heap)
+      free(*out_ht);
+    ht = (uintptr_t *)calloc(cap, sizeof(uintptr_t));
+    if (!ht) {
+      *out_ht = NULL;
+      *out_mask = 0;
+      *out_heap = 0;
+      return;
+    }
+    *out_heap = 1;
+  }
+
+  mask = cap - 1;
+  for (i = 0; i < n; i++) {
+    uintptr_t k = (uintptr_t)fb[i];
+    size_t idx;
+    if (k == 0) {
+      *out_has_null = 1;
+      continue;
+    }
+    idx = sj_pu_hash_idx(k, mask);
+    while (ht[idx] != 0 && ht[idx] != k)
+      idx = (idx + 1) & mask;
+    ht[idx] = k;
+  }
+
+  *out_ht = ht;
+  *out_mask = mask;
+}
+
+static void sj_post_update_components_win64(void *mgr, const SjMsvcPtrVec *filter)
+{
+  typedef void (*post_update_fn)(void *comp);
+  uint8_t *m = (uint8_t *)mgr;
+  void *noop_fn = (void *)(g_opt_exe_base + 0x3d8900UL);
+  void **pool_it;
+  uintptr_t stack_ht[256];
+  uintptr_t *ht = NULL;
+  size_t ht_mask = 0;
+  int ht_heap = 0;
+  int has_null = 0;
+  void **fbegin = NULL;
+  void **fend = NULL;
+  size_t fcnt = 0;
+
+  m[0x268] = 0;
+
+  pool_it = *(void ***)(m + 0xa0);
+  if (pool_it == *(void ***)(m + 0xa8)) {
+    m[0x268] = 1;
+    return;
+  }
+
+  if (filter) {
+    sj_pu_build_filter(filter, stack_ht, 256,
+                       &ht, &ht_mask, &ht_heap, &has_null,
+                       &fbegin, &fend, &fcnt);
+    if (fcnt == 0) {
+      m[0x268] = 1;
+      return;
+    }
+  }
+
+  for (; pool_it != *(void ***)(m + 0xa8); pool_it++) {
+    uint8_t *pool = (uint8_t *)(*pool_it);
+    void **it, **end;
+
+    if (pool[0x50] != 0) {
+      it  = *(void ***)(pool + 0x30);
+      end = *(void ***)(pool + 0x38);
+    } else {
+      it  = *(void ***)(pool + 0x10);
+      end = *(void ***)(pool + 0x18);
+    }
+
+    for (; it != end; it++) {
+      uint8_t *comp = (uint8_t *)(*it);
+      void *const *vtbl = *(void *const *const *)comp;
+      void *fn = vtbl[4]; /* +0x20: MSVC Component::PostUpdate */
+
+      if (fn == noop_fn)
+        continue;
+
+      if (filter) {
+        uintptr_t ent = *(const uintptr_t *)(comp + 0x18);
+        int found = 0;
+        if (fcnt <= 4) {
+          size_t k;
+          for (k = 0; k < fcnt; k++) {
+            if ((uintptr_t)fbegin[k] == ent) {
+              found = 1;
+              break;
+            }
+          }
+        } else if (ht) {
+          if (ent == 0) {
+            found = has_null;
+          } else {
+            size_t idx = sj_pu_hash_idx(ent, ht_mask);
+            while (ht[idx] != 0) {
+              if (ht[idx] == ent) {
+                found = 1;
+                break;
+              }
+              idx = (idx + 1) & ht_mask;
+            }
+          }
+        } else {
+          void **p;
+          for (p = fbegin; p != fend; p++) {
+            if ((uintptr_t)(*p) == ent) {
+              found = 1;
+              break;
+            }
+          }
+        }
+        if (!found)
+          continue;
+      }
+
+      ((post_update_fn)fn)(comp);
+
+      if (filter && (filter->begin != fbegin || filter->end != fend)) {
+        sj_pu_build_filter(filter, stack_ht, 256,
+                           &ht, &ht_mask, &ht_heap, &has_null,
+                           &fbegin, &fend, &fcnt);
+        if (fcnt == 0)
+          break;
+      }
+    }
+    if (filter && fcnt == 0)
+      break;
+  }
+
+  if (ht_heap)
+    free(ht);
+  m[0x268] = 1;
+}
+
+static int sj_install_opt5_postupdate(void)
+{
+  static const uint8_t sig_pu[16] = {
+    0x48, 0x89, 0x6c, 0x24, 0x18, 0x48, 0x89, 0x74,
+    0x24, 0x20, 0x41, 0x54, 0x48, 0x83, 0xec, 0x20
+  };
+  static const uint8_t sig_noop[8] = {
+    0xc2, 0x00, 0x00, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc
+  };
+  uintptr_t orig_pu = 0;
+
+  if (!sj_opt_verify_bytes(0x3d8900UL, sig_noop, sizeof(sig_noop), "Component::PostUpdate_noop"))
+    return 0;
+  return sj_opt_install_detour(0x11aee0UL, sig_pu, sizeof(sig_pu), 10,
+                               (uintptr_t)sj_post_update_components_win64, &orig_pu,
+                               "EntityManager::PostUpdateComponents");
+}
+
+#ifdef STARVEJIT_HAS_JIT_FRAME_BUDGET
+/* =========================================================================
+** Opt 6: Per-Frame JIT Compile Budget Reset at cSimulation::UpdateGC
+** ========================================================================= */
+
+typedef void (*sim_update_gc_fn)(void *sim);
+static sim_update_gc_fn g_orig_sim_update_gc = NULL;
+
+static void sj_sim_update_gc_hook(void *sim)
+{
+  if (sim) {
+    lua_State *L = *(lua_State *const *)((const uint8_t *)sim + 0xb0);
+    if (L)
+      starvejit_jit_frame_reset(L);
+  }
+  g_orig_sim_update_gc(sim);
+}
+
+static int sj_install_opt6_jit_frame_reset(void)
+{
+  static const uint8_t sig_upd_gc[16] = {
+    0x48, 0x89, 0x5c, 0x24, 0x10, 0x57, 0x48, 0x83,
+    0xec, 0x20, 0x45, 0x33, 0xc0, 0x48, 0x8b, 0xf9
+  };
+  uintptr_t orig_gc = 0;
+
+  if (!sj_opt_install_detour(0x1017e0UL, sig_upd_gc, sizeof(sig_upd_gc), 10,
+                             (uintptr_t)sj_sim_update_gc_hook, &orig_gc,
+                             "cSimulation::UpdateGC")) {
+    return 0;
+  }
+  g_orig_sim_update_gc = (sim_update_gc_fn)orig_gc;
+  return 1;
+}
+#endif /* STARVEJIT_HAS_JIT_FRAME_BUDGET */
+
+/* =========================================================================
 ** Public Entrypoint
 ** ========================================================================= */
 
@@ -2219,7 +2565,10 @@ void sj_dst_opt_win64_install(uintptr_t exe_base, int is_client,
   int opt1_adj = 0, opt1_defer = 0, opt1_phys = 0;
   int opt2_vis = 0;
   int opt3_pace = 0, opt3_phys_defer = 0;
-  int want_opt1, want_opt2, want_opt3;
+  int opt4_mul = 0, opt4_tr = 0;
+  int opt5_postupd = 0;
+  int opt6_jit_reset = 0;
+  int want_opt1, want_opt2, want_opt3, want_opt4, want_opt5, want_opt6;
   const char *budget_env;
 
   if (!exe_base || !is_client)
@@ -2239,8 +2588,15 @@ void sj_dst_opt_win64_install(uintptr_t exe_base, int is_client,
 
   want_opt1 = !sj_opt_env_is_disabled("STARVEJIT_DST_BULLET_OPT");
   want_opt2 = !sj_opt_env_is_disabled("STARVEJIT_DST_CLIENT_VIS_OPT");
+  want_opt4 = !sj_opt_env_is_disabled("STARVEJIT_DST_MAT4_OPT");
+  want_opt5 = !sj_opt_env_is_disabled("STARVEJIT_DST_POSTUPDATE_OPT");
+#ifdef STARVEJIT_HAS_JIT_FRAME_BUDGET
+  want_opt6 = !sj_opt_env_is_disabled("STARVEJIT_DST_JIT_FRAME_BUDGET");
+#else
+  want_opt6 = 0;
+#endif
 
-  g_client_net_budget_ms = 8.0;
+  g_client_net_budget_ms = 5.0;
   budget_env = getenv("STARVEJIT_DST_CLIENT_NET_BUDGET_MS");
   if (budget_env && budget_env[0] != '\0') {
     char *endp = NULL;
@@ -2258,6 +2614,16 @@ void sj_dst_opt_win64_install(uintptr_t exe_base, int is_client,
     opt2_vis = sj_install_opt2_client_vis();
   if (want_opt3)
     opt3_pace = sj_install_opt3_net_pacing(&opt3_phys_defer);
+  if (want_opt4)
+    sj_install_opt4_mat4(&opt4_mul, &opt4_tr);
+  if (want_opt5)
+    opt5_postupd = sj_install_opt5_postupdate();
+#ifdef STARVEJIT_HAS_JIT_FRAME_BUDGET
+  if (want_opt6)
+    opt6_jit_reset = sj_install_opt6_jit_frame_reset();
+#else
+  (void)opt6_jit_reset;
+#endif
 
   sj_opt_seal_island();
 
@@ -2271,12 +2637,17 @@ void sj_dst_opt_win64_install(uintptr_t exe_base, int is_client,
     else
       snprintf(pace_buf, sizeof(pace_buf), "SKIP");
 
-    g_opt_log("Client engine opts: Bullet(adj=%s,defer=%s,phys=%s) VisOpt=%s NetPace=%s",
-              !want_opt1 ? "OFF" : (opt1_adj   ? "ON" : "SKIP"),
-              !want_opt1 ? "OFF" : (opt1_defer ? "ON" : "SKIP"),
-              !want_opt1 ? "OFF" : (opt1_phys  ? "ON" : "SKIP"),
-              !want_opt2 ? "OFF" : (opt2_vis   ? "ON" : "SKIP"),
-              pace_buf);
+    g_opt_log("Client engine opts: Bullet(adj=%s,defer=%s,phys=%s) VisOpt=%s "
+              "NetPace=%s Mat4(mul=%s,tr=%s) PostUpd=%s JitReset=%s",
+              !want_opt1 ? "OFF" : (opt1_adj     ? "ON" : "SKIP"),
+              !want_opt1 ? "OFF" : (opt1_defer   ? "ON" : "SKIP"),
+              !want_opt1 ? "OFF" : (opt1_phys    ? "ON" : "SKIP"),
+              !want_opt2 ? "OFF" : (opt2_vis     ? "ON" : "SKIP"),
+              pace_buf,
+              !want_opt4 ? "OFF" : (opt4_mul     ? "ON" : "SKIP"),
+              !want_opt4 ? "OFF" : (opt4_tr      ? "ON" : "SKIP"),
+              !want_opt5 ? "OFF" : (opt5_postupd ? "ON" : "SKIP"),
+              !want_opt6 ? "OFF" : (opt6_jit_reset ? "ON" : "SKIP"));
   }
 }
 

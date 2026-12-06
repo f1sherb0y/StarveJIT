@@ -554,7 +554,7 @@ do
     local empty = {}
     if jit_on and prof then prof.start({ sample_us = 0, alloc_bytes = 0 }) end
     local s1 = 0
-    for i = 1, 2000 do s1 = s1 + has_iiterl(empty) end
+    for i = 1, 35000 do s1 = s1 + has_iiterl(empty) end
     assert(s1 == 0)
     if jit_on and prof then
       local sum = prof.summary()
@@ -580,8 +580,8 @@ do
     for i = 1, 45000 do has_iforl(4) end
     if jit_on and prof then prof.start({ sample_us = 0, alloc_bytes = 0 }) end
     local s2 = 0
-    for i = 1, 2000 do s2 = s2 + has_iforl(1) end
-    assert(s2 == 2000)
+    for i = 1, 35000 do s2 = s2 + has_iforl(1) end
+    assert(s2 == 35000)
     if jit_on and prof then
       local sum = prof.summary()
       prof.stop()
