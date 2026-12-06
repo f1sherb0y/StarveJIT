@@ -19,7 +19,7 @@ VM_XCFLAGS ?= -DLUAJIT_DISABLE_FFI -DSTARVEJIT=1
 WIN64_CROSS ?= x86_64-w64-mingw32-
 MAKE_JOBS ?= $(shell nproc 2>/dev/null || echo 4)
 
-.PHONY: all vm dst vm-win64 dst-win64 clean test test-win64 diff-test bench
+.PHONY: all vm dst vm-win64 dst-win64 clean test test-win64 diff-test test-upstream bench
 
 all: vm
 
@@ -76,6 +76,9 @@ test-win64: dst-win64
 
 diff-test: vm
 	@python3 $(ROOT)/tests/run_diff.py
+
+test-upstream: vm
+	@python3 $(ROOT)/tests/run_upstream.py
 
 bench: vm
 	@python3 $(ROOT)/benchmarks/run_bench.py
