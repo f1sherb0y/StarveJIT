@@ -19,6 +19,12 @@
    DST build 765779 at the verified PIE load address pie_base. */
 void sj_dst_opt_linux_init(uintptr_t pie_base);
 
+/* Register verified direct-to-native C++ JIT intrinsics on a newly created
+   Lua state (no-op if STARVEJIT_DST_DIRECT_BRIDGE=0 or build unverified).
+   Returns the number of registered intrinsics. */
+struct lua_State;
+int sj_dst_opt_linux_register_direct(struct lua_State *L);
+
 #ifdef STARVEJIT_OPT_UNIT_TEST
 
 /* Expose pure algorithmic kernels directly for host C unit testing. */
