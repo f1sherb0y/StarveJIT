@@ -334,6 +334,8 @@ def main():
                   "CONFORMANCE_EDGE_CASES_OK")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_trace_eviction.lua"),
                   "CONFORMANCE_TRACE_EVICTION_OK")
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_polymorphic_pic.lua"),
+                  "CONFORMANCE_POLYMORPHIC_PIC_OK")
     test_hostile_luac_fuzz()
     test_cross_vm_tsetm_dump()
     test_large_static_dump()
