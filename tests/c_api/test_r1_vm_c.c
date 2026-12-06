@@ -502,6 +502,82 @@ static void test_hot_capi_fastpaths(void)
   printf("  [OK] 4. Hot C-API fast paths (objlen, remove, insert, checktype, metafield, burst GC)\n");
 }
 
+static void test_r3_inline_tnew_and_proto_oom(void)
+{
+  /* 1. Exercise JIT-inlined IR_TNEW slow-path OOM exit (lj_vm_tnew_slow -> NULL -> jz exit_stub) */
+  int jit_oom_hits = 0;
+  for (size_t fail_pt = 1; fail_pt <= 15; fail_pt++) {
+    TrackAlloc ta;
+    memset(&ta, 0, sizeof(ta));
+    lua_State *L = lua_newstate(track_allocf, &ta);
+    CHECK(L != NULL, "lua_newstate r3 inline oom");
+    luaL_openlibs(L);
+    /* Pre-compile hot JIT loop with inline IR_TNEW (asize=3) + live FP regs */
+    CHECK(luaL_dostring(L,
+      "function run_inline(n)\n"
+      "  local keep = {}\n"
+      "  local a, b, c = 1.25, 2.5, 3.75\n"
+      "  for i = 1, n do\n"
+      "    local p = { nil, a + b + i }\n"
+      "    keep[i] = p\n"
+      "    c = c + p[2] * 1e-6\n"
+      "  end\n"
+      "  return c\n"
+      "end\n"
+      "assert(run_inline(200) > 3.75)\n") == 0, "warmup run_inline");
+    /* Now trigger OOM while executing the already-compiled inline IR_TNEW trace! */
+    ta.cur_grows = 0;
+    ta.fail_after = fail_pt;
+    lua_getglobal(L, "run_inline");
+    lua_pushinteger(L, 20000);
+    int st = lua_pcall(L, 1, 1, 0);
+    if (st != 0) jit_oom_hits++;
+    ta.fail_after = 0;
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_close(L);
+    CHECK(ta.live_bytes == 0, "inline IR_TNEW OOM leaked bytes");
+  }
+  CHECK(jit_oom_hits >= 5, "expected inline IR_TNEW OOM to trigger >= 5 times");
+
+  /* 2. Exercise SJProtoTpl online learning & sj_tpl_build OOM -> 0 leaks on lua_close */
+  int tpl_oom_hits = 0;
+  for (size_t fail_pt = 1; fail_pt <= 60; fail_pt++) {
+    TrackAlloc ta;
+    memset(&ta, 0, sizeof(ta));
+    lua_State *L = lua_newstate(track_allocf, &ta);
+    CHECK(L != NULL, "lua_newstate r3 proto oom");
+    luaL_openlibs(L);
+    starvejit_set_tnew_presize(L, 1);
+    CHECK(luaL_loadstring(L,
+      "local function make_cls()\n"
+      "  local c = {}\n"
+      "  c.__index = c\n"
+      "  local mt = { __call = function(cls, a, b, d, e, f)\n"
+      "    local obj = {}\n"
+      "    setmetatable(obj, c)\n"
+      "    obj.a = a; obj.b = b; obj.d = d; obj.e = e; obj.f = f\n"
+      "    return obj\n"
+      "  end }\n"
+      "  return setmetatable(c, mt)\n"
+      "end\n"
+      "local C = make_cls()\n"
+      "local out = {}\n"
+      "for i = 1, 80 do out[i] = C(i, i+1, i+2, i+3, i+4) end\n"
+      "return out[80].f\n") == 0, "load r3 proto oom");
+    ta.cur_grows = 0;
+    ta.fail_after = fail_pt;
+    int st = lua_pcall(L, 0, 1, 0);
+    if (st != 0) tpl_oom_hits++;
+    ta.fail_after = 0;
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_close(L);
+    CHECK(ta.live_bytes == 0, "SJProtoTpl OOM leaked bytes");
+  }
+  CHECK(tpl_oom_hits >= 5, "expected SJProtoTpl OOM to trigger >= 5 times");
+  printf("  [OK] 5. R3 inline IR_TNEW OOM (%d hits) + SJProtoTpl OOM (%d hits) -> 0 leaks\n",
+         jit_oom_hits, tpl_oom_hits);
+}
+
 int main(void)
 {
   printf("=== StarveJIT R1 VM C-API Stress & Soundness Suite ===\n");
@@ -509,6 +585,7 @@ int main(void)
   test_tnew_presize_api();
   test_udmt_cache_soundness();
   test_hot_capi_fastpaths();
+  test_r3_inline_tnew_and_proto_oom();
   printf("R1_VM_C_STRESS_OK\n");
   return 0;
 }

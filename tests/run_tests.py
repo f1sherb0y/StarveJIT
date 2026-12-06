@@ -113,6 +113,44 @@ def test_r1_vm_opt():
     print("  [PASS] R1 VM C-API stress suite (slab OOM/func_newL/trim, TNEW presize API, udmt cache, C-API fast paths)")
 
 
+def test_r3_tnew():
+    """Verify Round 3A: inline IR_TNEW slab bump, SJProtoTpl cloning, kill switch & PR-6 pairs() parity."""
+    lua_test = os.path.join(ROOT, "tests", "conformance", "test_r3_tnew.lua")
+    # 1. Default standalone mode (sj_tnew_presize == 0): source + .luac, JIT + interp
+    test_lua_file(lua_test, "CONFORMANCE_R3_TNEW_OK")
+
+    # 2. STARVEJIT_TNEW_PRESIZE=1 (enables SJProtoTpl learning + lj_tab_dup_skel + IR_TDUP!)
+    env_on = os.environ.copy()
+    env_on["STARVEJIT_TNEW_PRESIZE"] = "1"
+    out_jit = run([SJ, lua_test], env=env_on, timeout=60)
+    assert "CONFORMANCE_R3_TNEW_OK" in out_jit
+    out_int = run([SJ, "-joff", lua_test], env=env_on, timeout=60)
+    assert "CONFORMANCE_R3_TNEW_OK" in out_int
+
+    # 3. STARVEJIT_TNEW_PRESIZE=1 + STARVEJIT_TNEW_TEMPLATE=0 kill switch
+    env_notpl = env_on.copy()
+    env_notpl["STARVEJIT_TNEW_TEMPLATE"] = "0"
+    out_notpl_jit = run([SJ, lua_test], env=env_notpl, timeout=60)
+    assert "CONFORMANCE_R3_TNEW_OK" in out_notpl_jit
+    out_notpl_int = run([SJ, "-joff", lua_test], env=env_notpl, timeout=60)
+    assert "CONFORMANCE_R3_TNEW_OK" in out_notpl_int
+
+    # 4. PR-6 pairs() order parity against lua5.1 when sj_tnew_presize == 0
+    parity_code = (
+        "local function make(i) local t = {}; t.a = i; t.b = i+1; t.c = i+2; t.d = i+3; t.e = i+4; return t end; "
+        "local last; for i = 1, 100 do last = make(i) end; "
+        "local ks = {}; for k in pairs(last) do ks[#ks+1] = k end; print(table.concat(ks, ','))"
+    )
+    out_l51 = run([LUA51, "-e", parity_code]).strip()
+    out_sj_jit = run([SJ, "-e", parity_code]).strip()
+    out_sj_int = run([SJ, "-joff", "-e", parity_code]).strip()
+    assert out_sj_jit == out_l51 and out_sj_int == out_l51, (
+        f"PR-6 pairs() parity broken when sj_tnew_presize=0: lua5.1={out_l51!r} "
+        f"sj_jit={out_sj_jit!r} sj_int={out_sj_int!r}"
+    )
+    print("  [PASS] test_r3_tnew.lua (PRESIZE=1 + TEMPLATE=0 kill switch JIT/interp + PR-6 pairs() parity)")
+
+
 def test_gc_track_a_c():
     src = os.path.join(ROOT, "tests", "c_api", "test_gc_track_a_c.c")
     inc = os.path.join(ROOT, "vm", "src")
@@ -520,6 +558,7 @@ def main():
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_profiler.lua"),
                   "CONFORMANCE_PROFILER_OK")
     test_r1_vm_opt()
+    test_r3_tnew()
     test_hostile_luac_fuzz()
     test_cross_vm_tsetm_dump()
     test_large_static_dump()

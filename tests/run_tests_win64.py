@@ -58,8 +58,11 @@ def run(cmd, env=None, timeout=60):
     return res.stdout.replace("\r\n", "\n")
 
 
-def run_sj(args, timeout=60):
-    return run([WINE, SJ_EXE] + args, env=wine_env(), timeout=timeout)
+def run_sj(args, timeout=60, extra_env=None):
+    env = wine_env()
+    if extra_env:
+        env.update(extra_env)
+    return run([WINE, SJ_EXE] + args, env=env, timeout=timeout)
 
 
 def test_lua_file(path, expected_marker):
@@ -301,6 +304,13 @@ def main():
                   "CONFORMANCE_PROFILER_OK")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_r1_vm_opt.lua"),
                   "CONFORMANCE_R1_VM_OPT_OK")
+    r3_tnew_path = os.path.join(ROOT, "tests", "conformance", "test_r3_tnew.lua")
+    test_lua_file(r3_tnew_path, "CONFORMANCE_R3_TNEW_OK")
+    out_r3_jit = run_sj([r3_tnew_path], extra_env={"STARVEJIT_TNEW_PRESIZE": "1"})
+    assert "CONFORMANCE_R3_TNEW_OK" in out_r3_jit, "test_r3_tnew.lua (Win64 PRESIZE=1 JIT) failed"
+    out_r3_int = run_sj(["-joff", r3_tnew_path], extra_env={"STARVEJIT_TNEW_PRESIZE": "1"})
+    assert "CONFORMANCE_R3_TNEW_OK" in out_r3_int, "test_r3_tnew.lua (Win64 PRESIZE=1 interp) failed"
+    print("  [PASS] test_r3_tnew.lua (Win64 STARVEJIT_TNEW_PRESIZE=1 JIT/interp)")
     test_hostile_luac()
     test_cross_vm_dump_and_260k()
     test_jit_speedup()
