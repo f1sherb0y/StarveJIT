@@ -26,6 +26,9 @@
 */
 
 #define _GNU_SOURCE
+#include <ctype.h>
+#include <float.h>
+#include <math.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -36,6 +39,9 @@
 #include <xmmintrin.h>
 
 #include "sj_dst_opt_linux.h"
+#ifndef STARVEJIT_OPT_UNIT_TEST
+#include "luajit.h"
+#endif
 
 #ifdef STARVEJIT_OPT_UNIT_TEST
 #define SJ_OPT_API
@@ -201,6 +207,115 @@
 /* Opt 12: Safe Headless AnimState Micro-Nops */
 #define DST_OFF_ANIM_UPDATE_HAUNT      0x0b3490UL
 #define DST_OFF_ANIM_CHECK_CS_BUILD    0x0b7b40UL
+
+/* Opt 13: Direct-to-Native C++ JIT Intrinsics (Build 765779 LuaLunar RVAs) */
+#define DST_OFF_DIRTY_NV_VEC_REALLOC   0x0e5620UL
+
+#define DST_OFF_DB_TRANSFORM_THUNK     0x0acba0UL
+#define DST_OFF_DB_TRANSFORM_CN        0x5256a0UL
+#define DST_OFF_DB_TRANSFORM_SETPOS    0x5252e0UL
+#define DST_OFF_DB_TRANSFORM_GETWPOS   0x525320UL
+#define DST_OFF_DB_TRANSFORM_GETROT    0x5253a0UL
+#define DST_OFF_DB_TRANSFORM_SETROT    0x5253c0UL
+#define DST_OFF_DB_TRANSFORM_SETPOS_M  0x0aca30UL
+#define DST_OFF_DB_TRANSFORM_GETWPOS_M 0x0ae840UL
+#define DST_OFF_DB_TRANSFORM_GETROT_M  0x0ac800UL
+#define DST_OFF_DB_TRANSFORM_SETROT_M  0x0ac920UL
+#define DST_OFF_DB_TRANSFORM_WPOS_VFN  0x0ac7c0UL
+#define DST_OFF_DB_TRANSFORM_SETPOS_FN 0x150cb0UL
+#define DST_OFF_DB_TRANSFORM_SETROT_FN 0x150e80UL
+#define DST_OFF_DB_PHYS_SETPOS_FN      0x1296b0UL
+#define DST_OFF_DB_DEG2RAD_F32         0x4400bcUL
+
+#define DST_OFF_DB_ENTITY_THUNK        0x1b0a60UL
+#define DST_OFF_DB_ENTITY_CN           0x52bb20UL
+#define DST_OFF_DB_ENTITY_GETGUID      0x52b5a0UL
+#define DST_OFF_DB_ENTITY_ISVALID      0x52b680UL
+#define DST_OFF_DB_ENTITY_ADDTAG       0x52b6a0UL
+#define DST_OFF_DB_ENTITY_REMOVETAG    0x52b6c0UL
+#define DST_OFF_DB_ENTITY_ISAWAKE      0x52b6e0UL
+#define DST_OFF_DB_ENTITY_HASTAG       0x52b700UL
+#define DST_OFF_DB_ENTITY_ISVISIBLE    0x52b880UL
+#define DST_OFF_DB_ENTITY_GETGUID_M    0x1af5d0UL
+#define DST_OFF_DB_ENTITY_ISVALID_M    0x1af2b0UL
+#define DST_OFF_DB_ENTITY_ADDTAG_M     0x1aecd0UL
+#define DST_OFF_DB_ENTITY_REMOVETAG_M  0x1aedd0UL
+#define DST_OFF_DB_ENTITY_ISAWAKE_M    0x1af350UL
+#define DST_OFF_DB_ENTITY_HASTAG_M     0x1af770UL
+#define DST_OFF_DB_ENTITY_ISVISIBLE_M  0x1af230UL
+#define DST_OFF_DB_EMPTY_STR_PTR       0x531be0UL
+#define DST_OFF_DB_HASHSTR_CTOR_REG    0x3577a0UL
+#define DST_OFF_DB_TAGSET_ADD          0x3463f0UL
+#define DST_OFF_DB_TAGSET_REMOVE       0x346230UL
+
+#define DST_OFF_DB_SIM_THUNK           0x1ca590UL
+#define DST_OFF_DB_SIM_CN              0x52d6c0UL
+#define DST_OFF_DB_SIM_GETTICK         0x52bbe0UL
+#define DST_OFF_DB_SIM_GETSTEP         0x52bc20UL
+#define DST_OFF_DB_SIM_GETTICKTIME     0x52bc40UL
+#define DST_OFF_DB_SIM_GETTICK_M       0x1c9420UL
+#define DST_OFF_DB_SIM_GETSTEP_M       0x1c93f0UL
+#define DST_OFF_DB_SIM_GETTICKTIME_M   0x1c9390UL
+#define DST_OFF_DB_TICK_TIME_F64       0x448df0UL
+
+#define DST_OFF_DB_PHYSICS_THUNK       0x12c0b0UL
+#define DST_OFF_DB_PHYSICS_CN          0x529900UL
+#define DST_OFF_DB_PHYSICS_SETMVEL     0x529320UL
+#define DST_OFF_DB_PHYSICS_GETMSPD     0x5293c0UL
+#define DST_OFF_DB_PHYSICS_SETMVEL_M   0x12d0e0UL
+#define DST_OFF_DB_PHYSICS_GETMSPD_M   0x130390UL
+#define DST_OFF_DB_PHYSICS_SETMVEL_FN  0x128d20UL
+#define DST_OFF_DB_PHYSICS_GETMSPD_FN  0x12ada0UL
+
+#define DST_OFF_DB_NV_FLOAT_THUNK      0x18f610UL
+#define DST_OFF_DB_NV_FLOAT_CN         0x52b480UL
+#define DST_OFF_DB_NV_FLOAT_SET_REG    0x52b420UL
+#define DST_OFF_DB_NV_FLOAT_VAL_REG    0x52b440UL
+
+#define DST_OFF_DB_NV_BYTE_THUNK       0x18f720UL
+#define DST_OFF_DB_NV_BYTE_CN          0x52b3e0UL
+#define DST_OFF_DB_NV_BYTE_SET_REG     0x52b380UL
+#define DST_OFF_DB_NV_BYTE_VAL_REG     0x52b3a0UL
+
+#define DST_OFF_DB_NV_SHORT_THUNK      0x18f830UL
+#define DST_OFF_DB_NV_SHORT_CN         0x52b340UL
+#define DST_OFF_DB_NV_SHORT_SET_REG    0x52b2e0UL
+#define DST_OFF_DB_NV_SHORT_VAL_REG    0x52b300UL
+
+#define DST_OFF_DB_NV_USHORT_THUNK     0x18f940UL
+#define DST_OFF_DB_NV_USHORT_CN        0x52b2a0UL
+#define DST_OFF_DB_NV_USHORT_SET_REG   0x52b240UL
+#define DST_OFF_DB_NV_USHORT_VAL_REG   0x52b260UL
+
+#define DST_OFF_DB_NV_INT_THUNK        0x18fa50UL
+#define DST_OFF_DB_NV_INT_CN           0x52b200UL
+#define DST_OFF_DB_NV_INT_SET_REG      0x52b1a0UL
+#define DST_OFF_DB_NV_INT_VAL_REG      0x52b1c0UL
+
+#define DST_OFF_DB_NV_UINT_THUNK       0x18fb60UL
+#define DST_OFF_DB_NV_UINT_CN          0x52b160UL
+#define DST_OFF_DB_NV_UINT_SET_REG     0x52b100UL
+#define DST_OFF_DB_NV_UINT_VAL_REG     0x52b120UL
+
+#define DST_OFF_DB_NV_BOOL_THUNK       0x18fc70UL
+#define DST_OFF_DB_NV_BOOL_CN          0x52b0c0UL
+#define DST_OFF_DB_NV_BOOL_SET_REG     0x52b060UL
+#define DST_OFF_DB_NV_BOOL_VAL_REG     0x52b080UL
+
+#define DST_OFF_DB_NV_HASH_THUNK       0x18fd80UL
+#define DST_OFF_DB_NV_HASH_CN          0x52b020UL
+#define DST_OFF_DB_NV_HASH_SET_REG     0x52afc0UL
+#define DST_OFF_DB_NV_HASH_VAL_REG     0x52afe0UL
+
+#define DST_OFF_DB_NV_TINYBYTE_THUNK   0x1901c0UL
+#define DST_OFF_DB_NV_TINYBYTE_CN      0x52ada0UL
+#define DST_OFF_DB_NV_TINYBYTE_SET_REG 0x52ad40UL
+#define DST_OFF_DB_NV_TINYBYTE_VAL_REG 0x52ad60UL
+
+#define DST_OFF_DB_NV_SMBYTE_THUNK     0x1902d0UL
+#define DST_OFF_DB_NV_SMBYTE_CN        0x52ad00UL
+#define DST_OFF_DB_NV_SMBYTE_SET_REG   0x52aca0UL
+#define DST_OFF_DB_NV_SMBYTE_VAL_REG   0x52acc0UL
 
 /* =========================================================================
 ** Shared state & detour / patch infrastructure
@@ -3063,18 +3178,777 @@ static int install_opt_anim(void)
 }
 
 /* =========================================================================
+** Opt 13: Direct-to-Native C++ JIT Intrinsics (36 Verified DST Methods)
+** ========================================================================= */
+
+static int g_opt_netvar_on = 0;
+static int g_direct_bridge_ready = 0;
+static int g_direct_bridge_count = 0;
+
+#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_DIRECT_CFUNC)
+
+/* Exact match to Klei StringHash (0x34bbf0): lowercase SDBM up to NUL. */
+static uint32_t sj_dst_string_hash(const char *s, size_t len)
+{
+  uint32_t h = 0;
+  size_t i;
+  for (i = 0; i < len; i++) {
+    int c = (int)(signed char)s[i];
+    if (c == 0) break;
+    c = tolower(c);
+    h = (uint32_t)c + (h << 6) + (h << 16) - h;
+  }
+  return h;
+}
+
+/* EntityProxy::Resolve() matching 0x1af2b0 / 0x1af770 / 0x1af5d0.
+   Macro form ensures always-inline across both normal and target("no-sse") leaves. */
+#define SJ_RESOLVE_ENTITY_PROXY(proxy_ptr, ent_out) do { \
+  uint8_t *_p = (uint8_t *)(proxy_ptr); \
+  uint8_t *_ent = *(uint8_t **)(_p + 0x00); \
+  uint8_t *_sim = *(uint8_t **)(_p + 0x08); \
+  if (_sim) { \
+    uint32_t _step = *(const uint32_t *)(_sim + 0xa8); \
+    if (_step > *(const uint32_t *)(_p + 0x14)) { \
+      if (_ent && *(const uint32_t *)(_ent + 0x08) == *(const uint32_t *)(_p + 0x10)) { \
+        *(uint32_t *)(_p + 0x14) = _step; \
+      } else { \
+        *(uint8_t **)(_p + 0x00) = NULL; \
+        *(uint32_t *)(_p + 0x14) = *(const uint32_t *)(_sim + 0xa8); \
+        _ent = NULL; \
+      } \
+    } \
+  } \
+  (ent_out) = _ent; \
+} while (0)
+
+/* ComponentProxy::Resolve() matching Transform/Physics (0xae840, 0x12d0e0, 0x130390).
+   Returns NULL WITHOUT mutating proxy on stale/invalid component so caller
+   returns -1 and deopts cleanly to Klei's original warning + traceback path. */
+static inline __attribute__((always_inline)) uint8_t *
+sj_resolve_comp_proxy(uint8_t *proxy)
+{
+  uint8_t *comp = *(uint8_t **)(proxy + 0x08);
+  if (!comp) return NULL;
+  uint8_t *sim = *(uint8_t **)(proxy + 0x10);
+  if (sim) {
+    uint32_t step = *(const uint32_t *)(sim + 0xa8);
+    if (step > *(const uint32_t *)(proxy + 0x1c)) {
+      uint8_t *owner = *(uint8_t **)(comp + 0x18);
+      if (owner && *(const uint32_t *)(owner + 0x08) == *(const uint32_t *)(proxy + 0x18)) {
+        *(uint32_t *)(proxy + 0x1c) = step;
+      } else {
+        return NULL;
+      }
+    }
+  }
+  return comp;
+}
+
+/* --- Transform (4 intrinsics) --- */
+
+static int32_t sj_dir_transform_get_world_pos(void *proxy, double *out)
+{
+  uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  void *vfn;
+  const float *pos;
+  if (!comp) return -1;
+  vfn = (*(void *const *const *)comp)[0xf8 / sizeof(void *)];
+  if (vfn != (void *)(g_opt_pie + DST_OFF_DB_TRANSFORM_WPOS_VFN))
+    return -1;
+  pos = (const float *)(comp + 0x50);
+  out[0] = (double)pos[0];
+  out[1] = (double)pos[1];
+  out[2] = (double)pos[2];
+  return 0;
+}
+
+static int32_t sj_dir_transform_set_pos(void *proxy, double x, double y, double z)
+{
+  typedef void (*phys_setpos_fn)(void *phys, const float *pos, int flag);
+  typedef void (*tr_setpos_fn)(void *comp, const float *pos);
+  float fx = (float)x, fy = (float)y, fz = (float)z;
+  uint8_t *comp;
+  void *phys;
+  float pos[3];
+  if (!(fabsf(fx) <= FLT_MAX && fabsf(fy) <= FLT_MAX && fabsf(fz) <= FLT_MAX))
+    return -1;
+  comp = *(uint8_t **)((uint8_t *)proxy + 0x08);
+  if (!comp) return -1;
+  pos[0] = fx; pos[1] = fy; pos[2] = fz;
+  phys = *(void **)(comp + 0x28);
+  if (phys)
+    ((phys_setpos_fn)(g_opt_pie + DST_OFF_DB_PHYS_SETPOS_FN))(phys, pos, 1);
+  else
+    ((tr_setpos_fn)(g_opt_pie + DST_OFF_DB_TRANSFORM_SETPOS_FN))(comp, pos);
+  return 0;
+}
+
+static int32_t sj_dir_transform_get_rot(void *proxy, double *out)
+{
+  uint8_t *comp = *(uint8_t **)((uint8_t *)proxy + 0x08);
+  float rad, deg2rad;
+  if (!comp) return -1;
+  rad = *(const float *)(comp + 0x88);
+  deg2rad = *(const float *)(g_opt_pie + DST_OFF_DB_DEG2RAD_F32);
+  out[0] = (double)(rad / deg2rad);
+  return 1;
+}
+
+static int32_t sj_dir_transform_set_rot(void *proxy, double deg)
+{
+  typedef void (*tr_setrot_fn)(void *comp, int a, int b, float deg_f);
+  uint8_t *comp = *(uint8_t **)((uint8_t *)proxy + 0x08);
+  if (!comp) return -1;
+  ((tr_setrot_fn)(g_opt_pie + DST_OFF_DB_TRANSFORM_SETROT_FN))(comp, 1, 1, (float)deg);
+  return 0;
+}
+
+/* --- Entity (7 intrinsics; NOFPR leaves compiled strictly no-sse!) --- */
+
+__attribute__((target("no-sse")))
+static int32_t sj_dir_ent_has_tag(void *proxy, uint32_t hash)
+{
+  uint8_t *ent;
+  uint32_t n, lo, hi;
+  const uint32_t *base;
+  SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
+  if (!ent) return 0;
+  n = *(const uint32_t *)(ent + 0x160);
+  if (n == 0) return 0;
+  base = *(const uint32_t *const *)(ent + 0x150);
+  lo = 0;
+  hi = n;
+  while (lo < hi) {
+    uint32_t mid = lo + ((hi - lo) >> 1);
+    if (base[mid] < hash)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  return (lo < n && base[lo] == hash) ? 1 : 0;
+}
+
+static int32_t sj_dir_ent_add_tag(void *proxy, const char *tag_str)
+{
+  typedef void (*hs_ctor_fn)(void *hs, const char *s);
+  typedef void (*tagset_add_fn)(void *tagset, const void *hs);
+  struct { uint32_t hash; uint32_t pad; const char *str; } hs;
+  uint8_t *ent;
+  SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
+  if (!ent) return 0;
+  hs.hash = 0;
+  hs.pad = 0;
+  hs.str = *(const char *const *)(g_opt_pie + DST_OFF_DB_EMPTY_STR_PTR);
+  ((hs_ctor_fn)(g_opt_pie + DST_OFF_DB_HASHSTR_CTOR_REG))(&hs, tag_str);
+  ((tagset_add_fn)(g_opt_pie + DST_OFF_DB_TAGSET_ADD))(ent + 0x120, &hs);
+  *(uint64_t *)(ent + 0x100) = UINT64_MAX;
+  *(uint64_t *)(ent + 0x108) = UINT64_MAX;
+  return 0;
+}
+
+__attribute__((target("no-sse")))
+static int32_t sj_dir_ent_remove_tag(void *proxy, uint32_t hash)
+{
+  typedef void (*tagset_rem_fn)(void *tagset, const uint32_t *h);
+  uint8_t *ent;
+  uint32_t h = hash;
+  SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
+  if (!ent) return 0;
+  /* 0x346230 is verified pure-GPR (0 XMM insns, 0 calls) and reads only *h. */
+  ((tagset_rem_fn)(g_opt_pie + DST_OFF_DB_TAGSET_REMOVE))(ent + 0x120, &h);
+  *(uint64_t *)(ent + 0x100) = UINT64_MAX;
+  *(uint64_t *)(ent + 0x108) = UINT64_MAX;
+  return 0;
+}
+
+__attribute__((target("no-sse")))
+static int32_t sj_dir_ent_is_valid(void *proxy)
+{
+  uint8_t *ent;
+  SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
+  if (!ent) return 0;
+  return (ent[0x1f4] == 0) ? 1 : 0;
+}
+
+__attribute__((target("no-sse")))
+static int32_t sj_dir_ent_is_visible(void *proxy)
+{
+  uint8_t *ent;
+  SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
+  if (!ent) return 2; /* nil (Klei returns 0 Lua values on invalid entity) */
+  return (ent[0xf8] != 0) ? 1 : 0;
+}
+
+__attribute__((target("no-sse")))
+static int32_t sj_dir_ent_is_awake(void *proxy)
+{
+  uint8_t *ent;
+  SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
+  if (!ent) return 0;
+  return (ent[0x1ac] == 0) ? 1 : 0;
+}
+
+static int32_t sj_dir_ent_get_guid(void *proxy, double *out)
+{
+  uint8_t *ent;
+  SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
+  if (!ent) return 0; /* nil */
+  out[0] = (double)(*(const uint32_t *)(ent + 0x08));
+  return 1;
+}
+
+/* --- TheSim (3 intrinsics) --- */
+
+static double sj_dir_sim_get_tick(void *proxy)
+{
+  const uint8_t *sim = *(const uint8_t *const *)proxy;
+  return (double)(*(const uint32_t *)(sim + 0xb8));
+}
+
+static double sj_dir_sim_get_step(void *proxy)
+{
+  const uint8_t *sim = *(const uint8_t *const *)proxy;
+  return (double)(*(const uint32_t *)(sim + 0xa8));
+}
+
+static double sj_dir_sim_get_tick_time(void *proxy)
+{
+  (void)proxy;
+  return *(const double *)(g_opt_pie + DST_OFF_DB_TICK_TIME_F64);
+}
+
+/* --- Physics (2 intrinsics) --- */
+
+static int32_t sj_dir_phys_set_motor_vel(void *proxy, double x, double y, double z)
+{
+  typedef void (*phys_mvel_fn)(void *comp, const float *vel);
+  uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  float vel[3];
+  if (!comp) return -1;
+  vel[0] = (float)x; vel[1] = (float)y; vel[2] = (float)z;
+  ((phys_mvel_fn)(g_opt_pie + DST_OFF_DB_PHYSICS_SETMVEL_FN))(comp, vel);
+  return 0;
+}
+
+static int32_t sj_dir_phys_get_motor_speed(void *proxy, double *out)
+{
+  typedef float (*phys_mspd_fn)(void *comp);
+  uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  if (!comp) return -1;
+  out[0] = (double)((phys_mspd_fn)(g_opt_pie + DST_OFF_DB_PHYSICS_GETMSPD_FN))(comp);
+  return 1;
+}
+
+/* --- Scalar net_* (10 value() + 10 set() = 20 intrinsics) --- */
+
+static inline void sj_nv_push_dirty_vec(void **owner_slot)
+{
+  typedef void (*vec_realloc_ins_fn)(void *vec, void **pos, void **val_ptr);
+  void **vec = (void **)(g_opt_pie + DST_OFF_DIRTY_NV_VEC_BEGIN);
+  void **finish = (void **)vec[1];
+  void **end_cap = (void **)vec[2];
+  if (finish != end_cap) {
+    *finish = *owner_slot;
+    vec[1] = (void *)(finish + 1);
+  } else {
+    ((vec_realloc_ins_fn)(g_opt_pie + DST_OFF_DIRTY_NV_VEC_REALLOC))(
+        (void *)vec, finish, owner_slot);
+  }
+}
+
+static void sj_nv_mark_dirty_and_queue(uint8_t *nv)
+{
+  uint8_t *owner = *(uint8_t **)(nv + 0x30);
+  nv[0x08] = 0x0bu;
+  if (g_opt_netvar_on) {
+    if (!owner) return;
+    owner[0x1a9] |= 0x02u;
+    SjEntNetCache *c = sj_ent_cache_get(owner, 1);
+    if (c) {
+      if (!c->in_wall_queue) {
+        sj_nv_push_dirty_vec((void **)(nv + 0x30));
+        c->in_wall_queue = 1;
+      }
+      sj_ent_cache_on_set(c, nv);
+    } else {
+      sj_nv_push_dirty_vec((void **)(nv + 0x30));
+    }
+  } else {
+    sj_nv_push_dirty_vec((void **)(nv + 0x30));
+  }
+}
+
+static double sj_dir_nv_float_val(void *nv)
+{
+  return (double)(*(const float *)((const uint8_t *)nv + 0x38));
+}
+
+static int32_t sj_dir_nv_float_set(void *nv, double v)
+{
+  uint8_t *n = (uint8_t *)nv;
+  float fv, old;
+  if (*(const uintptr_t *)n != g_opt_pie + DST_OFF_NV_VTBL_FLOAT)
+    return -1;
+  fv = (float)v;
+  old = *(const float *)(n + 0x38);
+  if (!(fv == old)) {
+    *(float *)(n + 0x38) = fv;
+    sj_nv_mark_dirty_and_queue(n);
+  } else if (n[0x08] & 0x04u) {
+    sj_nv_mark_dirty_and_queue(n);
+  }
+  return 0;
+}
+
+static double sj_dir_nv_u8_val(void *nv)
+{
+  return (double)(*(const uint8_t *)((const uint8_t *)nv + 0x38));
+}
+
+static int32_t sj_dir_nv_byte_set(void *nv, double v)
+{
+  uint8_t *n = (uint8_t *)nv;
+  uint8_t val;
+  if (*(const uintptr_t *)n != g_opt_pie + DST_OFF_NV_VTBL_BYTE)
+    return -1;
+  val = (uint8_t)(int32_t)v;
+  if (n[0x38] != val) {
+    n[0x38] = val;
+    sj_nv_mark_dirty_and_queue(n);
+  } else if (n[0x08] & 0x04u) {
+    sj_nv_mark_dirty_and_queue(n);
+  }
+  return 0;
+}
+
+static int32_t sj_dir_nv_tinybyte_set(void *nv, double v)
+{
+  uint8_t *n = (uint8_t *)nv;
+  uint8_t val;
+  if (*(const uintptr_t *)n != g_opt_pie + DST_OFF_NV_VTBL_TINYBYTE)
+    return -1;
+  val = (uint8_t)(int32_t)v;
+  if (n[0x38] != val) {
+    n[0x38] = val;
+    sj_nv_mark_dirty_and_queue(n);
+  } else if (n[0x08] & 0x04u) {
+    sj_nv_mark_dirty_and_queue(n);
+  }
+  return 0;
+}
+
+static int32_t sj_dir_nv_smallbyte_set(void *nv, double v)
+{
+  uint8_t *n = (uint8_t *)nv;
+  uint8_t val;
+  if (*(const uintptr_t *)n != g_opt_pie + DST_OFF_NV_VTBL_SMALLBYTE)
+    return -1;
+  val = (uint8_t)(int32_t)v;
+  if (n[0x38] != val) {
+    n[0x38] = val;
+    sj_nv_mark_dirty_and_queue(n);
+  } else if (n[0x08] & 0x04u) {
+    sj_nv_mark_dirty_and_queue(n);
+  }
+  return 0;
+}
+
+static double sj_dir_nv_shortint_val(void *nv)
+{
+  return (double)(*(const int16_t *)((const uint8_t *)nv + 0x38));
+}
+
+static int32_t sj_dir_nv_shortint_set(void *nv, double v)
+{
+  uint8_t *n = (uint8_t *)nv;
+  int16_t val;
+  if (*(const uintptr_t *)n != g_opt_pie + DST_OFF_NV_VTBL_SHORTINT)
+    return -1;
+  val = (int16_t)(int32_t)v;
+  if (*(const int16_t *)(n + 0x38) != val) {
+    *(int16_t *)(n + 0x38) = val;
+    sj_nv_mark_dirty_and_queue(n);
+  } else if (n[0x08] & 0x04u) {
+    sj_nv_mark_dirty_and_queue(n);
+  }
+  return 0;
+}
+
+static double sj_dir_nv_ushortint_val(void *nv)
+{
+  return (double)(*(const uint16_t *)((const uint8_t *)nv + 0x38));
+}
+
+static int32_t sj_dir_nv_ushortint_set(void *nv, double v)
+{
+  uint8_t *n = (uint8_t *)nv;
+  uint16_t val;
+  if (*(const uintptr_t *)n != g_opt_pie + DST_OFF_NV_VTBL_USHORTINT)
+    return -1;
+  val = (uint16_t)(int32_t)v;
+  if (*(const uint16_t *)(n + 0x38) != val) {
+    *(uint16_t *)(n + 0x38) = val;
+    sj_nv_mark_dirty_and_queue(n);
+  } else if (n[0x08] & 0x04u) {
+    sj_nv_mark_dirty_and_queue(n);
+  }
+  return 0;
+}
+
+static double sj_dir_nv_int_val(void *nv)
+{
+  return (double)(*(const int32_t *)((const uint8_t *)nv + 0x38));
+}
+
+static int32_t sj_dir_nv_int_set(void *nv, double v)
+{
+  uint8_t *n = (uint8_t *)nv;
+  int32_t val;
+  if (*(const uintptr_t *)n != g_opt_pie + DST_OFF_NV_VTBL_INT)
+    return -1;
+  val = (int32_t)v;
+  if (*(const int32_t *)(n + 0x38) != val) {
+    *(int32_t *)(n + 0x38) = val;
+    sj_nv_mark_dirty_and_queue(n);
+  } else if (n[0x08] & 0x04u) {
+    sj_nv_mark_dirty_and_queue(n);
+  }
+  return 0;
+}
+
+static double sj_dir_nv_u32_val(void *nv)
+{
+  return (double)(*(const uint32_t *)((const uint8_t *)nv + 0x38));
+}
+
+static int32_t sj_dir_nv_uint_set(void *nv, double v)
+{
+  uint8_t *n = (uint8_t *)nv;
+  uint32_t val;
+  if (*(const uintptr_t *)n != g_opt_pie + DST_OFF_NV_VTBL_UINT)
+    return -1;
+  val = (uint32_t)(int64_t)v;
+  if (*(const uint32_t *)(n + 0x38) != val) {
+    *(uint32_t *)(n + 0x38) = val;
+    sj_nv_mark_dirty_and_queue(n);
+  } else if (n[0x08] & 0x04u) {
+    sj_nv_mark_dirty_and_queue(n);
+  }
+  return 0;
+}
+
+__attribute__((target("no-sse")))
+static int32_t sj_dir_nv_bool_val(void *nv)
+{
+  const uint8_t *n = (const uint8_t *)nv;
+  if (*(const uintptr_t *)n != g_opt_pie + DST_OFF_NV_VTBL_BOOL)
+    return -1;
+  return (n[0x38] != 0) ? 1 : 0;
+}
+
+static int32_t sj_dir_nv_bool_set(void *nv, int32_t b)
+{
+  uint8_t *n = (uint8_t *)nv;
+  uint8_t val;
+  if (*(const uintptr_t *)n != g_opt_pie + DST_OFF_NV_VTBL_BOOL)
+    return -1;
+  val = (b != 0) ? 1u : 0u;
+  if (n[0x38] != val) {
+    n[0x38] = val;
+    sj_nv_mark_dirty_and_queue(n);
+  } else if (n[0x08] & 0x04u) {
+    sj_nv_mark_dirty_and_queue(n);
+  }
+  return 0;
+}
+
+static int32_t sj_dir_nv_hash_set(void *nv, uint32_t hash)
+{
+  uint8_t *n = (uint8_t *)nv;
+  if (*(const uintptr_t *)n != g_opt_pie + DST_OFF_NV_VTBL_HASH)
+    return -1;
+  if (*(const uint32_t *)(n + 0x38) != hash) {
+    *(uint32_t *)(n + 0x38) = hash;
+    *(uint32_t *)(n + 0x3c) = 0u;
+    *(uint64_t *)(n + 0x40) = 0ULL;
+    sj_nv_mark_dirty_and_queue(n);
+  } else if (n[0x08] & 0x04u) {
+    sj_nv_mark_dirty_and_queue(n);
+  }
+  return 0;
+}
+
+typedef struct SjDirectSpec {
+  const char *class_name;
+  const char *method_name;
+  uintptr_t thunk_rva;
+  uintptr_t cn_rva;
+  uintptr_t reg_rva;
+  uintptr_t expected_mfunc; /* PIE-relative RVA or virtual ptr-to-member (0x41/0x49) */
+  int mfunc_is_rva;         /* 1 if mfunc is PIE+RVA, 0 if raw vtable offset+1 */
+  void *native_fn;
+  uint8_t nlua_args;
+  uint8_t nnative_args;
+  uint8_t arg_kinds[SJ_DIRECT_MAX_NATIVE_ARGS];
+  uint8_t ret_kind;
+  uint32_t flags;
+  uint32_t (*str_hash_fn)(const char *s, size_t len);
+} SjDirectSpec;
+
+static const SjDirectSpec g_dst_direct_specs[] = {
+  /* Transform (4) */
+  { "Transform", "GetWorldPosition", DST_OFF_DB_TRANSFORM_THUNK, DST_OFF_DB_TRANSFORM_CN,
+    DST_OFF_DB_TRANSFORM_GETWPOS, DST_OFF_DB_TRANSFORM_GETWPOS_M, 1,
+    (void *)sj_dir_transform_get_world_pos, 1, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_OUT3_PTR }, SJ_DRET_NUM3, SJ_DCALL_PURE_READ, NULL },
+  { "Transform", "SetPosition", DST_OFF_DB_TRANSFORM_THUNK, DST_OFF_DB_TRANSFORM_CN,
+    DST_OFF_DB_TRANSFORM_SETPOS, DST_OFF_DB_TRANSFORM_SETPOS_M, 1,
+    (void *)sj_dir_transform_set_pos, 4, 4,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM, SJ_DARG_NUM, SJ_DARG_NUM }, SJ_DRET_VOID, 0, NULL },
+  { "Transform", "GetRotation", DST_OFF_DB_TRANSFORM_THUNK, DST_OFF_DB_TRANSFORM_CN,
+    DST_OFF_DB_TRANSFORM_GETROT, DST_OFF_DB_TRANSFORM_GETROT_M, 1,
+    (void *)sj_dir_transform_get_rot, 1, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_OUT3_PTR }, SJ_DRET_OPT_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "Transform", "SetRotation", DST_OFF_DB_TRANSFORM_THUNK, DST_OFF_DB_TRANSFORM_CN,
+    DST_OFF_DB_TRANSFORM_SETROT, DST_OFF_DB_TRANSFORM_SETROT_M, 1,
+    (void *)sj_dir_transform_set_rot, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM }, SJ_DRET_VOID, 0, NULL },
+
+  /* Entity (7) */
+  { "Entity", "HasTag", DST_OFF_DB_ENTITY_THUNK, DST_OFF_DB_ENTITY_CN,
+    DST_OFF_DB_ENTITY_HASTAG, DST_OFF_DB_ENTITY_HASTAG_M, 1,
+    (void *)sj_dir_ent_has_tag, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM_OR_STRHASH }, SJ_DRET_BOOL,
+    SJ_DCALL_NOFPRCLOBBER | SJ_DCALL_PURE_READ, sj_dst_string_hash },
+  { "Entity", "AddTag", DST_OFF_DB_ENTITY_THUNK, DST_OFF_DB_ENTITY_CN,
+    DST_OFF_DB_ENTITY_ADDTAG, DST_OFF_DB_ENTITY_ADDTAG_M, 1,
+    (void *)sj_dir_ent_add_tag, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_STR_PTR }, SJ_DRET_VOID, 0, NULL },
+  { "Entity", "RemoveTag", DST_OFF_DB_ENTITY_THUNK, DST_OFF_DB_ENTITY_CN,
+    DST_OFF_DB_ENTITY_REMOVETAG, DST_OFF_DB_ENTITY_REMOVETAG_M, 1,
+    (void *)sj_dir_ent_remove_tag, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_STR_HASH }, SJ_DRET_VOID,
+    SJ_DCALL_NOFPRCLOBBER, sj_dst_string_hash },
+  { "Entity", "IsValid", DST_OFF_DB_ENTITY_THUNK, DST_OFF_DB_ENTITY_CN,
+    DST_OFF_DB_ENTITY_ISVALID, DST_OFF_DB_ENTITY_ISVALID_M, 1,
+    (void *)sj_dir_ent_is_valid, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_BOOL,
+    SJ_DCALL_NOFPRCLOBBER | SJ_DCALL_PURE_READ, NULL },
+  { "Entity", "IsVisible", DST_OFF_DB_ENTITY_THUNK, DST_OFF_DB_ENTITY_CN,
+    DST_OFF_DB_ENTITY_ISVISIBLE, DST_OFF_DB_ENTITY_ISVISIBLE_M, 1,
+    (void *)sj_dir_ent_is_visible, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_OPT_BOOL,
+    SJ_DCALL_NOFPRCLOBBER | SJ_DCALL_PURE_READ, NULL },
+  { "Entity", "IsAwake", DST_OFF_DB_ENTITY_THUNK, DST_OFF_DB_ENTITY_CN,
+    DST_OFF_DB_ENTITY_ISAWAKE, DST_OFF_DB_ENTITY_ISAWAKE_M, 1,
+    (void *)sj_dir_ent_is_awake, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_BOOL,
+    SJ_DCALL_NOFPRCLOBBER | SJ_DCALL_PURE_READ, NULL },
+  { "Entity", "GetGUID", DST_OFF_DB_ENTITY_THUNK, DST_OFF_DB_ENTITY_CN,
+    DST_OFF_DB_ENTITY_GETGUID, DST_OFF_DB_ENTITY_GETGUID_M, 1,
+    (void *)sj_dir_ent_get_guid, 1, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_OUT3_PTR }, SJ_DRET_OPT_NUM, SJ_DCALL_PURE_READ, NULL },
+
+  /* TheSim (3) */
+  { "Sim", "GetTick", DST_OFF_DB_SIM_THUNK, DST_OFF_DB_SIM_CN,
+    DST_OFF_DB_SIM_GETTICK, DST_OFF_DB_SIM_GETTICK_M, 1,
+    (void *)sj_dir_sim_get_tick, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "Sim", "GetStep", DST_OFF_DB_SIM_THUNK, DST_OFF_DB_SIM_CN,
+    DST_OFF_DB_SIM_GETSTEP, DST_OFF_DB_SIM_GETSTEP_M, 1,
+    (void *)sj_dir_sim_get_step, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "Sim", "GetTickTime", DST_OFF_DB_SIM_THUNK, DST_OFF_DB_SIM_CN,
+    DST_OFF_DB_SIM_GETTICKTIME, DST_OFF_DB_SIM_GETTICKTIME_M, 1,
+    (void *)sj_dir_sim_get_tick_time, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_NUM, SJ_DCALL_PURE_READ, NULL },
+
+  /* Physics (2) */
+  { "Physics", "SetMotorVel", DST_OFF_DB_PHYSICS_THUNK, DST_OFF_DB_PHYSICS_CN,
+    DST_OFF_DB_PHYSICS_SETMVEL, DST_OFF_DB_PHYSICS_SETMVEL_M, 1,
+    (void *)sj_dir_phys_set_motor_vel, 4, 4,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM, SJ_DARG_NUM, SJ_DARG_NUM }, SJ_DRET_VOID, 0, NULL },
+  { "Physics", "GetMotorSpeed", DST_OFF_DB_PHYSICS_THUNK, DST_OFF_DB_PHYSICS_CN,
+    DST_OFF_DB_PHYSICS_GETMSPD, DST_OFF_DB_PHYSICS_GETMSPD_M, 1,
+    (void *)sj_dir_phys_get_motor_speed, 1, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_OUT3_PTR }, SJ_DRET_OPT_NUM, SJ_DCALL_PURE_READ, NULL },
+
+  /* Scalar net_* value() & set() (20) */
+  { "net_float", "value", DST_OFF_DB_NV_FLOAT_THUNK, DST_OFF_DB_NV_FLOAT_CN,
+    DST_OFF_DB_NV_FLOAT_VAL_REG, 0x49UL, 0, (void *)sj_dir_nv_float_val, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "net_float", "set", DST_OFF_DB_NV_FLOAT_THUNK, DST_OFF_DB_NV_FLOAT_CN,
+    DST_OFF_DB_NV_FLOAT_SET_REG, 0x41UL, 0, (void *)sj_dir_nv_float_set, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM }, SJ_DRET_VOID, 0, NULL },
+
+  { "net_byte", "value", DST_OFF_DB_NV_BYTE_THUNK, DST_OFF_DB_NV_BYTE_CN,
+    DST_OFF_DB_NV_BYTE_VAL_REG, 0x49UL, 0, (void *)sj_dir_nv_u8_val, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "net_byte", "set", DST_OFF_DB_NV_BYTE_THUNK, DST_OFF_DB_NV_BYTE_CN,
+    DST_OFF_DB_NV_BYTE_SET_REG, 0x41UL, 0, (void *)sj_dir_nv_byte_set, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM }, SJ_DRET_VOID, 0, NULL },
+
+  { "net_shortint", "value", DST_OFF_DB_NV_SHORT_THUNK, DST_OFF_DB_NV_SHORT_CN,
+    DST_OFF_DB_NV_SHORT_VAL_REG, 0x49UL, 0, (void *)sj_dir_nv_shortint_val, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "net_shortint", "set", DST_OFF_DB_NV_SHORT_THUNK, DST_OFF_DB_NV_SHORT_CN,
+    DST_OFF_DB_NV_SHORT_SET_REG, 0x41UL, 0, (void *)sj_dir_nv_shortint_set, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM }, SJ_DRET_VOID, 0, NULL },
+
+  { "net_ushortint", "value", DST_OFF_DB_NV_USHORT_THUNK, DST_OFF_DB_NV_USHORT_CN,
+    DST_OFF_DB_NV_USHORT_VAL_REG, 0x49UL, 0, (void *)sj_dir_nv_ushortint_val, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "net_ushortint", "set", DST_OFF_DB_NV_USHORT_THUNK, DST_OFF_DB_NV_USHORT_CN,
+    DST_OFF_DB_NV_USHORT_SET_REG, 0x41UL, 0, (void *)sj_dir_nv_ushortint_set, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM }, SJ_DRET_VOID, 0, NULL },
+
+  { "net_int", "value", DST_OFF_DB_NV_INT_THUNK, DST_OFF_DB_NV_INT_CN,
+    DST_OFF_DB_NV_INT_VAL_REG, 0x49UL, 0, (void *)sj_dir_nv_int_val, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "net_int", "set", DST_OFF_DB_NV_INT_THUNK, DST_OFF_DB_NV_INT_CN,
+    DST_OFF_DB_NV_INT_SET_REG, 0x41UL, 0, (void *)sj_dir_nv_int_set, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM }, SJ_DRET_VOID, 0, NULL },
+
+  { "net_uint", "value", DST_OFF_DB_NV_UINT_THUNK, DST_OFF_DB_NV_UINT_CN,
+    DST_OFF_DB_NV_UINT_VAL_REG, 0x49UL, 0, (void *)sj_dir_nv_u32_val, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "net_uint", "set", DST_OFF_DB_NV_UINT_THUNK, DST_OFF_DB_NV_UINT_CN,
+    DST_OFF_DB_NV_UINT_SET_REG, 0x41UL, 0, (void *)sj_dir_nv_uint_set, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM }, SJ_DRET_VOID, 0, NULL },
+
+  { "net_bool", "value", DST_OFF_DB_NV_BOOL_THUNK, DST_OFF_DB_NV_BOOL_CN,
+    DST_OFF_DB_NV_BOOL_VAL_REG, 0x49UL, 0, (void *)sj_dir_nv_bool_val, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_BOOL,
+    SJ_DCALL_NOFPRCLOBBER | SJ_DCALL_PURE_READ, NULL },
+  { "net_bool", "set", DST_OFF_DB_NV_BOOL_THUNK, DST_OFF_DB_NV_BOOL_CN,
+    DST_OFF_DB_NV_BOOL_SET_REG, 0x41UL, 0, (void *)sj_dir_nv_bool_set, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_STRICT_BOOL }, SJ_DRET_VOID, 0, NULL },
+
+  { "net_hash", "value", DST_OFF_DB_NV_HASH_THUNK, DST_OFF_DB_NV_HASH_CN,
+    DST_OFF_DB_NV_HASH_VAL_REG, 0x49UL, 0, (void *)sj_dir_nv_u32_val, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "net_hash", "set", DST_OFF_DB_NV_HASH_THUNK, DST_OFF_DB_NV_HASH_CN,
+    DST_OFF_DB_NV_HASH_SET_REG, 0x41UL, 0, (void *)sj_dir_nv_hash_set, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM_OR_STRHASH }, SJ_DRET_VOID, 0, sj_dst_string_hash },
+
+  { "net_tinybyte", "value", DST_OFF_DB_NV_TINYBYTE_THUNK, DST_OFF_DB_NV_TINYBYTE_CN,
+    DST_OFF_DB_NV_TINYBYTE_VAL_REG, 0x49UL, 0, (void *)sj_dir_nv_u8_val, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "net_tinybyte", "set", DST_OFF_DB_NV_TINYBYTE_THUNK, DST_OFF_DB_NV_TINYBYTE_CN,
+    DST_OFF_DB_NV_TINYBYTE_SET_REG, 0x41UL, 0, (void *)sj_dir_nv_tinybyte_set, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM }, SJ_DRET_VOID, 0, NULL },
+
+  { "net_smallbyte", "value", DST_OFF_DB_NV_SMBYTE_THUNK, DST_OFF_DB_NV_SMBYTE_CN,
+    DST_OFF_DB_NV_SMBYTE_VAL_REG, 0x49UL, 0, (void *)sj_dir_nv_u8_val, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "net_smallbyte", "set", DST_OFF_DB_NV_SMBYTE_THUNK, DST_OFF_DB_NV_SMBYTE_CN,
+    DST_OFF_DB_NV_SMBYTE_SET_REG, 0x41UL, 0, (void *)sj_dir_nv_smallbyte_set, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM }, SJ_DRET_VOID, 0, NULL },
+};
+
+static int verify_opt_direct_bridge(void)
+{
+  static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
+  static const uintptr_t helper_rvas[] = {
+    DST_OFF_DB_TRANSFORM_WPOS_VFN,
+    DST_OFF_DB_TRANSFORM_SETPOS_FN,
+    DST_OFF_DB_TRANSFORM_SETROT_FN,
+    DST_OFF_DB_PHYS_SETPOS_FN,
+    DST_OFF_DB_HASHSTR_CTOR_REG,
+    DST_OFF_DB_TAGSET_ADD,
+    DST_OFF_DB_TAGSET_REMOVE,
+    DST_OFF_DB_PHYSICS_SETMVEL_FN,
+    DST_OFF_DB_PHYSICS_GETMSPD_FN,
+    DST_OFF_DIRTY_NV_VEC_REALLOC,
+  };
+  size_t i, nspec = sizeof(g_dst_direct_specs) / sizeof(g_dst_direct_specs[0]);
+
+  for (i = 0; i < sizeof(helper_rvas) / sizeof(helper_rvas[0]); i++) {
+    if (!opt_verify_bytes(helper_rvas[i], endbr64, 4, "direct_bridge_helper"))
+      return 0;
+  }
+
+  for (i = 0; i < nspec; i++) {
+    const SjDirectSpec *s = &g_dst_direct_specs[i];
+    const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
+    const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
+    uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
+    uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+    uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
+
+    if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name))
+      return 0;
+    if (!cn_str || strcmp(cn_str, s->class_name) != 0)
+      return 0;
+    if (!reg_name || strcmp(reg_name, s->method_name) != 0)
+      return 0;
+    if (reg_mfunc != exp_mfunc || reg_adj != 0)
+      return 0;
+  }
+  return (int)nspec;
+}
+
+int sj_dst_opt_linux_register_direct(struct lua_State *L)
+{
+  size_t i, nspec = sizeof(g_dst_direct_specs) / sizeof(g_dst_direct_specs[0]);
+  int reg_ok = 0;
+  if (!L || !g_opt_pie || !g_direct_bridge_ready)
+    return 0;
+
+  for (i = 0; i < nspec; i++) {
+    const SjDirectSpec *s = &g_dst_direct_specs[i];
+    SJDirectCFuncDesc d;
+    memset(&d, 0, sizeof(d));
+    d.lua_cfunc = (lua_CFunction)(g_opt_pie + s->thunk_rva);
+    d.match_uv0_lud = 1;
+    d.expected_uv0_lud = (void *)(g_opt_pie + s->reg_rva);
+    d.native_fn = s->native_fn;
+    d.nlua_args = s->nlua_args;
+    d.nnative_args = s->nnative_args;
+    memcpy(d.arg_kinds, s->arg_kinds, sizeof(d.arg_kinds));
+    d.ret_kind = s->ret_kind;
+    d.flags = s->flags;
+    d.ud_mt_name = s->class_name;
+    d.min_ud_len = 24u;
+    d.tag_ofs = 8u;
+    d.this_ofs = 0u;
+    d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
+    d.str_hash_fn = s->str_hash_fn;
+    if (starvejit_register_direct_cfunc(L, &d) == 0)
+      reg_ok++;
+  }
+  return reg_ok;
+}
+
+#else
+
+static int verify_opt_direct_bridge(void)
+{
+  return 0;
+}
+
+int sj_dst_opt_linux_register_direct(struct lua_State *L)
+{
+  (void)L;
+  return 0;
+}
+
+#endif /* !STARVEJIT_OPT_UNIT_TEST && STARVEJIT_HAS_DIRECT_CFUNC */
+
+/* =========================================================================
 ** Entrypoint
 ** ========================================================================= */
 
 void sj_dst_opt_linux_init(uintptr_t pie_base)
 {
   int en_qt, en_mat4, en_contact, en_pu, en_bullet, en_sh, en_guid, en_vismask;
-  int en_netvar, en_tilechunk, en_anim;
+  int en_netvar, en_tilechunk, en_anim, en_direct;
   int budget;
   int ok_qt = 0, ok_mat4 = 0, ok_contact = 0, ok_pu = 0;
   int ok_bullet = 0, ok_bullet_def = 0, ok_sh = 0, ok_guid = 0;
   int ok_vismask = 0, ok_pacing = 0;
-  int ok_netvar = 0, ok_tilechunk = 0, ok_anim = 0;
+  int ok_netvar = 0, ok_tilechunk = 0, ok_anim = 0, ok_direct = 0;
   char summary[384];
   size_t pos = 0;
 
@@ -3102,6 +3976,7 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   en_netvar    = env_enabled_default_on("STARVEJIT_DST_NETVAR_OPT");
   en_tilechunk = env_enabled_default_on("STARVEJIT_DST_TILECHUNK_OPT");
   en_anim      = env_enabled_default_on("STARVEJIT_DST_ANIM_OPT");
+  en_direct    = env_enabled_default_on("STARVEJIT_DST_DIRECT_BRIDGE");
   budget       = env_int_default("STARVEJIT_DST_SERVER_REPLICA_BUDGET", 0);
 
   if (en_qt)        ok_qt        = install_opt_quadtree();
@@ -3114,8 +3989,12 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   if (en_vismask || budget > 0)
     install_opt_vismask_and_pacing(en_vismask, budget, &ok_vismask, &ok_pacing);
   if (en_netvar)    ok_netvar    = install_opt_netvar();
+  g_opt_netvar_on = ok_netvar;
   if (en_tilechunk) ok_tilechunk = install_opt_tilechunk();
   if (en_anim)      ok_anim      = install_opt_anim();
+  if (en_direct)    ok_direct    = verify_opt_direct_bridge();
+  g_direct_bridge_ready = (ok_direct > 0) ? 1 : 0;
+  g_direct_bridge_count = ok_direct;
 
   /* Seal trampoline island as strictly RX (W^X). */
   mprotect(g_opt_tramp, g_opt_tramp_cap, PROT_READ | PROT_EXEC);
@@ -3140,6 +4019,11 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   APPEND_OPT(ok_netvar, "netvar-bitset");
   APPEND_OPT(ok_tilechunk, "tilechunk");
   APPEND_OPT(ok_anim, "anim-noop");
+  if (pos + 32 < sizeof(summary)) {
+    pos += (size_t)snprintf(summary + pos, sizeof(summary) - pos,
+                            "%sdirect-bridge=%d", pos ? " " : "",
+                            ok_direct);
+  }
   if (pos + 32 < sizeof(summary)) {
     pos += (size_t)snprintf(summary + pos, sizeof(summary) - pos,
                             "%sreplica-pace=%d", pos ? " " : "",

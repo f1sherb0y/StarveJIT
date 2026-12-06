@@ -82,6 +82,26 @@ def test_recff_c():
     print("  [PASS] Stage B recff_c direct leaf C-call stress suite (25 adversarial cases)")
 
 
+def test_r3_direct_bridge_c():
+    src = os.path.join(ROOT, "tests", "c_api", "test_r3_direct_bridge_c.c")
+    inc = os.path.join(ROOT, "vm", "src")
+    lib_a = os.path.join(ROOT, "lib", "libstarvejit.a")
+    lib_dir = os.path.join(ROOT, "lib")
+    with tempfile.TemporaryDirectory() as td:
+        bin_st = os.path.join(td, "test_r3_direct_bridge_static")
+        run(["gcc", "-O2", "-Wall", "-Wextra", f"-I{inc}", src, lib_a, "-lm", "-ldl", "-o", bin_st])
+        out = run([bin_st], timeout=60)
+        assert "R3_DIRECT_BRIDGE_C_OK" in out, f"Unexpected output: {out!r}"
+        so_path = os.path.join(lib_dir, "libstarvejit.so")
+        if os.path.exists(so_path):
+            bin_dyn = os.path.join(td, "test_r3_direct_bridge_dyn")
+            run(["gcc", "-O2", "-Wall", "-Wextra", f"-I{inc}", src, f"-L{lib_dir}", "-lstarvejit",
+                 f"-Wl,-rpath,{lib_dir}", "-lm", "-ldl", "-o", bin_dyn])
+            out_dyn = run([bin_dyn], timeout=60)
+            assert "R3_DIRECT_BRIDGE_C_OK" in out_dyn, f"Unexpected dyn output: {out_dyn!r}"
+    print("  [PASS] Round 3B Direct-to-Native C++ Intrinsic Bridge C-API suite (static + dynamic)")
+
+
 def test_r1_vm_opt():
     """Verify R1 VM optimizations: slab allocator, TNEW presize (ON/OFF), udmt cache, lj_vm_next."""
     lua_test = os.path.join(ROOT, "tests", "conformance", "test_r1_vm_opt.lua")
@@ -530,6 +550,7 @@ def main():
         test_recff_c()
     else:
         print("  [SKIP] Stage B recff_c (interpreter-only build: LUAJIT_DISABLE_JIT)")
+    test_r3_direct_bridge_c()
     test_gc_track_a_c()
     test_gc_track_a_remset_reduction()
     test_profiler_mt()

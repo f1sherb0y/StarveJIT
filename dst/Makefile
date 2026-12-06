@@ -59,5 +59,5 @@ $(WIN64_DLL): $(WIN64_DIR)/sj_dst_inject_win64.o $(WIN64_DIR)/sj_dst_opt_win64.o
 		-static-libgcc -Wl,--enable-stdcall-fixup -lm
 
 clean:
-	rm -f sj_dst_bindings.o sj_dst_inject.o libstarvejit_dst_bindings.a libstarvejit_dst.so
+	rm -f sj_dst_bindings.o sj_dst_inject.o sj_dst_opt_linux.o libstarvejit_dst_bindings.a libstarvejit_dst.so
 	rm -rf $(WIN64_DIR)

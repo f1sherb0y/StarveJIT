@@ -216,6 +216,10 @@ static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
   if (L && g_pie_base)
     starvejit_set_rodata_range(L, g_pie_base + 0x43d000UL, 0x0d68e8UL);
 #endif
+#ifdef STARVEJIT_HAS_DIRECT_CFUNC
+  if (L && g_pie_base)
+    sj_dst_opt_linux_register_direct(L);
+#endif
 
   if (L && !getenv("STARVEJIT_DST_AUTO_GC")) {
     /* Mirror Klei's persistent L+0xc0 == 0 default (auto-GC disabled unless
