@@ -897,4 +897,515 @@ do
   collectgarbage("setstepmul", 200)
 end
 
+-- =========================================================================
+-- 6. Lua-in-Lua Custom Bytecode VM Loops (64-opcode binary-search dispatch,
+--    register stack, unpack(stack, a, b), recursive VM frames, 12KB string decrypt)
+-- =========================================================================
+local function test_lua_in_lua_custom_vm()
+  -- 64-opcode binary-search dispatcher mimicking IronBrew / Luraph / Prometheus / MoonSec
+  local run_vm
+  run_vm = function(proto, args)
+    local code = proto.code
+    local consts = proto.consts
+    local subs = proto.subs or {}
+    local stack = {}
+    if args then
+      for i = 1, #args do stack[i] = args[i] end
+    end
+    local pc = 1
+    while true do
+      local ins = code[pc]
+      pc = pc + 1
+      local op = ins[1]
+      local a, b, c = ins[2], ins[3], ins[4]
+      if op <= 32 then
+        if op <= 16 then
+          if op <= 8 then
+            if op <= 4 then
+              if op == 1 then stack[a] = consts[b]                     -- LOADK
+              elseif op == 2 then stack[a] = stack[b]                  -- MOVE
+              elseif op == 3 then stack[a] = nil                       -- LOADNIL
+              elseif op == 4 then stack[a] = (b ~= 0)                  -- LOADBOOL
+              end
+            else
+              if op == 5 then stack[a] = stack[b] + stack[c]           -- ADD
+              elseif op == 6 then stack[a] = stack[b] - stack[c]       -- SUB
+              elseif op == 7 then stack[a] = stack[b] * stack[c]       -- MUL
+              elseif op == 8 then stack[a] = stack[b] / stack[c]       -- DIV
+              end
+            end
+          else
+            if op <= 12 then
+              if op == 9 then stack[a] = stack[b] % stack[c]           -- MOD
+              elseif op == 10 then stack[a] = stack[b] ^ stack[c]      -- POW
+              elseif op == 11 then stack[a] = -stack[b]                -- UNM
+              elseif op == 12 then stack[a] = not stack[b]             -- NOT
+              end
+            else
+              if op == 13 then stack[a] = #stack[b]                    -- LEN
+              elseif op == 14 then stack[a] = stack[b] .. stack[c]     -- CONCAT2
+              elseif op == 15 then stack[a] = {}                       -- NEWTABLE
+              elseif op == 16 then stack[a] = stack[b][stack[c]]       -- GETTABLE
+              end
+            end
+          end
+        else
+          if op <= 24 then
+            if op <= 20 then
+              if op == 17 then stack[a][stack[b]] = stack[c]           -- SETTABLE
+              elseif op == 18 then pc = pc + a                         -- JMP
+              elseif op == 19 then if stack[a] == stack[b] then pc = pc + c end -- EQ
+              elseif op == 20 then if stack[a] < stack[b] then pc = pc + c end  -- LT
+              end
+            else
+              if op == 21 then if stack[a] <= stack[b] then pc = pc + c end     -- LE
+              elseif op == 22 then if stack[a] then pc = pc + b end             -- TESTT
+              elseif op == 23 then if not stack[a] then pc = pc + b end         -- TESTF
+              elseif op == 24 then stack[a] = stack[a] + b                      -- ADDI
+              end
+            end
+          else
+            if op <= 28 then
+              if op == 25 then stack[a] = stack[a] - b                 -- SUBI
+              elseif op == 26 then stack[a] = stack[a] * b             -- MULI
+              elseif op == 27 then stack[a] = math.floor(stack[b])     -- FLOOR
+              elseif op == 28 then stack[a] = string.byte(stack[b], stack[c])   -- SBYTE
+              end
+            else
+              if op == 29 then stack[a] = string.char(stack[b])        -- SCHAR
+              elseif op == 30 then stack[a] = table.concat(stack[b])   -- TCONCAT
+              elseif op == 31 then                                     -- CALL_LUA (unpack stack)
+                local fn = stack[a]
+                local res = { fn(unpack(stack, a + 1, a + b)) }
+                for k = 1, c do stack[a + k - 1] = res[k] end
+              elseif op == 32 then                                     -- CALL_SUBVM (recursive)
+                local sub = subs[b]
+                local sub_args = { unpack(stack, a + 1, a + c) }
+                stack[a] = run_vm(sub, sub_args)
+              end
+            end
+          end
+        end
+      else
+        if op <= 48 then
+          if op <= 40 then
+            if op <= 36 then
+              if op == 33 then return unpack(stack, a, b)              -- RETURN_RANGE
+              elseif op == 34 then return stack[a]                     -- RETURN1
+              elseif op == 35 then stack[a] = bit.bxor(stack[b], stack[c])      -- BXOR
+              elseif op == 36 then stack[a] = bit.band(stack[b], stack[c])      -- BAND
+              end
+            else
+              if op == 37 then stack[a] = bit.bor(stack[b], stack[c])  -- BOR
+              elseif op == 38 then stack[a] = bit.lshift(stack[b], stack[c])    -- LSHIFT
+              elseif op == 39 then stack[a] = bit.rshift(stack[b], stack[c])    -- RSHIFT
+              elseif op == 40 then stack[a] = tostring(stack[b])       -- TOSTR
+              end
+            end
+          else
+            if op <= 44 then
+              if op == 41 then stack[a] = tonumber(stack[b])           -- TONUM
+              elseif op == 42 then stack[a] = type(stack[b])           -- TYPEOF
+              elseif op == 43 then stack[a] = rawget(stack[b], stack[c])        -- RAWGET
+              elseif op == 44 then rawset(stack[a], stack[b], stack[c])         -- RAWSET
+              end
+            else
+              if op == 45 then stack[a] = select("#", unpack(stack, b, c))      -- SELCOUNT
+              elseif op == 46 then stack[a] = string.sub(stack[b], stack[c], stack[c]) -- SUB1
+              elseif op == 47 then stack[a] = stack[b] + 1             -- INC
+              elseif op == 48 then stack[a] = stack[b] - 1             -- DEC
+              end
+            end
+          end
+        else
+          if op <= 56 then
+            if op <= 52 then
+              if op == 49 then stack[a] = math.min(stack[b], stack[c]) -- MIN
+              elseif op == 50 then stack[a] = math.max(stack[b], stack[c])      -- MAX
+              elseif op == 51 then stack[a] = math.abs(stack[b])       -- ABS
+              elseif op == 52 then stack[a] = string.len(stack[b])     -- SLEN
+              end
+            else
+              if op == 53 then stack[a] = stack[b] * 2                 -- SHL1
+              elseif op == 54 then stack[a] = math.floor(stack[b] / 2) -- SHR1
+              elseif op == 55 then stack[a] = (stack[b] ~= stack[c])   -- NEQ_VAL
+              elseif op == 56 then stack[a] = (stack[b] == stack[c])   -- EQ_VAL
+              end
+            end
+          else
+            if op <= 60 then
+              if op == 57 then stack[a] = (stack[b] < stack[c])        -- LT_VAL
+              elseif op == 58 then stack[a] = (stack[b] <= stack[c])   -- LE_VAL
+              elseif op == 59 then stack[a] = stack[b] + stack[c] + 1  -- ADD1
+              elseif op == 60 then stack[a] = stack[b] * stack[c] + 1  -- MADD1
+              end
+            else
+              if op == 61 then stack[a] = stack[b] % 256               -- MOD256
+              elseif op == 62 then stack[a] = (stack[b] + stack[c]) % 256       -- ADDMOD256
+              elseif op == 63 then stack[a] = { unpack(stack, b, c) }  -- PACK_RANGE
+              elseif op == 64 then return                              -- NOP_RET
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  -- Sub-VM proto: recursive factorial fact(n) via op=32 (CALL_SUBVM)
+  local fact_proto = {
+    consts = { 1 },
+    code = {
+      { 1, 2, 1 },       -- [1] R2 = 1
+      { 21, 1, 2, 1 },   -- [2] if R1 <= 1 then pc += 1 -> [4]
+      { 18, 1 },         -- [3] JMP -> [5]
+      { 34, 2 },         -- [4] RETURN1 R2
+      { 48, 4, 1 },      -- [5] R4 = R1 - 1
+      { 32, 3, 1, 1 },   -- [6] R3 = CALL_SUBVM(subs[1], R4)
+      { 7, 5, 1, 3 },    -- [7] R5 = R1 * R3
+      { 34, 5 },         -- [8] RETURN1 R5
+    },
+  }
+  fact_proto.subs = { fact_proto }
+  assert(run_vm(fact_proto, { 10 }) == 3628800)
+
+  -- Main VM proto: calls Lua helper via unpack(stack, a, b), invokes recursive sub-VM, returns multi-values
+  local main_proto = {
+    consts = {
+      function(x, y, z) return x + y * 10 + z * 100, x * y * z end,
+      3, 4, 5, 7,
+    },
+    subs = { fact_proto },
+    code = {
+      { 1, 1, 1 },       -- [1] R1 = helper fn
+      { 1, 2, 2 },       -- [2] R2 = 3
+      { 1, 3, 3 },       -- [3] R3 = 4
+      { 1, 4, 4 },       -- [4] R4 = 5
+      { 31, 1, 3, 2 },   -- [5] R1, R2 = R1(R2, R3, R4) -> 543, 60
+      { 1, 6, 5 },       -- [6] R6 = 7
+      { 32, 5, 1, 1 },   -- [7] R5 = fact(7) = 5040
+      { 2, 3, 5 },       -- [8] R3 = R5
+      { 33, 1, 3 },      -- [9] RETURN_RANGE R1..R3 -> 543, 60, 5040
+    },
+  }
+  for iter = 1, 80 do
+    local r1, r2, r3 = run_vm(main_proto)
+    assert(r1 == 543 and r2 == 60 and r3 == 5040)
+  end
+
+  -- Encrypted string-table decryption loop (>12KB bytes via byte-XOR + string.char + table.concat)
+  local plain_chunks = {}
+  for i = 1, 400 do
+    plain_chunks[i] = string.format("ITEM_%04d:PAYLOAD_DATA_XYZ|", i)
+  end
+  local expected_plain = table.concat(plain_chunks)
+  assert(#expected_plain > 10000)
+
+  -- Encrypt with rolling key (k = (i * 37 + 91) % 256)
+  local enc_bytes = {}
+  for i = 1, #expected_plain do
+    local key = (i * 37 + 91) % 256
+    local b = string.byte(expected_plain, i)
+    -- Pure arithmetic XOR (works identically on Lua 5.1 without requiring bit.*)
+    local x, p, bv, kv = 0, 1, b, key
+    for _ = 1, 8 do
+      if (bv % 2) ~= (kv % 2) then x = x + p end
+      bv = math.floor(bv / 2)
+      kv = math.floor(kv / 2)
+      p = p * 2
+    end
+    enc_bytes[i] = string.char(x)
+  end
+  local enc_blob = table.concat(enc_bytes)
+
+  -- Decrypt inside the 64-opcode custom VM loop using op=28 (SBYTE), op=35 (BXOR), op=29 (SCHAR), op=30 (TCONCAT)
+  local dec_proto = {
+    consts = { 1, 37, 91, 256 },
+    code = {
+      -- args: R1 = enc_blob
+      { 52, 2, 1 },      -- [1] R2 = #enc_blob
+      { 15, 3 },         -- [2] R3 = {} (out table)
+      { 1, 4, 1 },       -- [3] R4 = 1 (i)
+      { 1, 5, 2 },       -- [4] R5 = 37
+      { 1, 6, 3 },       -- [5] R6 = 91
+      { 1, 7, 4 },       -- [6] R7 = 256
+      -- loop header [7]:
+      { 21, 4, 2, 1 },   -- [7] if R4 <= R2 then pc += 1 -> [9]
+      { 18, 9 },         -- [8] JMP -> [18] (exit)
+      { 28, 8, 1, 4 },   -- [9] R8 = string.byte(R1, R4)
+      { 7, 9, 4, 5 },    -- [10] R9 = i * 37
+      { 5, 9, 9, 6 },    -- [11] R9 = i * 37 + 91
+      { 61, 9, 9 },      -- [12] R9 = R9 % 256
+      { 35, 10, 8, 9 },  -- [13] R10 = bxor(R8, R9)
+      { 29, 11, 10 },    -- [14] R11 = string.char(R10)
+      { 17, 3, 4, 11 },  -- [15] R3[R4] = R11
+      { 47, 4, 4 },      -- [16] R4 = R4 + 1
+      { 18, -11 },       -- [17] JMP -> [7]
+      { 30, 12, 3 },     -- [18] R12 = table.concat(R3)
+      { 34, 12 },        -- [19] RETURN1 R12
+    },
+  }
+  local decrypted = run_vm(dec_proto, { enc_blob })
+  assert(decrypted == expected_plain, "12KB VM string decryption mismatch")
+end
+test_lua_in_lua_custom_vm()
+
+-- =========================================================================
+-- 7. Hostile / Hand-Crafted \x1bLuaQ Bytecode Tricks & Extreme Shapes
+-- =========================================================================
+local function test_hostile_luac_and_extreme_shapes()
+  -- 7a. Dead-code junk instructions after OP_RETURN & OP_JMP (anti-decompiler padding)
+  local code_dead_tail = {
+    pack_abx(1, 0, 0),      -- [0] R0 = 123
+    pack_asbx(22, 0, 2),    -- [1] JMP +2 -> [4]
+    pack_abx(1, 0, 1),      -- [2] JUNK after JMP
+    pack_abc(12, 0, 0, 0),  -- [3] JUNK after JMP
+    pack_abc(30, 0, 2, 0),  -- [4] RETURN R0 (123)
+    pack_abx(1, 1, 1),      -- [5] JUNK after RETURN
+    pack_abc(12, 0, 0, 1),  -- [6] JUNK after RETURN
+    pack_asbx(22, 0, -2),   -- [7] JUNK backward JMP after RETURN
+    pack_abc(30, 0, 1, 0),  -- [8] trailing RETURN
+  }
+  for _, sz in ipairs({ 4, 8 }) do
+    local fn = assert(loadstring(build_luac51(code_dead_tail, { 123, 999 }, { sizet = sz, maxstack = 4 })))
+    assert(fn() == 123)
+  end
+
+  -- 7b. Chained OP_LOADBOOL with C=1 skip-next anti-decompiler trick
+  local code_loadbool_chain = {
+    pack_abc(2, 0, 1, 1),   -- [0] R0 = true, skip [1]
+    pack_abc(2, 0, 0, 0),   -- [1] TRAP: R0 = false
+    pack_abc(2, 1, 0, 1),   -- [2] R1 = false, skip [3]
+    pack_abc(2, 1, 1, 0),   -- [3] TRAP: R1 = true
+    pack_abc(2, 2, 1, 1),   -- [4] R2 = true, skip [5]
+    pack_abc(2, 2, 0, 0),   -- [5] TRAP: R2 = false
+    pack_abc(30, 0, 4, 0),  -- [6] RETURN R0, R1, R2
+  }
+  for _, sz in ipairs({ 4, 8 }) do
+    local fn = assert(loadstring(build_luac51(code_loadbool_chain, {}, { sizet = sz, maxstack = 4 })))
+    local b0, b1, b2 = fn()
+    assert(b0 == true and b1 == false and b2 == true)
+  end
+
+  -- 7c. Dense multi-return chains:
+  --     CALL(C=0) -> CALL(B=0,C=0) -> TAILCALL(B=0) -> RETURN(B=0)
+  --     and VARARG(B=0) -> SETLIST(B=0)
+  do
+    local function leaf() return 10, nil, 30, 40 end
+    local function mid(a, b, c, d) return a, b, c, d, 50 end
+    local function tail_chain() return mid(leaf()) end
+    local function full_chain() return tail_chain() end
+    local function varg_setlist(...) return { "head", ... } end
+    for iter = 1, 100 do
+      local r1, r2, r3, r4, r5 = full_chain()
+      assert(r1 == 10 and r2 == nil and r3 == 30 and r4 == 40 and r5 == 50)
+      local vt = varg_setlist(1, nil, 3, 4)
+      assert(#vt == 5 and vt[1] == "head" and vt[2] == 1 and vt[3] == nil and vt[4] == 3 and vt[5] == 4)
+    end
+  end
+
+  -- 7d. OP_CLOSE edge cases (multiple nested closures + break + hand-crafted OP_CLOSE A=0)
+  do
+    local closed_list = {}
+    for i = 1, 80 do
+      local a = i
+      do
+        local b = i * 2
+        closed_list[#closed_list + 1] = function() return a, b end
+        if i == 50 then break end
+      end
+    end
+    assert(#closed_list == 50)
+    for i = 1, 50 do
+      local a, b = closed_list[i]()
+      assert(a == i and b == i * 2)
+    end
+
+    -- Hand-crafted \x1bLuaQ with explicit OP_CLOSE A=0 (opcode 35)
+    local code_close0 = {
+      pack_abx(1, 0, 0),      -- [0] R0 = 77
+      pack_abc(35, 0, 0, 0),  -- [1] CLOSE A=0
+      pack_abc(30, 0, 2, 0),  -- [2] RETURN R0
+    }
+    local fn_c0 = assert(loadstring(build_luac51(code_close0, { 77 }, { sizet = 8, maxstack = 4 })))
+    assert(fn_c0() == 77)
+  end
+
+  -- 7e. OP_TFORLOOP with custom non-pairs iterators returning 1, 2, 3, and 5 values
+  do
+    local function iter1(st, prev)
+      local n = (prev or 0) + 1
+      if n <= st then return n end
+    end
+    local function iter2(st, prev)
+      local n = (prev or 0) + 1
+      if n <= st then return n, n * 10 end
+    end
+    local function iter3(st, prev)
+      local n = (prev or 0) + 1
+      if n <= st then return n, n * 2, n * 3 end
+    end
+    local function iter5(st, prev)
+      local n = (prev or 0) + 1
+      if n <= st then return n, n + 1, n + 2, n + 3, n + 4 end
+    end
+
+    local s1, s2, s3, s5 = 0, 0, 0, 0
+    for _ = 1, 40 do
+      for a in iter1, 5, 0 do s1 = s1 + a end
+      for a, b in iter2, 5, 0 do s2 = s2 + a + b end
+      for a, b, c in iter3, 5, 0 do s3 = s3 + a + b + c end
+      for a, b, c, d, e in iter5, 5, 0 do s5 = s5 + a + b + c + d + e end
+    end
+    assert(s1 == 40 * 15)
+    assert(s2 == 40 * (15 + 150))
+    assert(s3 == 40 * (15 * 6))
+    assert(s5 == 40 * (5 * 15 + 5 * 10))
+  end
+
+  -- 7f. Extreme prototype shapes: ~195 locals (MAXSTACK), 155 upvalues,
+  --     closure nesting depth 12, empty function, stripped debug info
+  do
+    -- 195 locals
+    local lsrc = { "local function f195()" }
+    local sumt = {}
+    for i = 1, 195 do
+      lsrc[#lsrc + 1] = string.format("local v%d = %d", i, i)
+      sumt[#sumt + 1] = "v" .. i
+    end
+    lsrc[#lsrc + 1] = "return " .. table.concat(sumt, "+")
+    lsrc[#lsrc + 1] = "end; return f195()"
+    local fn195 = assert(loadstring(table.concat(lsrc, "\n")))
+    assert(fn195() == 195 * 196 / 2)
+
+    -- 155 upvalues
+    local usrc = {}
+    local uterm = {}
+    for i = 1, 155 do
+      usrc[#usrc + 1] = string.format("local u%d = %d", i, i)
+      uterm[#uterm + 1] = "u" .. i
+    end
+    usrc[#usrc + 1] = "return (function() return " .. table.concat(uterm, "+") .. " end)()"
+    local fn155 = assert(loadstring(table.concat(usrc, "\n")))
+    assert(fn155() == 155 * 156 / 2)
+
+    -- Closure nesting depth 12
+    local dsrc = { "local acc = 0" }
+    for d = 1, 12 do
+      dsrc[#dsrc + 1] = string.format("local l%d = %d; local function f%d()", d, d, d)
+      dsrc[#dsrc + 1] = string.format("acc = acc + l%d", d)
+    end
+    dsrc[#dsrc + 1] = "return acc"
+    for d = 12, 1, -1 do
+      dsrc[#dsrc + 1] = string.format("end; return f%d()", d)
+    end
+    local fn12 = assert(loadstring(table.concat(dsrc, "\n")))
+    assert(fn12() == 78)
+    assert(assert(loadstring(string.dump(fn12, true)))() == 78)
+
+    -- Empty function + stripped debug info round-trip
+    local empty_fn = function() end
+    local empty_bc = string.dump(empty_fn, true)
+    assert(empty_bc:sub(1, 5) == "\27LuaQ")
+    assert(assert(loadstring(empty_bc))() == nil)
+  end
+
+  -- 7g. Streaming load(reader) 1-byte-at-a-time on .luac bytecode (+ mid-stream "" EOF check)
+  do
+    local bc = string.dump(function(a, b)
+      local s = 0
+      for i = a, b do s = s + i end
+      return s
+    end)
+    assert(bc:sub(1, 5) == "\27LuaQ")
+    local pos = 1
+    local streamed = assert(load(function()
+      if pos > #bc then return nil end
+      local ch = bc:sub(pos, pos)
+      pos = pos + 1
+      return ch
+    end))
+    assert(streamed(1, 100) == 5050)
+
+    -- Mid-stream "" signals EOF in Lua 5.1 -> truncated .luac must cleanly fail (nil, err)
+    local pos2, step2 = 1, 0
+    local fn_trunc, err_trunc = load(function()
+      step2 = step2 + 1
+      if step2 == 6 then return "" end
+      if pos2 > #bc then return nil end
+      local ch = bc:sub(pos2, pos2)
+      pos2 = pos2 + 1
+      return ch
+    end)
+    assert(fn_trunc == nil and type(err_trunc) == "string")
+  end
+end
+test_hostile_luac_and_extreme_shapes()
+
+-- =========================================================================
+-- 8. Anti-Tamper / Integrity Checks (string.dump, debug.getinfo, error objects)
+-- =========================================================================
+local function test_antitamper_and_errors()
+  -- 8a. C builtins rejected by string.dump; Lua functions always emit \x1bLuaQ
+  for _, fn in ipairs({ print, pairs, ipairs, string.len, string.gsub, table.sort, table.remove, math.deg }) do
+    assert(not pcall(string.dump, fn))
+  end
+  local function lua_sample(x) return x + 1 end
+  local dumped = string.dump(lua_sample)
+  assert(dumped:sub(1, 5) == "\27LuaQ")
+
+  -- 8b. Exhaustive debug.getinfo field checks + nil past stack top
+  local up_a, up_b = 1, 2
+  local function probed_fn()
+    local cur = debug.getinfo(1, "Snluf")
+    return cur, up_a + up_b
+  end
+  local pinfo = probed_fn()
+  assert(pinfo.what == "Lua" and pinfo.nups == 2 and pinfo.func == probed_fn)
+  assert(pinfo.linedefined > 0 and pinfo.lastlinedefined >= pinfo.linedefined)
+  assert(pinfo.currentline >= pinfo.linedefined and pinfo.currentline <= pinfo.lastlinedefined)
+  assert(type(pinfo.source) == "string" and type(pinfo.short_src) == "string")
+  assert(debug.getinfo(9999, "S") == nil)
+
+  -- 8c. Non-string error objects, error(msg, 0), error(msg, 2), xpcall non-string return & nesting
+  local ok_tbl, err_tbl = pcall(error, { code = 42, msg = "custom" })
+  assert(not ok_tbl and type(err_tbl) == "table" and err_tbl.code == 42 and err_tbl.msg == "custom")
+
+  local ok_bool, err_bool = pcall(error, false)
+  assert(not ok_bool and err_bool == false)
+
+  local ok_lv0, err_lv0 = pcall(error, "raw_no_prefix", 0)
+  assert(not ok_lv0 and err_lv0 == "raw_no_prefix")
+
+  local function err_level2()
+    error("caller_blame", 2)
+  end
+  local function call_err_level2()
+    local line_here
+    local ok, err = pcall(function()
+      line_here = debug.getinfo(1, "l").currentline + 1
+      err_level2()
+    end)
+    return ok, err, line_here
+  end
+  local ok_lv2, err_lv2, expected_line = call_err_level2()
+  assert(not ok_lv2 and tostring(err_lv2):find(":" .. expected_line .. ": caller_blame", 1, true),
+         "error(..., 2) did not report caller line " .. expected_line .. ": " .. tostring(err_lv2))
+
+  -- xpcall error handler returning non-string object + nested xpcall
+  local ok_xp, res_xp = xpcall(function()
+    local ok_in, res_in = xpcall(function()
+      error({ inner = 7 })
+    end, function(e)
+      return { wrapped_inner = e.inner * 2 }
+    end)
+    assert(not ok_in and res_in.wrapped_inner == 14)
+    error({ outer = res_in.wrapped_inner + 1 })
+  end, function(e)
+    return { final_code = e.outer * 3 }
+  end)
+  assert(not ok_xp and type(res_xp) == "table" and res_xp.final_code == 45)
+end
+test_antitamper_and_errors()
+
 print("CONFORMANCE_ENCRYPTED_MOD_QUIRKS_OK")
