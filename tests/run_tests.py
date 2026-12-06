@@ -82,6 +82,37 @@ def test_recff_c():
     print("  [PASS] Stage B recff_c direct leaf C-call stress suite (25 adversarial cases)")
 
 
+def test_r1_vm_opt():
+    """Verify R1 VM optimizations: slab allocator, TNEW presize (ON/OFF), udmt cache, lj_vm_next."""
+    lua_test = os.path.join(ROOT, "tests", "conformance", "test_r1_vm_opt.lua")
+    test_lua_file(lua_test, "CONFORMANCE_R1_VM_OPT_OK")
+    env_on = os.environ.copy()
+    env_on["STARVEJIT_TNEW_PRESIZE"] = "1"
+    out_jit = run([SJ, lua_test], env=env_on, timeout=60)
+    assert "CONFORMANCE_R1_VM_OPT_OK" in out_jit
+    out_int = run([SJ, "-joff", lua_test], env=env_on, timeout=60)
+    assert "CONFORMANCE_R1_VM_OPT_OK" in out_int
+    print("  [PASS] test_r1_vm_opt.lua (STARVEJIT_TNEW_PRESIZE=1 JIT/interp)")
+
+    src = os.path.join(ROOT, "tests", "c_api", "test_r1_vm_c.c")
+    inc = os.path.join(ROOT, "vm", "src")
+    lib_a = os.path.join(ROOT, "lib", "libstarvejit.a")
+    lib_dir = os.path.join(ROOT, "lib")
+    with tempfile.TemporaryDirectory() as td:
+        bin_st = os.path.join(td, "test_r1_vm_c_static")
+        run(["gcc", "-O2", "-Wall", "-Wextra", f"-I{inc}", src, lib_a, "-lm", "-ldl", "-o", bin_st])
+        out = run([bin_st], timeout=60)
+        assert "R1_VM_C_STRESS_OK" in out, f"Unexpected output: {out!r}"
+        so_path = os.path.join(lib_dir, "libstarvejit.so")
+        if os.path.exists(so_path):
+            bin_dyn = os.path.join(td, "test_r1_vm_c_dyn")
+            run(["gcc", "-O2", "-Wall", "-Wextra", f"-I{inc}", src, f"-L{lib_dir}", "-lstarvejit",
+                 f"-Wl,-rpath,{lib_dir}", "-lm", "-ldl", "-o", bin_dyn])
+            out_dyn = run([bin_dyn], timeout=60)
+            assert "R1_VM_C_STRESS_OK" in out_dyn, f"Unexpected dyn output: {out_dyn!r}"
+    print("  [PASS] R1 VM C-API stress suite (slab OOM/func_newL/trim, TNEW presize API, udmt cache, C-API fast paths)")
+
+
 def test_gc_track_a_c():
     src = os.path.join(ROOT, "tests", "c_api", "test_gc_track_a_c.c")
     inc = os.path.join(ROOT, "vm", "src")
@@ -457,7 +488,14 @@ def test_large_static_dump():
     print("  [PASS] PR-4 Large static table (70k + DST maxwellhome.lua 360k) & CALLMT fixup string.dump -> lua5.1")
 
 
+def has_jit_compiled():
+    out = run([SJ, "-e", "print(starvejit.status())"]).strip()
+    return out.startswith("true")
+
+
 def main():
+    jit_compiled = has_jit_compiled()
+    dst_lib = os.path.join(ROOT, "lib", "libstarvejit_dst_bindings.a")
     print("=== StarveJIT Standalone Conformance Suite (VER-1) ===")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_lua51_core.lua"),
                   "CONFORMANCE_LUA51_CORE_OK")
@@ -481,18 +519,28 @@ def main():
                   "CONFORMANCE_GC_TRACK_A_OK")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_profiler.lua"),
                   "CONFORMANCE_PROFILER_OK")
+    test_r1_vm_opt()
     test_hostile_luac_fuzz()
     test_cross_vm_tsetm_dump()
     test_large_static_dump()
     test_require_luac()
     test_260k_constants()
     test_c_api_embed()
-    test_recff_c()
+    if jit_compiled:
+        test_recff_c()
+    else:
+        print("  [SKIP] Stage B recff_c (interpreter-only build: LUAJIT_DISABLE_JIT)")
     test_gc_track_a_c()
     test_gc_track_a_remset_reduction()
     test_profiler_mt()
-    test_profiler_cli()
-    test_dst_bindings()
+    if jit_compiled:
+        test_profiler_cli()
+    else:
+        print("  [SKIP] SJProf CLI JIT-abort checks (interpreter-only build: LUAJIT_DISABLE_JIT)")
+    if os.path.exists(dst_lib):
+        test_dst_bindings()
+    else:
+        print("  [SKIP] PR-7 DST bindings (libstarvejit_dst_bindings.a not built)")
     test_real_dst_scripts()
     print("=== ALL CONFORMANCE TESTS PASSED! ===")
 

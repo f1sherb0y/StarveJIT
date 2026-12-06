@@ -299,6 +299,8 @@ def main():
                   "CONFORMANCE_GC_GENERATIONAL_OK")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_profiler.lua"),
                   "CONFORMANCE_PROFILER_OK")
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_r1_vm_opt.lua"),
+                  "CONFORMANCE_R1_VM_OPT_OK")
     test_hostile_luac()
     test_cross_vm_dump_and_260k()
     test_jit_speedup()
