@@ -1,7 +1,7 @@
 # Build outputs
-bin/
-lib/
-build/
+/bin/
+/lib/
+/build/
 *.o
 *.a
 *.so
