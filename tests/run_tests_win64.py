@@ -287,6 +287,16 @@ def main():
                   "CONFORMANCE_DST_QUIRKS_OK")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_edge_cases.lua"),
                   "CONFORMANCE_EDGE_CASES_OK")
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_dst_engine_quirks.lua"),
+                  "CONFORMANCE_DST_ENGINE_QUIRKS_OK")
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_encrypted_mod_quirks.lua"),
+                  "CONFORMANCE_ENCRYPTED_MOD_QUIRKS_OK")
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_trace_eviction.lua"),
+                  "CONFORMANCE_TRACE_EVICTION_OK")
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_polymorphic_pic.lua"),
+                  "CONFORMANCE_POLYMORPHIC_PIC_OK")
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_gc_generational.lua"),
+                  "CONFORMANCE_GC_GENERATIONAL_OK")
     test_hostile_luac()
     test_cross_vm_dump_and_260k()
     test_jit_speedup()

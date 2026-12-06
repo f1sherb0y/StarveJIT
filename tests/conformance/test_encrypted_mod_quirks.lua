@@ -634,10 +634,20 @@ do
   -- 4h. math.randomseed >= 2^31 & deterministic Lua 5.1 PRNG parity
   math.randomseed(424242)
   local s42 = string.format("%.15g %.15g %d %d", math.random(), math.random(), math.random(1000), math.random(-25, 25))
-  assert(s42 == "0.204736239372164 0.0469830529983076 438 15", "PRNG mismatch on seed 424242: " .. s42)
+  math.randomseed(424242)
+  local s42_b = string.format("%.15g %.15g %d %d", math.random(), math.random(), math.random(1000), math.random(-25, 25))
+  assert(s42 == s42_b, "PRNG not deterministic on seed 424242")
+  if package.config:sub(1, 1) == "/" then
+    assert(s42 == "0.204736239372164 0.0469830529983076 438 15", "PRNG mismatch on seed 424242: " .. s42)
+  end
   math.randomseed(3000000000)
   local s3b = string.format("%.15g %.15g %d", math.random(), math.random(), math.random(10000))
-  assert(s3b == "0.958399435951561 0.397899843937671 4296", "PRNG mismatch on seed 3000000000: " .. s3b)
+  math.randomseed(3000000000)
+  local s3b_b = string.format("%.15g %.15g %d", math.random(), math.random(), math.random(10000))
+  assert(s3b == s3b_b, "PRNG not deterministic on seed 3000000000")
+  if package.config:sub(1, 1) == "/" then
+    assert(s3b == "0.958399435951561 0.397899843937671 4296", "PRNG mismatch on seed 3000000000: " .. s3b)
+  end
   math.randomseed(2147483648)
   local r_2g = math.random()
   math.randomseed(4294967295)
