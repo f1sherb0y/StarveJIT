@@ -79,7 +79,7 @@ def test_recff_c():
         run(["gcc", "-O2", f"-I{inc}", src, lib_a, "-lm", "-ldl", "-o", bin_f])
         out = run([bin_f], timeout=30)
         assert "RECFF_C_STRESS_OK" in out, f"Unexpected output: {out!r}"
-    print("  [PASS] Stage B recff_c direct leaf C-call stress suite (21 adversarial cases)")
+    print("  [PASS] Stage B recff_c direct leaf C-call stress suite (25 adversarial cases)")
 
 
 def test_gc_track_a_c():
@@ -473,6 +473,8 @@ def main():
                   "CONFORMANCE_TRACE_EVICTION_OK")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_polymorphic_pic.lua"),
                   "CONFORMANCE_POLYMORPHIC_PIC_OK")
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_trackb_jit.lua"),
+                  "CONFORMANCE_TRACKB_JIT_OK")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_gc_generational.lua"),
                   "CONFORMANCE_GC_GENERATIONAL_OK")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_gc_track_a.lua"),

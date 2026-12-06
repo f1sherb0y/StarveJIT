@@ -628,32 +628,32 @@ do
     end
     assert(saw_A and saw_B, "expected distinct exit entries for both pre-flush and post-flush traces")
 
-    -- 13e. Regression: >32 classes on active SJPIC hub triggers pic-full + key_overflow
+    -- 13e. Regression: >64 classes on active SJPIC hub triggers pic-full + key_overflow
     starvejit.flush()
     assert(prof.start({ sample_us = 0, alloc_bytes = 0, label = "v2_pic_full" }) == true)
-    local poly40 = {}
-    for k = 1, 40 do
-      poly40[k] = assert(loadstring("return function(x) return x + " .. k .. " end"))()
+    local poly75 = {}
+    for k = 1, 75 do
+      poly75[k] = assert(loadstring("return function(x) return x + " .. k .. " end"))()
     end
-    local p40 = 0
+    local p75 = 0
     for rep = 1, 120 do
-      for i = 1, #poly40 do
+      for i = 1, #poly75 do
         local x = (i == 5) and -rep or (rep + 0.25)
-        p40 = p40 + poly40[i](x)
+        p75 = p75 + poly75[i](x)
       end
     end
-    assert(p40 > 0)
+    assert(p75 > 0)
     local psum = prof.stop()
     assert(psum.jit.pic_promoted >= 1 and psum.jit.pic_full_exits > 0,
            string.format("expected pic-full exits > 0, got prom=%d full=%d",
                          psum.jit.pic_promoted, psum.jit.pic_full_exits))
     local saw_pic_full = false
     for _, te in ipairs(psum.top_texits) do
-      if te.state == "pic-full" and te.pic_has_stub and te.pic_count == 32 and te.key_overflow then
+      if te.state == "pic-full" and te.pic_has_stub and te.pic_count == 64 and te.key_overflow then
         saw_pic_full = true
       end
     end
-    assert(saw_pic_full, "expected SJPIC hub in state=pic-full with pic_count=32 and key_overflow=true")
+    assert(saw_pic_full, "expected SJPIC hub in state=pic-full with pic_count=64 and key_overflow=true")
   end
 
   -- 13f. Allocation profiler stress: coroutines, vararg tail-calls, xpcall/metamethod unwinding, snap_unsink
