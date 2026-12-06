@@ -61,6 +61,36 @@ int32_t sj_bt_adj_next(const SjBtAdjIndex *adj, int32_t idx, void *proxy);
 void *sj_search_entity_vec(uint8_t *const *begin, uint8_t *const *end,
                            uint32_t guid);
 
+void sj_bs_write_zero_bits_raw(uint32_t *bits_used, uint8_t *data,
+                               uint32_t count);
+
+#define SJ_NV_MAX_VARS   512u
+#define SJ_NV_MASK_WORDS (SJ_NV_MAX_VARS / 64u)
+
+typedef struct SjEntNetCache {
+  void *ent;
+  uint8_t **vars;
+  uint64_t dirty_mask[SJ_NV_MASK_WORDS];
+  uint64_t nondefault_mask[SJ_NV_MASK_WORDS];
+  uint64_t event_mask[SJ_NV_MASK_WORDS];
+  uint32_t layout_gen;
+  uint16_t count;
+  uint16_t vars_cap;
+  uint8_t mask_words;
+  uint8_t layout_dirty;
+  uint8_t has_unknown_dirty;
+  uint8_t in_wall_queue;
+  uint8_t *inline_vars[8];
+} SjEntNetCache;
+
+int  sj_ent_cache_rebuild(uint8_t *ent, SjEntNetCache *c);
+void sj_ent_cache_on_set(SjEntNetCache *c, uint8_t *nv);
+void sj_ent_cache_on_set_local(SjEntNetCache *c, uint8_t *nv);
+void sj_ent_cache_on_post_serialize_fast(SjEntNetCache *c, uint8_t *ent_dirty,
+                                         uint8_t *ent_ever);
+void sj_ent_cache_on_set_pristine(SjEntNetCache *c);
+void sj_ent_cache_free_vars(SjEntNetCache *c);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */

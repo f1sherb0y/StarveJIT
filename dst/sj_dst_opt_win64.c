@@ -1055,7 +1055,19 @@ static rm3_deref_fn           g_rm3_deref = NULL;
 static rm3_on_serialize_fn    g_rm3_on_serialize = NULL;
 static uint32_t              *g_destruct_min_bits_ptr = NULL;
 
+typedef void (*phys_rigid_body_fn)(void *phys);
+typedef void (*phys_dtor_fn)(void *phys);
+typedef void (*bt_set_com_xform_fn)(void *body, const float *xform16);
+
+static phys_rigid_body_fn  g_orig_phys_add_body = NULL;
+static phys_rigid_body_fn  g_orig_phys_remove_body = NULL;
+static phys_dtor_fn        g_orig_phys_dtor = NULL;
+static bt_set_com_xform_fn g_bt_set_com_xform = NULL;
+
 static int    g_opt3_ready = 0;
+static int    g_opt3_phys_defer = 0;
+static int    g_in_paced_construct = 0;
+static int    g_in_paced_serialize = 0;
 static double g_client_net_budget_ms = 8.0;
 
 enum {
@@ -1063,8 +1075,15 @@ enum {
   SJ_PHASE_POST_CONSTRUCT = 1,
   SJ_PHASE_DESTRUCT = 2,
   SJ_PHASE_SERIALIZE = 3,
-  SJ_PHASE_DONE = 4
+  SJ_PHASE_PHYSICS_WAKE = 4,
+  SJ_PHASE_DONE = 5
 };
+
+typedef struct SjPhysMapSlot {
+  void    *ptr;
+  uint32_t idx;
+  uint32_t pad;
+} SjPhysMapSlot;
 
 typedef struct SjPendingFrame {
   int            active;
@@ -1087,9 +1106,294 @@ typedef struct SjPendingFrame {
   void         **replicas;
   uint64_t      *net_ids;
   uint8_t       *is_new;
+  void         **deferred_phys;
+  uint32_t       deferred_cnt;
+  uint32_t       deferred_cap;
+  SjPhysMapSlot *deferred_map;
+  uint32_t       deferred_map_cap;
+  uint32_t       deferred_map_mask;
 } SjPendingFrame;
 
 static SjPendingFrame g_pending;
+
+static inline uint32_t sj_ptr_hash(const void *p)
+{
+  uint64_t x = (uint64_t)(uintptr_t)p;
+  x >>= 4;
+  x ^= x >> 33;
+  x *= 0xff51afd7ed558ccdULL;
+  x ^= x >> 33;
+  x *= 0xc4ceb9fe1a85ec53ULL;
+  x ^= x >> 33;
+  return (uint32_t)x;
+}
+
+static int sj_deferred_phys_grow_map(uint32_t min_cap)
+{
+  uint32_t new_cap = g_pending.deferred_map_cap ? (g_pending.deferred_map_cap * 2U) : 256U;
+  uint32_t new_mask, i;
+  SjPhysMapSlot *new_map;
+
+  while (new_cap < min_cap) {
+    if (new_cap > 0x40000000U)
+      return 0;
+    new_cap *= 2U;
+  }
+  new_map = (SjPhysMapSlot *)calloc(new_cap, sizeof(SjPhysMapSlot));
+  if (!new_map)
+    return 0;
+  new_mask = new_cap - 1U;
+  if (g_pending.deferred_map) {
+    for (i = 0; i < g_pending.deferred_map_cap; i++) {
+      if (g_pending.deferred_map[i].ptr != NULL) {
+        uint32_t pos = sj_ptr_hash(g_pending.deferred_map[i].ptr) & new_mask;
+        while (new_map[pos].ptr != NULL)
+          pos = (pos + 1U) & new_mask;
+        new_map[pos] = g_pending.deferred_map[i];
+      }
+    }
+    free(g_pending.deferred_map);
+  }
+  g_pending.deferred_map = new_map;
+  g_pending.deferred_map_cap = new_cap;
+  g_pending.deferred_map_mask = new_mask;
+  return 1;
+}
+
+static int sj_deferred_phys_contains(const void *phys)
+{
+  uint32_t mask, pos;
+
+  if (!phys || !g_pending.deferred_map || g_pending.deferred_cnt == 0)
+    return 0;
+  mask = g_pending.deferred_map_mask;
+  pos = sj_ptr_hash(phys) & mask;
+  while (g_pending.deferred_map[pos].ptr != NULL) {
+    if (g_pending.deferred_map[pos].ptr == phys)
+      return 1;
+    pos = (pos + 1U) & mask;
+  }
+  return 0;
+}
+
+static int sj_deferred_phys_add(void *phys)
+{
+  uint32_t mask, pos, idx;
+
+  if (!phys)
+    return 0;
+  if (g_pending.deferred_map && g_pending.deferred_cnt > 0) {
+    mask = g_pending.deferred_map_mask;
+    pos = sj_ptr_hash(phys) & mask;
+    while (g_pending.deferred_map[pos].ptr != NULL) {
+      if (g_pending.deferred_map[pos].ptr == phys)
+        return 1; /* already deferred (deduplicated) */
+      pos = (pos + 1U) & mask;
+    }
+  }
+  if (g_pending.deferred_cnt >= g_pending.deferred_cap) {
+    uint32_t new_cap = g_pending.deferred_cap ? (g_pending.deferred_cap * 2U) : 128U;
+    void **new_arr;
+    if (new_cap < g_pending.deferred_cap)
+      return 0;
+    new_arr = (void **)realloc(g_pending.deferred_phys, (size_t)new_cap * sizeof(void *));
+    if (!new_arr)
+      return 0;
+    g_pending.deferred_phys = new_arr;
+    g_pending.deferred_cap = new_cap;
+  }
+  if (!g_pending.deferred_map ||
+      (uint64_t)(g_pending.deferred_cnt + 1U) * 4ULL >=
+      (uint64_t)g_pending.deferred_map_cap * 3ULL) {
+    if (!sj_deferred_phys_grow_map(g_pending.deferred_map_cap
+                                   ? (g_pending.deferred_map_cap * 2U) : 256U))
+      return 0;
+  }
+  mask = g_pending.deferred_map_mask;
+  pos = sj_ptr_hash(phys) & mask;
+  while (g_pending.deferred_map[pos].ptr != NULL)
+    pos = (pos + 1U) & mask;
+  idx = g_pending.deferred_cnt++;
+  g_pending.deferred_phys[idx] = phys;
+  g_pending.deferred_map[pos].ptr = phys;
+  g_pending.deferred_map[pos].idx = idx;
+  return 1;
+}
+
+/* Linear-probing backward-shift erase (Knuth Algorithm R, zero tombstones). */
+static void sj_deferred_phys_map_erase_pos(uint32_t pos)
+{
+  uint32_t mask = g_pending.deferred_map_mask;
+  uint32_t hole = pos;
+  uint32_t cur = (hole + 1U) & mask;
+
+  while (g_pending.deferred_map[cur].ptr != NULL) {
+    uint32_t home = sj_ptr_hash(g_pending.deferred_map[cur].ptr) & mask;
+    if (((cur - home) & mask) >= ((cur - hole) & mask)) {
+      g_pending.deferred_map[hole] = g_pending.deferred_map[cur];
+      hole = cur;
+    }
+    cur = (cur + 1U) & mask;
+  }
+  g_pending.deferred_map[hole].ptr = NULL;
+  g_pending.deferred_map[hole].idx = 0;
+}
+
+static int sj_deferred_phys_remove(const void *phys)
+{
+  uint32_t mask, pos, idx, last_idx;
+
+  if (!phys || !g_pending.deferred_map || g_pending.deferred_cnt == 0)
+    return 0;
+  mask = g_pending.deferred_map_mask;
+  pos = sj_ptr_hash(phys) & mask;
+  while (g_pending.deferred_map[pos].ptr != NULL) {
+    if (g_pending.deferred_map[pos].ptr == phys) {
+      idx = g_pending.deferred_map[pos].idx;
+      last_idx = --g_pending.deferred_cnt;
+      sj_deferred_phys_map_erase_pos(pos);
+      if (idx != last_idx) {
+        void *moved = g_pending.deferred_phys[last_idx];
+        uint32_t mpos = sj_ptr_hash(moved) & mask;
+        g_pending.deferred_phys[idx] = moved;
+        while (g_pending.deferred_map[mpos].ptr != NULL) {
+          if (g_pending.deferred_map[mpos].ptr == moved) {
+            g_pending.deferred_map[mpos].idx = idx;
+            break;
+          }
+          mpos = (mpos + 1U) & mask;
+        }
+      }
+      return 1;
+    }
+    pos = (pos + 1U) & mask;
+  }
+  return 0;
+}
+
+static void *sj_deferred_phys_pop(void)
+{
+  void *phys;
+  uint32_t mask, pos;
+
+  if (g_pending.deferred_cnt == 0)
+    return NULL;
+  phys = g_pending.deferred_phys[--g_pending.deferred_cnt];
+  if (g_pending.deferred_map) {
+    mask = g_pending.deferred_map_mask;
+    pos = sj_ptr_hash(phys) & mask;
+    while (g_pending.deferred_map[pos].ptr != NULL) {
+      if (g_pending.deferred_map[pos].ptr == phys) {
+        sj_deferred_phys_map_erase_pos(pos);
+        break;
+      }
+      pos = (pos + 1U) & mask;
+    }
+  }
+  return phys;
+}
+
+/* Exact mirror of PhysicsComponent::UpdateWorldMembership (0x1400a5850..0x1400a58a4). */
+static int sj_phys_should_be_in_world(const uint8_t *phys)
+{
+  const uint8_t *body = *(const uint8_t *const *)(phys + 0x78);
+  const uint8_t *ent;
+
+  if (!body)
+    return 0;
+  if (*(void *const *)(body + 0xc8) != NULL)
+    return 0; /* already has m_broadphaseHandle */
+  if (phys[0xa4] == 0)
+    return 0; /* m_active == false */
+  ent = *(const uint8_t *const *)(phys + 0x18);
+  if (!ent)
+    return 0;
+  if (*(const uint16_t *)(phys + 0xa6) == 0 &&
+      ent[0x1c4] != 0 &&
+      phys[0xa5] == 0)
+    return 0; /* entity sleeping and not force-active / dontRemoveOnSleep */
+  if (*(void *const *)(ent + 0xa0) != NULL)
+    return 0; /* entity attached to parent (e.g. inventory/container) */
+  return 1;
+}
+
+/* Ensure btRigidBody::m_worldTransform matches TransformComponent local pos
+   (ITransform::vt[0x30] = trans+0x38) before adding to Bullet. In practice
+   TransformComponent::Deserialize already calls PhysicsComponent::Teleport
+   (0x1400a61b0), which updates m_motionState + m_worldTransform even when
+   m_broadphaseHandle == NULL; this guards any direct Transform::SetPosition. */
+static void sj_phys_sync_transform_if_needed(uint8_t *phys, uint8_t *body)
+{
+  const uint8_t *trans = *(const uint8_t *const *)(phys + 0x28);
+  const float *tpos;
+  const float *bpos;
+
+  if (!trans || !g_bt_set_com_xform)
+    return;
+  tpos = (const float *)(trans + 0x38);
+  bpos = (const float *)(body + 0x40);
+  if (bpos[0] != tpos[0] || bpos[1] != tpos[1] || bpos[2] != tpos[2]) {
+    uint8_t *motion = *(uint8_t *const *)(phys + 0x98);
+#ifdef _MSC_VER
+    __declspec(align(16)) float xform[16];
+#else
+    __attribute__((aligned(16))) float xform[16];
+#endif
+    if (motion) {
+      float *morg = (float *)(motion + 0x40);
+      morg[0] = tpos[0];
+      morg[1] = tpos[1];
+      morg[2] = tpos[2];
+      morg[3] = 0.0f;
+    }
+    memcpy(xform, body + 0x10, 12 * sizeof(float));
+    xform[12] = tpos[0];
+    xform[13] = tpos[1];
+    xform[14] = tpos[2];
+    xform[15] = 0.0f;
+    g_bt_set_com_xform(body, xform);
+  }
+}
+
+static void sj_phys_add_rigid_body_hook(void *phys)
+{
+  if (g_opt3_phys_defer && g_pending.active && phys != NULL &&
+      g_pending.phase != SJ_PHASE_PHYSICS_WAKE) {
+    if (g_in_paced_construct) {
+      const uint8_t *body = *(const uint8_t *const *)((const uint8_t *)phys + 0x78);
+      if (body != NULL && *(void *const *)(body + 0xc8) == NULL) {
+        if (sj_deferred_phys_add(phys))
+          return;
+      }
+    } else if (g_in_paced_serialize) {
+      /* NetworkComponent::Deserialize (0x1400a9270) runs Transform::Deserialize
+         before PhysicsComponent::Deserialize, so entity is already at real (x,y,z). */
+      if (g_pending.deferred_cnt > 0)
+        sj_deferred_phys_remove(phys);
+    } else {
+      /* Between paced frames: keep already-deferred unpositioned entities out
+         of Bullet until PHASE_SERIALIZE / PHASE_PHYSICS_WAKE, while pre-existing
+         live entities add immediately. */
+      if (g_pending.deferred_cnt > 0 && sj_deferred_phys_contains(phys))
+        return;
+    }
+  }
+  g_orig_phys_add_body(phys);
+}
+
+static void sj_phys_remove_rigid_body_hook(void *phys)
+{
+  if (g_pending.deferred_cnt > 0 && phys != NULL)
+    sj_deferred_phys_remove(phys);
+  g_orig_phys_remove_body(phys);
+}
+
+static void sj_phys_dtor_hook(void *phys)
+{
+  if (g_pending.deferred_cnt > 0 && phys != NULL)
+    sj_deferred_phys_remove(phys);
+  g_orig_phys_dtor(phys);
+}
 
 static inline uint8_t sj_rakpeer_is_active(void *peer)
 {
@@ -1191,14 +1495,24 @@ static void sj_pending_release(int dealloc_pkt)
   if (!g_pending.active)
     return;
   g_pending.active = 0;
+  g_in_paced_construct = 0;
+  g_in_paced_serialize = 0;
   g_bs_dtor(&g_pending.temp_bs);
   g_bs_dtor(&g_pending.bs);
   free(g_pending.replicas);
   free(g_pending.net_ids);
   free(g_pending.is_new);
-  g_pending.replicas = NULL;
-  g_pending.net_ids  = NULL;
-  g_pending.is_new   = NULL;
+  free(g_pending.deferred_phys);
+  free(g_pending.deferred_map);
+  g_pending.replicas          = NULL;
+  g_pending.net_ids           = NULL;
+  g_pending.is_new            = NULL;
+  g_pending.deferred_phys     = NULL;
+  g_pending.deferred_cnt      = 0;
+  g_pending.deferred_cap      = 0;
+  g_pending.deferred_map      = NULL;
+  g_pending.deferred_map_cap  = 0;
+  g_pending.deferred_map_mask = 0;
   if (dealloc_pkt && g_pending.peer && g_pending.pkt)
     sj_rakpeer_dealloc_packet(g_pending.peer, g_pending.pkt);
   g_pending.peer = NULL;
@@ -1208,7 +1522,7 @@ static void sj_pending_release(int dealloc_pkt)
   g_pending.conn = NULL;
 }
 
-/* Drain one QPC-budgeted slice across all 4 phases.
+/* Drain one QPC-budgeted slice across all 5 phases.
    Guarantees >= 1 record of forward progress per call.
    Returns 1 when all phases are complete, 0 when paused mid-packet. */
 static int sj_pending_drain(void)
@@ -1284,8 +1598,10 @@ static int sj_pending_drain(void)
           g_bs_read_u64(&g_pending.temp_bs, &g_pending.creating_guid.g);
 
           alloc_rep = ((void *(**)(void *, SjRakBitStream *, void *))(*(void ***)conn))[0x08 / 8];
+          g_in_paced_construct = 1;
           rep = alloc_rep(conn, &g_pending.temp_bs, rm);
           if (!rep) {
+            g_in_paced_construct = 0;
             g_bs_reset(&g_pending.temp_bs);
             g_pending.replicas[i] = NULL;
             g_pending.net_ids[i] = 0;
@@ -1303,6 +1619,7 @@ static int sj_pending_drain(void)
             ok_d = ok_q
               ? ((uint8_t (*)(void *, SjRakBitStream *, void *))rvt[0x68 / 8])(rep, &g_pending.temp_bs, conn)
               : 0;
+            g_in_paced_construct = 0;
             if (ok_q && ok_d) {
               g_bs_reset(&g_pending.temp_bs);
               g_pending.replicas[i] = rep;
@@ -1445,14 +1762,40 @@ static int sj_pending_drain(void)
       uint32_t before_off;
 
       if (unread < 0x28U) {
-        g_pending.phase = SJ_PHASE_DONE;
-        break;
+        g_pending.phase = SJ_PHASE_PHYSICS_WAKE;
+        g_pending.idx = 0;
+        continue;
       }
 
       before_off = g_pending.bs.read_offset;
+      g_in_paced_serialize = 1;
       g_rm3_on_serialize(rm, &g_pending.bs, conn, world, g_pending.timestamp);
+      g_in_paced_serialize = 0;
       if (g_pending.bs.read_offset <= before_off) {
         /* Serialize record consumed no input; stop to mirror 0x140393c42. */
+        g_pending.phase = SJ_PHASE_PHYSICS_WAKE;
+        g_pending.idx = 0;
+        continue;
+      }
+      work_done++;
+      continue;
+    }
+
+    if (g_pending.phase == SJ_PHASE_PHYSICS_WAKE) {
+      uint32_t batch = 0;
+      while (g_pending.deferred_cnt > 0 && batch < 16) {
+        uint8_t *phys = (uint8_t *)sj_deferred_phys_pop();
+        if (phys && sj_phys_should_be_in_world(phys)) {
+          uint8_t *body = *(uint8_t *const *)(phys + 0x78);
+          uint8_t *pw   = *(uint8_t *const *)(phys + 0x40);
+          if (body && pw && *(void *const *)(pw + 0x30) != NULL) {
+            sj_phys_sync_transform_if_needed(phys, body);
+            g_orig_phys_add_body(phys);
+            batch++;
+          }
+        }
+      }
+      if (g_pending.deferred_cnt == 0) {
         g_pending.phase = SJ_PHASE_DONE;
         break;
       }
@@ -1633,7 +1976,7 @@ static void sj_rm3_dtor_hook(void *rm)
   g_orig_rm3_dtor(rm);
 }
 
-static int sj_install_opt3_net_pacing(void)
+static int sj_install_opt3_net_pacing(int *out_phys_defer)
 {
   static const uint8_t sig_on_frame[16] = {
     0x40, 0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41,
@@ -1642,6 +1985,21 @@ static int sj_install_opt3_net_pacing(void)
   static const uint8_t sig_rm3_dtor[16] = {
     0x40, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89,
     0x74, 0x24, 0x40, 0x48, 0x8d, 0x05, 0x6e, 0xdb
+  };
+  static const uint8_t sig_phys_add[16] = {
+    0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b,
+    0x51, 0x78, 0x48, 0x8b, 0xd9, 0x48, 0x85, 0xd2
+  };
+  static const uint8_t sig_phys_remove[16] = {
+    0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b,
+    0x41, 0x78, 0x48, 0x8b, 0xd9, 0x48, 0x85, 0xc0
+  };
+  static const uint8_t sig_phys_dtor[16] = {
+    0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b,
+    0x91, 0x90, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x05
+  };
+  static const uint8_t sig_bt_set_com[8] = {
+    0x8b, 0x81, 0xe8, 0x00, 0x00, 0x00, 0xd1, 0xe8
   };
 
   /* Direct helper 8-byte (4-byte for bs_ignore_bits) signature table */
@@ -1677,6 +2035,9 @@ static int sj_install_opt3_net_pacing(void)
 
   size_t i;
   uintptr_t o_frame = 0, o_dtor = 0, o_recv = 0, o_closed = 0;
+  uintptr_t o_phys_add = 0, o_phys_rem = 0, o_phys_dtor = 0;
+
+  *out_phys_defer = 0;
 
   /* Verify all 4 hook sites and all 22 helper RVAs BEFORE patching anything. */
   if (!sj_opt_verify_bytes(0x393ad0UL, sig_on_frame, sizeof(sig_on_frame), "RM3::OnFramePacket") ||
@@ -1743,6 +2104,35 @@ static int sj_install_opt3_net_pacing(void)
   g_orig_on_closed_conn = (rm3_on_closed_conn_fn)o_closed;
 
   g_opt3_ready = 1;
+
+  /* Verify & install PhysicsComponent deferral hooks so bodies constructed at
+     (0,0,0) during multi-frame PHASE_CONSTRUCT don't stack in Bullet before
+     PHASE_SERIALIZE positions them. Cleanup hooks (~PhysicsComponent inlines
+     RemoveRigidBody!) are installed BEFORE AddRigidBody. */
+  if (sj_opt_verify_bytes(0x0a4e90UL, sig_phys_add, sizeof(sig_phys_add), "Physics::AddRigidBody") &&
+      sj_opt_verify_bytes(0x0a4f00UL, sig_phys_remove, sizeof(sig_phys_remove), "Physics::RemoveRigidBody") &&
+      sj_opt_verify_bytes(0x0a53a0UL, sig_phys_dtor, sizeof(sig_phys_dtor), "Physics::~PhysicsComponent") &&
+      sj_opt_verify_bytes(0x3dcb40UL, sig_bt_set_com, sizeof(sig_bt_set_com), "btRigidBody::setComXform")) {
+    g_bt_set_com_xform = (bt_set_com_xform_fn)(g_opt_exe_base + 0x3dcb40UL);
+    if (sj_opt_install_detour(0x0a4f00UL, sig_phys_remove, sizeof(sig_phys_remove), 6,
+                              (uintptr_t)sj_phys_remove_rigid_body_hook, &o_phys_rem,
+                              "Physics::RemoveRigidBody")) {
+      g_orig_phys_remove_body = (phys_rigid_body_fn)o_phys_rem;
+      if (sj_opt_install_detour(0x0a53a0UL, sig_phys_dtor, sizeof(sig_phys_dtor), 6,
+                                (uintptr_t)sj_phys_dtor_hook, &o_phys_dtor,
+                                "Physics::~PhysicsComponent")) {
+        g_orig_phys_dtor = (phys_dtor_fn)o_phys_dtor;
+        if (sj_opt_install_detour(0x0a4e90UL, sig_phys_add, sizeof(sig_phys_add), 6,
+                                  (uintptr_t)sj_phys_add_rigid_body_hook, &o_phys_add,
+                                  "Physics::AddRigidBody")) {
+          g_orig_phys_add_body = (phys_rigid_body_fn)o_phys_add;
+          g_opt3_phys_defer = 1;
+          *out_phys_defer = 1;
+        }
+      }
+    }
+  }
+
   return 1;
 }
 
@@ -1756,7 +2146,7 @@ void sj_dst_opt_win64_install(uintptr_t exe_base, int is_client,
   LARGE_INTEGER freq;
   int opt1_adj = 0, opt1_defer = 0, opt1_phys = 0;
   int opt2_vis = 0;
-  int opt3_pace = 0;
+  int opt3_pace = 0, opt3_phys_defer = 0;
   int want_opt1, want_opt2, want_opt3;
   const char *budget_env;
 
@@ -1795,16 +2185,17 @@ void sj_dst_opt_win64_install(uintptr_t exe_base, int is_client,
   if (want_opt2)
     opt2_vis = sj_install_opt2_client_vis();
   if (want_opt3)
-    opt3_pace = sj_install_opt3_net_pacing();
+    opt3_pace = sj_install_opt3_net_pacing(&opt3_phys_defer);
 
   sj_opt_seal_island();
 
   if (g_opt_log) {
-    char pace_buf[32];
+    char pace_buf[48];
     if (!want_opt3)
       snprintf(pace_buf, sizeof(pace_buf), "OFF");
     else if (opt3_pace)
-      snprintf(pace_buf, sizeof(pace_buf), "%.1fms", g_client_net_budget_ms);
+      snprintf(pace_buf, sizeof(pace_buf), "%.1fms%s",
+               g_client_net_budget_ms, opt3_phys_defer ? "+PhysDefer" : "");
     else
       snprintf(pace_buf, sizeof(pace_buf), "SKIP");
 
