@@ -419,6 +419,143 @@ for idx = 1, #cases do
   print("GSUB", idx, #r, r:gsub("%z", "<NUL>"), n)
 end
 """,
+    "dst_engine_quirks": r"""
+-- strict.lua _G metatable + debug.getinfo(2, "S").what
+local decl = {}
+setmetatable(_G, {
+  __newindex = function(t, n, v)
+    if not decl[n] then
+      local w = debug.getinfo(2, "S").what
+      if w ~= "main" and w ~= "C" then error("undecl_w:" .. n, 2) end
+      decl[n] = true
+    end
+    rawset(t, n, v)
+  end,
+  __index = function(t, n)
+    if not decl[n] and debug.getinfo(2, "S").what ~= "C" then error("undecl_r:" .. n, 2) end
+    return rawget(t, n)
+  end,
+})
+SJ_DIFF_DECL = 10
+local ok_w = pcall(function() SJ_DIFF_BAD = 1 end)
+local ok_r = pcall(function() return SJ_DIFF_BAD2 end)
+setmetatable(_G, nil)
+print("STRICT:", SJ_DIFF_DECL, ok_w, ok_r)
+SJ_DIFF_DECL = nil
+
+-- DST Class() + Vector3 metamethods + string.format("%s", obj) parity
+local Vec = {}
+Vec.__index = Vec
+Vec.__add = function(a, b) return setmetatable({ x = a.x + b.x, y = a.y + b.y }, Vec) end
+Vec.__sub = function(a, b) return setmetatable({ x = a.x - b.x, y = a.y - b.y }, Vec) end
+Vec.__eq = function(a, b) return a.x == b.x and a.y == b.y end
+Vec.__lt = function(a, b) return (a.x*a.x + a.y*a.y) < (b.x*b.x + b.y*b.y) end
+Vec.__tostring = function(a) return string.format("V(%d,%d)", a.x, a.y) end
+local v1 = setmetatable({ x = 3, y = 4 }, Vec)
+local v2 = setmetatable({ x = 1, y = 2 }, Vec)
+local ok_vf, err_vf = pcall(string.format, "%s", v1)
+print("VEC:", tostring(v1 + v2), tostring(v1 - v2), v2 < v1, v1 == setmetatable({ x = 3, y = 4 }, Vec),
+      ok_vf, err_vf:match("%((.-)%)"))
+
+-- setfenv after hot loop + UpvalueHacker mutable upval (unstripped via loadstring;
+-- note: on luac5.1 -s stripped protos, PUC-Rio 5.1 checks n > sizeupvalues -> nil)
+local env1, env2 = { K = 7 }, { K = 42 }
+local function gf() return K end
+setfenv(gf, env1)
+local s1, s2 = 0, 0
+for i = 1, 100 do s1 = s1 + gf() end
+setfenv(gf, env2)
+for i = 1, 100 do s2 = s2 + gf() end
+local uv_res = assert(loadstring([[
+  local uv = 5
+  local function set_uv(v) uv = v end
+  local function read_uv() return uv end
+  debug.setupvalue(read_uv, 1, 55)
+  local r = read_uv()
+  set_uv(5)
+  return r
+]]))()
+print("HOOK:", s1, s2, uv_res)
+
+-- UTF-8 %q, -0.0 key normalization, NaN key error
+local cn = "登仙:古代松树\n\"ok\""
+local cn2 = assert(loadstring("return " .. string.format("%q", cn)))()
+local zt = {}; zt[0.0] = "Z"; zt[-0.0] = "NZ"
+local zcnt = 0; for _ in pairs(zt) do zcnt = zcnt + 1 end
+local ok_nan, err_nan = pcall(function() local t = {}; t[0/0] = 1 end)
+print("DATA:", cn == cn2, zt[0], zt[-0.0], zcnt, ok_nan, err_nan:find("table index is NaN", 1, true) ~= nil)
+
+-- Coroutine yield inside ipairs + debug.getinfo(co, ...)
+local function co_work()
+  local acc = 0
+  for i, v in ipairs({ 10, 20, 30 }) do
+    acc = acc + v
+    coroutine.yield(i, acc)
+  end
+  return acc
+end
+local co = coroutine.create(co_work)
+local co_out = {}
+local ok_c, a, b = coroutine.resume(co)
+local di = debug.getinfo(co, 1, "Sf")
+co_out[#co_out+1] = string.format("%s:%s:%s:%s", tostring(ok_c), tostring(a), tostring(b), di and di.what or "nil")
+while coroutine.status(co) ~= "dead" do
+  local ok2, x, y = coroutine.resume(co)
+  co_out[#co_out+1] = tostring(ok2) .. ":" .. tostring(x) .. ":" .. tostring(y)
+end
+print("CORO:", table.concat(co_out, "|"))
+
+-- Legacy builtins, namespace hygiene, goto identifier
+local u1, u2, u3 = unpack({ "a", nil, "c" }, 1, 3)
+print("LEG:", table.maxn({ [50] = 1 }), math.mod(10, 3), tostring(u1), tostring(u2), tostring(u3),
+      select("#", 1, nil, nil), tostring(_ENV), tostring(rawlen), tostring(bit32), tostring(table.pack),
+      assert(loadstring("local goto = 9; return goto"))())
+""",
+    "encrypted_mod_vm_and_errors": r"""
+-- Custom Lua-in-Lua VM loop + XOR decryption + custom 1/2/3/5-val TFORLOOP + errors
+local function bxor8(a, b)
+  local x, p = 0, 1
+  for _ = 1, 8 do
+    if (a % 2) ~= (b % 2) then x = x + p end
+    a = math.floor(a / 2); b = math.floor(b / 2); p = p * 2
+  end
+  return x
+end
+local plain = string.rep("ABC123xyz|", 200)
+local enc = {}
+for i = 1, #plain do enc[i] = string.char(bxor8(string.byte(plain, i), (i * 37 + 91) % 256)) end
+enc = table.concat(enc)
+local dec = {}
+for i = 1, #enc do dec[i] = string.char(bxor8(string.byte(enc, i), (i * 37 + 91) % 256)) end
+print("DEC:", table.concat(dec) == plain, #plain)
+
+-- Custom TFORLOOP iterators returning 1, 2, 3, 5 values
+local function i1(s, p) local n = (p or 0) + 1; if n <= s then return n end end
+local function i2(s, p) local n = (p or 0) + 1; if n <= s then return n, n*10 end end
+local function i3(s, p) local n = (p or 0) + 1; if n <= s then return n, n*2, n*3 end end
+local function i5(s, p) local n = (p or 0) + 1; if n <= s then return n, n+1, n+2, n+3, n+4 end end
+local s1, s2, s3, s5 = 0, 0, 0, 0
+for a in i1, 5, 0 do s1 = s1 + a end
+for a, b in i2, 5, 0 do s2 = s2 + a + b end
+for a, b, c in i3, 5, 0 do s3 = s3 + a + b + c end
+for a, b, c, d, e in i5, 5, 0 do s5 = s5 + a + b + c + d + e end
+print("TFOR:", s1, s2, s3, s5)
+
+-- Streaming 1-byte load() on string.dump bytecode
+local bc = string.dump(function(x, y) return x * 100 + y end)
+local pos = 1
+local f = assert(load(function()
+  if pos > #bc then return nil end
+  local ch = bc:sub(pos, pos); pos = pos + 1; return ch
+end))
+print("STREAM:", f(4, 2))
+
+-- Non-string errors, error(msg, 0), nested xpcall returning non-string
+local ok1, e1 = pcall(error, { code = 42 })
+local ok2, e2 = pcall(error, "raw_err", 0)
+local ok3, e3 = xpcall(function() error({ v = 7 }) end, function(e) return { w = e.v * 6 } end)
+print("ERR:", ok1, e1.code, ok2, e2, ok3, e3.w)
+""",
 }
 
 
@@ -504,11 +641,49 @@ def test_obfuscated_bytecode():
     ]
     luac_for = build_luac(code_b, [1, 10, 0], sizet_bytes=8)
 
+    # Fixture C: Dead-code padding after OP_RETURN + chained OP_LOADBOOL C=1 + OP_CLOSE A=0
+    code_c = [
+        pack_abc(2, 0, 1, 1),       # [0] LOADBOOL R0, true, C=1 (skip [1])
+        pack_abc(2, 0, 0, 0),       # [1] trap LOADBOOL R0, false
+        pack_abc(2, 1, 0, 1),       # [2] LOADBOOL R1, false, C=1 (skip [3])
+        pack_abc(2, 1, 1, 0),       # [3] trap LOADBOOL R1, true
+        pack_abx(1, 2, 0),          # [4] LOADK R2, 77
+        pack_abc(35, 0, 0, 0),      # [5] CLOSE A=0
+        pack_abc(30, 0, 4, 0),      # [6] RETURN R0, R1, R2
+        pack_abx(1, 2, 1),          # [7] dead junk after RETURN
+        pack_abc(12, 2, 2, 2),      # [8] dead junk after RETURN
+        pack_abc(30, 0, 1, 0),      # [9] trailing RETURN
+    ]
+    luac_dead_loadbool_close = build_luac(code_c, [77, 999], sizet_bytes=8)
+
+    # Fixture D: Non-canonical TFORLOOP (JMP over dead code to TFORLOOP + backward JMP)
+    code_d = [
+        pack_abc(10, 0, 4, 0),      # [0] NEWTABLE R0, 4
+        pack_abx(1, 1, 0),          # [1] R1 = 10
+        pack_abx(1, 2, 1),          # [2] R2 = 20
+        pack_abx(1, 3, 2),          # [3] R3 = 30
+        pack_abx(1, 4, 3),          # [4] R4 = 40
+        pack_abc(34, 0, 4, 1),      # [5] SETLIST R0, 4, 1
+        pack_abx(1, 1, 5),          # [6] R1 = 0 (sum)
+        pack_abx(5, 2, 4),          # [7] GETGLOBAL R2, "ipairs"
+        pack_abc(0, 3, 0, 0),       # [8] MOVE R3, R0
+        pack_abc(28, 2, 2, 4),      # [9] CALL R2, 1, 3
+        pack_asbx(22, 0, 2),        # [10] JMP +2 -> [13]
+        pack_abx(1, 1, 3),          # [11] dead code
+        pack_abc(12, 1, 1, 6),      # [12] R1 = R1 + R6
+        pack_abc(33, 2, 0, 2),      # [13] TFORLOOP R2, 2
+        pack_asbx(22, 0, -3),       # [14] JMP -3 -> [12]
+        pack_abc(30, 1, 2, 0),      # [15] RETURN R1
+    ]
+    luac_tfor = build_luac(code_d, [10, 20, 30, 40, "ipairs", 0], sizet_bytes=8)
+
     with tempfile.TemporaryDirectory() as td:
         for label, blob, compare_l51 in [
             ("obf_antidecomp_64bit", luac64_valid, True),
             ("obf_nonjmp_32bit", luac32_nonjmp, False),
             ("obf_noncanon_for", luac_for, True),
+            ("obf_dead_loadbool_close", luac_dead_loadbool_close, True),
+            ("obf_noncanon_tfor", luac_tfor, True),
         ]:
             p = os.path.join(td, label + ".luac")
             open(p, "wb").write(blob)
