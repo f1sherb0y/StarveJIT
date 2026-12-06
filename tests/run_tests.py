@@ -352,6 +352,8 @@ def main():
                   "CONFORMANCE_TRACE_EVICTION_OK")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_polymorphic_pic.lua"),
                   "CONFORMANCE_POLYMORPHIC_PIC_OK")
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_gc_generational.lua"),
+                  "CONFORMANCE_GC_GENERATIONAL_OK")
     test_hostile_luac_fuzz()
     test_cross_vm_tsetm_dump()
     test_large_static_dump()
