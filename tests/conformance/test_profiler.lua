@@ -447,6 +447,259 @@ do
   jprof.stop()
 end
 
+-- 13. Full v2 Instrumentation: Minor GC internals, Sampled Lua Allocation Profiler,
+--     JIT Recording phase & wasted time, Side-Exit & SJPIC degradation, MCode/Eviction/Flush diagnostics
+do
+  -- 13a. Minor GC internals + Byte-interval Sampled Lua Allocation Profiler (works in JIT ON & OFF!)
+  collectgarbage("collect")
+  local old_holders = {}
+  for i = 1, 500 do old_holders[i] = { id = i } end
+  collectgarbage("collect") -- promote old_holders to oldgen
+
+  assert(prof.start({ sample_us = 0, alloc_bytes = 4096, label = "v2_alloc_gc" }) == true)
+  local st_a = prof.status()
+  assert(st_a.alloc_bytes == 4096, "expected alloc_bytes=4096, got " .. tostring(st_a.alloc_bytes))
+
+  local kept = {}
+  local nursery_ring = {}
+  for i = 1, 35000 do
+    local t = { k = i, s = "alloc_str_" .. (i % 500) }
+    nursery_ring[(i % 32) + 1] = t -- prevent JIT allocation sinking so nursery fills
+    if i % 50 == 0 then
+      old_holders[(i % 500) + 1].ref = t -- triggers old->young barrier (remset!)
+      kept[#kept + 1] = t                -- forces promotion!
+    end
+  end
+  assert(#kept == 700 and nursery_ring[1] ~= nil)
+
+  local v2g = prof.stop()
+  assert(v2g.gc.minor_count >= 1, "expected minor GC count >= 1")
+  assert(v2g.gc.minor_nursery_scanned > 0, "expected minor_nursery_scanned > 0")
+  assert(v2g.gc.minor_remset_scanned > 0, "expected minor_remset_scanned > 0")
+  assert(v2g.gc.minor_promoted_bytes > 0 and v2g.gc.minor_promoted_objs > 0,
+         "expected minor GC promotion counters > 0")
+  assert(v2g.gc.minor_freed_bytes > 0 and v2g.gc.minor_freed_objs > 0,
+         "expected minor GC freed counters > 0")
+  assert(v2g.alloc.interval_bytes == 4096)
+  assert(v2g.alloc.total_bytes >= 65536, "expected >=64KB sampled allocations, got " .. tostring(v2g.alloc.total_bytes))
+  assert(v2g.alloc.samples >= 10 and v2g.alloc.stored_samples >= 10)
+  assert(v2g.alloc.by_type.table and v2g.alloc.by_type.table.bytes > 0, "expected table allocations sampled")
+  assert(v2g.alloc.by_type.string and v2g.alloc.by_type.string.bytes > 0, "expected string allocations sampled")
+  assert(#v2g.alloc.top_sites >= 1 and v2g.alloc.top_sites[1].bytes > 0, "expected top alloc sites")
+
+  -- 13b. Allocation profiler disabled (alloc_bytes = 0) & lower-bound clamping (<1024 -> 1024)
+  assert(prof.start({ sample_us = 0, alloc_bytes = 0 }) == true)
+  assert(prof.status().alloc_bytes == 0)
+  local tmp_t = {}
+  for i = 1, 2000 do tmp_t[i] = { i, i + 1 } end
+  local zalloc = prof.stop()
+  assert(zalloc.alloc.samples == 0 and zalloc.alloc.total_bytes == 0,
+         "alloc_bytes=0 must disable allocation sampling")
+
+  assert(prof.start({ sample_us = 0, alloc_bytes = 128 }) == true)
+  assert(prof.status().alloc_bytes == 1024, "alloc_bytes < 1024 must clamp to 1024")
+  prof.stop()
+
+  -- 13c. JIT Recording phase, Side-Exit & SJPIC degradation, and Eviction/Flush diagnostics
+  if jit_on then
+    starvejit.flush()
+    assert(prof.start({ sample_us = 0, alloc_bytes = 0, label = "v2_jit_diag" }) == true)
+
+    -- Active SJPIC hub (mixed Lua+C call site, triggers arm + promote + insert + pic-miss)
+    local poly_funcs = {
+      function(x) return x + 1 end,
+      function(x) return x + 2 end,
+      function(x) return x + 3 end,
+      function(x) return x + 4 end,
+      math.abs,
+      function(x) return x + 5 end,
+      math.floor,
+      function(x) return x + 6 end,
+    }
+    local pacc = 0
+    for rep = 1, 120 do
+      for i = 1, #poly_funcs do
+        local x = (i == 5) and -rep or (rep + 0.25)
+        pacc = pacc + poly_funcs[i](x)
+      end
+    end
+    assert(pacc > 0)
+
+    -- Side-trace abort -> snap-done-aborted + linked last_abort reason
+    local side_abort_fn = assert(loadstring([[
+      local s = 0
+      for i = 1, 800 do
+        if i % 5 == 0 then
+          local t = {}
+          pcall(function() t[0/0] = 1 end)
+          s = s + 1
+        else
+          s = s + 2
+        end
+      end
+      return s
+    ]], "@scripts/v2_side_abort.lua"))
+    assert(side_abort_fn() > 0)
+
+    -- Trigger cold-trace eviction & MCode slab reclamation via tight maxtrace/maxmcode
+    starvejit.opt.start("maxtrace=80", "sizemcode=64", "maxmcode=192")
+    local ev_keep = {}
+    for k = 1, 160 do
+      local parts = { "local s = 0; for i = 1, 100 do " }
+      for j = 1, 12 do parts[#parts + 1] = "s = s + (i * " .. j .. " + " .. k .. ") % 5; " end
+      parts[#parts + 1] = "end; return s"
+      local fn = assert(loadstring(table.concat(parts)))
+      ev_keep[k] = fn
+      assert(fn() >= 0)
+    end
+    starvejit.opt.start("maxtrace=1000", "sizemcode=64", "maxmcode=2048")
+    starvejit.flush()
+
+    local v2j = prof.stop()
+    assert(v2j.rec_spans >= 2, "expected JIT recording spans >= 2, got " .. tostring(v2j.rec_spans))
+    assert(v2j.jit.rec_ok_count >= 1 and v2j.jit.rec_ok_ir > 0, "expected successful recording stats")
+    assert(v2j.jit.rec_abort_count >= 1 and v2j.jit.rec_abort_ir > 0,
+           "expected wasted recording abort stats")
+    assert(#v2j.top_aborts >= 1 and v2j.top_aborts[1].wasted_ir > 0,
+           "expected top_aborts wasted_ir > 0")
+    assert(v2j.jit.pic_armed >= 1 and v2j.jit.pic_promoted >= 1,
+           string.format("expected SJPIC armed>=1 & promoted>=1, got armed=%d prom=%d",
+                         v2j.jit.pic_armed, v2j.jit.pic_promoted))
+    local saw_linked_abort, saw_pic_site = false, false
+    for _, te in ipairs(prof.summary(100).top_texits) do
+      if te.last_abort and #te.last_abort > 0 and te.abort_count >= 1 then
+        saw_linked_abort = true
+        -- Fallback stub (LJ_TRLINK_INTERP) must transition parent exit out of 'compiling'
+        assert(te.state == "snap-done-aborted" or te.state == "maxside" or te.state == "pic-closed",
+               "aborted side-exit stuck in state=" .. tostring(te.state))
+      end
+      if te.pic_has_stub and te.distinct_keys >= 2 then
+        saw_pic_site = true
+      end
+    end
+    assert(saw_linked_abort, "expected side-exit hotspot linked with last_abort reason")
+    assert(saw_pic_site, "expected active SJPIC site with pic_has_stub and distinct_keys >= 2")
+    assert(v2j.jit.evict_attempts >= 1 and #v2j.evict_log >= 1,
+           "expected eviction diagnostics recorded under tight maxtrace/maxmcode")
+    assert(v2j.jit.flush_reasons and (v2j.jit.flush_reasons.user or 0) >= 1,
+           "expected flush_reasons.user >= 1")
+    assert(#v2j.flush_log >= 1 and v2j.flush_log[#v2j.flush_log].reason == "user",
+           "expected flush_log entry with reason='user'")
+    assert(type(prof.format_summary(v2j, 5)) == "string")
+
+    -- 13d. Regression: Trace-slot reuse across flush must NOT collide/corrupt exit entries!
+    starvejit.flush()
+    assert(prof.start({ sample_us = 0, alloc_bytes = 0, label = "v2_slot_reuse" }) == true)
+    local fnA = assert(loadstring([[
+      local s = 0
+      for i = 1, 600 do
+        if i % 4 == 0 then
+          local t = {}
+          pcall(function() t[0/0] = 1 end)
+          s = s + 1
+        else
+          s = s + 2
+        end
+      end
+      return s
+    ]], "@scripts/v2_reuse_A.lua"))
+    assert(fnA() > 0)
+    starvejit.flush()
+    local fnB = assert(loadstring([[
+      local s = 0
+      for i = 1, 1000 do
+        if i % 3 == 0 then s = s + 5 else s = s + 1 end
+      end
+      return s
+    ]], "@scripts/v2_reuse_B.lua"))
+    assert(fnB() > 0)
+    local rsum = prof.stop()
+    local saw_A, saw_B = false, false
+    for _, te in ipairs(rsum.top_texits) do
+      if te.loc:find("v2_reuse_A.lua", 1, true) then
+        saw_A = true
+        assert(te.state == "snap-done-aborted", "expected file A aborted exit state=snap-done-aborted, got " .. tostring(te.state))
+        assert(te.abort_count >= 1 and te.last_abort ~= nil)
+      elseif te.loc:find("v2_reuse_B.lua", 1, true) then
+        saw_B = true
+        assert(te.abort_count == 0 and te.last_abort == nil,
+               "file B exit must not inherit stale abort from flushed file A")
+      end
+    end
+    assert(saw_A and saw_B, "expected distinct exit entries for both pre-flush and post-flush traces")
+
+    -- 13e. Regression: >32 classes on active SJPIC hub triggers pic-full + key_overflow
+    starvejit.flush()
+    assert(prof.start({ sample_us = 0, alloc_bytes = 0, label = "v2_pic_full" }) == true)
+    local poly40 = {}
+    for k = 1, 40 do
+      poly40[k] = assert(loadstring("return function(x) return x + " .. k .. " end"))()
+    end
+    local p40 = 0
+    for rep = 1, 120 do
+      for i = 1, #poly40 do
+        local x = (i == 5) and -rep or (rep + 0.25)
+        p40 = p40 + poly40[i](x)
+      end
+    end
+    assert(p40 > 0)
+    local psum = prof.stop()
+    assert(psum.jit.pic_promoted >= 1 and psum.jit.pic_full_exits > 0,
+           string.format("expected pic-full exits > 0, got prom=%d full=%d",
+                         psum.jit.pic_promoted, psum.jit.pic_full_exits))
+    local saw_pic_full = false
+    for _, te in ipairs(psum.top_texits) do
+      if te.state == "pic-full" and te.pic_has_stub and te.pic_count == 32 and te.key_overflow then
+        saw_pic_full = true
+      end
+    end
+    assert(saw_pic_full, "expected SJPIC hub in state=pic-full with pic_count=32 and key_overflow=true")
+  end
+
+  -- 13f. Allocation profiler stress: coroutines, vararg tail-calls, xpcall/metamethod unwinding, snap_unsink
+  do
+    assert(prof.start({ sample_us = 0, alloc_bytes = 1024, label = "v2_alloc_stress" }) == true)
+    local callable = setmetatable({}, {
+      __call = function(_, n)
+        local t = {}
+        for i = 1, n do t[i] = { i, "c_" .. i } end
+        return #t
+      end
+    })
+    for i = 1, 40 do
+      assert(pcall(callable, 25))
+      xpcall(function() error("e_" .. i) end, function(e) return "w:" .. tostring(e) .. string.rep("x", 64) end)
+    end
+    local function vtail(n, ...)
+      if n <= 0 then return select("#", ...) end
+      return vtail(n - 1, "v" .. n, select(1, ...))
+    end
+    for i = 1, 30 do assert(vtail(25, "a", "b") >= 2) end
+    local co = coroutine.create(function()
+      for s = 1, 20 do
+        local t = {}
+        for j = 1, 30 do t[j] = { s, j } end
+        coroutine.yield(#t)
+      end
+    end)
+    while coroutine.status(co) ~= "dead" do
+      local ok = coroutine.resume(co)
+      assert(ok)
+    end
+    local sink_out = {}
+    for i = 1, 8000 do
+      local t = { a = i, b = i + 1 }
+      if i % 97 == 0 then sink_out[#sink_out + 1] = t end
+    end
+    local ast = prof.stop()
+    assert(ast.alloc.samples >= 5 and ast.alloc.total_bytes >= 8192)
+  end
+
+  -- Final FR-4 stealth re-verification after all new hooks ran
+  assert(_G.jit == nil, "jit global leaked after v2 profiling")
+  assert(package.loaded["jit.profile"] == nil and package.loaded["jit.profiler"] == nil)
+end
+
 assert(prof.reset() == true)
 assert(prof.status().has_data == false)
 

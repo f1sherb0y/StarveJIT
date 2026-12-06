@@ -2,8 +2,10 @@
 """StarveJIT Advanced Profiler (SJProf) — Analyzer, Exporter, HTML UI & Live DST Driver.
 
 Subcommands:
-  report     <file.sjprof ...>   Print detailed CLI root-cause report (zones, spikes, Lua, JIT, GC)
+  report     <file.sjprof ...>   Print detailed CLI root-cause report (zones, spikes, Lua, JIT, GC, alloc)
   perfetto   <file.sjprof ...>   Export Chrome Trace / Perfetto JSON (supports Server+Client merge!)
+  tracy      <file.sjprof ...>   Export native Tracy v0.15.0 (.tracy) capture via tracy-import-chrome
+  flamegraph <file.sjprof ...>   Export offline interactive SVG flamegraph (lua, zones, or alloc)
   speedscope <file.sjprof>       Export Speedscope flamegraph JSON (sampled Lua + evented zones)
   html       <file.sjprof ...>   Generate self-contained interactive HTML5 timeline + flamegraph report
   run        <script.lua>        Profile a standalone Lua script via StarveJIT and analyze
@@ -62,6 +64,77 @@ TRLINK_NAMES = {
     8: "stitch",
 }
 
+ALLOC_TYPE_NAMES = [
+    "other",
+    "table",
+    "table_data",
+    "string",
+    "closure",
+    "upval",
+    "udata",
+    "thread",
+    "proto",
+    "buffer",
+    "trace",
+    "cdata",
+]
+
+EXIT_STATE_NAMES = [
+    "warming",
+    "compiling",
+    "snap-done-aborted",
+    "snap-done-tail",
+    "stitch",
+    "pic-warming",
+    "pic-miss",
+    "pic-full",
+    "pic-closed",
+    "pic-disqualified",
+    "gc",
+    "ccall-poly",
+    "profile",
+    "error",
+    "maxside",
+]
+
+FLUSH_REASON_NAMES = [
+    "unknown",
+    "maxtrace",
+    "mcode_full",
+    "mcode_os",
+    "user",
+    "hook",
+    "profile",
+    "basemt",
+    "setupval",
+    "ccall_defer",
+]
+
+EVICT_STAGE_NAMES = [
+    "ok",
+    "hook_gc_or_small",
+    "ccall_depth",
+    "live_lt_2",
+    "all_pinned",
+    "no_reclaimable_slabs",
+    "keep_closure_all",
+    "reclaim_failed",
+    "reclaim_only",
+]
+
+REC_OUTCOME_NAMES = [
+    "JIT:record_ok",
+    "JIT:record_side",
+    "JIT:record_stitch",
+    "JIT:record_abort",
+    "JIT:record_abort_side",
+    "JIT:record_abort_stitch",
+]
+
+VIRTUAL_TID_LUA_SAMPLER = 0x70000001
+VIRTUAL_TID_JIT_RECORD  = 0x70000002
+VIRTUAL_TID_ALLOC_SAMP  = 0x70000003
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
 
@@ -118,6 +191,9 @@ class FrameRecord:
     flushes: int
     evictions: int
     texits: int
+    alloc_bytes: int = 0
+    rec_abort_ns: int = 0
+    rec_work_ns: int = 0
 
 
 @dataclass
@@ -140,6 +216,11 @@ class AbortEntry:
     reason_str_id: int
     err_code: int
     count: int
+    wasted_wall_ns: int = 0
+    wasted_work_ns: int = 0
+    wasted_ir: int = 0
+    wasted_snap: int = 0
+    retries: int = 0
 
 
 @dataclass
@@ -148,6 +229,75 @@ class TExitEntry:
     exitno: int
     snap_loc_str_id: int
     count: int
+    exit_state: int = 0
+    pic_kind: int = 0
+    pic_has_stub: bool = False
+    key_overflow: bool = False
+    pic_count: int = 0
+    distinct_keys: int = 0
+    last_abort_err: int = 0
+    abort_count: int = 0
+    last_abort_reason_id: int = 0
+
+
+@dataclass
+class JitRecSpan:
+    ts_ns: int
+    dur_ns: int
+    work_ns: int
+    traceno: int
+    parent: int
+    exitno: int
+    loc_str_id: int
+    reason_str_id: int
+    nins: int
+    nsnap: int
+    bc_count: int
+    retries: int
+    outcome: int
+
+
+@dataclass
+class AllocSample:
+    ts_ns: int
+    bytes: int
+    obj_bytes: int
+    traceno: int
+    cpp_zone_id: int
+    obj_type: int
+    frames: list[int]
+
+
+@dataclass
+class EvictRecord:
+    ts_ns: int
+    dur_ns: int
+    mcode_before: int
+    mcode_after: int
+    live_traces: int
+    evicted_traces: int
+    total_slabs: int
+    reclaimable_slabs: int
+    picked_slabs: int
+    reclaimed_slabs: int
+    blk_exitstub: int
+    blk_pinned: int
+    blk_pic_stub: int
+    blk_cross_link: int
+    need_mcode: bool
+    succeeded: bool
+    fail_stage: int
+
+
+@dataclass
+class FlushRecord:
+    ts_ns: int
+    mcode_bytes: int
+    prev_traces: int
+    total_slabs: int
+    slabs_exitstub: int
+    slabs_pic_stub: int
+    reason: int
 
 
 @dataclass
@@ -192,6 +342,11 @@ class ProfileData:
     texits: list[TExitEntry]
     samples: list[Sample]
     async_zones: list[AsyncZone]
+    rec_spans: list[JitRecSpan] = field(default_factory=list)
+    alloc_samples: list[AllocSample] = field(default_factory=list)
+    evict_diags: list[EvictRecord] = field(default_factory=list)
+    flush_diags: list[FlushRecord] = field(default_factory=list)
+    alloc_interval_bytes: int = 0
 
     def s(self, sid: int) -> str:
         if 0 < sid < len(self.strings):
@@ -209,7 +364,7 @@ class ProfileData:
         return self.label or self.proc_name or Path(self.path).stem
 
 
-# ---- Binary .sjprof v1 Parser ---------------------------------------------
+# ---- Binary .sjprof v1/v2 Parser ------------------------------------------
 
 def parse_sjprof(path: str | Path) -> ProfileData:
     raw = Path(path).read_bytes()
@@ -219,7 +374,7 @@ def parse_sjprof(path: str | Path) -> ProfileData:
     off = 8
 
     version, flags = struct.unpack_from("<II", raw, off); off += 8
-    if version != 1:
+    if version not in (1, 2):
         raise ValueError(f"{path}: unsupported SJPROF version {version}")
 
     hdr_fmt = "<QQQQIIBBBB"
@@ -356,6 +511,167 @@ def parse_sjprof(path: str | Path) -> ProfileData:
         zid, vmb, _p1, _p2, ticks = az_struct.unpack_from(raw, off); off += az_struct.size
         async_zones.append(AsyncZone(zid, vmb, ticks))
 
+    # 10. v2 Extended Diagnostics
+    rec_spans: list[JitRecSpan] = []
+    alloc_samples: list[AllocSample] = []
+    evict_diags: list[EvictRecord] = []
+    flush_diags: list[FlushRecord] = []
+    alloc_interval_bytes = 0
+
+    if version >= 2:
+        if raw[off:off + 4] != b"SJV2":
+            raise ValueError(f"{path}: missing SJV2 section marker at offset {off}")
+        off += 4
+        (num_rec_spans, num_alloc_samples, num_evict_diags, num_flush_diags,
+         num_abort_ext, num_texit_ext, num_frame_ext, alloc_interval_bytes) = struct.unpack_from("<8I", raw, off)
+        off += 32
+
+        mgc = struct.unpack_from("<10Q", raw, off); off += 80
+        summary.update({
+            "gc_minor_nursery_scanned": mgc[0],
+            "gc_minor_remset_scanned": mgc[1],
+            "gc_minor_remset_bytes": mgc[2],
+            "gc_minor_oldweak_scanned": mgc[3],
+            "gc_minor_oldthreads_scanned": mgc[4],
+            "gc_minor_str_dirty_buckets": mgc[5],
+            "gc_minor_promoted_bytes": mgc[6],
+            "gc_minor_promoted_objs": mgc[7],
+            "gc_minor_freed_bytes": mgc[8],
+            "gc_minor_freed_objs": mgc[9],
+        })
+
+        jrec = struct.unpack_from("<12Q", raw, off); off += 96
+        summary.update({
+            "jit_rec_ok_count": jrec[0],
+            "jit_rec_ok_wall_ns": jrec[1],
+            "jit_rec_ok_work_ns": jrec[2],
+            "jit_rec_ok_ir": jrec[3],
+            "jit_rec_ok_snap": jrec[4],
+            "jit_rec_abort_count": jrec[5],
+            "jit_rec_abort_wall_ns": jrec[6],
+            "jit_rec_abort_work_ns": jrec[7],
+            "jit_rec_abort_ir": jrec[8],
+            "jit_rec_abort_snap": jrec[9],
+            "jit_rec_retries": jrec[10],
+            "jit_rec_max_abort_ns": jrec[11],
+        })
+
+        jpic = struct.unpack_from("<7Q", raw, off); off += 56
+        summary.update({
+            "jit_pic_armed": jpic[0],
+            "jit_pic_promoted": jpic[1],
+            "jit_pic_inserts": jpic[2],
+            "jit_pic_full_exits": jpic[3],
+            "jit_pic_miss_exits": jpic[4],
+            "jit_pic_closed_exits": jpic[5],
+            "jit_pic_disqual_exits": jpic[6],
+        })
+
+        jev = struct.unpack_from("<11Q", raw, off); off += 88
+        jfl_reasons = list(struct.unpack_from("<10I", raw, off)); off += 40
+        summary.update({
+            "jit_evict_attempts": jev[0],
+            "jit_evict_failures": jev[1],
+            "jit_evict_reclaim_only": jev[2],
+            "jit_evict_mcode_attempts": jev[3],
+            "jit_evict_mcode_failures": jev[4],
+            "jit_evict_slabs_picked": jev[5],
+            "jit_evict_slabs_reclaimed": jev[6],
+            "jit_evict_blk_exitstub": jev[7],
+            "jit_evict_blk_pinned": jev[8],
+            "jit_evict_blk_pic_stub": jev[9],
+            "jit_evict_blk_cross_link": jev[10],
+            "jit_flush_reasons": jfl_reasons,
+        })
+
+        alloc_tot_b, alloc_tot_s, alloc_drop_s, n_atypes = struct.unpack_from("<QQII", raw, off); off += 24
+        alloc_b_by_t: list[int] = []
+        alloc_c_by_t: list[int] = []
+        for _ in range(n_atypes):
+            ab, ac = struct.unpack_from("<QQ", raw, off); off += 16
+            alloc_b_by_t.append(ab)
+            alloc_c_by_t.append(ac)
+        summary.update({
+            "alloc_interval_bytes": alloc_interval_bytes,
+            "alloc_total_bytes": alloc_tot_b,
+            "alloc_total_samples": alloc_tot_s,
+            "alloc_dropped_samples": alloc_drop_s,
+            "alloc_bytes_by_type": alloc_b_by_t,
+            "alloc_count_by_type": alloc_c_by_t,
+        })
+
+        # 10b. JIT Recording Spans
+        rs_struct = struct.Struct("<QQQIIIIIHHHBB")
+        for _ in range(num_rec_spans):
+            vals = rs_struct.unpack_from(raw, off); off += rs_struct.size
+            rec_spans.append(JitRecSpan(*vals))
+
+        # 10c. Sampled Lua Allocations
+        as_struct = struct.Struct("<QQIIIBB")
+        for _ in range(num_alloc_samples):
+            ts, by, oby, trno, cz, otype, dep = as_struct.unpack_from(raw, off); off += as_struct.size
+            fids = list(struct.unpack_from(f"<{dep}I", raw, off)) if dep > 0 else []
+            off += dep * 4
+            alloc_samples.append(AllocSample(ts, by, oby, trno, cz, otype, fids))
+
+        # 10d. Abort Extended Info
+        abx_struct = struct.Struct("<QQQQI")
+        for i in range(num_abort_ext):
+            ww, wwk, wir, wsn, ret = abx_struct.unpack_from(raw, off); off += abx_struct.size
+            if i < len(aborts):
+                aborts[i].wasted_wall_ns = ww
+                aborts[i].wasted_work_ns = wwk
+                aborts[i].wasted_ir = wir
+                aborts[i].wasted_snap = wsn
+                aborts[i].retries = ret
+
+        # 10e. Trace Exit Extended Info
+        tex_struct = struct.Struct("<BBBBHHHII")
+        for i in range(num_texit_ext):
+            es, pk, phs, ko, pc, dk, lae, ac, lar = tex_struct.unpack_from(raw, off); off += tex_struct.size
+            if i < len(texits):
+                texits[i].exit_state = es
+                texits[i].pic_kind = pk
+                texits[i].pic_has_stub = bool(phs)
+                texits[i].key_overflow = bool(ko)
+                texits[i].pic_count = pc
+                texits[i].distinct_keys = dk
+                texits[i].last_abort_err = lae
+                texits[i].abort_count = ac
+                texits[i].last_abort_reason_id = lar
+
+        # 10f. Eviction Diagnostic Records
+        evr_struct = struct.Struct("<QQQQIIIIIIIIIIBBBB")
+        for _ in range(num_evict_diags):
+            vals = evr_struct.unpack_from(raw, off); off += evr_struct.size
+            evict_diags.append(EvictRecord(
+                ts_ns=vals[0], dur_ns=vals[1], mcode_before=vals[2], mcode_after=vals[3],
+                live_traces=vals[4], evicted_traces=vals[5], total_slabs=vals[6],
+                reclaimable_slabs=vals[7], picked_slabs=vals[8], reclaimed_slabs=vals[9],
+                blk_exitstub=vals[10], blk_pinned=vals[11], blk_pic_stub=vals[12],
+                blk_cross_link=vals[13], need_mcode=bool(vals[14]), succeeded=bool(vals[15]),
+                fail_stage=vals[16],
+            ))
+
+        # 10g. Flush Diagnostic Records
+        flr_struct = struct.Struct("<QQIIIIBBBB")
+        for _ in range(num_flush_diags):
+            vals = flr_struct.unpack_from(raw, off); off += flr_struct.size
+            flush_diags.append(FlushRecord(
+                ts_ns=vals[0], mcode_bytes=vals[1], prev_traces=vals[2],
+                total_slabs=vals[3], slabs_exitstub=vals[4], slabs_pic_stub=vals[5],
+                reason=vals[6],
+            ))
+
+        # 10h. Frame Extended Info
+        frx_struct = struct.Struct("<QQQ")
+        for i in range(num_frame_ext):
+            ab, ra, rw = frx_struct.unpack_from(raw, off); off += frx_struct.size
+            if i < len(frames):
+                frames[i].alloc_bytes = ab
+                frames[i].rec_abort_ns = ra
+                frames[i].rec_work_ns = rw
+
     if off != len(raw):
         raise ValueError(f"{path}: trailing bytes after parse (read {off}, total {len(raw)})")
 
@@ -383,6 +699,11 @@ def parse_sjprof(path: str | Path) -> ProfileData:
         texits=texits,
         samples=samples,
         async_zones=async_zones,
+        rec_spans=rec_spans,
+        alloc_samples=alloc_samples,
+        evict_diags=evict_diags,
+        flush_diags=flush_diags,
+        alloc_interval_bytes=alloc_interval_bytes,
     )
 
 
@@ -600,6 +921,106 @@ def analyze_samples(prof: ProfileData) -> dict[str, Any]:
         "hot_stacks": hot_stacks,
         "by_phase": phase_summary,
         "by_module": by_module,
+        "collapsed_stacks": stacks,
+    }
+
+
+def analyze_allocs(prof: ProfileData) -> dict[str, Any]:
+    sm = prof.summary
+    total_b = sm.get("alloc_total_bytes", 0)
+    total_s = sm.get("alloc_total_samples", 0)
+    by_type_b = sm.get("alloc_bytes_by_type") or []
+    by_type_c = sm.get("alloc_count_by_type") or []
+
+    site_b: dict[str, int] = collections.Counter()
+    site_c: dict[str, int] = collections.Counter()
+    site_type: dict[str, dict[int, int]] = collections.defaultdict(lambda: collections.Counter())
+    mod_b: dict[str, int] = collections.Counter()
+    mod_type: dict[str, str] = {}
+    mod_top_site: dict[str, dict[str, int]] = collections.defaultdict(lambda: collections.Counter())
+    stacks: dict[tuple[str, ...], int] = collections.Counter()
+    bucket_cache: dict[str, tuple[str, str]] = {}
+
+    def get_bucket(nm: str) -> tuple[str, str]:
+        res = bucket_cache.get(nm)
+        if res is None:
+            res = classify_lua_bucket(nm)
+            bucket_cache[nm] = res
+        return res
+
+    sample_bytes_sum = 0
+    for asmp in prof.alloc_samples:
+        b = asmp.bytes
+        sample_bytes_sum += b
+        if not asmp.frames:
+            continue
+        names = [prof.s(fid) or "<unknown>" for fid in asmp.frames]
+        leaf = names[-1]
+        site_b[leaf] += b
+        site_c[leaf] += 1
+        site_type[leaf][asmp.obj_type] += b
+        lb, lt = get_bucket(leaf)
+        mod_b[lb] += b
+        mod_type[lb] = lt
+        mod_top_site[lb][leaf] += b
+        stacks[tuple(names)] += b
+
+    denom = total_b if total_b > 0 else (sample_bytes_sum if sample_bytes_sum > 0 else 1)
+
+    types = []
+    for idx, tname in enumerate(ALLOC_TYPE_NAMES):
+        tb = by_type_b[idx] if idx < len(by_type_b) else 0
+        tc = by_type_c[idx] if idx < len(by_type_c) else 0
+        if tb > 0 or tc > 0:
+            types.append({
+                "type": tname,
+                "bytes": tb,
+                "kb": tb / 1024.0,
+                "pct": (tb * 100.0 / denom) if denom else 0.0,
+                "samples": tc,
+            })
+    types.sort(key=lambda x: -x["bytes"])
+
+    hot_sites = []
+    for nm, b in site_b.most_common():
+        dom_t = site_type[nm].most_common(1)[0][0] if site_type[nm] else 0
+        tname = ALLOC_TYPE_NAMES[dom_t] if 0 <= dom_t < len(ALLOC_TYPE_NAMES) else "other"
+        hot_sites.append({
+            "name": nm,
+            "bytes": b,
+            "kb": b / 1024.0,
+            "pct": (b * 100.0 / denom) if denom else 0.0,
+            "samples": site_c[nm],
+            "dom_type": tname,
+        })
+
+    by_module = []
+    for bk, b in mod_b.most_common():
+        tsite = mod_top_site[bk].most_common(1)[0][0] if mod_top_site[bk] else ""
+        by_module.append({
+            "bucket": bk,
+            "type": mod_type.get(bk, "other"),
+            "bytes": b,
+            "kb": b / 1024.0,
+            "pct": (b * 100.0 / denom) if denom else 0.0,
+            "top_site": tsite,
+        })
+
+    hot_stacks = [
+        {"stack": list(st), "bytes": b, "kb": b / 1024.0, "pct": (b * 100.0 / denom) if denom else 0.0}
+        for st, b in stacks.most_common(20)
+    ]
+
+    return {
+        "interval_bytes": prof.alloc_interval_bytes,
+        "total_bytes": total_b or sample_bytes_sum,
+        "total_samples": total_s or len(prof.alloc_samples),
+        "stored_samples": len(prof.alloc_samples),
+        "dropped_samples": sm.get("alloc_dropped_samples", 0),
+        "by_type": types,
+        "hot_sites": hot_sites,
+        "by_module": by_module,
+        "hot_stacks": hot_stacks,
         "collapsed_stacks": stacks,
     }
 
@@ -890,10 +1311,16 @@ def format_report(prof: ProfileData, top_n: int = 20, sort_by: str = "self", top
         f"  Wall: {dur_ms:,.1f} ms | Main CPU: {cpu_ms:,.1f} ms ({cpu_pct:.1f}%) | "
         f"Wait/Blocked: {wait_ms:,.1f} ms ({max(0.0, 100.0 - cpu_pct):.1f}%){cpu_note}"
     )
+    alloc_info = ""
+    if prof.version >= 2 and (prof.alloc_interval_bytes > 0 or sm.get("alloc_total_bytes", 0) > 0):
+        alloc_info = (
+            f" | Alloc: {sm.get('alloc_total_bytes', 0)/1024.0:,.1f}KB "
+            f"({len(prof.alloc_samples):,}@{prof.alloc_interval_bytes//1024}KB)"
+        )
     lines.append(
         f"  Threads: {len(prof.threads)} | Events: {tot_ev:,} (dropped: {tot_drop:,}) | "
         f"Frames: {len(prof.frames):,} | Samples: {len(prof.samples):,} "
-        f"(interval={prof.sample_interval_us}us, mode='{prof.sample_mode}')"
+        f"(interval={prof.sample_interval_us}us, mode='{prof.sample_mode}'){alloc_info}"
     )
 
     # 1. Frames, Cadence & Spike Inspector
@@ -1095,6 +1522,75 @@ def format_report(prof: ProfileData, top_n: int = 20, sort_by: str = "self", top
         f"Evictions: {sm['jit_evicts']} (traces={sm['jit_evicted_traces']}, "
         f"mcode={sm['jit_evicted_mcode_bytes']/1024.0:.1f}KB) | Total Exits: {sm['jit_total_exits']:,}"
     )
+    if prof.version >= 2:
+        rec_ok = sm.get("jit_rec_ok_count", 0)
+        rec_ab = sm.get("jit_rec_abort_count", 0)
+        if rec_ok > 0 or rec_ab > 0:
+            lines.append(
+                f"  Recording: OK {rec_ok}x (span={sm.get('jit_rec_ok_wall_ns',0)/1e6:.2f}ms, "
+                f"work={sm.get('jit_rec_ok_work_ns',0)/1e6:.2f}ms, IR={sm.get('jit_rec_ok_ir',0):,}, "
+                f"snap={sm.get('jit_rec_ok_snap',0):,}) | "
+                f"Wasted/Aborted {rec_ab}x (span={sm.get('jit_rec_abort_wall_ns',0)/1e6:.2f}ms, "
+                f"work={sm.get('jit_rec_abort_work_ns',0)/1e6:.2f}ms, max={sm.get('jit_rec_max_abort_ns',0)/1e6:.2f}ms, "
+                f"IR={sm.get('jit_rec_abort_ir',0):,}, snap={sm.get('jit_rec_abort_snap',0):,}, "
+                f"retries={sm.get('jit_rec_retries',0)})"
+            )
+        pic_tot = (
+            sm.get("jit_pic_armed", 0) + sm.get("jit_pic_promoted", 0) + sm.get("jit_pic_inserts", 0)
+            + sm.get("jit_pic_full_exits", 0) + sm.get("jit_pic_miss_exits", 0)
+            + sm.get("jit_pic_closed_exits", 0) + sm.get("jit_pic_disqual_exits", 0)
+        )
+        if pic_tot > 0:
+            lines.append(
+                f"  SJPIC Health: armed={sm.get('jit_pic_armed',0)} promoted={sm.get('jit_pic_promoted',0)} "
+                f"inserts={sm.get('jit_pic_inserts',0)} | exits: miss={sm.get('jit_pic_miss_exits',0):,} "
+                f"full={sm.get('jit_pic_full_exits',0):,} closed={sm.get('jit_pic_closed_exits',0):,} "
+                f"disqualified={sm.get('jit_pic_disqual_exits',0):,}"
+            )
+        ev_att = sm.get("jit_evict_attempts", 0)
+        fl_reasons = sm.get("jit_flush_reasons") or []
+        if ev_att > 0 or any(fl_reasons):
+            rparts = [
+                f"{FLUSH_REASON_NAMES[i]}={c}"
+                for i, c in enumerate(fl_reasons)
+                if c > 0 and i < len(FLUSH_REASON_NAMES)
+            ]
+            rstr = ", ".join(rparts) if rparts else "none"
+            lines.append(
+                f"  MCode & Eviction: attempts={ev_att} (fail={sm.get('jit_evict_failures',0)}, "
+                f"reclaim_only={sm.get('jit_evict_reclaim_only',0)}, "
+                f"mcode_att={sm.get('jit_evict_mcode_attempts',0)}, mcode_fail={sm.get('jit_evict_mcode_failures',0)}) | "
+                f"slabs reclaimed={sm.get('jit_evict_slabs_reclaimed',0)}/{sm.get('jit_evict_slabs_picked',0)} | "
+                f"Flush reasons: {rstr}"
+            )
+            lines.append(
+                f"    Slab Blockers (cumulative): exitstub={sm.get('jit_evict_blk_exitstub',0)} "
+                f"pinned={sm.get('jit_evict_blk_pinned',0)} "
+                f"pic_stub={sm.get('jit_evict_blk_pic_stub',0)} "
+                f"cross_link={sm.get('jit_evict_blk_cross_link',0)}"
+            )
+            if prof.evict_diags:
+                bad_ev = [e for e in prof.evict_diags if not e.succeeded] or prof.evict_diags
+                lines.append(f"    Eviction Events ({len(prof.evict_diags)} recorded, showing up to 5):")
+                for er in bad_ev[:5]:
+                    stg = EVICT_STAGE_NAMES[er.fail_stage] if 0 <= er.fail_stage < len(EVICT_STAGE_NAMES) else str(er.fail_stage)
+                    lines.append(
+                        f"      t={er.ts_ns/1e6:7.1f}ms {'mcode' if er.need_mcode else 'slots':<5s} "
+                        f"{'OK' if er.succeeded else 'FAIL':<4s}({stg}) "
+                        f"evict={er.evicted_traces}/{er.live_traces} "
+                        f"slabs={er.total_slabs}(recl={er.reclaimable_slabs},pick={er.picked_slabs},freed={er.reclaimed_slabs}) "
+                        f"blk[estub={er.blk_exitstub} pin={er.blk_pinned} pic={er.blk_pic_stub} xl={er.blk_cross_link}] "
+                        f"mc={er.mcode_before>>10}->{er.mcode_after>>10}KB"
+                    )
+            if prof.flush_diags:
+                lines.append(f"    Flush Events ({len(prof.flush_diags)} recorded, showing up to 5):")
+                for fl in prof.flush_diags[:5]:
+                    rn = FLUSH_REASON_NAMES[fl.reason] if 0 <= fl.reason < len(FLUSH_REASON_NAMES) else str(fl.reason)
+                    lines.append(
+                        f"      t={fl.ts_ns/1e6:7.1f}ms reason={rn:<11s} prev_traces={fl.prev_traces:<5d} "
+                        f"mcode={fl.mcode_bytes/1024.0:,.0f}KB slabs={fl.total_slabs} "
+                        f"(exitstub={fl.slabs_exitstub}, pic_stub={fl.slabs_pic_stub})"
+                    )
 
     hot_traces = sorted(
         (t for t in prof.traces.values() if t.timer_hits > 0 or t.total_exits > 0),
@@ -1111,18 +1607,39 @@ def format_report(prof: ProfileData, top_n: int = 20, sort_by: str = "self", top
             )
 
     if prof.aborts:
-        top_ab = sorted(prof.aborts, key=lambda a: -a.count)[:10]
+        top_ab = sorted(prof.aborts, key=lambda a: (-a.count, -a.wasted_work_ns))[:10]
         lines.append("  Top JIT Trace Aborts:")
         for a in top_ab:
-            lines.append(f"    {a.count:6d}x  {prof.s(a.reason_str_id):<34s} @ {prof.s(a.loc_str_id)}")
+            if prof.version >= 2 and (a.wasted_wall_ns > 0 or a.wasted_ir > 0 or a.retries > 0):
+                extra = (
+                    f" [work={a.wasted_work_ns/1e6:.2f}ms span={a.wasted_wall_ns/1e6:.2f}ms "
+                    f"ir={a.wasted_ir} snap={a.wasted_snap}"
+                    + (f" retry={a.retries}" if a.retries else "")
+                    + "]"
+                )
+            else:
+                extra = ""
+            lines.append(f"    {a.count:6d}x  {prof.s(a.reason_str_id):<34s} @ {prof.s(a.loc_str_id)}{extra}")
 
     if prof.texits:
-        top_te = sorted(prof.texits, key=lambda e: -e.count)[:10]
+        top_te = sorted(prof.texits, key=lambda e: (-e.count, -e.abort_count))[:10]
         lines.append("  Top Trace Exit Hotspots:")
         for te in top_te:
             tmeta = prof.traces.get(te.traceno)
             tloc = prof.s(te.snap_loc_str_id) or (prof.s(tmeta.loc_str_id) if tmeta else "")
-            lines.append(f"    {te.count:8,d}x  Trace #{te.traceno:<4d} exit #{te.exitno:<3d}  {tloc}")
+            if prof.version >= 2:
+                st_nm = EXIT_STATE_NAMES[te.exit_state] if 0 <= te.exit_state < len(EXIT_STATE_NAMES) else str(te.exit_state)
+                diag_bits = [st_nm]
+                if te.pic_has_stub or te.pic_count > 0:
+                    diag_bits.append(f"pic={te.pic_count}")
+                if te.distinct_keys > 0:
+                    diag_bits.append(f"keys={te.distinct_keys}{'+' if te.key_overflow else ''}")
+                if te.last_abort_reason_id:
+                    diag_bits.append(f"abort={prof.s(te.last_abort_reason_id)}({te.abort_count}x)")
+                diag_s = " [" + ", ".join(diag_bits) + "]"
+            else:
+                diag_s = ""
+            lines.append(f"    {te.count:8,d}x  Trace #{te.traceno:<4d} exit #{te.exitno:<3d}  {tloc}{diag_s}")
 
     # 6. GC Diagnostics
     lines.append("")
@@ -1137,6 +1654,18 @@ def format_report(prof: ProfileData, top_n: int = 20, sort_by: str = "self", top
         f"  Minor GC: {sm['gc_minor_count']}x ({sm['gc_minor_wall_ns']/1e6:.2f}ms, "
         f"max={sm['gc_minor_max_ns']/1e6:.2f}ms, freed={sm['gc_minor_freed']/1024.0:,.0f}KB)"
     )
+    if prof.version >= 2 and sm["gc_minor_count"] > 0:
+        lines.append(
+            f"    Minor Internals: nursery_scanned={sm.get('gc_minor_nursery_scanned',0):,} | "
+            f"remset_scanned={sm.get('gc_minor_remset_scanned',0):,} ({sm.get('gc_minor_remset_bytes',0)/1024.0:,.1f}KB) | "
+            f"promoted={sm.get('gc_minor_promoted_bytes',0)/1024.0:,.1f}KB ({sm.get('gc_minor_promoted_objs',0):,} objs) | "
+            f"freed={sm.get('gc_minor_freed_bytes',0)/1024.0:,.1f}KB ({sm.get('gc_minor_freed_objs',0):,} objs)"
+        )
+        lines.append(
+            f"    Minor Roots/Str: oldweak={sm.get('gc_minor_oldweak_scanned',0):,} | "
+            f"oldthreads={sm.get('gc_minor_oldthreads_scanned',0):,} | "
+            f"str_dirty_buckets={sm.get('gc_minor_str_dirty_buckets',0):,}"
+        )
     lines.append(
         f"  Major Steps: {sm['gc_major_step_count']}x ({sm['gc_major_step_wall_ns']/1e6:.2f}ms, "
         f"max={sm['gc_major_step_max_ns']/1e6:.2f}ms) | "
@@ -1145,22 +1674,79 @@ def format_report(prof: ProfileData, top_n: int = 20, sort_by: str = "self", top
         f"Full: {sm['gc_full_count']}x ({sm['gc_full_wall_ns']/1e6:.2f}ms, "
         f"max={sm['gc_full_max_ns']/1e6:.2f}ms)"
     )
+
+    # 7. Sampled Lua Allocation Profiler (v2)
+    aa = analyze_allocs(prof)
+    if aa["total_bytes"] > 0:
+        lines.append("")
+        lines.append(
+            f"-- 7. Sampled Lua Allocation Profiler (total={aa['total_bytes']/1024.0:,.1f}KB, "
+            f"interval={aa['interval_bytes']:,}B) " + "-" * 14
+        )
+        lines.append(
+            f"  Samples: {aa['total_samples']:,} (stored={aa['stored_samples']:,}, dropped={aa['dropped_samples']:,})"
+        )
+        if aa["by_type"]:
+            tparts = [f"{t['type']}={t['kb']:,.1f}KB({t['pct']:.1f}%)" for t in aa["by_type"][:8]]
+            lines.append("  By Object Type: " + " | ".join(tparts))
+        if aa["hot_sites"]:
+            lines.append(f"  Top Allocation Sites (top {min(top_n, len(aa['hot_sites']))}):")
+            lines.append(f"    {'Share':>6s} {'Alloc KB':>10s} {'Samples':>7s}  {'Type':<10s} {'Site'}")
+            for hs in aa["hot_sites"][:min(top_n, 15)]:
+                lines.append(
+                    f"    {hs['pct']:5.1f}% {hs['kb']:10,.1f} {hs['samples']:7d}  {hs['dom_type']:<10s} {hs['name']}"
+                )
+        if aa["by_module"]:
+            lines.append("  Top Allocating Mods / Subsystems:")
+            for bm in aa["by_module"][:10]:
+                lines.append(
+                    f"    {bm['pct']:5.1f}% {bm['kb']:10,.1f}KB  {bm['bucket']:<28s}  {bm['top_site']}"
+                )
+        if aa["hot_stacks"]:
+            lines.append("  Top Allocation Call Paths (leaf <- caller):")
+            for st in aa["hot_stacks"][:6]:
+                path_s = " <- ".join(reversed(st["stack"][-4:]))
+                lines.append(f"    {st['pct']:5.1f}% ({st['kb']:8,.1f}KB)  {path_s}")
+
     lines.append("=" * 88)
     return "\n".join(lines)
 
 
 # ---- Perfetto / Chrome Trace JSON Exporter (Single or Multi-Process) ------
 
-def export_perfetto(profs: list[ProfileData], out_path: str | Path, max_events: int = 500000) -> dict[str, int]:
-    """Export one or more captures onto a synchronized Perfetto/Chrome Trace timeline."""
+def _safe_u32_tid(raw_tid: int, fallback: int) -> int:
+    t = raw_tid if raw_tid > 0 else fallback
+    if t >= 0x70000000:
+        t = (t & 0x6FFFFFFF) or fallback
+    return t
+
+
+def export_perfetto(
+    profs: list[ProfileData],
+    out_path: str | Path,
+    max_events: int = 500000,
+    for_tracy: bool = False,
+) -> dict[str, int]:
+    """Export one or more captures onto a synchronized Perfetto/Chrome Trace timeline.
+
+    When ``for_tracy=True``, applies upstream Tracy v0.15.0 ``tracy-import-chrome``
+    optimizations: strictly well-nested B/E pairs, uint32-safe tids, <32k unique
+    SourceLocation capping, continuous FrameSet marking, memory ``_bytes`` plots,
+    and process-prefixed thread/plot labels for multi-process captures.
+    """
     valid_rt = [p.start_realtime_ns for p in profs if p.start_realtime_ns > 0]
     epoch_ns = min(valid_rt) if valid_rt else 0
+    multi_proc = len(profs) > 1
 
     trace_events: list[dict[str, Any]] = []
     emitted_zones = 0
+    tracy_loc_names: set[str] = set()
+    TRACY_MAX_LOCS = 20000
 
     for pidx, prof in enumerate(profs, start=1):
         pid = pidx
+        proc_tag = (prof.label or prof.proc_name or f"P{pidx}").strip()
+        pfx = f"[{proc_tag}] " if (for_tracy and multi_proc) else ""
         base_off_ns = (prof.start_realtime_ns - epoch_ns) if (epoch_ns and prof.start_realtime_ns >= epoch_ns) else 0
         # Guard against wildly skewed clocks (>1 hour apart -> align to 0)
         if base_off_ns > 3600_000_000_000:
@@ -1184,73 +1770,201 @@ def export_perfetto(profs: list[ProfileData], out_path: str | Path, max_events: 
                 min_dur_ns = durs[len(durs) - max_events]
 
         main_tid = 1
+        used_tids: set[int] = set()
         for tidx, th in enumerate(prof.threads):
-            tid = th.tid or (tidx + 1)
+            tid = _safe_u32_tid(th.tid, tidx + 1) if for_tracy else (th.tid or (tidx + 1))
+            while for_tracy and tid in used_tids:
+                tid += 1
+            used_tids.add(tid)
             if th.is_main:
                 main_tid = tid
+            th_label = f"{pfx}{'Main/Sim' if th.is_main else th.name}"
             trace_events.append({
                 "name": "thread_name", "ph": "M", "pid": pid, "tid": tid,
-                "args": {"name": "Main/Sim" if th.is_main else th.name},
+                "args": {"name": th_label},
             })
             trace_events.append({
                 "name": "thread_sort_index", "ph": "M", "pid": pid, "tid": tid,
-                "args": {"sort_index": 0 if th.is_main else (tidx + 1)},
+                "args": {"sort_index": 0 if th.is_main else (tidx + 10)},
             })
 
-            for ev in th.events:
-                ts_us = (base_off_ns + ev.ts_ns) / 1000.0
-                name = prof.s(ev.name_id)
-                cat = CAT_NAMES.get(ev.cat, "other")
-                if ev.kind == 1:
-                    if ev.dur_ns < min_dur_ns and ev.depth > 1:
+            if for_tracy:
+                # Strictly well-nested B/E stream prevents Tracy LIFO inversion on equal timestamps
+                z_evs = [
+                    ev for ev in th.events
+                    if ev.kind == 1 and ev.dur_ns > 0 and not (ev.dur_ns < min_dur_ns and ev.depth > 1)
+                ]
+                z_evs.sort(key=lambda e: (e.ts_ns, -e.dur_ns, e.depth))
+                active_stack: list[tuple[int, str, str]] = []  # (end_ns, name, cat)
+                for ev in z_evs:
+                    s_ns = base_off_ns + ev.ts_ns
+                    e_ns = s_ns + ev.dur_ns
+                    while active_stack and active_stack[-1][0] <= s_ns:
+                        a_end, a_nm, a_cat = active_stack.pop()
+                        trace_events.append({
+                            "name": a_nm, "cat": a_cat, "ph": "E",
+                            "pid": pid, "tid": tid, "ts": round(a_end / 1000.0, 3),
+                        })
+                    if active_stack and e_ns > active_stack[-1][0]:
+                        e_ns = active_stack[-1][0]
+                    if e_ns <= s_ns:
                         continue
-                    dur_us = ev.dur_ns / 1000.0
-                    cpu_us = ev.cpu_ns / 1000.0
-                    obj: dict[str, Any] = {
-                        "name": name, "cat": cat, "ph": "X",
-                        "pid": pid, "tid": tid,
-                        "ts": round(ts_us, 3), "dur": round(dur_us, 3),
-                    }
-                    if not prof.coarse_cpu:
-                        obj["tdur"] = round(cpu_us, 3)
+                    name = prof.s(ev.name_id) or "<zone>"
+                    cat = CAT_NAMES.get(ev.cat, "other")
+                    if name not in tracy_loc_names:
+                        if len(tracy_loc_names) < TRACY_MAX_LOCS:
+                            tracy_loc_names.add(name)
+                        else:
+                            name = "[zone:other]"
                     args: dict[str, Any] = {}
                     if ev.arg_id:
                         args["detail"] = prof.s(ev.arg_id)
                     if ev.aux:
                         args["aux"] = ev.aux
-                    if not prof.coarse_cpu and ev.dur_ns > ev.cpu_ns + 500_000:
-                        args["wait_ms"] = round((ev.dur_ns - ev.cpu_ns) / 1e6, 3)
-                    if args:
-                        obj["args"] = args
-                    trace_events.append(obj)
-                    emitted_zones += 1
-                elif ev.kind == 2:
-                    obj = {
-                        "name": name, "cat": cat, "ph": "i", "s": "t",
-                        "pid": pid, "tid": tid, "ts": round(ts_us, 3),
+                    b_obj: dict[str, Any] = {
+                        "name": name, "cat": cat, "ph": "B",
+                        "pid": pid, "tid": tid, "ts": round(s_ns / 1000.0, 3),
                     }
-                    if ev.arg_id or ev.aux:
-                        obj["args"] = {}
-                        if ev.arg_id:
-                            obj["args"]["detail"] = prof.s(ev.arg_id)
-                        if ev.aux:
-                            obj["args"]["aux"] = ev.aux
-                    trace_events.append(obj)
-                elif ev.kind == 3:
-                    val = struct.unpack("<f", struct.pack("<I", ev.aux))[0]
-                    safe_val = round(val, 4) if math.isfinite(val) else 0.0
+                    if args:
+                        b_obj["args"] = args
+                    trace_events.append(b_obj)
+                    active_stack.append((e_ns, name, cat))
+                    emitted_zones += 1
+                while active_stack:
+                    a_end, a_nm, a_cat = active_stack.pop()
                     trace_events.append({
-                        "name": name, "cat": cat, "ph": "C",
-                        "pid": pid, "ts": round(ts_us, 3),
-                        "args": {"value": safe_val},
+                        "name": a_nm, "cat": a_cat, "ph": "E",
+                        "pid": pid, "tid": tid, "ts": round(a_end / 1000.0, 3),
+                    })
+                # Emit non-zone instants & counters
+                for ev in th.events:
+                    ts_us = (base_off_ns + ev.ts_ns) / 1000.0
+                    name = prof.s(ev.name_id)
+                    cat = CAT_NAMES.get(ev.cat, "other")
+                    if ev.kind == 2:
+                        # Avoid accidental FrameMark creation by scrubbing 'frame' from the entire message
+                        raw_msg = f"{pfx}{name or 'mark'}"
+                        if ev.arg_id:
+                            raw_msg = f"{raw_msg}: {prof.s(ev.arg_id)}"
+                        msg = re.sub(r"(?i)frame", "tick", raw_msg)
+                        trace_events.append({
+                            "name": msg, "cat": cat, "ph": "i", "s": "t",
+                            "pid": pid, "tid": tid, "ts": round(ts_us, 3),
+                        })
+                    elif ev.kind == 3:
+                        val = struct.unpack("<f", struct.pack("<I", ev.aux))[0]
+                        safe_val = round(val, 4) if math.isfinite(val) else 0.0
+                        ckey = f"{pfx}{name}" if name else f"{pfx}counter"
+                        trace_events.append({
+                            "name": ckey, "cat": cat, "ph": "C",
+                            "pid": pid, "ts": round(ts_us, 3),
+                            "args": {ckey: safe_val},
+                        })
+            else:
+                for ev in th.events:
+                    ts_us = (base_off_ns + ev.ts_ns) / 1000.0
+                    name = prof.s(ev.name_id)
+                    cat = CAT_NAMES.get(ev.cat, "other")
+                    if ev.kind == 1:
+                        if ev.dur_ns < min_dur_ns and ev.depth > 1:
+                            continue
+                        dur_us = ev.dur_ns / 1000.0
+                        cpu_us = ev.cpu_ns / 1000.0
+                        obj: dict[str, Any] = {
+                            "name": name, "cat": cat, "ph": "X",
+                            "pid": pid, "tid": tid,
+                            "ts": round(ts_us, 3), "dur": round(dur_us, 3),
+                        }
+                        if not prof.coarse_cpu:
+                            obj["tdur"] = round(cpu_us, 3)
+                        args = {}
+                        if ev.arg_id:
+                            args["detail"] = prof.s(ev.arg_id)
+                        if ev.aux:
+                            args["aux"] = ev.aux
+                        if not prof.coarse_cpu and ev.dur_ns > ev.cpu_ns + 500_000:
+                            args["wait_ms"] = round((ev.dur_ns - ev.cpu_ns) / 1e6, 3)
+                        if args:
+                            obj["args"] = args
+                        trace_events.append(obj)
+                        emitted_zones += 1
+                    elif ev.kind == 2:
+                        obj = {
+                            "name": name, "cat": cat, "ph": "i", "s": "t",
+                            "pid": pid, "tid": tid, "ts": round(ts_us, 3),
+                        }
+                        if ev.arg_id or ev.aux:
+                            obj["args"] = {}
+                            if ev.arg_id:
+                                obj["args"]["detail"] = prof.s(ev.arg_id)
+                            if ev.aux:
+                                obj["args"]["aux"] = ev.aux
+                        trace_events.append(obj)
+                    elif ev.kind == 3:
+                        val = struct.unpack("<f", struct.pack("<I", ev.aux))[0]
+                        safe_val = round(val, 4) if math.isfinite(val) else 0.0
+                        trace_events.append({
+                            "name": name, "cat": cat, "ph": "C",
+                            "pid": pid, "ts": round(ts_us, 3),
+                            "args": {"value": safe_val},
+                        })
+
+        # Independent JIT:record virtual track (never overlaps Main/Sim!)
+        if prof.rec_spans:
+            rec_tid = VIRTUAL_TID_JIT_RECORD
+            trace_events.append({
+                "name": "thread_name", "ph": "M", "pid": pid, "tid": rec_tid,
+                "args": {"name": f"{pfx}JIT:record"},
+            })
+            trace_events.append({
+                "name": "thread_sort_index", "ph": "M", "pid": pid, "tid": rec_tid,
+                "args": {"sort_index": 2},
+            })
+            prev_rec_end_us = 0.0
+            for rs in prof.rec_spans:
+                rname = REC_OUTCOME_NAMES[rs.outcome] if 0 <= rs.outcome < len(REC_OUTCOME_NAMES) else "JIT:record"
+                ts_us = (base_off_ns + rs.ts_ns) / 1000.0
+                dur_us = max(rs.dur_ns / 1000.0, 0.001 if for_tracy else 0.0)
+                if for_tracy and ts_us < prev_rec_end_us:
+                    ts_us = prev_rec_end_us
+                prev_rec_end_us = ts_us + dur_us
+                rargs: dict[str, Any] = {
+                    "detail": prof.s(rs.loc_str_id),
+                    "work_ms": round(rs.work_ns / 1e6, 4),
+                    "ir": rs.nins,
+                    "snap": rs.nsnap,
+                    "bc": rs.bc_count,
+                    "retries": rs.retries,
+                    "traceno": rs.traceno,
+                }
+                if rs.reason_str_id:
+                    rargs["reason"] = prof.s(rs.reason_str_id)
+                if rs.parent:
+                    rargs["parent"] = rs.parent
+                    rargs["exitno"] = rs.exitno
+                if for_tracy:
+                    trace_events.append({
+                        "name": rname, "cat": "vm_jit", "ph": "B",
+                        "pid": pid, "tid": rec_tid, "ts": round(ts_us, 3), "args": rargs,
+                    })
+                    trace_events.append({
+                        "name": rname, "cat": "vm_jit", "ph": "E",
+                        "pid": pid, "tid": rec_tid, "ts": round(ts_us + dur_us, 3),
+                    })
+                else:
+                    trace_events.append({
+                        "name": rname, "cat": "vm_jit", "ph": "X",
+                        "pid": pid, "tid": rec_tid,
+                        "ts": round(ts_us, 3), "dur": round(dur_us, 3),
+                        "args": rargs,
                     })
 
         # Synthetic Lua Sampler track aligned right under Main/Sim
         if prof.samples:
-            samp_tid = main_tid + 1_000_000
+            samp_tid = VIRTUAL_TID_LUA_SAMPLER
             trace_events.append({
                 "name": "thread_name", "ph": "M", "pid": pid, "tid": samp_tid,
-                "args": {"name": f"Lua Sampler ({prof.sample_interval_us}us)"},
+                "args": {"name": f"{pfx}Lua Sampler ({prof.sample_interval_us}us)"},
             })
             trace_events.append({
                 "name": "thread_sort_index", "ph": "M", "pid": pid, "tid": samp_tid,
@@ -1261,7 +1975,7 @@ def export_perfetto(profs: list[ProfileData], out_path: str | Path, max_events: 
             for sp in prof.samples:
                 if not sp.frames:
                     continue
-                leaf = prof.s(sp.frames[-1])
+                leaf = prof.s(sp.frames[-1]) or "<unknown>"
                 stack_str = " <- ".join(prof.s(f) for f in reversed(sp.frames[-8:]))
                 dur_us = min(sp.weight * step_us, 50_000)
                 end_us = (base_off_ns + sp.ts_ns) / 1000.0
@@ -1270,80 +1984,169 @@ def export_perfetto(profs: list[ProfileData], out_path: str | Path, max_events: 
                     dur_us = end_us - ts_us
                 else:
                     dur_us = min(dur_us, 100.0)
+                if dur_us <= 0.0:
+                    dur_us = 1.0
                 prev_end_us = ts_us + dur_us
-                trace_events.append({
-                    "name": leaf, "cat": f"lua_sample_{sp.vmstate}", "ph": "X",
-                    "pid": pid, "tid": samp_tid,
-                    "ts": round(ts_us, 3), "dur": round(dur_us, 3),
-                    "args": {
-                        "vmstate": sp.vmstate,
-                        "weight": sp.weight,
-                        "trace": sp.traceno,
-                        "cpp_zone": prof.s(sp.cpp_zone_id),
-                        "stack": stack_str,
-                    },
-                })
+                ev_name = leaf
+                sargs: dict[str, Any] = {
+                    "vmstate": sp.vmstate,
+                    "weight": sp.weight,
+                    "trace": sp.traceno,
+                    "cpp_zone": prof.s(sp.cpp_zone_id),
+                    "stack": stack_str,
+                }
+                if for_tracy:
+                    if ev_name not in tracy_loc_names:
+                        if len(tracy_loc_names) < TRACY_MAX_LOCS:
+                            tracy_loc_names.add(ev_name)
+                        else:
+                            sargs["leaf"] = leaf
+                            ev_name = "[Lua:other]"
+                    trace_events.append({
+                        "name": ev_name, "cat": f"lua_sample_{sp.vmstate}", "ph": "B",
+                        "pid": pid, "tid": samp_tid, "ts": round(ts_us, 3), "args": sargs,
+                    })
+                    trace_events.append({
+                        "name": ev_name, "cat": f"lua_sample_{sp.vmstate}", "ph": "E",
+                        "pid": pid, "tid": samp_tid, "ts": round(ts_us + dur_us, 3),
+                    })
+                else:
+                    trace_events.append({
+                        "name": ev_name, "cat": f"lua_sample_{sp.vmstate}", "ph": "X",
+                        "pid": pid, "tid": samp_tid,
+                        "ts": round(ts_us, 3), "dur": round(dur_us, 3),
+                        "args": sargs,
+                    })
 
         # Frame counter tracks + spike & inter-frame gap markers
+        has_alloc_frames = any(f.alloc_bytes > 0 or f.rec_abort_ns > 0 or f.rec_work_ns > 0 for f in prof.frames)
+        safe_pfx = re.sub(r"(?i)frame", "tick", pfx) if pfx else ""
         prev_end_ns = None
         for idx, fr in enumerate(prof.frames):
             ts_us = (base_off_ns + fr.ts_ns) / 1000.0
             dt_ns = (fr.ts_ns - prev_end_ns) if (prev_end_ns is not None and fr.ts_ns >= prev_end_ns) else fr.wall_ns
             gap_ns = max(0, dt_ns - fr.wall_ns) if prev_end_ns is not None else 0
-            mspt_args: dict[str, Any] = {
-                "wall_ms": round(fr.wall_ns / 1e6, 3),
-                "dt_ms": round(dt_ns / 1e6, 3),
-                "gap_ms": round(gap_ns / 1e6, 3),
-                "lua_ms": round(fr.lua_wall_ns / 1e6, 3),
-                "gc_ms": round(fr.gc_wall_ns / 1e6, 3),
-                "jit_ms": round(fr.jit_wall_ns / 1e6, 3),
-            }
-            if not prof.coarse_cpu:
-                mspt_args["cpu_ms"] = round(fr.cpu_ns / 1e6, 3)
-            trace_events.append({
-                "name": "Frame MSPT", "ph": "C", "pid": pid, "ts": round(ts_us, 3),
-                "args": mspt_args,
-            })
-            trace_events.append({
-                "name": "Lua Heap (KB)", "ph": "C", "pid": pid, "ts": round(ts_us, 3),
-                "args": {
-                    "total_kb": round(fr.heap_bytes / 1024.0, 1),
-                    "old_kb": round(fr.old_bytes / 1024.0, 1),
-                },
-            })
-            trace_events.append({
-                "name": "JIT Activity", "ph": "C", "pid": pid, "ts": round(ts_us, 3),
-                "args": {
-                    "active_traces": fr.active_traces,
-                    "mcode_kb": round(fr.mcode_bytes / 1024.0, 1),
-                    "exits": fr.texits,
-                },
-            })
-            if fr.wall_ns >= 50_000_000:
-                sp_args = {
-                    "wall_ms": round(fr.wall_ns / 1e6, 2),
-                    "dt_ms": round(dt_ns / 1e6, 2),
+            if for_tracy:
+                # Continuous FrameSet marker in Tracy (consistent name containing 'Frame')
+                trace_events.append({
+                    "name": f"{pfx}Frame", "cat": "frame", "ph": "i", "s": "p",
+                    "pid": pid, "tid": main_tid, "ts": round(ts_us, 3),
+                })
+                mspt_args: dict[str, Any] = {
+                    f"{pfx}wall_ms": round(fr.wall_ns / 1e6, 3),
+                    f"{pfx}dt_ms": round(dt_ns / 1e6, 3),
+                    f"{pfx}gap_ms": round(gap_ns / 1e6, 3),
+                    f"{pfx}lua_ms": round(fr.lua_wall_ns / 1e6, 3),
+                    f"{pfx}gc_ms": round(fr.gc_wall_ns / 1e6, 3),
+                    f"{pfx}jit_ms": round(fr.jit_wall_ns / 1e6, 3),
                 }
                 if not prof.coarse_cpu:
-                    sp_args["cpu_ms"] = round(fr.cpu_ns / 1e6, 2)
-                    sp_args["wait_ms"] = round(max(0, fr.wall_ns - fr.cpu_ns) / 1e6, 2)
+                    mspt_args[f"{pfx}cpu_ms"] = round(fr.cpu_ns / 1e6, 3)
                 trace_events.append({
-                    "name": f"Frame Spike #{idx+1} ({fr.wall_ns/1e6:.1f}ms)",
-                    "cat": "frame", "ph": "i", "s": "p",
-                    "pid": pid, "tid": main_tid, "ts": round(ts_us, 3),
-                    "args": sp_args,
+                    "name": f"{pfx}Frame MSPT", "ph": "C", "pid": pid, "ts": round(ts_us, 3),
+                    "args": mspt_args,
                 })
-            if gap_ns >= 50_000_000 and prev_end_ns is not None:
-                gap_ts_us = (base_off_ns + prev_end_ns) / 1000.0
+                # Memory plots ending in '_bytes' are auto-formatted as KB/MB Memory by tracy-import-chrome!
+                mem_args: dict[str, Any] = {
+                    f"{pfx}heap_total_bytes": fr.heap_bytes,
+                    f"{pfx}heap_old_bytes": fr.old_bytes,
+                    f"{pfx}mcode_bytes": fr.mcode_bytes,
+                }
+                if has_alloc_frames:
+                    mem_args[f"{pfx}alloc_bytes"] = fr.alloc_bytes
                 trace_events.append({
-                    "name": f"Inter-Frame Gap #{idx}->#{idx+1} ({gap_ns/1e6:.1f}ms)",
-                    "cat": "frame", "ph": "i", "s": "p",
-                    "pid": pid, "tid": main_tid, "ts": round(gap_ts_us, 3),
+                    "name": f"{pfx}Memory", "ph": "C", "pid": pid, "ts": round(ts_us, 3),
+                    "args": mem_args,
+                })
+                jit_args: dict[str, Any] = {
+                    f"{pfx}active_traces": fr.active_traces,
+                    f"{pfx}texits": fr.texits,
+                }
+                if has_alloc_frames:
+                    jit_args[f"{pfx}rec_abort_ms"] = round(fr.rec_abort_ns / 1e6, 3)
+                    jit_args[f"{pfx}rec_work_ms"] = round(fr.rec_work_ns / 1e6, 3)
+                trace_events.append({
+                    "name": f"{pfx}JIT", "ph": "C", "pid": pid, "ts": round(ts_us, 3),
+                    "args": jit_args,
+                })
+                # Spike/gap messages MUST NOT contain 'frame' (case-insensitive) in Tracy!
+                if fr.wall_ns >= 50_000_000:
+                    trace_events.append({
+                        "name": f"{safe_pfx}Spike #{idx+1} ({fr.wall_ns/1e6:.1f}ms, gc={fr.gc_wall_ns/1e6:.1f}ms, jit={fr.jit_wall_ns/1e6:.1f}ms)",
+                        "cat": "spike", "ph": "i", "s": "t",
+                        "pid": pid, "tid": main_tid, "ts": round(ts_us, 3),
+                    })
+                if gap_ns >= 50_000_000 and prev_end_ns is not None:
+                    gap_ts_us = (base_off_ns + prev_end_ns) / 1000.0
+                    trace_events.append({
+                        "name": f"{safe_pfx}Inter-Tick Gap #{idx}->#{idx+1} ({gap_ns/1e6:.1f}ms)",
+                        "cat": "spike", "ph": "i", "s": "t",
+                        "pid": pid, "tid": main_tid, "ts": round(gap_ts_us, 3),
+                    })
+            else:
+                mspt_args = {
+                    "wall_ms": round(fr.wall_ns / 1e6, 3),
+                    "dt_ms": round(dt_ns / 1e6, 3),
+                    "gap_ms": round(gap_ns / 1e6, 3),
+                    "lua_ms": round(fr.lua_wall_ns / 1e6, 3),
+                    "gc_ms": round(fr.gc_wall_ns / 1e6, 3),
+                    "jit_ms": round(fr.jit_wall_ns / 1e6, 3),
+                }
+                if not prof.coarse_cpu:
+                    mspt_args["cpu_ms"] = round(fr.cpu_ns / 1e6, 3)
+                trace_events.append({
+                    "name": "Frame MSPT", "ph": "C", "pid": pid, "ts": round(ts_us, 3),
+                    "args": mspt_args,
+                })
+                trace_events.append({
+                    "name": "Lua Heap (KB)", "ph": "C", "pid": pid, "ts": round(ts_us, 3),
                     "args": {
-                        "gap_ms": round(gap_ns / 1e6, 2),
-                        "dt_ms": round(dt_ns / 1e6, 2),
+                        "total_kb": round(fr.heap_bytes / 1024.0, 1),
+                        "old_kb": round(fr.old_bytes / 1024.0, 1),
                     },
                 })
+                trace_events.append({
+                    "name": "JIT Activity", "ph": "C", "pid": pid, "ts": round(ts_us, 3),
+                    "args": {
+                        "active_traces": fr.active_traces,
+                        "mcode_kb": round(fr.mcode_bytes / 1024.0, 1),
+                        "exits": fr.texits,
+                    },
+                })
+                if has_alloc_frames:
+                    trace_events.append({
+                        "name": "Lua Alloc (KB)", "ph": "C", "pid": pid, "ts": round(ts_us, 3),
+                        "args": {
+                            "alloc_kb": round(fr.alloc_bytes / 1024.0, 1),
+                            "rec_abort_ms": round(fr.rec_abort_ns / 1e6, 3),
+                            "rec_work_ms": round(fr.rec_work_ns / 1e6, 3),
+                        },
+                    })
+                if fr.wall_ns >= 50_000_000:
+                    sp_args = {
+                        "wall_ms": round(fr.wall_ns / 1e6, 2),
+                        "dt_ms": round(dt_ns / 1e6, 2),
+                    }
+                    if not prof.coarse_cpu:
+                        sp_args["cpu_ms"] = round(fr.cpu_ns / 1e6, 2)
+                        sp_args["wait_ms"] = round(max(0, fr.wall_ns - fr.cpu_ns) / 1e6, 2)
+                    trace_events.append({
+                        "name": f"Frame Spike #{idx+1} ({fr.wall_ns/1e6:.1f}ms)",
+                        "cat": "frame", "ph": "i", "s": "p",
+                        "pid": pid, "tid": main_tid, "ts": round(ts_us, 3),
+                        "args": sp_args,
+                    })
+                if gap_ns >= 50_000_000 and prev_end_ns is not None:
+                    gap_ts_us = (base_off_ns + prev_end_ns) / 1000.0
+                    trace_events.append({
+                        "name": f"Inter-Frame Gap #{idx}->#{idx+1} ({gap_ns/1e6:.1f}ms)",
+                        "cat": "frame", "ph": "i", "s": "p",
+                        "pid": pid, "tid": main_tid, "ts": round(gap_ts_us, 3),
+                        "args": {
+                            "gap_ms": round(gap_ns / 1e6, 2),
+                            "dt_ms": round(dt_ns / 1e6, 2),
+                        },
+                    })
             prev_end_ns = fr.ts_ns
 
     out = {"displayTimeUnit": "ms", "traceEvents": trace_events}
@@ -1353,9 +2156,527 @@ def export_perfetto(profs: list[ProfileData], out_path: str | Path, max_events: 
     return {"total_events": len(trace_events), "zone_events": emitted_zones}
 
 
+# ---- Native Tracy v0.15.0 (.tracy) Exporter -------------------------------
+
+def find_tracy_import_chrome(explicit: str | None = None) -> Path:
+    if explicit:
+        p = Path(explicit)
+        if p.is_file() and os.access(p, os.X_OK):
+            return p
+        raise FileNotFoundError(f"tracy-import-chrome not found or not executable: {explicit}")
+    env_p = os.environ.get("SJPROF_TRACY_IMPORT")
+    if env_p:
+        p = Path(env_p)
+        if p.is_file() and os.access(p, os.X_OK):
+            return p
+    which_p = shutil.which("tracy-import-chrome")
+    if which_p:
+        return Path(which_p)
+    candidates = [
+        Path("/mnt/data/tmp_starvejit/tracy-import-build/tracy-import-chrome"),
+        ROOT_DIR / "tools" / "tracy-import-chrome",
+        ROOT_DIR / "bin" / "tracy-import-chrome",
+        Path.home() / ".local" / "bin" / "tracy-import-chrome",
+    ]
+    for cand in candidates:
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return cand
+    raise FileNotFoundError(
+        "cannot locate 'tracy-import-chrome' (checked --tracy-import, $SJPROF_TRACY_IMPORT, PATH, "
+        "/mnt/data/tmp_starvejit/tracy-import-build/tracy-import-chrome, tools/, bin/)"
+    )
+
+
+def export_tracy(
+    profs: list[ProfileData],
+    out_path: str | Path,
+    tracy_import: str | None = None,
+    max_events: int = 500000,
+) -> dict[str, Any]:
+    """Export one or more captures directly to a native Tracy (.tracy) file."""
+    imp_bin = find_tracy_import_chrome(tracy_import)
+    out_p = Path(out_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    scratch_base = Path("/mnt/data/tmp_starvejit") if Path("/mnt/data/tmp_starvejit").is_dir() else out_p.parent
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix="sjprof_tracy_", suffix=".json", dir=str(scratch_base))
+    os.close(tmp_fd)
+    tmp_json = Path(tmp_name)
+    try:
+        info = export_perfetto(profs, tmp_json, max_events=max_events, for_tracy=True)
+        res = subprocess.run(
+            [str(imp_bin), str(tmp_json), str(out_p)],
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(
+                f"tracy-import-chrome failed (rc={res.returncode}): "
+                f"{res.stderr.strip()} {res.stdout.strip()}"
+            )
+        if not out_p.is_file() or out_p.stat().st_size == 0:
+            raise RuntimeError(f"tracy-import-chrome did not produce a valid file: {out_p}")
+        return {
+            "total_events": info["total_events"],
+            "zone_events": info["zone_events"],
+            "tracy_bytes": out_p.stat().st_size,
+            "importer": str(imp_bin),
+        }
+    finally:
+        try:
+            tmp_json.unlink()
+        except OSError:
+            pass
+
+
+# ---- Interactive Offline SVG Flamegraph Exporter --------------------------
+
+def _collect_zone_stacks(
+    prof: ProfileData,
+    start_ns: int | None,
+    end_ns: int | None,
+) -> dict[tuple[str, ...], int]:
+    """Reconstruct exact self-time (microseconds) per main-thread zone stack."""
+    main_th = next((th for th in prof.threads if th.is_main), None)
+    if not main_th:
+        return {}
+    evs = [e for e in main_th.events if e.kind == 1 and e.dur_ns > 0]
+    if not evs:
+        return {}
+    evs.sort(key=lambda e: (e.ts_ns, -e.dur_ns, e.depth))
+
+    # Build interval tree via stack and accumulate self_ns per exact stack path
+    stacks_ns: dict[tuple[str, ...], int] = collections.Counter()
+    # stack entries: [start_ns, end_ns, name, child_ns]
+    stk: list[list[Any]] = []
+
+    def close_top() -> None:
+        s0, e0, nm, ch_ns = stk.pop()
+        self_ns = max(0, (e0 - s0) - ch_ns)
+        if self_ns > 0:
+            path = tuple([x[2] for x in stk] + [nm])
+            stacks_ns[path] += self_ns
+        if stk:
+            stk[-1][3] += (e0 - s0)
+
+    for ev in evs:
+        s0 = ev.ts_ns
+        e0 = ev.ts_ns + ev.dur_ns
+        if start_ns is not None and e0 <= start_ns:
+            continue
+        if end_ns is not None and s0 >= end_ns:
+            continue
+        if start_ns is not None and s0 < start_ns:
+            s0 = start_ns
+        if end_ns is not None and e0 > end_ns:
+            e0 = end_ns
+        if e0 <= s0:
+            continue
+        while stk and stk[-1][1] <= s0:
+            close_top()
+        if stk and e0 > stk[-1][1]:
+            e0 = stk[-1][1]
+        if e0 <= s0:
+            continue
+        nm = prof.s(ev.name_id) or "<zone>"
+        stk.append([s0, e0, nm, 0])
+    while stk:
+        close_top()
+
+    # Convert ns -> integer microseconds (rounding up small nonzero leaves to >=1us)
+    out: dict[tuple[str, ...], int] = collections.Counter()
+    for path, ns in stacks_ns.items():
+        us = max(1, (ns + 500) // 1000)
+        out[path] += us
+    return out
+
+
+def _svg_frame_color(name: str, kind: str) -> str:
+    if name == "root" or name.startswith("all "):
+        return "#30363d"
+    if name.startswith("[JIT #"):
+        h = sum(ord(c) * (i + 1) for i, c in enumerate(name)) % 22
+        return f"hsl({130 + h},55%,36%)"
+    if name.startswith("[JIT Compiler]") or name.startswith("JIT:"):
+        return "#8957e5"
+    if name.startswith("GC:"):
+        return "#da3633"
+    if name.startswith("[C]") or name.startswith("[VM/C"):
+        h = sum(ord(c) * (i + 1) for i, c in enumerate(name)) % 24
+        return f"hsl({205 + h},68%,42%)"
+    if name.startswith("[builtin"):
+        return "#7c3aed"
+    h = 0
+    for ch in name:
+        h = (h * 31 + ord(ch)) & 0xFFFFFFFF
+    if kind == "alloc":
+        return f"hsl({175 + (h % 35)},60%,36%)"
+    if kind == "zones":
+        return f"hsl({25 + (h % 35)},68%,42%)"
+    return f"hsl({12 + (h % 44)},72%,42%)"
+
+
+def _fmt_fg_unit(val: int, kind: str, sample_us: int) -> str:
+    if kind == "alloc":
+        if val >= 1024 * 1024:
+            return f"{val / (1024.0 * 1024.0):.2f} MB"
+        if val >= 1024:
+            return f"{val / 1024.0:.1f} KB"
+        return f"{val} B"
+    if kind == "zones":
+        if val >= 1000:
+            return f"{val / 1000.0:.2f} ms"
+        return f"{val} us"
+    if sample_us > 0:
+        est_ms = (val * sample_us) / 1000.0
+        return f"{val:,} samples (~{est_ms:.1f} ms)"
+    return f"{val:,} samples"
+
+
+def export_flamegraph(
+    profs: list[ProfileData],
+    out_path: str | Path,
+    kind: str = "lua",
+    title: str | None = None,
+    width: int = 1400,
+    min_pct: float = 0.1,
+    start_ms: float | None = None,
+    end_ms: float | None = None,
+    vm_states: set[str] | None = None,
+    exclude_vm: set[str] | None = None,
+    alloc_type: str | None = None,
+    icicle: bool = False,
+) -> dict[str, Any]:
+    """Export a 100% offline, standalone interactive SVG flamegraph."""
+    if kind not in ("lua", "zones", "alloc"):
+        raise ValueError(f"unsupported flamegraph kind: {kind!r} (expected lua, zones, or alloc)")
+
+    start_ns = int(start_ms * 1e6) if start_ms is not None else None
+    end_ns = int(end_ms * 1e6) if end_ms is not None else None
+    alloc_type_idx: int | None = None
+    if alloc_type:
+        if alloc_type not in ALLOC_TYPE_NAMES:
+            raise ValueError(f"unknown alloc_type {alloc_type!r}; valid: {', '.join(ALLOC_TYPE_NAMES)}")
+        alloc_type_idx = ALLOC_TYPE_NAMES.index(alloc_type)
+
+    collapsed: dict[tuple[str, ...], int] = collections.Counter()
+    sample_us = profs[0].sample_interval_us if (profs and len({p.sample_interval_us for p in profs}) == 1) else 0
+
+    for prof in profs:
+        if kind == "lua":
+            for sp in prof.samples:
+                if start_ns is not None and sp.ts_ns < start_ns:
+                    continue
+                if end_ns is not None and sp.ts_ns > end_ns:
+                    continue
+                if vm_states and sp.vmstate not in vm_states:
+                    continue
+                if exclude_vm and sp.vmstate in exclude_vm:
+                    continue
+                if not sp.frames:
+                    continue
+                names = tuple(prof.s(fid) or "<unknown>" for fid in sp.frames)
+                collapsed[names] += sp.weight
+        elif kind == "zones":
+            z_stacks = _collect_zone_stacks(prof, start_ns, end_ns)
+            for st, us in z_stacks.items():
+                collapsed[st] += us
+        elif kind == "alloc":
+            for asmp in prof.alloc_samples:
+                if start_ns is not None and asmp.ts_ns < start_ns:
+                    continue
+                if end_ns is not None and asmp.ts_ns > end_ns:
+                    continue
+                if alloc_type_idx is not None and asmp.obj_type != alloc_type_idx:
+                    continue
+                if not asmp.frames:
+                    continue
+                names = tuple(prof.s(fid) or "<unknown>" for fid in asmp.frames)
+                collapsed[names] += asmp.bytes
+
+    # Build trie
+    root: dict[str, Any] = {"n": "all", "v": 0, "self": 0, "c": {}}
+    for st, val in collapsed.items():
+        root["v"] += val
+        cur = root
+        for fn in st:
+            ch = cur["c"].get(fn)
+            if ch is None:
+                ch = {"n": fn, "v": 0, "self": 0, "c": {}}
+                cur["c"][fn] = ch
+            ch["v"] += val
+            cur = ch
+        cur["self"] += val
+
+    total_v = root["v"]
+    min_val = (total_v * max(0.0, min_pct) / 100.0) if total_v > 0 else 0.0
+
+    # Layout rectangles: (x_frac, w_frac, depth, name, val, self_val)
+    rects: list[tuple[float, float, int, str, int, int]] = []
+    max_depth = 1
+
+    def layout(node: dict[str, Any], x0: float, depth: int) -> None:
+        nonlocal max_depth
+        if depth + 1 > max_depth:
+            max_depth = depth + 1
+        w_frac = (node["v"] / total_v) if total_v > 0 else 1.0
+        rects.append((x0, w_frac, depth, node["n"], node["v"], node["self"]))
+        cx = x0
+        for ch in sorted(node["c"].values(), key=lambda k: (-k["v"], k["n"])):
+            if ch["v"] < min_val:
+                continue
+            layout(ch, cx, depth + 1)
+            cx += ch["v"] / total_v
+
+    if total_v > 0:
+        layout(root, 0.0, 0)
+
+    W = max(600, int(width))
+    pad_x = 12
+    plot_w = W - 2 * pad_x
+    hdr_h = 62
+    row_h = 19
+    ftr_h = 34
+    H = hdr_h + max(max_depth, 4) * row_h + ftr_h + 12
+
+    kind_title = {"lua": "Lua + JIT CPU", "zones": "Native C++ & Lua Zones", "alloc": "Sampled Lua Allocations"}[kind]
+    if title:
+        main_title = title
+    else:
+        pnames = " + ".join(p.display_name for p in profs[:3])
+        if len(profs) > 3:
+            pnames += f" (+{len(profs) - 3})"
+        main_title = f"StarveJIT Flamegraph — {kind_title} ({pnames})"
+
+    sub_parts = [f"Total: {_fmt_fg_unit(total_v, kind, sample_us)}", f"Frames rendered: {len(rects):,}"]
+    if start_ms is not None or end_ms is not None:
+        s_txt = f"{start_ms:.0f}" if start_ms is not None else "0"
+        e_txt = f"{end_ms:.0f}" if end_ms is not None else "end"
+        sub_parts.append(f"Window: {s_txt}..{e_txt}ms")
+    if alloc_type:
+        sub_parts.append(f"Type: {alloc_type}")
+    if vm_states:
+        sub_parts.append(f"VM: {','.join(sorted(vm_states))}")
+    if exclude_vm:
+        sub_parts.append(f"Exclude VM: {','.join(sorted(exclude_vm))}")
+    subtitle = " | ".join(sub_parts)
+
+    _RE_XML_BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+    def xesc(s: str) -> str:
+        clean = _RE_XML_BAD.sub("?", s).replace("\n", " ").replace("\r", " ").replace("\t", " ")
+        return html_mod.escape(clean, quote=True)
+
+    svg: list[str] = []
+    svg.append('<?xml version="1.0" encoding="UTF-8" standalone="no"?>')
+    svg.append(
+        f'<svg version="1.1" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
+        f'xmlns="http://www.w3.org/2000/svg">'
+    )
+    svg.append("<style>")
+    svg.append(
+        "text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,monospace;}"
+        ".f{cursor:pointer;}"
+        ".f rect{stroke:#0d1117;stroke-width:0.6;rx:2;ry:2;}"
+        ".f:hover rect{stroke:#e6edf3;stroke-width:1.2;}"
+        ".btn{cursor:pointer;}"
+        ".btn rect{fill:#21262d;stroke:#30363d;stroke-width:1;rx:4;ry:4;}"
+        ".btn:hover rect{fill:#30363d;stroke:#58a6ff;}"
+    )
+    svg.append("</style>")
+    svg.append(f'<rect x="0" y="0" width="{W}" height="{H}" fill="#0d1117"/>')
+    svg.append(
+        f'<text x="{pad_x}" y="24" fill="#58a6ff" font-size="15" font-weight="700">{xesc(main_title)}</text>'
+    )
+    svg.append(
+        f'<text x="{pad_x}" y="44" fill="#8b949e" font-size="11">{xesc(subtitle)}</text>'
+    )
+    # Interactive buttons
+    bx_reset = W - pad_x - 210
+    bx_search = W - pad_x - 102
+    svg.append(
+        f'<g class="btn" id="btn-reset" onclick="resetZoom()">'
+        f'<rect x="{bx_reset}" y="12" width="98" height="24"/>'
+        f'<text x="{bx_reset + 49}" y="28" fill="#e6edf3" font-size="11" text-anchor="middle">Reset Zoom</text></g>'
+    )
+    svg.append(
+        f'<g class="btn" id="btn-search" onclick="promptSearch()">'
+        f'<rect x="{bx_search}" y="12" width="102" height="24"/>'
+        f'<text x="{bx_search + 51}" y="28" fill="#e6edf3" font-size="11" text-anchor="middle">Search (Ctrl+F)</text></g>'
+    )
+    svg.append(f'<g id="frames" data-total="{total_v}" data-plot-w="{plot_w}" data-pad-x="{pad_x}">')
+
+    if total_v == 0:
+        svg.append(
+            f'<text x="{W // 2}" y="{hdr_h + 40}" fill="#8b949e" font-size="13" text-anchor="middle">'
+            f'No {xesc(kind)} data matched the selected filters.</text>'
+        )
+    else:
+        for x_frac, w_frac, depth, name, val, self_v in rects:
+            rx = pad_x + x_frac * plot_w
+            rw = max(0.6, w_frac * plot_w)
+            if icicle:
+                ry = hdr_h + depth * row_h
+            else:
+                ry = hdr_h + (max_depth - 1 - depth) * row_h
+            pct = (val * 100.0 / total_v) if total_v else 0.0
+            spct = (self_v * 100.0 / total_v) if total_v else 0.0
+            fill = _svg_frame_color(name, kind)
+            val_s = _fmt_fg_unit(val, kind, sample_us)
+            self_s = _fmt_fg_unit(self_v, kind, sample_us)
+            tip = f"{name} — Total: {val_s} ({pct:.2f}%), Self: {self_s} ({spct:.2f}%)"
+            max_chars = int((rw - 6) / 6.7)
+            lbl = ""
+            if max_chars >= 3:
+                lbl = name if len(name) <= max_chars else (name[:max_chars - 2] + "..")
+            svg.append(
+                f'<g class="f" data-x="{x_frac:.10f}" data-w="{w_frac:.10f}" data-d="{depth}" '
+                f'data-v="{val}" data-n="{xesc(name)}" data-tip="{xesc(tip)}" data-fill="{fill}">'
+                f'<title>{xesc(tip)}</title>'
+                f'<rect x="{rx:.2f}" y="{ry}" width="{rw:.2f}" height="{row_h - 1}" fill="{fill}"/>'
+                f'<text x="{rx + 3:.2f}" y="{ry + 13}" fill="#f0f6fc" font-size="11">{xesc(lbl)}</text></g>'
+            )
+
+    svg.append("</g>")
+    fy = H - 12
+    svg.append(
+        f'<text id="details" x="{pad_x}" y="{fy}" fill="#e6edf3" font-size="12">'
+        f'Hover a frame for details, click to zoom, Ctrl+F to search.</text>'
+    )
+    svg.append(
+        f'<text id="matched" x="{W - pad_x}" y="{fy}" fill="#fde047" font-size="12" text-anchor="end"></text>'
+    )
+    svg.append(r"""<script type="application/ecmascript"><![CDATA[
+(function(){
+  var g = document.getElementById("frames");
+  var details = document.getElementById("details");
+  var matched = document.getElementById("matched");
+  if(!g) return;
+  var total = parseFloat(g.getAttribute("data-total")) || 1;
+  var plotW = parseFloat(g.getAttribute("data-plot-w")) || 1000;
+  var padX = parseFloat(g.getAttribute("data-pad-x")) || 12;
+  var nodes = Array.prototype.slice.call(g.querySelectorAll("g.f"));
+  var searchRe = null;
+
+  function fitLabel(textEl, name, rw){
+    var mc = Math.floor((rw - 6) / 6.7);
+    if(mc < 3){ textEl.textContent = ""; return; }
+    textEl.textContent = (name.length <= mc) ? name : (name.slice(0, mc - 2) + "..");
+  }
+
+  function zoomTo(zNode){
+    var zx = zNode ? parseFloat(zNode.getAttribute("data-x")) : 0;
+    var zw = zNode ? parseFloat(zNode.getAttribute("data-w")) : 1;
+    var zd = zNode ? parseInt(zNode.getAttribute("data-d"), 10) : -1;
+    if(zw <= 0) zw = 1;
+    for(var i = 0; i < nodes.length; i++){
+      var nd = nodes[i];
+      var nx = parseFloat(nd.getAttribute("data-x"));
+      var nw = parseFloat(nd.getAttribute("data-w"));
+      var ndp = parseInt(nd.getAttribute("data-d"), 10);
+      var rect = nd.querySelector("rect");
+      var txt = nd.querySelector("text");
+      var nm = nd.getAttribute("data-n");
+      var eps = 1e-7;
+      if(ndp < zd){
+        if(nx <= zx + eps && nx + nw >= zx + zw - eps){
+          nd.style.display = "";
+          nd.style.opacity = "0.45";
+          rect.setAttribute("x", padX.toFixed(2));
+          rect.setAttribute("width", plotW.toFixed(2));
+          txt.setAttribute("x", (padX + 3).toFixed(2));
+          fitLabel(txt, nm, plotW);
+        } else {
+          nd.style.display = "none";
+        }
+      } else {
+        if(nx + nw <= zx + eps || nx >= zx + zw - eps){
+          nd.style.display = "none";
+        } else {
+          nd.style.display = "";
+          nd.style.opacity = "1";
+          var sx = Math.max(0, (nx - zx) / zw);
+          var ex = Math.min(1, (nx + nw - zx) / zw);
+          var rx = padX + sx * plotW;
+          var rw = Math.max(0.6, (ex - sx) * plotW);
+          rect.setAttribute("x", rx.toFixed(2));
+          rect.setAttribute("width", rw.toFixed(2));
+          txt.setAttribute("x", (rx + 3).toFixed(2));
+          fitLabel(txt, nm, rw);
+        }
+      }
+    }
+  }
+
+  function applySearch(q){
+    searchRe = null;
+    if(q){
+      try { searchRe = new RegExp(q, "i"); } catch(e) { searchRe = null; }
+    }
+    var intervals = [];
+    for(var i = 0; i < nodes.length; i++){
+      var nd = nodes[i];
+      var rect = nd.querySelector("rect");
+      var txt = nd.querySelector("text");
+      var nm = nd.getAttribute("data-n");
+      var orig = nd.getAttribute("data-fill");
+      var hit = searchRe ? searchRe.test(nm) : (q ? nm.toLowerCase().indexOf(q.toLowerCase()) >= 0 : false);
+      if(q && hit){
+        rect.setAttribute("fill", "#eab308");
+        txt.setAttribute("fill", "#0d1117");
+        var x = parseFloat(nd.getAttribute("data-x"));
+        var w = parseFloat(nd.getAttribute("data-w"));
+        intervals.push([x, x + w]);
+      } else {
+        rect.setAttribute("fill", orig);
+        txt.setAttribute("fill", "#f0f6fc");
+      }
+    }
+    if(!q){ matched.textContent = ""; return; }
+    intervals.sort(function(a,b){ return a[0] - b[0]; });
+    var covered = 0, curS = -1, curE = -1;
+    for(var j = 0; j < intervals.length; j++){
+      var a = intervals[j][0], b = intervals[j][1];
+      if(a > curE){ if(curE > curS) covered += (curE - curS); curS = a; curE = b; }
+      else if(b > curE){ curE = b; }
+    }
+    if(curE > curS) covered += (curE - curS);
+    matched.textContent = "Matched: " + (covered * 100).toFixed(2) + "% (" + q + ")";
+  }
+
+  for(var i = 0; i < nodes.length; i++){
+    (function(nd){
+      nd.addEventListener("mouseenter", function(){ details.textContent = nd.getAttribute("data-tip") || ""; });
+      nd.addEventListener("click", function(){ zoomTo(nd); });
+    })(nodes[i]);
+  }
+  window.resetZoom = function(){ zoomTo(null); };
+  window.promptSearch = function(){
+    var q = window.prompt("Highlight frames matching regex or substring (empty clears):", "");
+    if(q !== null) applySearch(q.trim());
+  };
+  window.addEventListener("keydown", function(e){
+    if((e.ctrlKey || e.metaKey) && (e.key === "f" || e.key === "F")){
+      e.preventDefault();
+      window.promptSearch();
+    } else if(e.key === "Escape"){
+      applySearch("");
+      zoomTo(null);
+    }
+  });
+})();
+]]></script>""")
+    svg.append("</svg>\n")
+
+    out_p = Path(out_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text("\n".join(svg), encoding="utf-8")
+    return {"frames": len(rects), "total": total_v, "kind": kind}
+
+
 # ---- Speedscope Flamegraph JSON Exporter ----------------------------------
 
-def export_speedscope(prof: ProfileData, out_path: str | Path) -> dict[str, int]:
+def export_speedscope(prof: ProfileData, out_path: str | Path, include_alloc: bool = False) -> dict[str, int]:
     frame_index: dict[str, int] = {}
     frames_list: list[dict[str, Any]] = []
 
@@ -1425,13 +2746,33 @@ def export_speedscope(prof: ProfileData, out_path: str | Path) -> dict[str, int]
                     "events": oc,
                 })
 
+    # Optional Profile 3: Sampled Lua Allocations (bytes)
+    if include_alloc and prof.alloc_samples:
+        al_samples = []
+        al_weights = []
+        for asmp in prof.alloc_samples:
+            if not asmp.frames:
+                continue
+            al_samples.append([intern_frame(prof.s(fid) or "<unknown>") for fid in asmp.frames])
+            al_weights.append(asmp.bytes)
+        if al_samples:
+            profiles.append({
+                "type": "sampled",
+                "name": f"Lua Allocations ({prof.display_name})",
+                "unit": "bytes",
+                "startValue": 0,
+                "endValue": sum(al_weights),
+                "samples": al_samples,
+                "weights": al_weights,
+            })
+
     doc = {
         "$schema": "https://www.speedscope.app/file-format-schema.json",
         "version": "0.0.1",
         "shared": {"frames": frames_list},
         "profiles": profiles,
         "name": f"StarveJIT Profile — {prof.display_name}",
-        "exporter": "StarveJIT SJProf 1.0",
+        "exporter": "StarveJIT SJProf 2.0",
     }
     Path(out_path).parent.mkdir(parents=True, exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as fp:
@@ -1476,6 +2817,7 @@ def export_html(profs: list[ProfileData], out_path: str | Path, max_timeline_eve
 
         fr = analyze_frames(p, top_spikes=12)
         sa = analyze_samples(p)
+        aa = analyze_allocs(p)
         zones = merge_zone_stats(p)
         zones.sort(key=lambda z: -z["self_wall_ns"])
 
@@ -1526,6 +2868,32 @@ def export_html(profs: list[ProfileData], out_path: str | Path, max_timeline_eve
                 "events": evs,
             })
 
+        # Independent JIT:record virtual track in HTML timeline (zero overlap with Main/Sim!)
+        if p.rec_spans:
+            rec_evs = []
+            for rs in p.rec_spans[:max_timeline_events]:
+                rname = REC_OUTCOME_NAMES[rs.outcome] if 0 <= rs.outcome < len(REC_OUTCOME_NAMES) else "JIT:record"
+                det_parts = [p.s(rs.loc_str_id)]
+                if rs.reason_str_id:
+                    det_parts.append(f"reason={p.s(rs.reason_str_id)}")
+                det_parts.append(f"work={rs.work_ns/1e6:.3f}ms ir={rs.nins} snap={rs.nsnap} bc={rs.bc_count}")
+                rec_evs.append([
+                    round(base_off_ms + rs.ts_ns / 1e6, 3),
+                    round(max(rs.dur_ns, 1000) / 1e6, 3),
+                    round(rs.work_ns / 1e6, 3),
+                    0,
+                    3,
+                    si(rname),
+                    si(" | ".join(det_parts)),
+                ])
+            tracks.append({
+                "name": "JIT:record",
+                "is_main": False,
+                "tid": VIRTUAL_TID_JIT_RECORD,
+                "max_depth": 1,
+                "events": rec_evs,
+            })
+
         sm = p.summary
         dur_ms = p.duration_wall_ns / 1e6
         cpu_ms = p.duration_cpu_ns / 1e6
@@ -1552,6 +2920,10 @@ def export_html(profs: list[ProfileData], out_path: str | Path, max_timeline_eve
                 "minor_ms": round(sm["gc_minor_wall_ns"] / 1e6, 2),
                 "minor_max_ms": round(sm["gc_minor_max_ns"] / 1e6, 2),
                 "minor_freed_kb": round(sm["gc_minor_freed"] / 1024.0, 1),
+                "minor_nursery_scanned": sm.get("gc_minor_nursery_scanned", 0),
+                "minor_remset_scanned": sm.get("gc_minor_remset_scanned", 0),
+                "minor_promoted_kb": round(sm.get("gc_minor_promoted_bytes", 0) / 1024.0, 1),
+                "minor_freed_exact_kb": round(sm.get("gc_minor_freed_bytes", 0) / 1024.0, 1),
                 "major_step_count": sm["gc_major_step_count"],
                 "major_step_ms": round(sm["gc_major_step_wall_ns"] / 1e6, 2),
                 "atomic_count": sm["gc_atomic_count"],
@@ -1575,6 +2947,38 @@ def export_html(profs: list[ProfileData], out_path: str | Path, max_timeline_eve
                 "evicted_mcode_kb": round(sm["jit_evicted_mcode_bytes"] / 1024.0, 1),
                 "total_exits": sm["jit_total_exits"],
                 "active_traces": sm["jit_active_traces"],
+                "rec_ok_count": sm.get("jit_rec_ok_count", 0),
+                "rec_ok_work_ms": round(sm.get("jit_rec_ok_work_ns", 0) / 1e6, 2),
+                "rec_abort_count": sm.get("jit_rec_abort_count", 0),
+                "rec_abort_ms": round(sm.get("jit_rec_abort_wall_ns", 0) / 1e6, 2),
+                "rec_abort_work_ms": round(sm.get("jit_rec_abort_work_ns", 0) / 1e6, 2),
+                "rec_retries": sm.get("jit_rec_retries", 0),
+                "pic_armed": sm.get("jit_pic_armed", 0),
+                "pic_promoted": sm.get("jit_pic_promoted", 0),
+                "pic_full_exits": sm.get("jit_pic_full_exits", 0),
+                "pic_miss_exits": sm.get("jit_pic_miss_exits", 0),
+                "evict_attempts": sm.get("jit_evict_attempts", 0),
+                "evict_failures": sm.get("jit_evict_failures", 0),
+                "evict_blk_exitstub": sm.get("jit_evict_blk_exitstub", 0),
+                "evict_blk_pinned": sm.get("jit_evict_blk_pinned", 0),
+                "evict_blk_pic_stub": sm.get("jit_evict_blk_pic_stub", 0),
+                "evict_blk_cross_link": sm.get("jit_evict_blk_cross_link", 0),
+            },
+            "alloc": {
+                "interval_bytes": aa["interval_bytes"],
+                "total_kb": round(aa["total_bytes"] / 1024.0, 1),
+                "samples": aa["total_samples"],
+                "by_type": [
+                    {"type": t["type"], "kb": round(t["kb"], 1), "pct": round(t["pct"], 1), "samples": t["samples"]}
+                    for t in aa["by_type"]
+                ],
+                "hot_sites": [
+                    {
+                        "name": s["name"], "kb": round(s["kb"], 1), "pct": round(s["pct"], 1),
+                        "samples": s["samples"], "dom_type": s["dom_type"],
+                    }
+                    for s in aa["hot_sites"][:80]
+                ],
             },
             "frame_stats": fr,
             "frames": [
@@ -1631,12 +3035,19 @@ def export_html(profs: list[ProfileData], out_path: str | Path, max_timeline_eve
                 if t.timer_hits > 0 or t.total_exits > 0
             ],
             "aborts": [
-                {"count": a.count, "reason": p.s(a.reason_str_id), "loc": p.s(a.loc_str_id)}
+                {
+                    "count": a.count, "reason": p.s(a.reason_str_id), "loc": p.s(a.loc_str_id),
+                    "work_ms": round(a.wasted_work_ns / 1e6, 2), "ir": a.wasted_ir, "retries": a.retries,
+                }
                 for a in sorted(p.aborts, key=lambda x: -x.count)[:80]
             ],
             "texits": [
                 {
                     "count": te.count, "tr": te.traceno, "ex": te.exitno,
+                    "state": EXIT_STATE_NAMES[te.exit_state] if 0 <= te.exit_state < len(EXIT_STATE_NAMES) else "",
+                    "pic": te.pic_count,
+                    "keys": te.distinct_keys,
+                    "last_abort": p.s(te.last_abort_reason_id) if te.last_abort_reason_id else "",
                     "loc": p.s(te.snap_loc_str_id) or (p.s(p.traces[te.traceno].loc_str_id) if te.traceno in p.traces else ""),
                 }
                 for te in sorted(p.texits, key=lambda x: -x.count)[:80]
@@ -1810,8 +3221,18 @@ tr:hover td{background:#1c2330}
       <div class="tbl-wrap"><table id="tbl-traces"></table></div>
     </div>
     <div class="card">
-      <h2>Top Trace Exits</h2>
+      <h2>Top Trace Exits &amp; SJPIC State</h2>
       <div class="tbl-wrap"><table id="tbl-texits"></table></div>
+    </div>
+  </div>
+  <div class="grid2">
+    <div class="card">
+      <h2>Sampled Lua Allocations by Site</h2>
+      <div class="tbl-wrap"><table id="tbl-alloc-sites"></table></div>
+    </div>
+    <div class="card">
+      <h2>Sampled Lua Allocations by Object Type</h2>
+      <div class="tbl-wrap"><table id="tbl-alloc-types"></table></div>
     </div>
   </div>
 </div>
@@ -2310,6 +3731,8 @@ function renderHotLua(){
   ], p.hot_lua, 0, true);
   renderTable(document.getElementById("tbl-aborts"), [
     {k:"count",l:"Count",num:true},
+    {k:"work_ms",l:"Work ms",num:true,fmt:v=>(v||0).toFixed(2)},
+    {k:"ir",l:"Wasted IR",num:true},
     {k:"reason",l:"Abort Reason"},
     {k:"loc",l:"Location"},
   ], p.aborts, 0, true);
@@ -2326,8 +3749,25 @@ function renderHotLua(){
     {k:"count",l:"Exits",num:true},
     {k:"tr",l:"Trace",num:true},
     {k:"ex",l:"Exit#",num:true},
+    {k:"state",l:"State"},
+    {k:"keys",l:"Keys",num:true},
+    {k:"last_abort",l:"Last Abort"},
     {k:"loc",l:"Snapshot Location"},
   ], p.texits, 0, true);
+  const al = p.alloc || {};
+  renderTable(document.getElementById("tbl-alloc-sites"), [
+    {k:"pct",l:"Share%",num:true,fmt:v=>v.toFixed(1)+"%"},
+    {k:"kb",l:"Alloc KB",num:true,fmt:v=>v.toFixed(1)},
+    {k:"samples",l:"Samples",num:true},
+    {k:"dom_type",l:"Type"},
+    {k:"name",l:"Allocation Site"},
+  ], al.hot_sites || [], 1, true);
+  renderTable(document.getElementById("tbl-alloc-types"), [
+    {k:"type",l:"Object Type"},
+    {k:"kb",l:"Alloc KB",num:true,fmt:v=>v.toFixed(1)},
+    {k:"pct",l:"Share%",num:true,fmt:v=>v.toFixed(1)+"%"},
+    {k:"samples",l:"Samples",num:true},
+  ], al.by_type || [], 1, true);
 }
 
 function renderAll(){
@@ -2398,10 +3838,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 1
 
     wrapper = out_dir / "_sjprof_wrap.lua"
+    alloc_opt = f", alloc_bytes = {args.alloc_bytes}" if args.alloc_bytes is not None else ""
     wrapper.write_text(
         f"local p = starvejit.profiler\n"
         f"if type(arg) == 'table' then arg[0] = {_lua_quote(str(script))} end\n"
-        f"p.start({{ sample_us = {args.sample_us}, mode = {_lua_quote(args.mode)}, label = {_lua_quote(script.name)} }})\n"
+        f"p.start({{ sample_us = {args.sample_us}, mode = {_lua_quote(args.mode)}, label = {_lua_quote(script.name)}{alloc_opt} }})\n"
         f"local fn, err = loadfile({_lua_quote(str(script))})\n"
         f"if not fn then p.stop(); error(err, 0) end\n"
         f"local ok, rerr = xpcall(function() return fn(unpack(arg)) end, debug.traceback)\n"
@@ -2435,6 +3876,14 @@ def cmd_run(args: argparse.Namespace) -> int:
         sf = (out_dir / "flame.speedscope.json") if args.speedscope == "__DEFAULT__" else Path(args.speedscope)
         export_speedscope(prof, sf)
         print(f"Speedscope:     {sf}")
+    if args.flamegraph:
+        fgf = (out_dir / f"flamegraph_{args.flamegraph_kind}.svg") if args.flamegraph == "__DEFAULT__" else Path(args.flamegraph)
+        export_flamegraph([prof], fgf, kind=args.flamegraph_kind)
+        print(f"SVG Flamegraph: {fgf}")
+    if args.tracy:
+        tf = (out_dir / "trace.tracy") if args.tracy == "__DEFAULT__" else Path(args.tracy)
+        export_tracy([prof], tf, tracy_import=args.tracy_import)
+        print(f"Tracy capture:  {tf}")
     if args.html:
         hf = (out_dir / "report.html") if args.html == "__DEFAULT__" else Path(args.html)
         export_html([prof], hf)
@@ -2506,11 +3955,12 @@ def cmd_capture(args: argparse.Namespace) -> int:
 
     def make_start_lua(role: str) -> str:
         fz_part = f", frame_zone = {_lua_quote(args.frame_zone)}" if args.frame_zone else ""
+        ab_part = f", alloc_bytes = {args.alloc_bytes}" if args.alloc_bytes is not None else ""
         return (
             f"return starvejit.profiler.start({{ "
             f"sample_us = {args.sample_us}, mode = {_lua_quote(args.mode)}, "
             f"max_events = {args.max_events}, min_zone_ns = {args.min_zone_ns}, "
-            f"ring = {'true' if args.ring else 'false'}, label = {_lua_quote(role)}{fz_part} }})"
+            f"ring = {'true' if args.ring else 'false'}, label = {_lua_quote(role)}{fz_part}{ab_part} }})"
         )
 
     started: list[str] = []
@@ -2590,6 +4040,15 @@ def cmd_capture(args: argparse.Namespace) -> int:
         hf = out_dir / "report.html"
         export_html(profs, hf)
         print(f"[sjprof] Interactive HTML report: {hf}")
+    if args.flamegraph:
+        for p in profs:
+            fgf = out_dir / f"{p.label or 'capture'}_{args.flamegraph_kind}_flamegraph.svg"
+            export_flamegraph([p], fgf, kind=args.flamegraph_kind)
+            print(f"[sjprof] Interactive SVG flamegraph: {fgf}")
+    if args.tracy:
+        tf = out_dir / ("merged.tracy" if len(profs) > 1 else f"{profs[0].label or 'capture'}.tracy")
+        tinfo = export_tracy(profs, tf, tracy_import=args.tracy_import)
+        print(f"[sjprof] Native Tracy capture ({tinfo['tracy_bytes']:,} bytes): {tf}")
     return 0
 
 
@@ -2610,9 +4069,30 @@ def main(argv: list[str] | None = None) -> int:
     p_pf.add_argument("-o", "--out", required=True, help="Output .json path")
     p_pf.add_argument("--max-events", type=int, default=500000)
 
+    p_tr = sub.add_parser("tracy", help="Export native Tracy v0.15.0 (.tracy) capture via tracy-import-chrome")
+    p_tr.add_argument("files", nargs="+", help=".sjprof file(s) (e.g. server.sjprof client.sjprof)")
+    p_tr.add_argument("-o", "--out", required=True, help="Output .tracy path")
+    p_tr.add_argument("--tracy-import", help="Explicit path to tracy-import-chrome binary")
+    p_tr.add_argument("--max-events", type=int, default=500000)
+
+    p_fg = sub.add_parser("flamegraph", help="Export offline interactive SVG flamegraph (lua, zones, or alloc)")
+    p_fg.add_argument("files", nargs="+", help=".sjprof file(s) (multiple files are merged)")
+    p_fg.add_argument("-o", "--out", required=True, help="Output .svg path")
+    p_fg.add_argument("--kind", choices=["lua", "zones", "alloc"], default="lua", help="Flamegraph source (default: lua)")
+    p_fg.add_argument("--title", help="Custom SVG title")
+    p_fg.add_argument("--width", type=int, default=1400, help="SVG width in pixels (default: 1400)")
+    p_fg.add_argument("--min-pct", type=float, default=0.1, help="Minimum frame width percent (default: 0.1)")
+    p_fg.add_argument("--start-ms", type=float, default=None, help="Include only events/samples >= start_ms")
+    p_fg.add_argument("--end-ms", type=float, default=None, help="Include only events/samples <= end_ms")
+    p_fg.add_argument("--vm-states", help="Comma-separated VM state filter for lua (e.g. N,I,C)")
+    p_fg.add_argument("--exclude-vm", help="Comma-separated VM states to exclude for lua (e.g. G,J)")
+    p_fg.add_argument("--alloc-type", choices=ALLOC_TYPE_NAMES, help="Filter alloc flamegraph by object type")
+    p_fg.add_argument("--icicle", action="store_true", help="Top-down icicle layout instead of bottom-up flamegraph")
+
     p_ss = sub.add_parser("speedscope", help="Export Speedscope flamegraph JSON")
     p_ss.add_argument("file", help=".sjprof file")
     p_ss.add_argument("-o", "--out", required=True, help="Output .speedscope.json path")
+    p_ss.add_argument("--alloc", action="store_true", help="Include sampled Lua allocation profile")
 
     p_html = sub.add_parser("html", help="Generate self-contained interactive HTML5 profiler UI")
     p_html.add_argument("files", nargs="+", help=".sjprof file(s)")
@@ -2624,11 +4104,16 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--starvejit", help="Path to starvejit binary")
     p_run.add_argument("--out", "--out-dir", dest="out", help="Output directory")
     p_run.add_argument("--sample-us", type=int, default=1000)
+    p_run.add_argument("--alloc-bytes", type=int, default=None, help="Lua allocation sampling interval in bytes (default: 65536, 0=off)")
     p_run.add_argument("--mode", choices=["z", "f", "l"], default="z")
     p_run.add_argument("--joff", action="store_true", help="Run with JIT disabled")
     p_run.add_argument("--top", type=int, default=20)
     p_run.add_argument("--sort", choices=["self", "total", "cpu", "max", "calls"], default="self")
     p_run.add_argument("--perfetto", nargs="?", const="__DEFAULT__", metavar="PATH", help="Export Perfetto JSON (optional output path)")
+    p_run.add_argument("--tracy", nargs="?", const="__DEFAULT__", metavar="PATH", help="Export native Tracy capture (optional output path)")
+    p_run.add_argument("--tracy-import", help="Explicit path to tracy-import-chrome binary")
+    p_run.add_argument("--flamegraph", nargs="?", const="__DEFAULT__", metavar="PATH", help="Export interactive SVG flamegraph (optional output path)")
+    p_run.add_argument("--flamegraph-kind", choices=["lua", "zones", "alloc"], default="lua")
     p_run.add_argument("--speedscope", nargs="?", const="__DEFAULT__", metavar="PATH", help="Export Speedscope JSON (optional output path)")
     p_run.add_argument("--html", nargs="?", const="__DEFAULT__", metavar="PATH", help="Export interactive HTML5 report (optional output path)")
     p_run.add_argument("script_args", nargs="*", help="Arguments passed to script (put after --)")
@@ -2638,6 +4123,7 @@ def main(argv: list[str] | None = None) -> int:
     p_cap.add_argument("--target", choices=["server", "client", "both"], default=None, help="Target side(s) (alias for positional side)")
     p_cap.add_argument("--duration", type=float, default=5.0, help="Capture duration in seconds (0 = wait for Enter)")
     p_cap.add_argument("--sample-us", type=int, default=1000)
+    p_cap.add_argument("--alloc-bytes", type=int, default=None, help="Lua allocation sampling interval in bytes (default: 65536, 0=off)")
     p_cap.add_argument("--mode", choices=["z", "f", "l"], default="z")
     p_cap.add_argument("--max-events", type=int, default=1000000)
     p_cap.add_argument("--min-zone-ns", type=int, default=0)
@@ -2651,6 +4137,10 @@ def main(argv: list[str] | None = None) -> int:
     p_cap.add_argument("--no-perfetto", action="store_true")
     p_cap.add_argument("--no-speedscope", action="store_true")
     p_cap.add_argument("--no-html", action="store_true")
+    p_cap.add_argument("--flamegraph", action="store_true", help="Also export interactive SVG flamegraphs")
+    p_cap.add_argument("--flamegraph-kind", choices=["lua", "zones", "alloc"], default="lua")
+    p_cap.add_argument("--tracy", action="store_true", help="Also export native Tracy .tracy file")
+    p_cap.add_argument("--tracy-import", help="Explicit path to tracy-import-chrome binary")
 
     args = ap.parse_args(argv)
 
@@ -2664,9 +4154,37 @@ def main(argv: list[str] | None = None) -> int:
         info = export_perfetto(profs, args.out, max_events=args.max_events)
         print(f"Wrote Perfetto trace ({info['total_events']:,} events, {info['zone_events']:,} zones) -> {args.out}")
         return 0
+    if args.cmd == "tracy":
+        profs = [parse_sjprof(f) for f in args.files]
+        info = export_tracy(profs, args.out, tracy_import=args.tracy_import, max_events=args.max_events)
+        print(
+            f"Wrote native Tracy capture ({info['tracy_bytes']:,} bytes, "
+            f"{info['total_events']:,} events via {Path(info['importer']).name}) -> {args.out}"
+        )
+        return 0
+    if args.cmd == "flamegraph":
+        profs = [parse_sjprof(f) for f in args.files]
+        vm_set = {s.strip() for s in args.vm_states.split(",") if s.strip()} if args.vm_states else None
+        ex_set = {s.strip() for s in args.exclude_vm.split(",") if s.strip()} if args.exclude_vm else None
+        info = export_flamegraph(
+            profs,
+            args.out,
+            kind=args.kind,
+            title=args.title,
+            width=args.width,
+            min_pct=args.min_pct,
+            start_ms=args.start_ms,
+            end_ms=args.end_ms,
+            vm_states=vm_set,
+            exclude_vm=ex_set,
+            alloc_type=args.alloc_type,
+            icicle=args.icicle,
+        )
+        print(f"Wrote interactive SVG flamegraph (kind={info['kind']}, {info['frames']:,} frames) -> {args.out}")
+        return 0
     if args.cmd == "speedscope":
         prof = parse_sjprof(args.file)
-        info = export_speedscope(prof, args.out)
+        info = export_speedscope(prof, args.out, include_alloc=args.alloc)
         print(f"Wrote Speedscope JSON ({info['profiles']} profiles, {info['frames']} frames) -> {args.out}")
         return 0
     if args.cmd == "html":

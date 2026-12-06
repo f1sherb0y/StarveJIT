@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -405,7 +406,175 @@ def test_cli_end_to_end():
             f"expected innermost mod function, got {synth_mods['mod:workshop-777']}"
         )
 
-    print("  [PASS] SJProf CLI end-to-end (binary parser, report, Perfetto single+merged, Speedscope O/C, offline HTML5, cadence/gaps, spike-Lua, mod-buckets, coarse-CPU, GC-finalizer nesting)")
+        # 14. Full v2 Instrumentation + Flamegraph SVG + Tracy Export + v1 Backward Compatibility
+        v2_script = td_p / "v2_full_telemetry.lua"
+        v2_bin = td_p / "v2_full.sjprof"
+        v2_script.write_text(
+            "local p = starvejit.profiler\n"
+            "collectgarbage('collect')\n"
+            "local old_tbl = {}\n"
+            "for i = 1, 400 do old_tbl[i] = { id = i } end\n"
+            "collectgarbage('collect')\n"
+            "p.start({ sample_us = 300, alloc_bytes = 4096, mode = 'z', frame_zone = 'Update', label = 'v2full' })\n"
+            "local poly_fns = {\n"
+            "  function(x) return x + 1 end, function(x) return x + 2 end,\n"
+            "  function(x) return x + 3 end, function(x) return x + 4 end,\n"
+            "  math.abs, function(x) return x + 5 end, math.floor, function(x) return x + 6 end,\n"
+            "}\n"
+            "local nring, kept = {}, {}\n"
+            "for f = 1, 3 do\n"
+            "  p.push('Update')\n"
+            "  p.push('AllocAndGC')\n"
+            "  for i = 1, 15000 do\n"
+            "    local t = { k = i, s = 'str_' .. (i % 400) }\n"
+            "    nring[(i % 32) + 1] = t\n"
+            "    if i % 60 == 0 then old_tbl[(i % 400) + 1].c = t; kept[#kept + 1] = t end\n"
+            "  end\n"
+            "  p.pop()\n"
+            "  p.push('PolyPIC')\n"
+            "  local pa = 0\n"
+            "  for r = 1, 80 do\n"
+            "    for i = 1, #poly_fns do pa = pa + poly_fns[i]((i == 5) and -r or r) end\n"
+            "  end\n"
+            "  assert(pa > 0)\n"
+            "  p.pop()\n"
+            "  p.push('SideAbort')\n"
+            "  local sn = 0\n"
+            "  for i = 1, 600 do\n"
+            "    if i % 5 == 0 then local t = {}; pcall(function() t[0/0] = 1 end); sn = sn + 1 else sn = sn + 2 end\n"
+            "  end\n"
+            "  assert(sn > 0)\n"
+            "  p.pop()\n"
+            "  p.push('Ctrl\\001\\007CharZone'); p.mark('FrameNote', 'hit scripts/widgets/uiframe.lua:10'); p.pop()\n"
+            "  p.pop()\n"
+            "end\n"
+            "starvejit.opt.start('maxtrace=80', 'sizemcode=64', 'maxmcode=192')\n"
+            "local evk = {}\n"
+            "for k = 1, 140 do\n"
+            "  local fn = assert(loadstring('local s=0; for i=1,100 do s=s+(i+'..k..')%7 end; return s'))\n"
+            "  evk[k] = fn; assert(fn() >= 0)\n"
+            "end\n"
+            "starvejit.opt.start('maxtrace=1000', 'sizemcode=64', 'maxmcode=2048')\n"
+            "starvejit.flush()\n"
+            "assert(p.stop(" + sjprof._lua_quote(str(v2_bin)) + "))\n",
+            encoding="utf-8",
+        )
+        run_cmd([str(SJ_BIN), str(v2_script)])
+        v2_pd = sjprof.parse_sjprof(v2_bin)
+        assert v2_pd.version == 2
+        assert len(v2_pd.rec_spans) >= 2, f"expected rec_spans >= 2, got {len(v2_pd.rec_spans)}"
+        assert len(v2_pd.alloc_samples) >= 10, f"expected alloc_samples >= 10, got {len(v2_pd.alloc_samples)}"
+        assert len(v2_pd.evict_diags) >= 1, f"expected evict_diags >= 1, got {len(v2_pd.evict_diags)}"
+        assert len(v2_pd.flush_diags) >= 1 and v2_pd.flush_diags[-1].reason == sjprof.FLUSH_REASON_NAMES.index("user")
+        assert v2_pd.summary["gc_minor_nursery_scanned"] > 0
+        assert v2_pd.summary["gc_minor_remset_scanned"] > 0
+        assert v2_pd.summary["gc_minor_promoted_bytes"] > 0
+        assert v2_pd.summary["gc_minor_freed_bytes"] > 0
+        assert v2_pd.summary["jit_rec_abort_count"] >= 1
+        assert v2_pd.summary["jit_pic_armed"] >= 1 and v2_pd.summary["jit_pic_promoted"] >= 1
+        assert any(te.last_abort_reason_id != 0 for te in v2_pd.texits), "expected linked last_abort on texits"
+
+        v2_rep = run_cmd([str(SJPROF_BIN), "report", str(v2_bin)])
+        for needle in (
+            "Recording: OK",
+            "SJPIC Health:",
+            "MCode & Eviction:",
+            "Slab Blockers",
+            "Minor Internals:",
+            "Sampled Lua Allocation Profiler",
+            "By Object Type:",
+            "Top Allocation Sites",
+        ):
+            assert needle in v2_rep, f"v2 report missing {needle!r}:\n{v2_rep}"
+
+        # Perfetto v2: independent JIT:record virtual track (tid 0x70000002) + Lua Alloc (KB) counter
+        v2_pf = td_p / "v2.trace.json"
+        run_cmd([str(SJPROF_BIN), "perfetto", str(v2_bin), "-o", str(v2_pf)])
+        v2_pf_doc = json.loads(v2_pf.read_text(encoding="utf-8"))
+        rec_meta = [e for e in v2_pf_doc["traceEvents"] if e.get("ph") == "M" and e.get("args", {}).get("name") == "JIT:record"]
+        assert len(rec_meta) == 1 and rec_meta[0]["tid"] == sjprof.VIRTUAL_TID_JIT_RECORD
+        rec_evs = [e for e in v2_pf_doc["traceEvents"] if e.get("tid") == sjprof.VIRTUAL_TID_JIT_RECORD and e.get("ph") == "X"]
+        assert len(rec_evs) == len(v2_pd.rec_spans)
+        assert any(e.get("ph") == "C" and e.get("name") == "Lua Alloc (KB)" for e in v2_pf_doc["traceEvents"])
+
+        # Speedscope --alloc emits 3rd bytes allocation profile
+        v2_ss_al = td_p / "v2_alloc.speedscope.json"
+        run_cmd([str(SJPROF_BIN), "speedscope", str(v2_bin), "--alloc", "-o", str(v2_ss_al)])
+        ss_al_doc = json.loads(v2_ss_al.read_text(encoding="utf-8"))
+        assert any(pr.get("unit") == "bytes" and "Allocations" in pr.get("name", "") for pr in ss_al_doc["profiles"])
+
+        # HTML v2: includes JIT:record track, alloc tables, and remains 100% offline
+        v2_ht = td_p / "v2_report.html"
+        run_cmd([str(SJPROF_BIN), "html", str(v2_bin), "-o", str(v2_ht)])
+        v2_ht_txt = v2_ht.read_text(encoding="utf-8")
+        assert "http://" not in v2_ht_txt and "https://" not in v2_ht_txt
+        assert "JIT:record" in v2_ht_txt and "tbl-alloc-sites" in v2_ht_txt
+
+        # Interactive SVG Flamegraphs: lua, zones, alloc, --alloc-type, --start-ms/--end-ms, --icicle, multi-file merge
+        for kind in ("lua", "zones", "alloc"):
+            fg_out = td_p / f"fg_{kind}.svg"
+            run_cmd([str(SJPROF_BIN), "flamegraph", str(v2_bin), "--kind", kind, "-o", str(fg_out)])
+            ET.parse(fg_out)  # strict XML 1.0 validation (also verifies Ctrl\001\007CharZone sanitization!)
+            fg_txt = fg_out.read_text(encoding="utf-8")
+            assert "Reset Zoom" in fg_txt and "Search (Ctrl+F)" in fg_txt
+        fg_filt = td_p / "fg_alloc_table_icicle.svg"
+        run_cmd([
+            str(SJPROF_BIN), "flamegraph", str(v2_bin), str(v2_bin),
+            "--kind", "alloc", "--alloc-type", "table", "--start-ms", "0", "--end-ms", "60000",
+            "--icicle", "-o", str(fg_filt),
+        ])
+        ET.parse(fg_filt)
+
+        # Tracy-optimized Perfetto JSON invariants (single + multi-process)
+        tr_json = td_p / "v2_for_tracy.json"
+        sjprof.export_perfetto([v2_pd, diag_pd], tr_json, for_tracy=True)
+        tr_doc = json.loads(tr_json.read_text(encoding="utf-8"))
+        tr_evs = tr_doc["traceEvents"]
+        # Verify uint32-safe tids & strictly balanced B/E per (pid, tid)
+        be_depth: dict[tuple[int, int], int] = {}
+        for ev in tr_evs:
+            if "tid" in ev:
+                assert 0 <= int(ev["tid"]) <= 0xFFFFFFFF, f"Tracy tid overflow: {ev}"
+            ph = ev.get("ph")
+            if ph in ("B", "E"):
+                key = (ev["pid"], ev["tid"])
+                be_depth[key] = be_depth.get(key, 0) + (1 if ph == "B" else -1)
+                assert be_depth[key] >= 0, f"Tracy B/E underflow on {key}"
+            if ph == "i" and ev.get("cat") != "frame":
+                assert "frame" not in ev["name"].lower(), f"Tracy non-frame instant must not contain 'frame': {ev['name']}"
+        assert all(d == 0 for d in be_depth.values()), f"Tracy B/E unbalanced: {be_depth}"
+        assert any(e.get("ph") == "i" and e.get("cat") == "frame" and e["name"].endswith("Frame") for e in tr_evs)
+        assert any(
+            e.get("ph") == "C" and any(k.endswith("heap_total_bytes") for k in e.get("args", {}))
+            for e in tr_evs
+        )
+
+        # Native Tracy CLI export (when tracy-import-chrome is available in environment)
+        try:
+            sjprof.find_tracy_import_chrome()
+            has_tracy = True
+        except FileNotFoundError:
+            has_tracy = False
+        if has_tracy:
+            tr_out = td_p / "v2_merged.tracy"
+            run_cmd([str(SJPROF_BIN), "tracy", str(v2_bin), str(diag_bin), "-o", str(tr_out)])
+            assert tr_out.is_file() and tr_out.stat().st_size > 100
+            csv_bin = Path("/mnt/data/tmp_starvejit/tracy-csv-build/tracy-csvexport")
+            if csv_bin.is_file():
+                csv_out = run_cmd([str(csv_bin), str(tr_out)])
+                assert "JIT:record_" in csv_out or "AllocAndGC" in csv_out
+
+        # v1 backward compatibility check on real v1 stress capture if present
+        v1_sample = Path("/mnt/data/tmp_starvejit/stress1060_3x_5khz/server_run1.sjprof")
+        if v1_sample.is_file():
+            v1_pd = sjprof.parse_sjprof(v1_sample)
+            assert v1_pd.version == 1 and len(v1_pd.frames) > 0
+            assert "STARVEJIT ADVANCED PROFILER REPORT" in sjprof.format_report(v1_pd, top_n=5)
+            v1_fg = td_p / "v1_compat.svg"
+            sjprof.export_flamegraph([v1_pd], v1_fg, kind="lua", start_ms=0.0, end_ms=5000.0)
+            ET.parse(v1_fg)
+
+    print("  [PASS] SJProf CLI end-to-end (v1+v2 parser, report, Perfetto single+merged+JIT:record, Speedscope O/C+alloc, offline HTML5, SVG flamegraph lua/zones/alloc, native Tracy export, cadence/gaps, spike-Lua, mod-buckets, coarse-CPU, GC-finalizer nesting)")
 
 
 if __name__ == "__main__":
