@@ -1152,6 +1152,49 @@ typedef struct SjBtUfElem {
 int sj_bt_uf_sort_islands_kernel(SjBtUfElem *elems, int n,
                                  int32_t *counts, SjBtUfElem *tmp);
 
+/* Round 25 (Opts 68A-68D): AddComponent v2 (Network TypeID Fix + Zero-Vcall
+   Inlined AttachComponent + Fast Direct Ents[guid] Lookup), AddTag v2 (Unified
+   Pointer-Indexed Hash+Intern Cache + Single-Bsearch Merged Insert),
+   Physics::SetShape Duplicate Inertia/MassProps/Tensor Elimination + Cached
+   btCompoundShape::calculateLocalInertia, and Direct-Bridge Round 25 (+14). */
+
+/* Opt 68A: Known component vtable -> TypeID mapper (returns 0 if unknown)
+   and sorted insertion-index finder for cEntity::mComponents. */
+uint32_t sj_ent_comp_vtable_to_tid_r25(uintptr_t comp_vtbl, uintptr_t pie_base);
+size_t   sj_ent_attach_sorted_pos_u32(const uint32_t *tids, size_t n,
+                                      uint32_t new_tid, int *out_exists);
+
+/* Opt 68B: Unified 2048-slot pointer-indexed (hash + interned StringTable ptr)
+   cache for Entity:AddTag + single-binary-search merged SBO/heap insert. */
+#define SJ_TAG_ADD_CACHE_SIZE 2048u
+#define SJ_TAG_ADD_CACHE_MASK (SJ_TAG_ADD_CACHE_SIZE - 1u)
+#define SJ_TAG_ADD_KEY_MAX    48u
+
+typedef struct SjTagAddSlot {
+  const char *ptr;
+  const char *interned;
+  uint32_t    hash;
+  uint32_t    len;
+  char        key[SJ_TAG_ADD_KEY_MAX];
+} SjTagAddSlot;
+
+int sj_tag_add_cache_lookup_r25(const SjTagAddSlot *cache, const char *s,
+                                uint32_t *out_hash, const char **out_interned);
+void sj_tag_add_cache_store_r25(SjTagAddSlot *cache, const char *s, size_t len,
+                                uint32_t hash, const char *interned);
+/* Returns: 1 = already present (no-op), 2 = inserted inline (dirty=1),
+            0 = spill/grow needed (caller falls back to 0x3463f0). */
+int sj_tagset_add_merged_u32(uint8_t *tagset, uint32_t hash);
+
+/* Opt 68C: Bit-exact CF_STATIC_OBJECT (bit 0) collisionFlags update matching
+   btRigidBody::setMassProps (0x36ebe0), and bit-exact cached-AABB
+   btCompoundShape::calculateLocalInertia (0x3a03e0) kernel. */
+uint32_t sj_phys_setshape_fix_flags_r25(uint32_t cur_flags, float mass);
+void     sj_bt_compound_calc_inertia_r25(const float local_aabb_min[3],
+                                         const float local_aabb_max[3],
+                                         float margin, float mass,
+                                         float out_inertia[3]);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */

@@ -938,7 +938,7 @@
 #define DST_OFF_PROXY_CNT_PHYS           0x5806b4UL
 #define DST_COMP_TYPEID_TRANSFORM        0x36e2166cu
 #define DST_COMP_TYPEID_ANIMSTATE        0x1f59da00u
-#define DST_COMP_TYPEID_NETWORK          0xe3406024u
+#define DST_COMP_TYPEID_NETWORK          0x64d5c3eeu
 #define DST_COMP_TYPEID_SOUND            0xeea70effu
 #define DST_COMP_TYPEID_PHYSICS          0xea2ffc07u
 
@@ -1399,6 +1399,56 @@
 #define DST_OFF_DB_SND_OVERVOLMULT       0x527c40UL
 #define DST_OFF_DB_SND_OVERVOLMULT_M     0x0faed0UL
 #define DST_OFF_DB_SND_OVERVOLMULT_FN    0x0ec540UL
+
+/* Round 25 (Opts 68A-68D) verified Build 765779 PIE RVAs */
+/* Opt 68A: AddComponent v2 (Network TypeID fix + zero-vcall inlined AttachComponent) */
+#define DST_OFF_VTBL_COMP_FOLLOWER       0x517060UL
+#define DST_OFF_COMP_ONATTACH_NOOP       0x06ea30UL
+#define DST_COMP_TYPEID_NET6C28          0xb66c4a9bu
+#define DST_COMP_TYPEID_NET7148          0x8a4ef7a6u
+#define DST_COMP_TYPEID_NET7BF8          0x7eebc81du
+
+/* Opt 68C: Physics::SetShape duplicate inertia/setMassProps/updateInertiaTensor
+   elimination (0x12a5fb..0x12a623) + btCompoundShape::calculateLocalInertia */
+#define DST_OFF_PHYS_SETSHAPE_DUP_SITE   0x12a5fbUL
+#define DST_OFF_BT_COMP_SHAPE_VTBL       0x522690UL
+#define DST_OFF_BT_COMP_GET_AABB         0x3a0580UL
+#define DST_OFF_BT_COMP_CALC_INERTIA     0x3a03e0UL
+#define DST_OFF_BT_COMP_GET_MARGIN       0x3a02c0UL
+
+/* Opt 68D: Direct-Bridge Round 25 (+14 verified lua=0, ind=0 leaf intrinsics) */
+#define DST_OFF_DB_TR_SETISONPLAT        0x525620UL
+#define DST_OFF_DB_TR_SETISONPLAT_M      0x0ae230UL
+#define DST_OFF_DB_PHYS_ISPASSABLE       0x529640UL
+#define DST_OFF_DB_PHYS_ISPASSABLE_M     0x12da70UL
+#define DST_OFF_DB_PHYS_CHKGRIDOFF       0x529660UL
+#define DST_OFF_DB_PHYS_CHKGRIDOFF_M     0x12d920UL
+#define DST_OFF_DB_ANIM_GETCURFACING     0x526920UL
+#define DST_OFF_DB_ANIM_GETCURFACING_M   0x0d5860UL
+#define DST_OFF_DB_ANIM_GETBANKHASH      0x526840UL
+#define DST_OFF_DB_ANIM_GETBANKHASH_M    0x0d52f0UL
+#define DST_OFF_DB_ANIM_GETINHSORT       0x526380UL
+#define DST_OFF_DB_ANIM_GETINHSORT_M     0x0d4fb0UL
+#define DST_OFF_DB_ANIM_SETINHSORT       0x526360UL
+#define DST_OFF_DB_ANIM_SETINHSORT_M     0x0d1160UL
+#define DST_OFF_DB_ANIM_GETHUE           0x526440UL
+#define DST_OFF_DB_ANIM_GETHUE_M         0x0d5c80UL
+#define DST_OFF_DB_ANIM_GETSAT           0x526460UL
+#define DST_OFF_DB_ANIM_GETSAT_M         0x0d5df0UL
+#define DST_OFF_DB_ANIM_GETBRIGHT        0x526480UL
+#define DST_OFF_DB_ANIM_GETBRIGHT_M      0x0d5f60UL
+#define DST_OFF_DB_ANIM_OVRSHADE         0x526520UL
+#define DST_OFF_DB_ANIM_OVRSHADE_M       0x0d2ab0UL
+#define DST_OFF_DB_ANIM_OVRSHADE_FN      0x0b40e0UL
+#define DST_OFF_DB_ANIM_SETEROSION       0x5268a0UL
+#define DST_OFF_DB_ANIM_SETEROSION_M     0x0d3310UL
+#define DST_OFF_DB_ANIM_SETEROSION_FN    0x0b52a0UL
+#define DST_OFF_DB_ANIM_MKFACEDIRTY      0x526b60UL
+#define DST_OFF_DB_ANIM_MKFACEDIRTY_M    0x0cf3b0UL
+#define DST_OFF_DB_ANIM_MKFACEDIRTY_FN   0x0b31e0UL
+#define DST_OFF_DB_ANIM_SETHATOFF        0x526a20UL
+#define DST_OFF_DB_ANIM_SETHATOFF_M      0x0cef10UL
+#define DST_OFF_DB_ANIM_SETHATOFF_FN     0x0b1910UL
 
 #ifndef STARVEJIT_OPT_UNIT_TEST
 #define SJ_WAKE_BUDGET_DEFAULT           40
@@ -2060,6 +2110,10 @@ static int g_opt_rm3_ser_v3         = 1;
 static int g_opt_bt_step_fast       = 1;
 static int g_opt_luna_thunk_r24     = 1;
 static int g_opt_direct_r24         = 1;
+static int g_opt_addcomp_v2         = 1;
+static int g_opt_addtag_v2          = 1;
+static int g_opt_phys_setshape_fast = 1;
+static int g_opt_direct_r25         = 1;
 static int g_bt_pred_contacts_hooked = 0;
 static int g_phys_suppress_wake_lua = 0;
 static int g_phys_update_active_hooked = 0;
@@ -2788,6 +2842,214 @@ SJ_OPT_API int sj_bt_uf_sort_islands_kernel(SjBtUfElem *elems, int n,
   }
   memcpy(elems, tmp, (size_t)n * sizeof(SjBtUfElem));
   return 1;
+}
+
+/* =========================================================================
+** Round 25 (Opts 68A-68D) Pure Unit-Testable Kernels
+** ========================================================================= */
+
+#ifndef STARVEJIT_OPT_UNIT_TEST
+#define SJ_TAG_ADD_CACHE_SIZE 2048u
+#define SJ_TAG_ADD_CACHE_MASK (SJ_TAG_ADD_CACHE_SIZE - 1u)
+#define SJ_TAG_ADD_KEY_MAX    48u
+
+typedef struct SjTagAddSlot {
+  const char *ptr;
+  const char *interned;
+  uint32_t    hash;
+  uint32_t    len;
+  char        key[SJ_TAG_ADD_KEY_MAX];
+} SjTagAddSlot;
+#endif
+
+/* Opt 68A: Map known component vtable address to verified Build 765779 TypeID
+   (eliminates virtual vtbl[0x38]() calls in Entity:Add* duplicate check and
+   inlined AttachComponent). Returns 0 for unknown/subclass vtables. */
+SJ_OPT_API uint32_t sj_ent_comp_vtable_to_tid_r25(uintptr_t comp_vtbl,
+                                                  uintptr_t pie_base)
+{
+  uintptr_t rva;
+  if (comp_vtbl < pie_base)
+    return 0u;
+  rva = comp_vtbl - pie_base;
+  if (rva == DST_OFF_VTBL_COMP_TRANSFORM)    return DST_COMP_TYPEID_TRANSFORM;
+  if (rva == DST_OFF_VTBL_COMP_ANIMSTATE)    return DST_COMP_TYPEID_ANIMSTATE;
+  if (rva == DST_OFF_NETCOMP_VTBL)           return DST_COMP_TYPEID_NETWORK;
+  if (rva == DST_OFF_VTBL_COMP_PHYSICS)      return DST_COMP_TYPEID_PHYSICS;
+  if (rva == DST_OFF_VTBL_COMP_SOUNDEMITTER) return DST_COMP_TYPEID_SOUND;
+  if (rva == DST_OFF_VTBL_COMP_FOLLOWER)     return DST_COMP_TYPEID_FOLLOWER;
+  if (rva == DST_OFF_VTBL_COMP_MINIMAP)      return DST_COMP_TYPEID_MINIMAP;
+  if (rva == DST_OFF_VTBL_COMP_LIGHT)        return DST_COMP_TYPEID_LIGHT;
+  if (rva == DST_OFF_VTBL_COMP_DYNSHADOW)    return DST_COMP_TYPEID_DYNSHADOW;
+  if (rva == DST_OFF_VTBL_COMP_NET7148)      return DST_COMP_TYPEID_NET7148;
+  if (rva == DST_OFF_VTBL_COMP_NET7BF8)      return DST_COMP_TYPEID_NET7BF8;
+  if (rva == DST_OFF_VTBL_COMP_NET6C28)      return DST_COMP_TYPEID_NET6C28;
+  return 0u;
+}
+
+#ifdef STARVEJIT_OPT_UNIT_TEST
+/* Opt 68A: Find sorted insertion position for new_tid in sorted tids[0..n-1].
+   Sets *out_exists = 1 iff tids[pos] == new_tid. */
+SJ_OPT_API size_t sj_ent_attach_sorted_pos_u32(const uint32_t *tids, size_t n,
+                                               uint32_t new_tid,
+                                               int *out_exists)
+{
+  size_t lo = 0, hi = n;
+  while (lo < hi) {
+    size_t mid = lo + ((hi - lo) >> 1);
+    if (tids[mid] < new_tid)
+      lo = mid + 1u;
+    else
+      hi = mid;
+  }
+  if (out_exists)
+    *out_exists = (lo < n && tids[lo] == new_tid) ? 1 : 0;
+  return lo;
+}
+#endif
+
+/* Opt 68B: Unified 2048-slot NUL-safe pointer-indexed (hash + interned str)
+   cache for Entity:AddTag. Avoids both SDBM re-hashing AND the second
+   g_hs_intern_cache lookup on every cached Lua string literal! */
+SJ_OPT_API int sj_tag_add_cache_lookup_r25(const SjTagAddSlot *cache,
+                                           const char *s,
+                                           uint32_t *out_hash,
+                                           const char **out_interned)
+{
+  uint32_t idx;
+  const SjTagAddSlot *sl;
+  const char *a, *b;
+  size_t k;
+
+  if (!cache || !s || !s[0])
+    return 0;
+  idx = (uint32_t)((((uintptr_t)s >> 4) ^ ((uintptr_t)s >> 12)) &
+                   SJ_TAG_ADD_CACHE_MASK);
+  sl = &cache[idx];
+  if (sl->ptr != s || !sl->interned)
+    return 0;
+  a = sl->key;
+  b = s;
+  k = 0;
+  while (a[k] == b[k]) {
+    if (a[k] == '\0') {
+      if (out_hash) *out_hash = sl->hash;
+      if (out_interned) *out_interned = sl->interned;
+      return 1;
+    }
+    k++;
+  }
+  return 0;
+}
+
+SJ_OPT_API void sj_tag_add_cache_store_r25(SjTagAddSlot *cache, const char *s,
+                                           size_t len, uint32_t hash,
+                                           const char *interned)
+{
+  uint32_t idx;
+  SjTagAddSlot *sl;
+  if (!cache || !s || !interned || len == 0 || len >= SJ_TAG_ADD_KEY_MAX)
+    return;
+  idx = (uint32_t)((((uintptr_t)s >> 4) ^ ((uintptr_t)s >> 12)) &
+                   SJ_TAG_ADD_CACHE_MASK);
+  sl = &cache[idx];
+  sl->ptr = s;
+  sl->interned = interned;
+  sl->hash = hash;
+  sl->len = (uint32_t)len;
+  memcpy(sl->key, s, len + 1u);
+}
+
+/* Opt 68B: Single-binary-search merged presence check + inline sorted insert
+   for cTagSet (ent + 0x120).
+   Returns: 1 = already present (caller skips tag-cache invalidation!),
+            2 = inserted inline (dirty=1 set; caller invalidates ent+0x100/0x108),
+            0 = SBO/heap full (caller calls stock 0x3463f0 + invalidates). */
+SJ_OPT_API int sj_tagset_add_merged_u32(uint8_t *tagset, uint32_t hash)
+{
+  uint32_t *ptr = *(uint32_t **)(tagset + 0x30);
+  uint32_t *heap = *(uint32_t **)(tagset + 0x38);
+  uint32_t n = *(uint32_t *)(tagset + 0x40);
+  uint32_t cap = *(uint32_t *)(tagset + 0x44);
+  uint32_t lo = 0, hi = n, i;
+
+  if (!ptr)
+    return 0;
+
+  while (lo < hi) {
+    uint32_t mid = lo + ((hi - lo) >> 1);
+    if (ptr[mid] < hash)
+      lo = mid + 1u;
+    else
+      hi = mid;
+  }
+  if (lo < n && ptr[lo] == hash)
+    return 1; /* already present, dirty untouched */
+
+  if (ptr == (uint32_t *)tagset) {
+    if (n >= 12u)
+      return 0; /* SBO full -> spill via 0x3463f0 */
+  } else if (ptr == heap) {
+    if (n >= cap)
+      return 0; /* heap full -> grow via 0x3463f0 */
+  } else {
+    return 0;
+  }
+
+  for (i = n; i > lo; i--)
+    ptr[i] = ptr[i - 1u];
+  ptr[lo] = hash;
+  *(uint32_t *)(tagset + 0x40) = n + 1u;
+  tagset[0x48] = 1u;
+  return 2;
+}
+
+#ifdef STARVEJIT_OPT_UNIT_TEST
+/* Opt 68C-1: Bit-exact CF_STATIC_OBJECT (bit 0) update matching
+   btRigidBody::setMassProps (0x36ebe0): sets bit 0 iff (!isnan(mass) && mass == 0.0f),
+   clears bit 0 otherwise (including NaN and ±inf). */
+SJ_OPT_API uint32_t sj_phys_setshape_fix_flags_r25(uint32_t cur_flags,
+                                                   float mass)
+{
+  uint32_t flags = cur_flags & ~1u;
+  if (mass == 0.0f)
+    flags |= 1u;
+  return flags;
+}
+#endif
+
+/* Opt 68C-2: Bit-exact btCompoundShape::calculateLocalInertia (0x3a03e0)
+   for non-empty compound shapes with default getAabb/getMargin using cached
+   m_localAabbMin (+0x38), m_localAabbMax (+0x48), and m_collisionMargin (+0x64). */
+SJ_OPT_API void sj_bt_compound_calc_inertia_r25(const float local_aabb_min[3],
+                                                const float local_aabb_max[3],
+                                                float margin, float mass,
+                                                float out_inertia[3])
+{
+  float hx = (local_aabb_max[0] - local_aabb_min[0]) * 0.5f + margin;
+  float hy = (local_aabb_max[1] - local_aabb_min[1]) * 0.5f + margin;
+  float hz = (local_aabb_max[2] - local_aabb_min[2]) * 0.5f + margin;
+  float cx = (local_aabb_max[0] + local_aabb_min[0]) * 0.5f;
+  float cy = (local_aabb_max[1] + local_aabb_min[1]) * 0.5f;
+  float cz = (local_aabb_max[2] + local_aabb_min[2]) * 0.5f;
+  float ax_min = cx - hx, ax_max = cx + hx;
+  float ay_min = cy - hy, ay_max = cy + hy;
+  float az_min = cz - hz, az_max = cz + hz;
+  float lx = (ax_max - ax_min) * 0.5f;
+  float ly = (ay_max - ay_min) * 0.5f;
+  float lz = (az_max - az_min) * 0.5f;
+  float m12 = mass / 12.0f;
+  float lx2, ly2, lz2;
+
+  lx = lx + lx;
+  ly = ly + ly;
+  lz = lz + lz;
+  lx2 = lx * lx;
+  ly2 = ly * ly;
+  lz2 = lz * lz;
+  out_inertia[0] = m12 * (ly2 + lz2);
+  out_inertia[1] = m12 * (lx2 + lz2);
+  out_inertia[2] = m12 * (lx2 + ly2);
 }
 
 /* =========================================================================
@@ -11910,6 +12172,8 @@ static const char *sj_hs_intern_cached(uint32_t h, const char *s)
   return hs.str;
 }
 
+static SjTagAddSlot g_tag_add_cache[SJ_TAG_ADD_CACHE_SIZE];
+
 static int32_t sj_dir_ent_add_tag(void *proxy, const char *tag_str)
 {
   typedef void (*hs_ctor_fn)(void *hs, const char *s);
@@ -11919,6 +12183,49 @@ static int32_t sj_dir_ent_add_tag(void *proxy, const char *tag_str)
   uint32_t n, h;
   SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
   if (!ent) return 0;
+
+  if (g_opt_addtag_v2 && g_opt_addtag_fast) {
+    /* Opt 68B: Unified pointer-indexed (hash + interned StringTable ptr) cache
+       + single-binary-search merged presence check & inline sorted insert. */
+    const char *istr = NULL;
+    int rc;
+    if (!tag_str || !tag_str[0]) {
+      h = 0u;
+      istr = *(const char *const *)(g_opt_pie + DST_OFF_DB_EMPTY_STR_PTR);
+    } else if (!sj_tag_add_cache_lookup_r25(g_tag_add_cache, tag_str, &h, &istr)) {
+      const unsigned char *p = (const unsigned char *)tag_str;
+      size_t len = 0;
+      h = 0u;
+      for (;;) {
+        unsigned char uc = p[len];
+        if (uc == 0) break;
+        if (__builtin_expect(uc >= 0x80u, 0)) {
+          int c = tolower((int)(signed char)uc);
+          h = (uint32_t)c + h * 65599u;
+        } else {
+          uint32_t c = (uint32_t)uc;
+          c += ((c - (uint32_t)'A') < 26u) ? 32u : 0u;
+          h = c + h * 65599u;
+        }
+        len++;
+      }
+      istr = sj_hs_intern_cached(h, tag_str);
+      if (istr)
+        sj_tag_add_cache_store_r25(g_tag_add_cache, tag_str, len, h, istr);
+    }
+    rc = sj_tagset_add_merged_u32(ent + 0x120, h);
+    if (rc == 1)
+      return 0; /* already present -> skip invalidating ent+0x100/0x108 */
+    if (rc == 0) {
+      hs.hash = h;
+      hs.pad = 0;
+      hs.str = istr;
+      ((tagset_add_fn)(g_opt_pie + DST_OFF_DB_TAGSET_ADD))(ent + 0x120, &hs);
+    }
+    *(uint64_t *)(ent + 0x100) = UINT64_MAX;
+    *(uint64_t *)(ent + 0x108) = UINT64_MAX;
+    return 0;
+  }
 
   h = sj_string_hash_fast(tag_str);
   n = *(const uint32_t *)(ent + 0x160);
@@ -14499,6 +14806,7 @@ static int g_direct_bridge_r19_ok = 0;
 static int g_direct_bridge_r20_ok = 0;
 static int g_direct_bridge_r21_ok = 0;
 static int g_direct_bridge_r24_ok = 0;
+static int g_direct_bridge_r25_ok = 0;
 #ifdef STARVEJIT_HAS_DIRECT_CFUNC_R12
 static int sj_verify_r12_nv_direct(void);
 static int sj_register_r12_nv_direct(struct lua_State *L);
@@ -15820,6 +16128,199 @@ static const SjDirectSpec g_dst_direct_specs_r24[] = {
     { SJ_DARG_SELF_THIS, SJ_DARG_NUM }, SJ_DRET_VOID, 0, NULL },
 };
 
+/* =========================================================================
+** Opt 68D: Direct-Bridge Round 25 (+14 verified lua=0, ind=0 leaf intrinsics:
+** Transform:SetIsOnPlatform, Physics:IsPassable/CheckGridOffset, and
+** 11 AnimState getters/setters)
+** ========================================================================= */
+
+static int32_t sj_dir_transform_set_is_on_platform(void *proxy, int32_t b)
+{
+  uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  if (!comp) return -1;
+  comp[0x19c] = (uint8_t)(b ? 1u : 0u);
+  return 0;
+}
+
+static int32_t sj_dir_phys_is_passable(void *proxy)
+{
+  const uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  if (!comp) return -1;
+  return 1;
+}
+
+static int32_t sj_dir_phys_check_grid_offset(void *proxy, double dx, double dz)
+{
+  const uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  (void)dx;
+  (void)dz;
+  if (!comp) return -1;
+  return 1;
+}
+
+static int32_t sj_dir_anim_get_current_facing(void *proxy, double *out)
+{
+  const uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  if (!comp) return -1;
+  out[0] = (double)(*(const int32_t *)(comp + 0x110));
+  return 1;
+}
+
+static int32_t sj_dir_anim_get_bank_hash(void *proxy, double *out)
+{
+  const uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  if (!comp) return -1;
+  out[0] = (double)(*(const uint32_t *)(comp + 0x40));
+  return 1;
+}
+
+static int32_t sj_dir_anim_get_inherits_sort_key(void *proxy)
+{
+  const uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  const uint8_t *inner;
+  if (!comp) return -1;
+  inner = *(const uint8_t *const *)(comp + 0xf0);
+  if (!inner) return -1;
+  return (inner[0x0a] != 0u) ? 1 : 0;
+}
+
+static int32_t sj_dir_anim_set_inherits_sort_key(void *proxy, int32_t b)
+{
+  uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  uint8_t *inner;
+  if (!comp) return -1;
+  inner = *(uint8_t **)(comp + 0xf0);
+  if (!inner) return -1;
+  inner[0x0a] = (uint8_t)(b ? 1u : 0u);
+  return 0;
+}
+
+static int32_t sj_dir_anim_get_hue(void *proxy, double *out)
+{
+  const uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  if (!comp) return -1;
+  out[0] = (double)((float)(*(const uint16_t *)(comp + 0xb4)) / 64800.0f);
+  return 1;
+}
+
+static int32_t sj_dir_anim_get_saturation(void *proxy, double *out)
+{
+  const uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  if (!comp) return -1;
+  out[0] = (double)((float)(*(const uint16_t *)(comp + 0xb6)) / 255.0f);
+  return 1;
+}
+
+static int32_t sj_dir_anim_get_brightness(void *proxy, double *out)
+{
+  const uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  if (!comp) return -1;
+  out[0] = (double)((float)(*(const uint16_t *)(comp + 0xb8)) / 255.0f);
+  return 1;
+}
+
+static int32_t sj_dir_anim_override_shade(void *proxy, double v)
+{
+  typedef void (*anim_setf_fn)(void *comp, float v);
+  uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  if (!comp) return -1;
+  ((anim_setf_fn)(g_opt_pie + DST_OFF_DB_ANIM_OVRSHADE_FN))(comp, (float)v);
+  return 0;
+}
+
+static int32_t sj_dir_anim_set_erosion_params(void *proxy, double a, double b, double c)
+{
+  typedef void (*anim_vec3_fn)(void *comp, const float *vec3);
+  uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  float v[3];
+  if (!comp) return -1;
+  v[0] = (float)a;
+  v[1] = (float)b;
+  v[2] = (float)c;
+  ((anim_vec3_fn)(g_opt_pie + DST_OFF_DB_ANIM_SETEROSION_FN))(comp, v);
+  return 0;
+}
+
+static int32_t sj_dir_anim_make_facing_dirty(void *proxy)
+{
+  typedef void (*anim_void_fn)(void *comp);
+  uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  if (!comp) return -1;
+  ((anim_void_fn)(g_opt_pie + DST_OFF_DB_ANIM_MKFACEDIRTY_FN))(comp);
+  return 0;
+}
+
+static int32_t sj_dir_anim_set_hat_offset(void *proxy, double x, double y)
+{
+  typedef void (*anim_vec2_fn)(void *comp, const float *vec2);
+  uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
+  float v[2];
+  if (!comp) return -1;
+  v[0] = (float)x;
+  v[1] = (float)y;
+  ((anim_vec2_fn)(g_opt_pie + DST_OFF_DB_ANIM_SETHATOFF_FN))(comp, v);
+  return 0;
+}
+
+static const SjDirectSpec g_dst_direct_specs_r25[] = {
+  { "Transform", "SetIsOnPlatform", DST_OFF_DB_TRANSFORM_THUNK, DST_OFF_DB_TRANSFORM_CN,
+    DST_OFF_DB_TR_SETISONPLAT, DST_OFF_DB_TR_SETISONPLAT_M, 1,
+    (void *)sj_dir_transform_set_is_on_platform, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_BOOL }, SJ_DRET_VOID, 0, NULL },
+  { "Physics", "IsPassable", DST_OFF_DB_PHYSICS_THUNK, DST_OFF_DB_PHYSICS_CN,
+    DST_OFF_DB_PHYS_ISPASSABLE, DST_OFF_DB_PHYS_ISPASSABLE_M, 1,
+    (void *)sj_dir_phys_is_passable, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_OPT_BOOL, SJ_DCALL_PURE_READ, NULL },
+  { "Physics", "CheckGridOffset", DST_OFF_DB_PHYSICS_THUNK, DST_OFF_DB_PHYSICS_CN,
+    DST_OFF_DB_PHYS_CHKGRIDOFF, DST_OFF_DB_PHYS_CHKGRIDOFF_M, 1,
+    (void *)sj_dir_phys_check_grid_offset, 3, 3,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM, SJ_DARG_NUM }, SJ_DRET_OPT_BOOL, SJ_DCALL_PURE_READ, NULL },
+  { "AnimState", "GetCurrentFacing", DST_OFF_DB_ANIM_THUNK, DST_OFF_DB_ANIM_CN,
+    DST_OFF_DB_ANIM_GETCURFACING, DST_OFF_DB_ANIM_GETCURFACING_M, 1,
+    (void *)sj_dir_anim_get_current_facing, 1, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_OUT3_PTR }, SJ_DRET_OPT_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "AnimState", "GetBankHash", DST_OFF_DB_ANIM_THUNK, DST_OFF_DB_ANIM_CN,
+    DST_OFF_DB_ANIM_GETBANKHASH, DST_OFF_DB_ANIM_GETBANKHASH_M, 1,
+    (void *)sj_dir_anim_get_bank_hash, 1, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_OUT3_PTR }, SJ_DRET_OPT_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "AnimState", "GetInheritsSortKey", DST_OFF_DB_ANIM_THUNK, DST_OFF_DB_ANIM_CN,
+    DST_OFF_DB_ANIM_GETINHSORT, DST_OFF_DB_ANIM_GETINHSORT_M, 1,
+    (void *)sj_dir_anim_get_inherits_sort_key, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_OPT_BOOL, SJ_DCALL_PURE_READ, NULL },
+  { "AnimState", "SetInheritsSortKey", DST_OFF_DB_ANIM_THUNK, DST_OFF_DB_ANIM_CN,
+    DST_OFF_DB_ANIM_SETINHSORT, DST_OFF_DB_ANIM_SETINHSORT_M, 1,
+    (void *)sj_dir_anim_set_inherits_sort_key, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_BOOL }, SJ_DRET_VOID, 0, NULL },
+  { "AnimState", "GetHue", DST_OFF_DB_ANIM_THUNK, DST_OFF_DB_ANIM_CN,
+    DST_OFF_DB_ANIM_GETHUE, DST_OFF_DB_ANIM_GETHUE_M, 1,
+    (void *)sj_dir_anim_get_hue, 1, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_OUT3_PTR }, SJ_DRET_OPT_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "AnimState", "GetSaturation", DST_OFF_DB_ANIM_THUNK, DST_OFF_DB_ANIM_CN,
+    DST_OFF_DB_ANIM_GETSAT, DST_OFF_DB_ANIM_GETSAT_M, 1,
+    (void *)sj_dir_anim_get_saturation, 1, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_OUT3_PTR }, SJ_DRET_OPT_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "AnimState", "GetBrightness", DST_OFF_DB_ANIM_THUNK, DST_OFF_DB_ANIM_CN,
+    DST_OFF_DB_ANIM_GETBRIGHT, DST_OFF_DB_ANIM_GETBRIGHT_M, 1,
+    (void *)sj_dir_anim_get_brightness, 1, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_OUT3_PTR }, SJ_DRET_OPT_NUM, SJ_DCALL_PURE_READ, NULL },
+  { "AnimState", "OverrideShade", DST_OFF_DB_ANIM_THUNK, DST_OFF_DB_ANIM_CN,
+    DST_OFF_DB_ANIM_OVRSHADE, DST_OFF_DB_ANIM_OVRSHADE_M, 1,
+    (void *)sj_dir_anim_override_shade, 2, 2,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM }, SJ_DRET_VOID, 0, NULL },
+  { "AnimState", "SetErosionParams", DST_OFF_DB_ANIM_THUNK, DST_OFF_DB_ANIM_CN,
+    DST_OFF_DB_ANIM_SETEROSION, DST_OFF_DB_ANIM_SETEROSION_M, 1,
+    (void *)sj_dir_anim_set_erosion_params, 4, 4,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM, SJ_DARG_NUM, SJ_DARG_NUM }, SJ_DRET_VOID, 0, NULL },
+  { "AnimState", "MakeFacingDirty", DST_OFF_DB_ANIM_THUNK, DST_OFF_DB_ANIM_CN,
+    DST_OFF_DB_ANIM_MKFACEDIRTY, DST_OFF_DB_ANIM_MKFACEDIRTY_M, 1,
+    (void *)sj_dir_anim_make_facing_dirty, 1, 1,
+    { SJ_DARG_SELF_THIS }, SJ_DRET_VOID, 0, NULL },
+  { "AnimState", "SetHatOffset", DST_OFF_DB_ANIM_THUNK, DST_OFF_DB_ANIM_CN,
+    DST_OFF_DB_ANIM_SETHATOFF, DST_OFF_DB_ANIM_SETHATOFF_M, 1,
+    (void *)sj_dir_anim_set_hat_offset, 3, 3,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM, SJ_DARG_NUM }, SJ_DRET_VOID, 0, NULL },
+};
+
 /* Opt 62B-1: Zero-Lua-API TValue stack fast path + inline daytime ambient
    fast-out for SimProxy::GetLightAtPoint (0x1ccb30, #7 overall [C] hotspot!). */
 typedef int (*sim_proxy_get_light_fn)(void *sim_proxy, lua_State *L);
@@ -16287,6 +16788,46 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
       }
     }
   }
+
+  /* Opt 68D: Independently verify Round 25 (+14 zero-Lua-reentry leaves). */
+  g_direct_bridge_r25_ok = 0;
+  if (g_opt_direct_r25) {
+    static const uintptr_t r25_helpers[] = {
+      DST_OFF_DB_ANIM_OVRSHADE_FN,
+      DST_OFF_DB_ANIM_SETEROSION_FN,
+      DST_OFF_DB_ANIM_MKFACEDIRTY_FN,
+      DST_OFF_DB_ANIM_SETHATOFF_FN
+    };
+    int r25_ok = 1;
+    for (i = 0; i < sizeof(r25_helpers) / sizeof(r25_helpers[0]); i++) {
+      if (!opt_verify_bytes(r25_helpers[i], endbr64, 4, "r25_helper_fn")) {
+        r25_ok = 0;
+        break;
+      }
+    }
+    if (r25_ok) {
+      size_t nr25 = sizeof(g_dst_direct_specs_r25) / sizeof(g_dst_direct_specs_r25[0]);
+      for (i = 0; i < nr25; i++) {
+        const SjDirectSpec *s = &g_dst_direct_specs_r25[i];
+        const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
+        const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
+        uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
+        uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+        uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
+        if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name) ||
+            !cn_str || strcmp(cn_str, s->class_name) != 0 ||
+            !reg_name || strcmp(reg_name, s->method_name) != 0 ||
+            reg_mfunc != exp_mfunc || reg_adj != 0) {
+          r25_ok = 0;
+          break;
+        }
+      }
+      if (r25_ok) {
+        g_direct_bridge_r25_ok = 1;
+        extra += (int)nr25;
+      }
+    }
+  }
   return (int)nspec + extra;
 }
 
@@ -16582,6 +17123,33 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
     size_t nr24 = sizeof(g_dst_direct_specs_r24) / sizeof(g_dst_direct_specs_r24[0]);
     for (i = 0; i < nr24; i++) {
       const SjDirectSpec *s = &g_dst_direct_specs_r24[i];
+      SJDirectCFuncDesc d;
+      memset(&d, 0, sizeof(d));
+      d.lua_cfunc = (lua_CFunction)(g_opt_pie + s->thunk_rva);
+      d.match_uv0_lud = 1;
+      d.expected_uv0_lud = (void *)(g_opt_pie + s->reg_rva);
+      d.native_fn = s->native_fn;
+      d.nlua_args = s->nlua_args;
+      d.nnative_args = s->nnative_args;
+      memcpy(d.arg_kinds, s->arg_kinds, sizeof(d.arg_kinds));
+      d.ret_kind = s->ret_kind;
+      d.flags = s->flags;
+      d.ud_mt_name = s->class_name;
+      d.min_ud_len = 24u;
+      d.tag_ofs = 8u;
+      d.this_ofs = 0u;
+      d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
+      d.str_hash_fn = s->str_hash_fn;
+      if (starvejit_register_direct_cfunc(L, &d) == 0)
+        reg_ok++;
+    }
+  }
+
+  /* Opt 68D: Register Round 25 (+14 verified zero-Lua-reentry leaves). */
+  if (g_opt_direct_r25 && g_direct_bridge_r25_ok) {
+    size_t nr25 = sizeof(g_dst_direct_specs_r25) / sizeof(g_dst_direct_specs_r25[0]);
+    for (i = 0; i < nr25; i++) {
+      const SjDirectSpec *s = &g_dst_direct_specs_r25[i];
       SJDirectCFuncDesc d;
       memset(&d, 0, sizeof(d));
       d.lua_cfunc = (lua_CFunction)(g_opt_pie + s->thunk_rva);
@@ -24414,6 +24982,97 @@ static int install_opt_bt_step_fast(void)
   return ok;
 }
 
+/* =========================================================================
+** Opt 68C: Physics::SetShape Duplicate Inertia/MassProps/Tensor Elimination
+** (0x12a5fb..0x12a623) + Cached-AABB btCompoundShape::calculateLocalInertia
+** ========================================================================= */
+typedef void (*bt_comp_calc_inertia_fn)(const void *shape, float mass,
+                                        float *out_inertia);
+static bt_comp_calc_inertia_fn g_orig_bt_comp_calc_inertia = NULL;
+
+static void sj_bt_compound_calc_inertia_hook(const void *shape, float mass,
+                                             float *out_inertia)
+{
+  const uint8_t *s = (const uint8_t *)shape;
+  int32_t num_children = *(const int32_t *)(s + 0x1c);
+  void *const *vtbl = *(void *const *const *)s;
+  if (num_children > 0 &&
+      vtbl[0x10 / sizeof(void *)] == (void *)(g_opt_pie + DST_OFF_BT_COMP_GET_AABB) &&
+      vtbl[0x60 / sizeof(void *)] == (void *)(g_opt_pie + DST_OFF_BT_COMP_GET_MARGIN)) {
+    sj_bt_compound_calc_inertia_r25((const float *)(s + 0x38),
+                                    (const float *)(s + 0x48),
+                                    *(const float *)(s + 0x64),
+                                    mass, out_inertia);
+    return;
+  }
+  g_orig_bt_comp_calc_inertia(shape, mass, out_inertia);
+}
+
+static int install_opt_phys_setshape_fast(void)
+{
+  /* 68C-1: Exact 40B duplicate block at cPhysicsComponent::SetShape 0x12a5fb..0x12a623:
+       mov rdi, [rbp+0x88]; mov rax, [rdi]; call [rax+0x40];
+       mov rdi, [rbp+0x78]; movss xmm0, [rsp+0x4]; mov rsi, r12; call 0x36ebe0;
+       mov rdi, [rbp+0x78]; call 0x36ed70 */
+  static const uint8_t p_dup40[40] = {
+    0x48,0x8b,0xbd,0x88,0x00,0x00,0x00,
+    0x48,0x8b,0x07,
+    0xff,0x50,0x40,
+    0x48,0x8b,0x7d,0x78,
+    0xf3,0x0f,0x10,0x44,0x24,0x04,
+    0x4c,0x89,0xe6,
+    0xe8,0xc6,0x45,0x24,0x00,
+    0x48,0x8b,0x7d,0x78,
+    0xe8,0x4d,0x47,0x24,0x00
+  };
+  /* Exact 39B + 1 NOP inline replacement updating only CF_STATIC_OBJECT (bit 0)
+     of rb->m_collisionFlags ([rb+0xe0]) identically to 0x36ebe0:
+       mov    rdi, [rbp+0x78]           (4B)
+       mov    eax, [rdi+0xe0]           (6B)
+       and    eax, -2                   (3B)
+       pxor   xmm1, xmm1                (4B)
+       movss  xmm0, [rsp+0x4]           (6B)
+       ucomiss xmm0, xmm1               (3B)
+       jp     +5                        (2B)
+       jne    +3                        (2B)
+       or     eax, 1                    (3B)
+       mov    [rdi+0xe0], eax           (6B)
+       nop                              (1B) */
+  static const uint8_t r_flags40[40] = {
+    0x48,0x8b,0x7d,0x78,
+    0x8b,0x87,0xe0,0x00,0x00,0x00,
+    0x83,0xe0,0xfe,
+    0x66,0x0f,0xef,0xc9,
+    0xf3,0x0f,0x10,0x44,0x24,0x04,
+    0x0f,0x2e,0xc1,
+    0x7a,0x05,
+    0x75,0x03,
+    0x83,0xc8,0x01,
+    0x89,0x87,0xe0,0x00,0x00,0x00,
+    0x90
+  };
+  int ok = 0;
+  void *old_fn = NULL;
+
+  if (opt_patch_code_bytes(DST_OFF_PHYS_SETSHAPE_DUP_SITE, p_dup40, sizeof(p_dup40),
+                           r_flags40, sizeof(r_flags40), "phys_setshape_dedup_68c"))
+    ok |= 1;
+
+  /* 68C-2: Patch btCompoundShape::calculateLocalInertia vtable slot (+0x40). */
+  if (opt_verify_vtable_slot(DST_OFF_BT_COMP_SHAPE_VTBL + 0x10UL,
+                             DST_OFF_BT_COMP_GET_AABB, "bt_comp_getaabb_68c") &&
+      opt_verify_vtable_slot(DST_OFF_BT_COMP_SHAPE_VTBL + 0x60UL,
+                             DST_OFF_BT_COMP_GET_MARGIN, "bt_comp_getmargin_68c") &&
+      opt_patch_vtable_slot(DST_OFF_BT_COMP_SHAPE_VTBL + 0x40UL,
+                            DST_OFF_BT_COMP_CALC_INERTIA,
+                            (void *)sj_bt_compound_calc_inertia_hook,
+                            &old_fn, "bt_comp_calc_inertia_68c")) {
+    g_orig_bt_comp_calc_inertia = (bt_comp_calc_inertia_fn)old_fn;
+    ok |= 2;
+  }
+  return ok;
+}
+
 static int install_opt_wake_pace(int budget)
 {
   /* 0x1aa6e9: pop rbx; pop rbp; pop r12; ret (5B) */
@@ -29934,8 +30593,14 @@ static void *sj_sim_spawn_prefab_hook(void *sim_ptr, const char *name)
   lua_pop(L, 1);
 
   ent = sj_get_entity_by_guid(*(void **)(sim + 0xa0), guid);
-  if (ent)
-    ((ent_void_fn)(g_opt_pie + DST_OFF_ENT_POST_SPAWN_FN))(ent);
+  if (ent) {
+#ifdef STARVEJIT_HAS_DIRECT_CFUNC
+    if (g_opt_addcomp_v2)
+      sj_ent_post_spawn_fast((uint8_t *)ent);
+    else
+#endif
+      ((ent_void_fn)(g_opt_pie + DST_OFF_ENT_POST_SPAWN_FN))(ent);
+  }
   return ent;
 }
 #endif
@@ -31173,20 +31838,26 @@ static void sj_netcomp_ctor_hook(void *self)
 typedef int (*ent_addnet_lua_fn)(lua_State *L);
 static ent_addnet_lua_fn g_orig_ent_add_comp[SJ_ADDCOMP_NUM_SLOTS];
 
-static lua_State *g_addcomp_ref_L = NULL;
+static global_State *g_addcomp_ref_g = NULL;
 static int g_addcomp_ents_ref = LUA_NOREF;
+static GCtab *g_addcomp_ents_tab = NULL;
 static int g_addcomp_mt_refs[SJ_ADDCOMP_NUM_SLOTS];
 static int g_addcomp_name_refs[SJ_ADDCOMP_NUM_SLOTS];
+static TValue g_addcomp_name_tv[SJ_ADDCOMP_NUM_SLOTS];
+static uint8_t g_addcomp_name_tv_ok[SJ_ADDCOMP_NUM_SLOTS];
 
 static void sj_addcomp_ensure_lua_refs(lua_State *L, int slot_idx, const char *cn)
 {
   int i;
-  if (L != g_addcomp_ref_L) {
-    g_addcomp_ref_L = L;
+  global_State *g = G(L);
+  if (g != g_addcomp_ref_g) {
+    g_addcomp_ref_g = g;
     g_addcomp_ents_ref = LUA_NOREF;
+    g_addcomp_ents_tab = NULL;
     for (i = 0; i < SJ_ADDCOMP_NUM_SLOTS; i++) {
       g_addcomp_mt_refs[i] = LUA_NOREF;
       g_addcomp_name_refs[i] = LUA_NOREF;
+      g_addcomp_name_tv_ok[i] = 0;
     }
   }
   if (g_addcomp_mt_refs[slot_idx] == LUA_NOREF && cn) {
@@ -31198,14 +31869,18 @@ static void sj_addcomp_ensure_lua_refs(lua_State *L, int slot_idx, const char *c
   }
   if (g_addcomp_name_refs[slot_idx] == LUA_NOREF && cn) {
     lua_pushstring(L, cn);
+    g_addcomp_name_tv[slot_idx] = *(L->top - 1);
+    g_addcomp_name_tv_ok[slot_idx] = 1;
     g_addcomp_name_refs[slot_idx] = luaL_ref(L, LUA_REGISTRYINDEX);
   }
   if (g_addcomp_ents_ref == LUA_NOREF) {
     lua_getfield(L, LUA_GLOBALSINDEX, "Ents");
-    if (lua_istable(L, -1))
+    if (lua_istable(L, -1)) {
+      g_addcomp_ents_tab = tabV(L->top - 1);
       g_addcomp_ents_ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    else
+    } else {
       lua_pop(L, 1);
+    }
   }
 }
 
@@ -31301,11 +31976,35 @@ static int sj_ent_add_comp_fast(lua_State *L, int slot_idx)
     return 1;
   }
 
-  /* Check if entity already has this component. */
+  /* Check if entity already has this component (Opt 68A: O(1) cached ptrs for
+     Network/Transform/AnimState/Light + zero-vcall vtable scan for other 5). */
   if (sl->use_ent_net_fast) {
     comp = *(uint8_t **)(ent + 0x1b8);
+  } else if (g_opt_addcomp_v2 && slot_idx == 1) {
+    comp = *(uint8_t **)(ent + 0x1c0);
+  } else if (g_opt_addcomp_v2 && slot_idx == 2) {
+    comp = *(uint8_t **)(ent + 0x1c8);
+  } else if (g_opt_addcomp_v2 && slot_idx == 7) {
+    comp = *(uint8_t **)(ent + 0x1d0);
   } else if (*(void *const *)(ent + 0xd0) == *(void *const *)(ent + 0xd8)) {
     comp = NULL;
+  } else if (g_opt_addcomp_v2) {
+    typedef uint32_t (*comp_tid_vfn)(const void *c);
+    void *const *cbeg = *(void *const *const *)(ent + 0xd0);
+    void *const *cend = *(void *const *const *)(ent + 0xd8);
+    uint32_t target_tid = sl->type_id;
+    comp = NULL;
+    for (; cbeg < cend; cbeg++) {
+      void *c = *cbeg;
+      uintptr_t cvt = *(const uintptr_t *)c;
+      uint32_t ctid = sj_ent_comp_vtable_to_tid_r25(cvt, g_opt_pie);
+      if (ctid == 0u)
+        ctid = ((comp_tid_vfn)((void *const *)cvt)[0x38 / sizeof(void *)])(c);
+      if (ctid == target_tid) {
+        comp = (uint8_t *)c;
+        break;
+      }
+    }
   } else {
     uint8_t *ent_sim = *(uint8_t **)(ent + 0xc8);
     void *mgr = *(void **)(ent_sim + 0xa0);
@@ -31341,7 +32040,62 @@ static int sj_ent_add_comp_fast(lua_State *L, int slot_idx)
     if (!comp)
       return orig_fn(L);
 
-    ((attach_comp_fn)(g_opt_pie + DST_OFF_ENT_ATTACH_COMP))(mgr, ent, comp);
+    /* Opt 68A: Zero-virtual-call inlined cEntityManager::AttachComponent (0x1b40f0)
+       when ent->mComponents has spare capacity (pre-reserved to 8 by Opt 24). */
+    if (g_opt_addcomp_v2 &&
+        *(void *const *)(ent + 0xd8) < *(void *const *)(ent + 0xe0)) {
+      typedef void (*comp_onattach_vfn)(void *c);
+      typedef uint32_t (*comp_tid_vfn)(const void *c);
+      void *const *comp_vt = *(void *const *const *)comp;
+      void *on_attach = comp_vt[0x90 / sizeof(void *)];
+      void **cbeg, **cend;
+      size_t n, pos, j;
+      int exists = 0;
+
+      *(void **)(comp + 0x18) = ent;
+      if (on_attach != (void *)(g_opt_pie + DST_OFF_COMP_ONATTACH_NOOP))
+        ((comp_onattach_vfn)on_attach)(comp);
+
+      cbeg = *(void ***)(ent + 0xd0);
+      cend = *(void ***)(ent + 0xd8);
+      if (cend < *(void ***)(ent + 0xe0)) {
+        n = (size_t)(cend - cbeg);
+        pos = n;
+        for (j = 0; j < n; j++) {
+          void *ec = cbeg[j];
+          uintptr_t evt = *(const uintptr_t *)ec;
+          uint32_t etid = sj_ent_comp_vtable_to_tid_r25(evt, g_opt_pie);
+          if (etid == 0u)
+            etid = ((comp_tid_vfn)((void *const *)evt)[0x38 / sizeof(void *)])(ec);
+          if (etid >= sl->type_id) {
+            pos = j;
+            exists = (etid == sl->type_id) ? 1 : 0;
+            break;
+          }
+        }
+        if (exists) {
+          cbeg[pos] = comp;
+        } else {
+          for (j = n; j > pos; j--)
+            cbeg[j] = cbeg[j - 1u];
+          cbeg[pos] = comp;
+          *(void ***)(ent + 0xd8) = cend + 1;
+        }
+        if (slot_idx == 0)
+          *(void **)(ent + 0x1b8) = comp;
+        else if (slot_idx == 1)
+          *(void **)(ent + 0x1c0) = comp;
+        else if (slot_idx == 2)
+          *(void **)(ent + 0x1c8) = comp;
+        else if (slot_idx == 7)
+          *(void **)(ent + 0x1d0) = comp;
+      } else {
+        /* Rare: OnAttach grew vector to cap -> finish via stock vector insert. */
+        ((attach_comp_fn)(g_opt_pie + DST_OFF_ENT_ATTACH_COMP))(mgr, ent, comp);
+      }
+    } else {
+      ((attach_comp_fn)(g_opt_pie + DST_OFF_ENT_ATTACH_COMP))(mgr, ent, comp);
+    }
 
     /* Append comp to cached cComponentList ([clist+0x08..+0x18]). */
     {
@@ -31407,30 +32161,47 @@ static int sj_ent_add_comp_fast(lua_State *L, int slot_idx)
     lua_setmetatable(L, -2);
   }
 
-  /* Store Ents[guid][comp_cn] = ud_out using O(1) cached refs + lua_rawgeti. */
-  ud_idx = lua_gettop(L);
-  if (g_addcomp_ents_ref != LUA_NOREF)
-    lua_rawgeti(L, LUA_REGISTRYINDEX, g_addcomp_ents_ref);
-  else
-    lua_getfield(L, LUA_GLOBALSINDEX, "Ents");
-  if (lua_istable(L, -1)) {
-    lua_rawgeti(L, -1, (int)guid);
-    if (!lua_istable(L, -1)) {
-      lua_pop(L, 1);
-      lua_pushnumber(L, (lua_Number)guid);
-      lua_gettable(L, -2);
-    }
-    if (lua_istable(L, -1)) {
-      if (g_addcomp_name_refs[slot_idx] != LUA_NOREF)
-        lua_rawgeti(L, LUA_REGISTRYINDEX, g_addcomp_name_refs[slot_idx]);
-      else
-        lua_pushstring(L, comp_cn);
-      lua_pushvalue(L, ud_idx);
+  /* Store Ents[guid][comp_cn] = ud_out (Opt 68A: direct C lookup in cached
+     Ents GCtab + 3-slot stack push + single GC-barrier-safe lua_rawset). */
+  if (g_opt_addcomp_v2 && g_addcomp_ents_tab &&
+      tabref(g_addcomp_ents_tab->metatable) == NULL &&
+      g_addcomp_name_tv_ok[slot_idx] &&
+      L->top + 3 <= tvref(L->maxstack)) {
+    cTValue *inst_tv = sj_lj_tab_getu32_fast(g_addcomp_ents_tab, guid);
+    if (inst_tv && tvistab(inst_tv)) {
+      TValue *ud_tv = L->top - 1;
+      L->top[0].u64 = inst_tv->u64;
+      L->top[1].u64 = g_addcomp_name_tv[slot_idx].u64;
+      L->top[2].u64 = ud_tv->u64;
+      L->top += 3;
       lua_rawset(L, -3);
+      L->top--;
+    }
+  } else {
+    ud_idx = lua_gettop(L);
+    if (g_addcomp_ents_ref != LUA_NOREF)
+      lua_rawgeti(L, LUA_REGISTRYINDEX, g_addcomp_ents_ref);
+    else
+      lua_getfield(L, LUA_GLOBALSINDEX, "Ents");
+    if (lua_istable(L, -1)) {
+      lua_rawgeti(L, -1, (int)guid);
+      if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        lua_pushnumber(L, (lua_Number)guid);
+        lua_gettable(L, -2);
+      }
+      if (lua_istable(L, -1)) {
+        if (g_addcomp_name_refs[slot_idx] != LUA_NOREF)
+          lua_rawgeti(L, LUA_REGISTRYINDEX, g_addcomp_name_refs[slot_idx]);
+        else
+          lua_pushstring(L, comp_cn);
+        lua_pushvalue(L, ud_idx);
+        lua_rawset(L, -3);
+      }
+      lua_pop(L, 1);
     }
     lua_pop(L, 1);
   }
-  lua_pop(L, 1);
 
 #ifdef STARVEJIT_HAS_DIRECT_CFUNC
   if (slot_idx == 2 && g_opt_anim_tag_addcomp && L != g_anim_wrap_L)
@@ -32858,6 +33629,7 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   int en_anim_lookup_cache, en_phys_setmask_fast, en_findents_reg_fast, en_pf_isclear_fast;
   int en_bt_aligned_slab, en_luna_thunk_fast, en_ent_spawn_r23;
   int en_rm3_ser_v3, en_bt_step_fast, en_luna_thunk_r24, en_direct_r24;
+  int en_addcomp_v2, en_addtag_v2, en_phys_setshape_fast, en_direct_r25;
   int budget, wake_budget, bt_iters, wake_heavy_ms, wake_drain_cap_ms;
   int bt_mt_threads, bt_mt_min_pairs, bt_max_substeps;
   int ok_qt = 0, ok_mat4 = 0, ok_contact = 0, ok_pu = 0;
@@ -32880,7 +33652,7 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   int ok_anim_lookup_cache = 0, ok_phys_setmask = 0;
   int ok_findents_reg = 0, ok_pf_isclear = 0;
   int ok_bt_aligned_slab = 0, ok_luna_thunk = 0, ok_ent_setparent = 0;
-  int ok_bt_step_fast = 0;
+  int ok_bt_step_fast = 0, ok_phys_setshape = 0;
   char summary[2048];
   size_t pos = 0;
 
@@ -33004,6 +33776,11 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   en_bt_step_fast       = env_opt_enabled("STARVEJIT_DST_OPT_BT_STEP_FAST",     "STARVEJIT_NO_OPT67B");
   en_luna_thunk_r24     = env_opt_enabled("STARVEJIT_DST_OPT_LUNA_THUNK_R24",   "STARVEJIT_NO_OPT67C");
   en_direct_r24         = env_opt_enabled("STARVEJIT_DST_OPT_DIRECT_BRIDGE_R24","STARVEJIT_NO_OPT67D");
+  /* Round 25 (Opts 68A, 68B, 68C, 68D) */
+  en_addcomp_v2         = env_opt_enabled("STARVEJIT_DST_OPT_ADDCOMP_V2",       "STARVEJIT_NO_OPT68A");
+  en_addtag_v2          = env_opt_enabled("STARVEJIT_DST_OPT_ADDTAG_V2",        "STARVEJIT_NO_OPT68B");
+  en_phys_setshape_fast = env_opt_enabled("STARVEJIT_DST_OPT_PHYS_SETSHAPE_FAST","STARVEJIT_NO_OPT68C");
+  en_direct_r25         = env_opt_enabled("STARVEJIT_DST_OPT_DIRECT_BRIDGE_R25","STARVEJIT_NO_OPT68D");
   /* Opt 45C: smart default replica pacing budget = 256 when Opt 45 enabled. */
   budget              = env_int_default("STARVEJIT_DST_SERVER_REPLICA_BUDGET",
                                         en_autoconstruct ? 256 : 0);
@@ -33067,6 +33844,10 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   g_opt_bt_step_fast = en_bt_step_fast;
   g_opt_luna_thunk_r24 = en_luna_thunk_r24;
   g_opt_direct_r24 = en_direct_r24;
+  g_opt_addcomp_v2 = en_addcomp_v2;
+  g_opt_addtag_v2 = en_addtag_v2;
+  g_opt_phys_setshape_fast = en_phys_setshape_fast;
+  g_opt_direct_r25 = en_direct_r25;
   g_opt_profile_cpp = (env_int_default("STARVEJIT_DST_OPT_PROFILE_CPP", 0) != 0) ? 1 : 0;
   g_direct_bridge_r8_on = en_direct_r8;
 #if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_DIRECT_CFUNC)
@@ -33132,6 +33913,7 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   if (en_pf_isclear_fast)    ok_pf_isclear     = install_opt_pf_isclear_fast();
   if (en_bt_aligned_slab)    ok_bt_aligned_slab = install_opt_bt_aligned_slab();
   if (en_bt_step_fast)       ok_bt_step_fast    = install_opt_bt_step_fast();
+  if (en_phys_setshape_fast) ok_phys_setshape   = install_opt_phys_setshape_fast();
   if (en_luna_thunk_fast)    ok_luna_thunk      = install_opt_luna_thunk_fast();
   if (en_ent_spawn_r23)      ok_ent_setparent  = install_opt_ent_setparent_fast();
   if (en_direct && en_direct_r8) ok_anim_col   = install_opt_anim_colour_fast();
@@ -33224,6 +34006,10 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   APPEND_OPT((ok_rm3_ser_fast & 4) != 0, "rm3-ser-v3");
   APPEND_OPT(ok_bt_step_fast == 15, "bullet-step-fast");
   APPEND_OPT(en_direct_r24 && ok_direct > 0, "direct-r24");
+  APPEND_OPT(en_addcomp_v2 && ok_fast_addnet, "addcomp-v2");
+  APPEND_OPT(en_addtag_v2 && en_addtag_fast && ok_direct > 0, "addtag-v2");
+  APPEND_OPT(ok_phys_setshape == 3, "phys-setshape-fast");
+  APPEND_OPT(en_direct_r25 && ok_direct > 0, "direct-r25");
   APPEND_OPT(g_opt_profile_cpp, "profile-cpp");
   APPEND_OPT(ok_find_ent, "findent-gather");
   APPEND_OPT(ok_checksleepers, "checksleepers-fast");
