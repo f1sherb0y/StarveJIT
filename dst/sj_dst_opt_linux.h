@@ -896,6 +896,50 @@ void sj_fe_tag_tab_cache_insert(SjFeTagTabCache *cache, const void *tab,
                                 const uint32_t *str_lens,
                                 const uint32_t *tags, uint32_t n_tags);
 
+/* Round 19 (Opts 62A-62D): Physics Wake RO v2, Direct-Bridge R19 + GCstr Tag
+   Cache, EntityManager Update/WallUpdate Fast-Skip, RM3 SendSerialize Fast-Skip */
+
+/* Opt 62A: Bounded read-only __index metatable-chain step decision kernel.
+   idx_kind: 0=nil/absent, 1=table, 2=stock Class __index closure, 3=other/unknown.
+   Returns: 1=proven absent (safe), 0=cannot prove (fallback), 2=follow table,
+   3=follow Class(props) closure (check "_" + advance to mt). */
+int sj_pw_ro_chain_decide_step(int has_key, int has_mt, int idx_kind,
+                               int depth, int max_depth);
+
+/* Opt 62B-1: Exact ambient luminance computation matching cSimulation::0x19c6a0 */
+float sj_sim_ambient_lum_f32(uint8_t r, uint8_t g, uint8_t b);
+
+/* Opt 62B-3: GCstr-keyed 256-slot tag-hash cache (validated on ptr + lua_hash + len) */
+#define SJ_FE_STR_HASH_CACHE_SIZE 256u
+#define SJ_FE_STR_HASH_CACHE_MASK (SJ_FE_STR_HASH_CACHE_SIZE - 1u)
+
+typedef struct SjFeStrHashSlot {
+  const void *str_ptr;
+  uint32_t    lua_hash;
+  uint32_t    len;
+  uint32_t    tag_hash;
+  uint8_t     valid;
+} SjFeStrHashSlot;
+
+int  sj_fe_str_hash_lookup(const SjFeStrHashSlot *cache, const void *str_ptr,
+                           uint32_t lua_hash, uint32_t len, uint32_t *out_tag);
+void sj_fe_str_hash_store(SjFeStrHashSlot *cache, const void *str_ptr,
+                          uint32_t lua_hash, uint32_t len, uint32_t tag_hash);
+
+/* Opt 62C: ComponentList no-op skip & server-Transform WallUpdate skip kernels */
+int sj_em_complist_is_noop_vfn(void *const *beg, void *const *end,
+                               size_t vtbl_off, const void *noop_fn);
+int sj_transform_wall_update_is_noop(const uint8_t *tr);
+
+/* Opt 62D: Connection_RM3::SendSerializeIfChanged clean-entity decision kernel */
+int sj_netcomp_comp_is_clean_r19(const uint8_t *comp, uintptr_t pie_base);
+int sj_netcomp_entity_is_clean_r19(const uint8_t *ent, uintptr_t pie_base);
+int sj_rm3_send_serialize_decide(int is_netcomp_vtbl, int has_net_id,
+                                 int force_send, int is_initial,
+                                 int nm_shutting_down, int ent_invalid,
+                                 uint32_t last_mode, uint32_t bs_bits,
+                                 int all_clean);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */

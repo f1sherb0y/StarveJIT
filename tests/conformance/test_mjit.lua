@@ -1467,4 +1467,192 @@ do
   collectgarbage("collect")
 end
 
+-- 29. Track 19A: Multi-Hop OOP Inheritance in Tier-1.5 STUB_TGETS & STUB_TGETV + Cycle Detection!
+do
+  -- 5-level self-indexing OOP hierarchy (Base -> L2 -> L3 -> L4 -> L5)
+  local Base = { base_m = 100, shared = 1 }; Base.__index = Base
+  local L2 = setmetatable({ l2_m = 200 }, Base); L2.__index = L2
+  local L3 = setmetatable({ l3_m = 300 }, L2); L3.__index = L3
+  local L4 = setmetatable({ l4_m = 400 }, L3); L4.__index = L4
+  local L5 = setmetatable({ l5_m = 500, shared = 5 }, L4); L5.__index = L5
+
+  -- Forced Tier-1.5 via BC_FNEW so STUB_TGETS & STUB_TGETV execute directly!
+  local function lookup_chain(obj, k1, k2, k_miss)
+    local f = function() return 0 end
+    local a = obj.base_m + obj.l2_m + obj.l3_m + obj.l4_m + obj.l5_m + obj.shared
+    local b = (obj.OnStop == nil) and 1 or 0
+    local c = obj[k1] + obj[k2] + ((obj[k_miss] == nil) and 1 or 0)
+    return a + b + c + f()
+  end
+
+  local inst = setmetatable({ own = 7 }, L5)
+  for i = 1, 80 do
+    assert(lookup_chain(inst, "base_m", "l3_m", "no_such_prop") == (100+200+300+400+500+5) + 1 + (100+300+1))
+  end
+
+  -- Prop-proxy subclass inheriting from multi-hop self-indexing base class!
+  local function pp_idx(t, k)
+    local p = rawget(t, "_")[k]
+    if p ~= nil then return p[1] end
+    return getmetatable(t)[k]
+  end
+  local PPSub = setmetatable({ __index = pp_idx, sub_v = 77 }, L3)
+  local pp_inst = setmetatable({ _ = { hp = { 50, function() end } } }, PPSub)
+  local function pp_chain(o)
+    local f = function() return 0 end
+    return o.base_m + o.l2_m + o.l3_m + o.sub_v + o.hp + ((o.missing_x == nil) and 1 or 0) + f()
+  end
+  for i = 1, 60 do
+    assert(pp_chain(pp_inst) == 100 + 200 + 300 + 77 + 50 + 1)
+  end
+
+  -- Cyclic __index chain (>8 hops) MUST still raise "loop in gettable" cleanly!
+  local cyc1, cyc2 = {}, {}
+  cyc1.__index = cyc1; cyc2.__index = cyc2
+  setmetatable(cyc1, cyc2); setmetatable(cyc2, cyc1)
+  local cyc_obj = setmetatable({}, cyc1)
+  local function read_cyc(o) local f = function() return 0 end; return o.nope, f() end
+  local ok_c, err_c = pcall(read_cyc, cyc_obj)
+  assert(not ok_c and tostring(err_c):find("loop in gettable", 1, true))
+end
+
+-- 30. Track 19A: Tier-2 Dynamic String IR_NEWREF + GC-Object (TAB/FUNC) IR_NEWREF + Black->White GC Barrier!
+do
+  -- 30a. Dynamic string keys (empty mainpos, collisions, rehash, black table + white/old strings)
+  local keys = {}
+  for i = 1, 80 do keys[i] = "dyn_k_" .. tostring(i) end
+
+  local function fill_dyn_str(t, n, val_base)
+    for i = 1, n do
+      t[keys[i]] = val_base + i
+    end
+  end
+  for r = 1, 10 do
+    local fresh = {}
+    fill_dyn_str(fresh, 60, r * 1000)
+    assert(fresh[keys[1]] == r * 1000 + 1 and fresh[keys[60]] == r * 1000 + 60)
+  end
+
+  -- Old/black table receiving newly-allocated WHITE dynamic string keys -> GC write barrier test!
+  local old_str_tab = { seed = 1 }
+  collectgarbage("collect")  -- promote old_str_tab to black/old
+  local white_keys = {}
+  for i = 1, 120 do
+    local wk = "wk_" .. tostring(i) .. "_" .. tostring(i * 17)
+    white_keys[i] = wk
+    old_str_tab[wk] = i * 3
+  end
+  collectgarbage("collect")
+  collectgarbage("collect")
+  for i = 1, 120 do
+    assert(old_str_tab[white_keys[i]] == i * 3)
+  end
+
+  -- 30b. GCtab* and GCfunc* keys in Tier-2 IR_NEWREF (including t[t] = v, collisions, rehash, GC barrier!)
+  local tab_keys = {}
+  local fn_keys = {}
+  for i = 1, 80 do
+    tab_keys[i] = { id = i }
+    fn_keys[i] = function() return i end
+  end
+
+  local old_gc_tab = { seed = 1 }
+  collectgarbage("collect")  -- promote old_gc_tab to black/old
+
+  for r = 1, 8 do
+    local m = {}
+    for i = 1, 60 do
+      m[tab_keys[i]] = i * 10
+      m[fn_keys[i]] = i * 20
+    end
+    m[m] = 9999  -- self-key edge case (ir->op1 == ir->op2)!
+    assert(m[tab_keys[1]] == 10 and m[tab_keys[60]] == 600)
+    assert(m[fn_keys[1]] == 20 and m[fn_keys[60]] == 1200)
+    assert(m[m] == 9999)
+  end
+
+  -- Insert brand-new WHITE table/closure keys into OLD/BLACK table inside hot Tier-2 loop!
+  local saved_white_tabs = {}
+  for i = 1, 100 do
+    local wt = { tag = i }
+    saved_white_tabs[i] = wt
+    old_gc_tab[wt] = i * 7
+  end
+  collectgarbage("collect")
+  collectgarbage("collect")
+  for i = 1, 100 do
+    assert(old_gc_tab[saved_white_tabs[i]] == i * 7)
+  end
+end
+
+-- 31. Track 19A: Tier-2 Register-Preserving Polymorphic TNEW(0,0) Fast Stub (lj_vm_tnew_fb_fast)
+do
+  -- Mimics DST Class() factory: 12 distinct closures sharing ONE proto (PROTO_CLC_POLY!)
+  -- covering: empty {}, array {}, small hash (hcolo), large hash (hbits=4/5), and template!
+  local function make_factory(kind)
+    return function(i)
+      local t = {}
+      if kind == "empty" then
+        -- stays empty {} (tpl_state == 0, hbits == 0, asize_idx == 0)
+      elseif kind == "arr" then
+        t[1] = i; t[2] = i + 1; t[3] = i + 2; t[4] = i + 3
+      elseif kind == "small_skel" then
+        t.a = i; t.b = i + 1; t.c = i + 2
+      elseif kind == "big_skel" then
+        t.f1 = i; t.f2 = i; t.f3 = i; t.f4 = i; t.f5 = i; t.f6 = i
+        t.f7 = i; t.f8 = i; t.f9 = i; t.f10 = i; t.f11 = i; t.f12 = i
+      else
+        -- polymorphic keys -> tpl_state == 4 (non-template presized hash)
+        t["p" .. (i % 7)] = i
+        t["q" .. (i % 11)] = i + 1
+        t["r" .. (i % 13)] = i + 2
+        t["s" .. (i % 17)] = i + 3
+      end
+      return t
+    end
+  end
+
+  local factories = {
+    make_factory("empty"),
+    make_factory("arr"),
+    make_factory("small_skel"),
+    make_factory("big_skel"),
+    make_factory("poly"),
+    make_factory("small_skel"),
+    make_factory("big_skel"),
+    make_factory("empty"),
+  }
+  -- Warm up all closures and verify exact results & preserved FP XMM registers across TNEW_FB!
+  local fp_acc = 0.25
+  for i = 1, 300 do
+    local f = factories[((i - 1) % #factories) + 1]
+    local x1, x2, x3 = i * 1.5, i * 0.25, i * 0.125
+    local t = f(i)
+    fp_acc = fp_acc + x1 + x2 + x3
+    local k = ((i - 1) % #factories) + 1
+    if k == 2 then assert(t[4] == i + 3)
+    elseif k == 3 or k == 6 then assert(t.a == i and t.c == i + 2)
+    elseif k == 4 or k == 7 then assert(t.f1 == i and t.f12 == i)
+    elseif k == 5 then assert(t["p" .. (i % 7)] == i)
+    end
+  end
+  assert(fp_acc > 1000.0)
+  collectgarbage("collect")
+end
+
+-- 32. Track 19A: LUNROLL Inside Called Function Auto-Marks BRIDGE_ME Cleanly!
+do
+  local function multi_loop_callee(n)
+    local s = 0
+    for i = 1, n do s = s + i end
+    for i = 1, n do s = s + i * 2 end
+    return s
+  end
+  local acc = 0
+  for i = 1, 200 do
+    acc = acc + multi_loop_callee(15)
+  end
+  assert(acc == 200 * (120 + 240))
+end
+
 print("CONFORMANCE_MJIT_OK")
