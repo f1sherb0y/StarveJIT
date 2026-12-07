@@ -2170,6 +2170,7 @@ static int     g_pace_join_complete = 0;
 static int     g_pace_saw_join_burst = 0;
 static int64_t g_pace_map_done_qpc = 0;
 static int64_t g_pace_last_join_burst_qpc = 0;
+static void   *g_pace_sim = NULL;
 
 static void sj_pace_reset_join_state(void)
 {
@@ -2178,6 +2179,25 @@ static void sj_pace_reset_join_state(void)
   g_pace_saw_join_burst = 0;
   g_pace_map_done_qpc = 0;
   g_pace_last_join_burst_qpc = 0;
+}
+
+/* Stack-neutral, metamethod-free check of _G.ThePlayer.
+   Returns 1 iff a live local player entity exists (i.e. not in lobby,
+   despawned, or mid-character-switch via Celestial Portal / c_despawn). */
+static int sj_client_has_local_player(void)
+{
+  lua_State *L;
+  int has_player = 0;
+  if (!g_pace_sim)
+    return 0;
+  L = *(lua_State *const *)((const uint8_t *)g_pace_sim + 0xb0);
+  if (!L || !lua_checkstack(L, 2))
+    return 0;
+  lua_pushliteral(L, "ThePlayer");
+  lua_rawget(L, LUA_GLOBALSINDEX);
+  has_player = !lua_isnil(L, -1);
+  lua_pop(L, 1);
+  return has_player;
 }
 
 static int sj_on_frame_packet_hook(void *rm, void *pkt, uint8_t *data,
@@ -2207,8 +2227,21 @@ static int sj_on_frame_packet_hook(void *rm, void *pkt, uint8_t *data,
      (cNetworkManager::m_doneLoadingMap == 0), reset join-completion tracking
      and always run OnFramePacket atomically. */
   if (!sj_client_done_loading_map()) {
+    g_pace_sim = NULL;
     if (g_pace_conn_seen != NULL || g_pace_join_complete ||
         g_pace_saw_join_burst || g_pace_map_done_qpc != 0) {
+      sj_pace_reset_join_state();
+    }
+    return g_orig_on_frame_packet(rm, pkt, data, length, guid,
+                                  ignore_bytes, world_id, timestamp, has_construction);
+  }
+
+  /* During mid-session despawn / character switch (LobbyScreen / Celestial Portal /
+     c_despawn), m_doneLoadingMap stays 1 and conn is unchanged, but _G.ThePlayer
+     becomes nil. Reset join-completion state and process respawn packets atomically
+     so ThePlayer + player_classified + inventory_classified always construct together. */
+  if (!sj_client_has_local_player()) {
+    if (g_pace_join_complete || g_pace_saw_join_burst || g_pace_map_done_qpc != 0) {
       sj_pace_reset_join_state();
     }
     return g_orig_on_frame_packet(rm, pkt, data, length, guid,
@@ -2877,8 +2910,14 @@ static void sj_sim_update_gc_hook(void *sim)
 {
   if (sim) {
     lua_State *L = *(lua_State *const *)((const uint8_t *)sim + 0xb0);
-    if (L)
+    g_pace_sim = sim;
+    if (L) {
       starvejit_jit_frame_reset(L);
+      if (g_opt3_ready && g_pace_join_complete && sj_is_pure_client() &&
+          !sj_client_has_local_player()) {
+        sj_pace_reset_join_state();
+      }
+    }
   }
   g_orig_sim_update_gc(sim);
 }

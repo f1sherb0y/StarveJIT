@@ -1655,4 +1655,282 @@ do
   assert(acc == 200 * (120 + 240))
 end
 
+-- 33. Track 20A-1: Register-Preserving IR_ALEN (len / len_hint) & lj_tab_remove_shift_fast
+do
+  -- 33a. Diverse array sizes (0, 1, 2, 7, 16, 65) + hash-part integer keys + XMM preservation
+  local htab = {}
+  htab[1] = 10; htab[2] = 20; htab[3] = 30; htab.extra = true
+  local arrays = {
+    {},
+    {1},
+    {1, 2},
+    {1, 2, 3, 4, 5, 6, 7},
+    {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16},
+    htab,
+  }
+  local big = {}
+  for i = 1, 65 do big[i] = i end
+  arrays[7] = big
+  local expected = { 0, 1, 2, 7, 16, 3, 65 }
+
+  local function sum_lens(list, x, y, z)
+    local tot = 0
+    for i = 1, #list do
+      local t = list[i]
+      tot = tot + #t
+    end
+    return tot + x + y + z
+  end
+  for iter = 1, 200 do
+    local res = sum_lens(arrays, 0.25, 0.5, 0.75)
+    assert(res == (0 + 1 + 2 + 7 + 16 + 3 + 65) + 1.5)
+  end
+
+  -- 33b. RemoveByValue (first, middle, last, duplicates, empty) with live FP XMM values!
+  local function remove_by_value(t, value)
+    if t ~= nil then
+      for i = #t, 1, -1 do
+        if t[i] == value then
+          table.remove(t, i)
+        end
+      end
+    end
+  end
+  local f1, f2, f3 = function() end, function() end, function() end
+  local fp_sum = 0.0
+  for iter = 1, 200 do
+    local a, b, c = iter * 0.5, iter * 0.25, iter * 0.125
+    local t1 = { f1, f2, f1, f3, f1 }
+    remove_by_value(t1, f1)
+    assert(#t1 == 2 and t1[1] == f2 and t1[2] == f3)
+    remove_by_value(t1, f3)
+    assert(#t1 == 1 and t1[1] == f2)
+    remove_by_value(t1, f2)
+    assert(#t1 == 0)
+    remove_by_value(t1, f1)
+    assert(#t1 == 0)
+    fp_sum = fp_sum + a + b + c
+  end
+  assert(fp_sum == 200 * 201 / 2 * 0.875)
+end
+
+-- 34. Track 20A-2: Skeleton Cloner + Dynamic-Str HREF Bloom + GC-Key NEWREF Collisions + Poly TNEW Fold
+do
+  -- 34a. High-collision GCtab*/GCfunc* IR_NEWREF (64 distinct table & func keys -> chains!)
+  local gkeys = {}
+  for i = 1, 64 do
+    gkeys[i] = (i % 2 == 0) and { id = i } or (function() return i end)
+  end
+  local function fill_gc_keys(t, ks)
+    for i = 1, #ks do
+      t[ks[i]] = i
+    end
+  end
+  for iter = 1, 150 do
+    local w = {}
+    fill_gc_keys(w, gkeys)
+    local cnt = 0
+    for i = 1, 64 do
+      assert(w[gkeys[i]] == i)
+      cnt = cnt + 1
+    end
+    assert(cnt == 64)
+  end
+
+  -- 34b. Dynamic string IR_HREF bloom bypass (both negative misses and positive hits + mid-loop add!)
+  local dyn_t = { alpha = 11, beta = 22, gamma = 33 }
+  local dkeys = { "alpha", "nope1", "beta", "nope2", "gamma", "nope3", "delta" }
+  local function probe_dyn(t, ks)
+    local s = 0
+    for i = 1, #ks do
+      local v = t[ks[i]]
+      if v then s = s + v end
+    end
+    return s
+  end
+  for iter = 1, 200 do
+    if iter == 150 then dyn_t.delta = 44 end
+    local expected_sum = (iter >= 150) and 110 or 66
+    assert(probe_dyn(dyn_t, dkeys) == expected_sum)
+  end
+
+  -- 34c. Polymorphic CALLA(lj_tab_new_fb_jit) TBAR/alias folding & GC safety across collectgarbage("step")
+  local function make_poly_ctor(mode)
+    return function(v1, v2)
+      local o = {}
+      if mode == 1 then
+        o.a = v1; o.b = v2; o.c = v1 + v2
+      elseif mode == 2 then
+        o.k1 = v1; o.k2 = v2; o.k3 = 3; o.k4 = 4; o.k5 = 5; o.k6 = 6; o.k7 = 7; o.k8 = 8; o.k9 = 9
+      else
+        o[1] = v1; o[2] = v2
+      end
+      return o
+    end
+  end
+  local p1, p2, p3 = make_poly_ctor(1), make_poly_ctor(2), make_poly_ctor(3)
+  local retained = {}
+  for iter = 1, 250 do
+    local o1 = p1(iter, iter * 2)
+    local o2 = p2(iter, iter * 3)
+    local o3 = p3(iter, iter * 4)
+    assert(o1.a == iter and o1.b == iter * 2 and o1.c == iter * 3)
+    assert(o2.k1 == iter and o2.k2 == iter * 3 and o2.k9 == 9)
+    assert(o3[1] == iter and o3[2] == iter * 4)
+    if iter % 25 == 0 then
+      retained[#retained + 1] = { o1 = o1, o2 = o2, o3 = o3 }
+      collectgarbage("step", 2)
+    end
+  end
+  collectgarbage("collect")
+  assert(retained[#retained].o1.a == 250 and retained[#retained].o2.k2 == 750 and retained[#retained].o3[2] == 1000)
+end
+
+-- 35. Track 20A-3: Tier-1.5 STUB_TGETS_IC / STUB_TSETS_IC Adversarial Invalidation + FF_assert
+do
+  local BaseA = {}; BaseA.__index = BaseA
+  function BaseA:tag() return "A" end
+  local BaseB = {}; BaseB.__index = BaseB
+  function BaseB:tag() return "B" end
+  local Sub = setmetatable({}, BaseA); Sub.__index = Sub
+
+  local function read_tag(o)
+    local r = assert(o:tag(), "missing tag")
+    assert(r ~= nil)
+    return r
+  end
+  local function rw_field(o, v)
+    o.val = v
+    return o.val
+  end
+
+  local inst = setmetatable({ val = 0 }, Sub)
+  -- Warm Tier-1.5 and populate 2-hop OOP IC (Sub -> BaseA) and own-field IC!
+  for i = 1, 60 do
+    assert(read_tag(inst) == "A")
+    assert(rw_field(inst, i) == i)
+  end
+
+  -- 35a. Mid-flight subclass override MUST immediately override cached 2-hop BaseA:tag()!
+  function Sub:tag() return "SUB_OVERRIDE" end
+  for i = 1, 40 do
+    assert(read_tag(inst) == "SUB_OVERRIDE")
+  end
+
+  -- 35b. Removing subclass override MUST fall back to BaseA:tag() again!
+  Sub.tag = nil
+  for i = 1, 40 do
+    assert(read_tag(inst) == "A")
+  end
+
+  -- 35c. Reparenting Sub -> BaseB via setmetatable MUST immediately see BaseB:tag()!
+  setmetatable(Sub, BaseB)
+  for i = 1, 40 do
+    assert(read_tag(inst) == "B")
+  end
+
+  -- 35d. Own-field IC across table resize (hmask change) + black GC barrier!
+  for i = 1, 40 do
+    inst["extra_" .. i] = i
+    assert(rw_field(inst, 1000 + i) == 1000 + i)
+  end
+  collectgarbage("collect")
+  assert(rw_field(inst, { nested = 99 }).nested == 99)
+
+  -- 35e. FF_assert error throwing on false/nil in Tier-1.5!
+  local function check_assert_fail(x)
+    assert(x, "EXPECTED_ASSERT_ERR")
+    return 1
+  end
+  for i = 1, 40 do assert(check_assert_fail(true) == 1) end
+  local ok1, err1 = pcall(check_assert_fail, false)
+  local ok2, err2 = pcall(check_assert_fail, nil)
+  assert(not ok1 and tostring(err1):find("EXPECTED_ASSERT_ERR", 1, true))
+  assert(not ok2 and tostring(err2):find("EXPECTED_ASSERT_ERR", 1, true))
+end
+
+-- 36. Track 20A Regression: Tier-2 patches BC_ITERN / down-recursive BC_RET* to BC_JLOOP
+--     BEFORE Tier-1.5 compiles the proto -> mjit_compile_proto MUST unwrap BC_JLOOP via
+--     mjit_orig_loop_ins() instead of miscompiling BC_ITERN as a no-op BC_LOOP (infinite spin!).
+do
+  -- 36a. BC_ITERN patched to BC_JLOOP on call #1, then Tier-1.5 compiles proto on call #10,
+  --      then jit.flush() unpatches BC_JLOOP back to BC_ITERN and runs in Tier-1.5!
+  local big = {}
+  for i = 1, 200 do big["comp_" .. i] = i end
+
+  local function find_comp(comps, target)
+    local found = nil
+    for k, v in pairs(comps) do
+      if v == target then
+        found = k
+        break
+      end
+    end
+    return found
+  end
+
+  -- Call 1..3: 200 iterations per call makes Tier-2 compile BC_ITERN -> BC_JLOOP BEFORE
+  -- find_comp hits Tier-1.5 hotfunc threshold!
+  assert(find_comp(big, 199) == "comp_199")
+  assert(find_comp(big, 200) == "comp_200")
+  -- Calls 4..30: Tier-1.5 compiles find_comp WHILE pc holds BC_JLOOP(BC_ITERN)!
+  for i = 1, 30 do
+    assert(find_comp(big, (i % 200) + 1) == "comp_" .. ((i % 200) + 1))
+  end
+  -- Flush Tier-2 traces so BC_JLOOP unpatches back to BC_ITERN and Tier-1.5 executes
+  -- its compiled loop natively (would infinite-loop forever if BC_ITERN was miscompiled!).
+  if jit and jit.flush then jit.flush() end
+  local small = { a = 10, b = 20, c = 30 }
+  for i = 1, 50 do
+    assert(find_comp(small, 20) == "b")
+    assert(find_comp(small, 999) == nil)
+  end
+
+  -- 36b. Down-recursive BC_RET1 patched to BC_JLOOP before Tier-1.5 compiles the proto!
+  local function down_rec(n)
+    if n <= 0 then return 0 end
+    return down_rec(n - 1) + 1
+  end
+  -- Single deep call triggers Tier-2 down-recursion trace (patches BC_RET1 -> BC_JLOOP)
+  -- before down_rec is compiled by Tier-1.5!
+  assert(down_rec(150) == 150)
+  for i = 1, 40 do
+    assert(down_rec(10) == 10)
+  end
+  if jit and jit.flush then jit.flush() end
+  for i = 1, 40 do
+    assert(down_rec(12) == 12)
+  end
+end
+
+-- 37. Track 20A Regression: STUB_TGETS_IC SJMjitIC.mt GC & slab-reuse (ABA) safety
+do
+  local function call_m(o)
+    return o:m()
+  end
+  for round = 1, 30 do
+    local Base = { m = function() return round * 100 end }
+    Base.__index = Base
+    local Sub = setmetatable({}, Base)
+    Sub.__index = Sub
+    local obj = setmetatable({}, Sub)
+    for j = 1, 20 do
+      assert(call_m(obj) == round * 100)
+    end
+    -- Drop metatables and force GC + slab reuse with new metatables of different shapes!
+    Base, Sub, obj = nil, nil, nil
+    collectgarbage("collect")
+    local noise = {}
+    for k = 1, 16 do
+      local t = { a = k, b = k + 1, c = k + 2, d = k + 3 }
+      t.__index = t
+      noise[k] = t
+    end
+    local Alt = { m = function() return -round end, x = 1, y = 2 }
+    Alt.__index = Alt
+    local alt_obj = setmetatable({}, Alt)
+    assert(call_m(alt_obj) == -round)
+  end
+end
+
 print("CONFORMANCE_MJIT_OK")

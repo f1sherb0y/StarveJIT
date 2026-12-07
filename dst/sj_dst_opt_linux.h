@@ -940,6 +940,52 @@ int sj_rm3_send_serialize_decide(int is_netcomp_vtbl, int has_net_id,
                                  uint32_t last_mode, uint32_t bs_bits,
                                  int all_clean);
 
+/* Round 20 (Opts 63A-63D): Mmap+WILLNEED ZIP Index & Reusable Inflate,
+   Zero-Lua-API Scalar+String NetVar Set, Direct-Bridge R20 (+7), and
+   100%-Component RM3 Clean Serialize + Fast PostSerialize */
+
+/* Opt 63A: Pure mmap ZIP EOCD / Central Directory / Local File Header parser */
+typedef struct SjMmapZipEntry {
+  uint32_t hash;       /* FNV-1a 32-bit hash of filename (0 reserved as empty -> remapped to 1) */
+  uint32_t name_off;   /* byte offset of filename inside mapped ZIP Central Directory */
+  uint16_t name_len;
+  uint16_t method;     /* 0 = STORED, 8 = DEFLATE */
+  uint16_t flags;      /* GP bit flag (bit 0 = encrypted) */
+  uint16_t pad;
+  uint32_t lhdr_off;   /* byte offset of Local File Header */
+  uint32_t comp_size;
+  uint32_t uncomp_size;
+} SjMmapZipEntry;
+
+typedef struct SjMmapZipIndex {
+  const uint8_t  *map_base;
+  size_t          map_size;
+  SjMmapZipEntry *slots;
+  uint32_t        mask;
+  uint32_t        count;
+} SjMmapZipIndex;
+
+int sj_mmap_zip_parse_index(const uint8_t *buf, size_t len, SjMmapZipIndex *out);
+const SjMmapZipEntry *sj_mmap_zip_lookup(const SjMmapZipIndex *idx,
+                                         const char *name, size_t name_len);
+int sj_mmap_zip_resolve_data(const SjMmapZipIndex *idx,
+                             const SjMmapZipEntry *ent,
+                             const uint8_t **out_data,
+                             uint32_t *out_comp_size);
+void sj_mmap_zip_free(SjMmapZipIndex *idx);
+
+/* Opt 63B: Scalar NetVar value-apply & net_string unchanged fast-check kernels.
+   nv_kind: 0=float, 1=u8(byte/tiny/small), 2=i16, 3=u16, 4=i32, 5=u32, 6=bool, 7=hash.
+   Returns 1 if dirty/must-mark (changed or force bit 0x04), 0 if no-op. */
+int sj_nv_scalar_apply_num(uint8_t *nv, int nv_kind, double v);
+int sj_nv_scalar_apply_bool(uint8_t *nv, int b);
+int sj_nv_scalar_apply_hash(uint8_t *nv, uint32_t hash);
+int sj_nv_string_is_unchanged(const uint8_t *nv, const char *s);
+
+/* Opt 63D: Full 11-class networked component clean & PostSerialize no-op kernels */
+int sj_netcomp_comp_is_clean_r20(const uint8_t *comp, uintptr_t pie_base);
+int sj_netcomp_comp_postser_is_noop_r20(const uint8_t *comp, uintptr_t pie_base);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */
