@@ -519,7 +519,7 @@ do
     local pacc = 0
     for rep = 1, 120 do
       for i = 1, #poly_funcs do
-        local x = (i == 5) and -rep or (rep + 0.25)
+        local x = (rep == 1) and -rep or (rep + 0.25)
         pacc = pacc + poly_funcs[i](x)
       end
     end

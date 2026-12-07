@@ -1422,6 +1422,80 @@ int sj_dir_setparent_decide_r28(const void *ent, const void *cur_parent,
                                 const void *new_parent, uint8_t pre_flush_flag);
 uint64_t sj_nv_entity_extract_netid_r28(const uint8_t *ent);
 
+/* Round 29 (Opts 72A-72D): Bullet Physics R29, EMPU/EMWU Flush R29,
+   SimProxy::SpawnPrefab Luna R29, SetParent Post-Flush & Defer-BP R29 */
+
+/* Opt 72A-1: Zero-work worker-pool wake gate for Opt 70A-2 fused dispatch.
+   Returns 0 (all sleeping -> skip), 1 (run serial fused on main thread),
+   or 2 (run parallel across worker pool). */
+int sj_bt_dispatch_choose_mode_r29(int pair_count, int any_awake,
+                                   int mt_min_pairs);
+
+/* Opt 72A-2: Per-island constraint isolation (marks only islands containing
+   at least one btTypedConstraint as serial, keeping all others parallel).
+   Returns number of newly marked islands. */
+int sj_bt_mark_constraint_islands_r29(const int32_t *constraint_island_ids,
+                                      int n_cons,
+                                      const int32_t *island_ids,
+                                      uint8_t *has_kin_flags,
+                                      size_t n_islands);
+
+/* Opt 72A-4: Fast translation-only 4x4 local/world + inverse matrix update
+   for parentless/childless rigid bodies during synchronizeMotionStates.
+   Returns 1 if updated inline, 0 to fall back to stock cTransformComponent::SetPosition. */
+int sj_bt_transform_translate_only_r29(uint8_t *tr, const float pos[3],
+                                       float out_old_wpos[3]);
+
+/* Opt 72A-5: Parallel giant-island convertContacts merge helpers. */
+void sj_bt_merge_worker_deltas_r29(uint8_t *main_bodies,
+                                   const uint8_t *const *worker_bodies,
+                                   int nw, int32_t n_bodies);
+void sj_bt_merge_worker_frics_r29(uint8_t *dst_frics, const uint8_t *src_frics,
+                                  int32_t n_frics, int32_t contact_base_off);
+
+/* Opt 72B-1: 64-slot direct-mapped (cx, cz) SpatialHash cell hash cache. */
+#define SJ_SH_CELL_HT64_SIZE 64u
+#define SJ_SH_CELL_HT64_MASK (SJ_SH_CELL_HT64_SIZE - 1u)
+
+typedef struct SjShCellHt64Slot {
+  const void *sh;
+  const SjSpatialCell *beg;
+  const SjSpatialCell *end;
+  const SjSpatialCell *cell;
+  int32_t cx;
+  int32_t cz;
+} SjShCellHt64Slot;
+
+typedef struct SjShCellHt64 {
+  SjShCellHt64Slot slots[SJ_SH_CELL_HT64_SIZE];
+} SjShCellHt64;
+
+const SjSpatialCell *sj_sh_cell_ht64_find_r29(SjShCellHt64 *ht, const void *sh,
+                                              const SjSpatialCell *beg,
+                                              const SjSpatialCell *end,
+                                              int32_t cx, int32_t cz);
+
+/* Opt 72B-2: Bit-exact ReplicaManager3::SetVisibilityMask (0x27dc80) ctzll +
+   empty-list remove elision planner. Writes bit indices to remove/insert. */
+void sj_rm3_vismask_plan_r29(uint64_t new_mask, uint64_t changed_bits,
+                             const uint32_t slot_sizes[64],
+                             int *out_rem_bits, int *out_n_rem,
+                             int *out_ins_bits, int *out_n_ins);
+
+/* Opt 72C: SimProxy::SpawnPrefab nil-tail arg validator (pure decision kernel). */
+int sj_sim_spawnprefab_args_ok_r29(int nargs, int arg0_is_str,
+                                   int tail_all_nil, int sim_state);
+
+/* Opt 72D-1: Post-flush Entity:SetParent safe direct-C++ decision kernel.
+   Returns 0 (no-op), 1 (safe direct C++ 0x1ad610), or -1 (bail to stock). */
+int sj_dir_setparent_decide_r29(const void *ent, const void *cur_parent,
+                                const void *new_parent,
+                                uint8_t in_pending_add,
+                                uint8_t in_spatial_hash,
+                                uint8_t can_sleep,
+                                uint8_t is_sleeping,
+                                int has_children);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */
