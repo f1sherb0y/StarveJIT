@@ -2283,4 +2283,182 @@ do
   end
 end
 
+-- 42. Track 23A: Compact HLOAD(IRT_NIL, HREF(tab, str)) Stubs, Register-Preserving
+--     lj_vm_next_fast, Loop modset Precision, and IR_TBAR Coalescing / tab-first Order!
+do
+  -- 42a. HLOAD(IRT_NIL, HREF(tab, str)): bloom miss, saturated bloom collision,
+  --      tombstones (val==nil), dynamic string keys, and live GPR/XMM side-exit!
+  local sat = {}
+  for i = 1, 64 do sat["sat_key_" .. i] = i end  -- saturates all 32 bloom bits!
+  sat.tomb_const = 123; sat.tomb_const = nil      -- tombstone with key present, val == nil
+  sat.tomb_dyn = 456; sat.tomb_dyn = nil
+
+  local sparse = { a = 1 }
+  local empty = {}
+  local objs = { empty, sparse, sat }
+  local dyn_keys = { "absent_dyn_1", "tomb_dyn", "absent_dyn_2" }
+
+  local function probe_absent(list, dkeys, flip_at)
+    local f1, f2, f3, f4, f5, f6 = 1.25, 2.5, 3.75, 4.125, 5.5, 6.25
+    local hits = 0
+    for iter = 1, 180 do
+      if iter == flip_at then
+        sat.const_miss = 99
+        sat.absent_dyn_2 = 77
+      end
+      for j = 1, #list do
+        local t = list[j]
+        local v1 = t.const_miss
+        local v2 = t.tomb_const
+        local v3 = t[dkeys[(iter % 3) + 1]]
+        if v1 then hits = hits + v1 end
+        if v2 then hits = hits + v2 end
+        if v3 then hits = hits + v3 end
+      end
+      f1 = f1 + 0.5; f2 = f2 + 0.25; f3 = f3 + 0.125
+      f4 = f4 + 0.5; f5 = f5 + 0.25; f6 = f6 + 0.125
+    end
+    return hits, f1 + f2 + f3 + f4 + f5 + f6
+  end
+
+  local h, fsum = probe_absent(objs, dyn_keys, 120)
+  -- flip_at = 120: iterations 120..180 (61 iters) see sat.const_miss=99;
+  -- dkeys[(iter%3)+1] == "absent_dyn_2" when iter%3 == 2 (iters 122,125,...,179 -> 20 iters)
+  assert(h == 61 * 99 + 20 * 77)
+  local exp_fsum = (1.25+2.5+3.75+4.125+5.5+6.25) + 180 * (0.5+0.25+0.125)*2
+  assert(math.abs(fsum - exp_fsum) < 1e-9)
+
+  -- Clean up sat keys for re-entry
+  sat.const_miss = nil; sat.absent_dyn_2 = nil
+
+  -- 42b. Register-preserving lj_vm_next_fast: array, hash, mixed, sparse holes,
+  --      empty, 10 live XMM float accumulators, deletion, and invalid-key error!
+  local arr_only = { 10, 20, 30, 40, 50 }
+  local hash_only = { a = 1, b = 2, c = 3, d = 4, e = 5, f = 6 }
+  local mixed = { 100, 200, nil, 400, x = 7, y = 8, z = 9 }
+  local sparse_arr = { [1] = 3, [4] = 6, [9] = 12 }
+  local mt_empty = {}
+  local all_tabs = { arr_only, hash_only, mixed, sparse_arr, mt_empty }
+
+  local function sum_pairs_xmm(tabs)
+    local a1, a2, a3, a4, a5, a6, a7, a8 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    local kcnt = 0
+    for r = 1, 150 do
+      for ti = 1, #tabs do
+        for k, v in pairs(tabs[ti]) do
+          kcnt = kcnt + 1
+          a1 = a1 + v
+          a2 = a2 + v * 0.5
+          a3 = a3 + v * 0.25
+          a4 = a4 + v * 0.125
+          a5 = a5 + 1.0
+          a6 = a6 + (type(k) == "number" and k or 0)
+          a7 = a7 + v * 2.0
+          a8 = a8 + 0.5
+        end
+      end
+    end
+    return kcnt, a1, a2, a3, a4, a5, a6, a7, a8
+  end
+
+  local kcnt, a1, a2, a3, a4, a5, a6, a7, a8 = sum_pairs_xmm(all_tabs)
+  local per_kcnt = 5 + 6 + 6 + 3 + 0
+  local per_vsum = (10+20+30+40+50) + (1+2+3+4+5+6) + (100+200+400+7+8+9) + (3+6+12)
+  local per_nksum = (1+2+3+4+5) + (1+2+4) + (1+4+9)
+  assert(kcnt == 150 * per_kcnt)
+  assert(a1 == 150 * per_vsum)
+  assert(a2 == 150 * per_vsum * 0.5)
+  assert(a3 == 150 * per_vsum * 0.25)
+  assert(a4 == 150 * per_vsum * 0.125)
+  assert(a5 == 150 * per_kcnt)
+  assert(a6 == 150 * per_nksum)
+  assert(a7 == 150 * per_vsum * 2.0)
+  assert(a8 == 150 * per_kcnt * 0.5)
+
+  -- Invalid key to next() in a hot loop MUST still raise error cleanly!
+  local function bad_next_loop(t)
+    local last = nil
+    for i = 1, 100 do
+      local k = (i == 90) and "no_such_key_xyz" or nil
+      last = next(t, k)
+    end
+    return last
+  end
+  local ok_bn, err_bn = pcall(bad_next_loop, hash_only)
+  assert(not ok_bn and tostring(err_bn):find("invalid key", 1, true))
+
+  -- Mid-iteration key deletion under pairs()
+  for r = 1, 100 do
+    local dt = { a = 1, b = 2, c = 3, d = 4 }
+    local s = 0
+    for k, v in pairs(dt) do
+      s = s + v
+      dt[k] = nil
+    end
+    assert(s == 10 and next(dt) == nil)
+  end
+
+  -- 42c. IR_TBAR coalescing + tab->marked-first ordering GC stress
+  --      (young white tables + aged black tables + loop-boundary mutations!)
+  local function init_20_fields(o, idx)
+    o.k1 = { v = idx + 1 }
+    o.k2 = "s_" .. idx
+    o.k3 = function() return idx end
+    o.k4 = idx * 2
+    o.k5 = { v = idx + 5 }
+    o.k6 = idx * 3
+    o.k7 = { v = idx + 7 }
+    o.k8 = "t_" .. idx
+    o.k9 = idx
+    o.k10 = { v = idx + 10 }
+    o.k11 = idx + 11; o.k12 = idx + 12; o.k13 = idx + 13; o.k14 = idx + 14
+    o.k15 = { v = idx + 15 }
+    o.k16 = idx + 16; o.k17 = idx + 17; o.k18 = idx + 18; o.k19 = idx + 19
+    o.k20 = { v = idx + 20 }
+    return o
+  end
+
+  -- Young tables + periodic aging into old generation + GC stress
+  local old_pool = {}
+  for i = 1, 80 do old_pool[i] = { seed = i } end
+  collectgarbage("collect")  -- promote old_pool[*] to old/black generation!
+
+  local retained = {}
+  for i = 1, 240 do
+    -- Mutate an OLD/BLACK table with 20 mixed fields (tests coalesced TBAR on black table!)
+    local ot = old_pool[((i - 1) % #old_pool) + 1]
+    init_20_fields(ot, i)
+    -- Also initialize a brand-new WHITE table with 20 mixed fields
+    local yt = init_20_fields({}, i + 1000)
+    if i % 10 == 0 then
+      retained[#retained + 1] = yt
+      collectgarbage("step", 2)
+    end
+  end
+  collectgarbage("collect")
+  collectgarbage("collect")
+  -- Verify EVERY retained old and young table survived GC completely intact!
+  for idx = 1, #old_pool do
+    local ot = old_pool[idx]
+    local last_i = 160 + idx  -- last write to slot idx in 1..240
+    assert(ot.k1.v == last_i + 1)
+    assert(ot.k2 == "s_" .. last_i)
+    assert(ot.k3() == last_i)
+    assert(ot.k15.v == last_i + 15)
+    assert(ot.k20.v == last_i + 20)
+  end
+  assert(retained[#retained].k1.v == 1241 and retained[#retained].k20.v == 1260)
+
+  -- Loop-boundary TBAR safety: table allocated outside loop, mutated each iter with GC!
+  local outer_t = { anchor = true }
+  collectgarbage("collect")
+  for i = 1, 200 do
+    outer_t.cur = { n = i }
+    outer_t.str = "loop_" .. i
+    if i % 20 == 0 then collectgarbage("step", 3) end
+  end
+  collectgarbage("collect")
+  assert(outer_t.cur.n == 200 and outer_t.str == "loop_200")
+end
+
 print("CONFORMANCE_MJIT_OK")

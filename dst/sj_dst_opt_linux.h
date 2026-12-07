@@ -1050,6 +1050,56 @@ uint16_t sj_find_ent_reg_id_from_double(double d);
 /* Opt 65D: Exact Pathfinder:IsClear option StringHash -> flags[0..5] slot mapper */
 int sj_pathfinder_opt_hash_to_slot(uint32_t h);
 
+/* Round 23 (Opts 66A-66C): Thread-Safe 16B-Aligned Bullet Size-Class Slab
+   Allocator, Zero-Lua-API Hot Luna Thunks (7 classes), and Zero-Lua-API
+   Entity:SetParent + SSO Entity:SetPrefabName + AnimState:Hide Reserve-8 */
+
+/* Opt 66A: Thread-safe 16B-aligned 5-class slab allocator for Bullet
+   (sAlignedAllocFunc @ 0x531c68 / sAlignedFreeFunc @ 0x531c60).
+   Size classes: 64B, 80B, 128B, 256B, 672B (covers btDbvtNode, btCapsuleShape,
+   btCompoundShape, collision algos, and 664B btRigidBody). */
+#define SJ_BT_SLAB_NUM_CLASSES 5u
+#define SJ_BT_SLAB_MAX_CHUNKS  64u
+
+typedef struct SjBtSlabChunk {
+  uintptr_t base;
+  uintptr_t end;
+} SjBtSlabChunk;
+
+typedef struct SjBtSlabClass {
+  size_t        slot_size;
+  size_t        chunk_slots;
+  void         *freelist;
+  uint8_t      *bump;
+  uint8_t      *bump_end;
+  uint32_t      nchunks;
+  uintptr_t     min_addr;
+  uintptr_t     max_addr;
+  SjBtSlabChunk chunks[SJ_BT_SLAB_MAX_CHUNKS];
+} SjBtSlabClass;
+
+typedef struct SjBtAlignedSlab {
+  volatile int  lock;
+  uintptr_t     global_min;
+  uintptr_t     global_max;
+  SjBtSlabClass cls[SJ_BT_SLAB_NUM_CLASSES];
+} SjBtAlignedSlab;
+
+int   sj_bt_slab_class_for_size(size_t size, int alignment);
+void  sj_bt_slab_init(SjBtAlignedSlab *s);
+void *sj_bt_slab_alloc(SjBtAlignedSlab *s, size_t size, int alignment);
+int   sj_bt_slab_free(SjBtAlignedSlab *s, void *ptr);
+void  sj_bt_slab_destroy(SjBtAlignedSlab *s);
+
+/* Opt 66B: Itanium C++ pointer-to-member-function resolver (handles both
+   direct and virtual member pointers + this-pointer adjustment). */
+int sj_luna_resolve_mfunc(uintptr_t mfunc_raw, intptr_t adj, void *proxy,
+                          uintptr_t *out_fn, void **out_this);
+
+/* Opt 66C: Inline libstdc++ SSO fast path for cEntity::SetPrefabName (0x1a9c30).
+   Returns 1 if written inline (SSO active & len <= 15), 0 to call stock 0x1a9c30. */
+int sj_ent_set_prefab_sso_fast(uint8_t *ent, const char *name, uint32_t hash);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */
