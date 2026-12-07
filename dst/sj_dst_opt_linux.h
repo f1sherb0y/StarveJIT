@@ -986,6 +986,70 @@ int sj_nv_string_is_unchanged(const uint8_t *nv, const char *s);
 int sj_netcomp_comp_is_clean_r20(const uint8_t *comp, uintptr_t pie_base);
 int sj_netcomp_comp_postser_is_noop_r20(const uint8_t *comp, uintptr_t pie_base);
 
+/* Round 21 (Opts 64A-64D): Mandatory Direct-Bridge Leaf-C Soundness Guards +
+   OnPhysicsSleep Skip, Zero-Lua-API HasAnyTag/HasAllTags, Direct-Bridge R21
+   (TheNet + Map:GetTile), and 32K NetVar/RBNode Slabs */
+
+/* Opt 64A: Mandatory zero-Lua-reentry decision kernels for Direct-Bridge
+   Transform:SetPosition / Physics:Teleport (0x1bb060 OnEntityMoved +
+   0x129610 CheckActive) and Physics velocity/damping (0x1440e0 PhysicsWaker).
+   Returns 1 ONLY when mathematically proven ZERO Lua calls can occur;
+   returns 0 to force clean fallback (-1) to stock Lua C-call. */
+int sj_dir_setpos_is_leaf_safe(int ent_registered, int em_sleep_on,
+                               int has_parent, float dx, float dy, float dz,
+                               int has_phys, int phys_in_bullet,
+                               int phys_want_active, int phys_body_flag0);
+int sj_phys_vel_is_leaf_safe_decide(int has_waker, int waker_enabled);
+
+/* Opt 64B: Vectorized multi-tag match kernel for Entity:HasAnyTag / HasAllTags.
+   Matches Build 765779 exact empty-query semantics (nq == 0 -> returns 0 for both). */
+int sj_tagset_match_multi(const uint32_t *beg, const uint32_t *end,
+                          const uint32_t *query, size_t nq, int require_all);
+
+/* Round 22 (Opt 64A-Fix + Opts 65A-65D): Physics Sleep-Skip v2 (zero-waste
+   inactive guard + batch O(1) MT cache), Self-Verifying O(1) Anim/Build Index
+   Cache, Zero-Lua-API Physics:SetCollisionMask, Fast FindEntities_Registered,
+   and Zero-Lua-API Pathfinder:IsClear */
+
+/* Opt 64A-Fix: Physics sleep-skip mode decision kernel.
+   Returns: 0 = already inactive (return immediately, 0 work),
+            1 = empty components (instant skip),
+            2 = inside FlushPendingEntities batch (use O(1) MT-cached scan),
+            3 = outside batch with non-empty components (let JIT OnPhysicsSleep run). */
+int sj_phys_sleep_skip_mode_decide(int in_bullet, int in_defer,
+                                   int in_flush_batch, int comps_empty);
+
+/* Opt 65A: Self-verifying O(1) direct-mapped index caches for cAnimManager::FindBuild
+   (24B sorted vector entries) and cAnimManager::FindAnim (40B banks -> 80B anims).
+   Zero stale-pointer risk: live-verifies key hashes against the vectors on every hit. */
+#define SJ_BUILD_IDX_CACHE_SIZE 1024u
+#define SJ_BUILD_IDX_CACHE_MASK (SJ_BUILD_IDX_CACHE_SIZE - 1u)
+#define SJ_ANIM_IDX_CACHE_SIZE  2048u
+#define SJ_ANIM_IDX_CACHE_MASK  (SJ_ANIM_IDX_CACHE_SIZE - 1u)
+
+typedef struct SjBuildIdxCache {
+  uint32_t idx[SJ_BUILD_IDX_CACHE_SIZE];
+} SjBuildIdxCache;
+
+typedef struct SjAnimIdxCache {
+  uint32_t bank_idx[SJ_ANIM_IDX_CACHE_SIZE];
+  uint32_t anim_idx[SJ_ANIM_IDX_CACHE_SIZE];
+} SjAnimIdxCache;
+
+void *sj_anim_find_build_lookup(const uint8_t *beg, const uint8_t *end,
+                                uint32_t hash, SjBuildIdxCache *cache,
+                                int *out_found);
+void *sj_anim_find_anim_lookup(const uint8_t *banks_beg, const uint8_t *banks_end,
+                               uint32_t bank_hash, uint32_t anim_hash,
+                               uint32_t facing, SjAnimIdxCache *cache,
+                               int *out_found);
+
+/* Opt 65C: Exact FindEntities_Registered uint16 tag-registration ID coercion */
+uint16_t sj_find_ent_reg_id_from_double(double d);
+
+/* Opt 65D: Exact Pathfinder:IsClear option StringHash -> flags[0..5] slot mapper */
+int sj_pathfinder_opt_hash_to_slot(uint32_t h);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */

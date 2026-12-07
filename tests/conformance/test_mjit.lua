@@ -1933,4 +1933,354 @@ do
   end
 end
 
+-- 38. Track 21A-1: Tier-2 Register-Preserving lj_vm_tab_isempty_fast (next(t) == nil)
+do
+  local drained = { a = 1, b = 2, c = 3, d = 4 }
+  drained.a = nil; drained.b = nil; drained.c = nil; drained.d = nil
+  local arr0 = {}; arr0[0] = "zero"
+  local sparse = { nil, nil, nil, nil, nil, nil, nil, 99 }
+  local big_empty = {}
+  for i = 1, 40 do big_empty[i] = i end
+  for i = 1, 40 do big_empty[i] = nil end
+  local big_last = {}
+  for i = 1, 40 do big_last[i] = nil end
+  big_last[40] = 777
+  local fkey = { [false] = 1 }
+
+  local cases = {
+    { {}, true },
+    { drained, true },
+    { big_empty, true },
+    { arr0, false },
+    { { 42 }, false },
+    { sparse, false },
+    { big_last, false },
+    { { k = "v" }, false },
+    { fkey, false },
+  }
+
+  local function check_all_isempty(list, a, b, c, d)
+    local empties = 0
+    local s = a + b
+    for i = 1, #list do
+      local entry = list[i]
+      local t = entry[1]
+      local exp = entry[2]
+      local is_e = (next(t) == nil)
+      assert(is_e == exp)
+      if is_e then
+        empties = empties + 1
+        s = s + c
+      else
+        s = s + d
+      end
+      -- Also test `if next(t) then` with [false]=1 edge case!
+      if t == fkey then
+        assert(next(t) == false)
+      end
+    end
+    return empties, s
+  end
+
+  for iter = 1, 150 do
+    local e, s = check_all_isempty(cases, 1.25, 2.5, 0.5, 0.25)
+    assert(e == 3)
+    assert(s == 1.25 + 2.5 + 3 * 0.5 + 6 * 0.25)
+  end
+end
+
+-- 39. Track 21A-2: Tier-1.5 STUB_TSETB / STUB_TSETV nil-slot writes, MT parity & GC barrier
+do
+  local ok_jit, jmod = pcall(require, "jit")
+  if not ok_jit and type(starvejit) == "table" then ok_jit, jmod = true, starvejit end
+  local function make_prop_pairs(props)
+    local out = {}
+    for k, v in pairs(props) do
+      out[k] = { nil, v }
+    end
+    return out
+  end
+  if ok_jit and jmod.off then jmod.off(make_prop_pairs) end
+
+  local props = { hp = 100, mp = 50, spd = 6, dmg = 34 }
+  for i = 1, 50 do
+    local p = make_prop_pairs(props)
+    assert(p.hp[1] == nil and p.hp[2] == 100)
+    assert(p.spd[1] == nil and p.spd[2] == 6)
+    assert(p.dmg[1] == nil and p.dmg[2] == 34)
+  end
+
+  -- Metatable __newindex & __index MUST still fire on nil array slots and dynamic string keys!
+  local ni_log = {}
+  local mt_ni = {
+    __newindex = function(t, k, v) ni_log[#ni_log + 1] = tostring(k) .. "=" .. tostring(v) end,
+    __index = function(t, k) return "idx:" .. tostring(k) end,
+  }
+  local mt_plain = { foo = 1 } -- no __newindex, no __index
+
+  local function tset_tget_mix(t, k_int, k_str, v)
+    t[2] = v
+    t[k_int] = v
+    t[k_str] = v
+    return t[2], t[5]
+  end
+  if ok_jit and jmod.off then jmod.off(tset_tget_mix) end
+
+  local obj_plain = setmetatable({ 1, nil, 3 }, mt_plain)
+  local obj_ni = setmetatable({ 1, nil, 3 }, mt_ni)
+  for i = 1, 30 do
+    -- Warm up with plain table first (nomm has no __newindex/__index)
+    local a, b = tset_tget_mix(obj_plain, 3, "dyn_" .. (i % 4), i)
+    assert(a == i and b == nil)
+    assert(obj_plain[3] == i and obj_plain["dyn_" .. (i % 4)] == i)
+  end
+  -- Now pass table WITH __newindex and __index -> MUST invoke metamethods!
+  ni_log = {}
+  local r1, r2 = tset_tget_mix(obj_ni, 4, "hello", 99)
+  assert(r1 == "idx:2" and r2 == "idx:5")
+  assert(#ni_log == 3 and ni_log[1] == "2=99" and ni_log[2] == "4=99" and ni_log[3] == "hello=99")
+
+  -- GC-black old table receiving brand-new WHITE table via STUB_TSETB nil-slot write!
+  local old_arr = { 1, nil, 3, nil }
+  collectgarbage("collect")
+  local function set_slot2(t, val)
+    t[2] = val
+    t[4] = val
+  end
+  if ok_jit and jmod.off then jmod.off(set_slot2) end
+  for i = 1, 30 do
+    set_slot2(old_arr, { magic = i * 11 })
+  end
+  collectgarbage("collect")
+  collectgarbage("collect")
+  assert(old_arr[2].magic == 330 and old_arr[4].magic == 330)
+end
+
+-- 40. Track 21A-3 & 21A-4: Pure-x64 __call, PROTO_VARARG, STUB_VARG, STUB_CALLM, FF_next, SJ_MJIT_F_TINY
+do
+  local ok_jit, jmod = pcall(require, "jit")
+  if not ok_jit and type(starvejit) == "table" then ok_jit, jmod = true, starvejit end
+
+  -- 40a. Class.__call (PROTO_VARARG) + STUB_VARG + STUB_CALLM -> fixed-arg & vararg _ctor!
+  local function make_class(ctor, props)
+    local c = {}
+    c.__index = c
+    c._ctor = ctor
+    local mt = {}
+    mt.__call = function(cls, ...)
+      local obj = {}
+      if props then
+        obj._ = {}
+        for k, v in pairs(props) do
+          obj._[k] = { nil, v }
+        end
+      end
+      setmetatable(obj, cls)
+      if cls._ctor then
+        cls._ctor(obj, ...)
+      end
+      return obj
+    end
+    return setmetatable(c, mt)
+  end
+
+  local C1 = make_class(function(self, a, b, c)
+    self.sum = (a or 0) + (b or 0) + (c or 0)
+  end, { x = 10, y = 20 })
+
+  local C2 = make_class(function(self, first, ...)
+    local a, b, c, d = ...
+    self.first = first
+    self.vsum = (a or 0) + (b or 0) + (c or 0) + (d or 0)
+  end)
+
+  -- Fixed-arg __call (non-vararg!)
+  local FixCall = setmetatable({}, {
+    __call = function(self, x, y) return (x or 0) * 10 + (y or 0) end
+  })
+
+  -- Non-function __call table MUST bail to C and raise Lua 5.1 "attempt to call" error!
+  local NonFnCall = setmetatable({}, { __call = setmetatable({}, { __call = function() return 1 end }) })
+
+  -- Error thrown deep inside __call + PROTO_VARARG -> verify DWARF CFA unwinding!
+  local ErrClass = make_class(function(self, bomb)
+    if bomb then error("BOOM_21A") end
+    self.ok = true
+  end)
+
+  local function drive_calls(iter)
+    local o1 = C1(1, 2, 3)
+    assert(o1.sum == 6 and o1._.x[2] == 10 and o1._.y[2] == 20)
+    local o1_zero = C1()
+    assert(o1_zero.sum == 0)
+    local o2 = C2(5, 10, 20, 30)
+    assert(o2.first == 5 and o2.vsum == 60)
+    assert(FixCall(3, 4) == 34)
+    assert(FixCall(3) == 30)
+    local ok_nf, err_nf = pcall(function() return NonFnCall(100) end)
+    assert(not ok_nf and tostring(err_nf):find("attempt to call", 1, true))
+    local ok_e, msg_e = pcall(ErrClass, iter == 25)
+    if iter == 25 then
+      assert(not ok_e and tostring(msg_e):find("BOOM_21A", 1, true))
+    else
+      assert(ok_e and msg_e.ok == true)
+    end
+  end
+  if ok_jit and jmod.off then jmod.off(drive_calls) end
+  for i = 1, 40 do
+    drive_calls(i)
+  end
+
+  -- 40b. STUB_VARG + STUB_CALLM with many varargs (including stack growth!) + Lua 5.1 implicit `arg`!
+  local function sum_all(...)
+    local n = select("#", ...)
+    local s = 0
+    for i = 1, n do s = s + select(i, ...) end
+    return s, n
+  end
+  local function fwd_all(tag, ...)
+    local a, b, c = ...
+    local s, n = sum_all(...)
+    return tag, s, n, (a or 0) + (b or 0) + (c or 0)
+  end
+  local function implicit_arg(...)
+    return arg.n, arg[1], arg[2]
+  end
+  if ok_jit and jmod.off then
+    jmod.off(sum_all); jmod.off(fwd_all); jmod.off(implicit_arg)
+  end
+  local big_args = {}
+  for i = 1, 180 do big_args[i] = i end
+  for i = 1, 30 do
+    local t, s, n, s3 = fwd_all("ok", 10, 20, 30, 40)
+    assert(t == "ok" and s == 100 and n == 4 and s3 == 60)
+    local t0, s0, n0, s30 = fwd_all("z")
+    assert(t0 == "z" and s0 == 0 and n0 == 0 and s30 == 0)
+    local an, a1, a2 = implicit_arg(7, 8, 9)
+    assert(an == 3 and a1 == 7 and a2 == 8)
+  end
+  -- 180 varargs forces stack growth in STUB_VARG / STUB_CALLM!
+  local tb, sb, nb, s3b = fwd_all("big", unpack(big_args))
+  assert(tb == "big" and sb == 180 * 181 / 2 and nb == 180 and s3b == 6)
+
+  -- 40c. Tier-1.5 FF_next(t) / FF_next(t, nil) (1 and 2 results + array[0] + hash + empty + next(t,k))
+  local function test_next_t15(t)
+    local k1 = next(t)
+    local k2, v2 = next(t, nil)
+    assert(k1 == k2)
+    if k2 ~= nil then
+      assert(t[k2] == v2)
+    end
+    return k1, v2
+  end
+  if ok_jit and jmod.off then jmod.off(test_next_t15) end
+  local t_a0 = {}; t_a0[0] = "z0"
+  local t_dr = { x = 1, y = 2 }; t_dr.x = nil; t_dr.y = nil
+  for i = 1, 40 do
+    local k, v
+    k, v = test_next_t15({})
+    assert(k == nil and v == nil)
+    k, v = test_next_t15(t_dr)
+    assert(k == nil and v == nil)
+    k, v = test_next_t15(t_a0)
+    assert(k == 0 and v == "z0")
+    k, v = test_next_t15({ 11, 22 })
+    assert(k == 1 and v == 11)
+    k, v = test_next_t15({ only = 55 })
+    assert(k == "only" and v == 55)
+  end
+
+  -- 40d. Tier-1.5 -> Tier-2 BC_JFUNCF direct lj_vm_call path (fixed nres1 > 0 + tail call)
+  local reg = { alpha = 101, beta = 202 }
+  local function t2_get(k)
+    local v = reg[k]
+    if v == nil then return 0 end
+    return v
+  end
+  -- Promote t2_get to Tier-2 BC_JFUNCF first!
+  local t2s = 0
+  for i = 1, 200 do t2s = t2s + t2_get((i % 2 == 0) and "alpha" or "beta") end
+  assert(t2s == 100 * 101 + 100 * 202)
+  local function call_t2_from_t15(k)
+    return t2_get(k) + t2_get("missing")
+  end
+  local function tail_t2_from_t15(k)
+    return t2_get(k)
+  end
+  if ok_jit and jmod.off then
+    jmod.off(call_t2_from_t15); jmod.off(tail_t2_from_t15)
+  end
+  for i = 1, 40 do
+    assert(call_t2_from_t15("alpha") == 101)
+    assert(tail_t2_from_t15("beta") == 202)
+  end
+end
+
+-- 41. Track 22A: Pure-x64 Generic FF_C Direct Call, Direct BC_JFUNCF Dispatch,
+--     Unified STUB_TNEW_ZERO steady-state empty {} & Polymorphic rec_tnew!
+do
+  local ok_jit, jmod = pcall(require, "jit")
+  if not ok_jit and type(starvejit) == "table" then ok_jit, jmod = true, starvejit end
+
+  -- 41a. Pure-x64 Generic FF_C (bc_cfunc_int): void, 1-ret, multi-ret, MULTRET, error unwind!
+  local function test_gen_c(s, list, bad_pat)
+    -- nres1 == 1 (void call)
+    table.remove(list, 1)
+    -- nres1 == 2 (1 result)
+    local sub = string.sub(s, 2, 4)
+    -- nres1 == 4 (3 results -> 2 actual + 1 nil-fill)
+    local a, b, c = string.find(s, "cde")
+    -- nres1 == 0 (MULTRET into table constructor via BC_TSETM!)
+    local mr = { string.byte(s, 1, 3) }
+    -- Error unwind from C function through STUB_CALL (verifies CFA = rsp + 16!)
+    if bad_pat then
+      return string.find(s, "[unclosed")
+    end
+    return sub, a, b, c, mr[1], mr[2], mr[3]
+  end
+  if ok_jit and jmod.off then jmod.off(test_gen_c) end
+
+  for i = 1, 40 do
+    local l = { 10, 20, 30 }
+    local sub, a, b, c, b1, b2, b3 = test_gen_c("abcdef", l, false)
+    assert(#l == 2 and l[1] == 20)
+    assert(sub == "bcd" and a == 3 and b == 5 and c == nil)
+    assert(b1 == 97 and b2 == 98 and b3 == 99)
+  end
+  local ok_ce, err_ce = pcall(test_gen_c, "abcdef", { 1, 2 }, true)
+  assert(not ok_ce and tostring(err_ce):find("malformed pattern", 1, true))
+
+  -- 41b. Direct BC_JFUNCF dispatch: multi-ret + error unwind + stack growth!
+  local function t2_multi(x, bomb)
+    if bomb then error("T2_BOOM_22A") end
+    return x + 1, x + 2
+  end
+  for i = 1, 200 do
+    local p, q = t2_multi(i, false)
+    assert(p == i + 1 and q == i + 2)
+  end
+  local function t15_call_t2(x, bomb)
+    t2_multi(x, false) -- nres1 == 1
+    local a, b, c = t2_multi(x, bomb) -- nres1 == 4 (2 results + nil)
+    return a, b, c
+  end
+  if ok_jit and jmod.off then jmod.off(t15_call_t2) end
+  for i = 1, 30 do
+    local a, b, c = t15_call_t2(i, false)
+    assert(a == i + 1 and b == i + 2 and c == nil)
+  end
+  local ok_t2e, err_t2e = pcall(t15_call_t2, 5, true)
+  assert(not ok_t2e and tostring(err_t2e):find("T2_BOOM_22A", 1, true))
+
+  -- 41c. Unified STUB_TNEW_ZERO steady-state empty {} + polymorphic Class(props) presize!
+  local function make_empty_t15()
+    return {}
+  end
+  if ok_jit and jmod.off then jmod.off(make_empty_t15) end
+  for i = 1, 100 do
+    local t = make_empty_t15()
+    assert(type(t) == "table" and next(t) == nil)
+  end
+end
+
 print("CONFORMANCE_MJIT_OK")
