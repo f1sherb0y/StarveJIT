@@ -1100,6 +1100,58 @@ int sj_luna_resolve_mfunc(uintptr_t mfunc_raw, intptr_t adj, void *proxy,
    Returns 1 if written inline (SSO active & len <= 15), 0 to call stock 0x1a9c30. */
 int sj_ent_set_prefab_sso_fast(uint8_t *ent, const char *name, uint32_t hash);
 
+/* Round 24 (Opts 67A-67D): Fast cNetworkComponent::Serialize & Inlined
+   PostSerialize, Bullet Step Pipeline (applyDamping / predictIntegratedTransform /
+   createPredictiveContacts / O(N) UnionFind::sortIslands), 33-Class Zero-Lua-API
+   Luna Thunks, and Direct-Bridge Round 24 (+15 verified leaves). */
+
+/* Opt 67A: Zero-virtual-call inlined PostSerialize for 10/11 networked component
+   classes (returns 1 if handled inline, 0 to call stock vtbl[0x88]/vtbl[0xb0]). */
+int sj_netcomp_comp_postser_inline_r24(uint8_t *comp, uintptr_t pie_base);
+
+/* Opt 67A: Exact Uses32BitSize check for known networked components
+   (returns 1 for Net6C28/MapExplorer, 0 for the other 10 classes, -1 unknown). */
+int sj_netcomp_comp_uses_u32_size_r24(const uint8_t *comp, uintptr_t pie_base);
+
+/* Opt 67A: Write 16-bit or 32-bit length header at byte-aligned bit_ofs
+   matching RakNet BitStream endianness (is_net_order==0 => big-endian). */
+void sj_rm3_bitstream_write_len_hdr(uint8_t *buf, uint32_t bit_ofs,
+                                    uint32_t len_bits, int is32,
+                                    int is_net_order);
+
+/* Opt 67B-1: 8-slot direct-mapped cache for powf(1.0f - damp, dt) in
+   btRigidBody::applyDamping (0x36e6e0). */
+#define SJ_BT_DAMP_CACHE_SIZE 8u
+
+typedef struct SjBtDampCacheSlot {
+  uint32_t damp_bits;
+  uint32_t dt_bits;
+  float    factor;
+  uint32_t valid;
+} SjBtDampCacheSlot;
+
+typedef struct SjBtDampCache {
+  SjBtDampCacheSlot slots[SJ_BT_DAMP_CACHE_SIZE];
+} SjBtDampCache;
+
+float sj_bt_damping_factor_cached(SjBtDampCache *c, float damp, float dt);
+
+/* Opt 67B-2: Zero-angular-velocity fast path for btRigidBody::predictIntegratedTransform
+   (0x36d5d0). Returns 1 if handled inline (angVel == 0), 0 to call stock. */
+int sj_bt_predict_integrated_zero_angvel(const uint8_t *body, float dt,
+                                         uint8_t *out_tr);
+
+/* Opt 67B-4: O(N) path-compression + already-sorted check + counting sort
+   replacing O(N log N) quicksort in btUnionFind::sortIslands (0x3c5830).
+   Returns 1 on success, 0 to fall back to stock. */
+typedef struct SjBtUfElem {
+  int32_t m_id;
+  int32_t m_sz;
+} SjBtUfElem;
+
+int sj_bt_uf_sort_islands_kernel(SjBtUfElem *elems, int n,
+                                 int32_t *counts, SjBtUfElem *tmp);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */

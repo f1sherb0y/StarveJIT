@@ -2461,4 +2461,262 @@ do
   assert(outer_t.cur.n == 200 and outer_t.str == "loop_200")
 end
 
+-- ============================================================================
+-- 43. Round 24A: Polymorphic pairs/IFORL/IITERL unrolling, tab_isempty folding,
+--     polymorphic property-proxy guard, SJ_TAB_NOMETA_INDEX invalidation, and
+--     polymorphic OOP receiver HREF promotion.
+-- ============================================================================
+do
+  -- 43a. Polymorphic closure pairs() inline unrolling (0..16 props + 13-bc body)
+  local function make_factory(props)
+    local c = {}
+    c.__index = function(t, k)
+      local p = rawget(t, "_")[k]
+      if p ~= nil then return p[1] end
+      return getmetatable(t)[k]
+    end
+    c.__newindex = function(t, k, v)
+      local p = rawget(t, "_")[k]
+      if p == nil then rawset(t, k, v)
+      else local old = p[1]; p[1] = v; p[2](t, v, old) end
+    end
+    local mt = {}
+    mt.__call = function(cls, val)
+      local obj = {}
+      if props ~= nil then
+        obj._ = {}
+        for k, v in pairs(props) do
+          obj._[k] = { nil, v }
+        end
+      end
+      setmetatable(obj, c)
+      obj.base_val = val
+      return obj
+    end
+    setmetatable(c, mt)
+    return c
+  end
+  local prop_hits = 0
+  local function on_p(self, v, old) prop_hits = prop_hits + v - (old or 0) end
+  local factories = {}
+  local prop_counts = { 0, 1, 3, 6, 12, 16 }
+  for i = 1, #prop_counts do
+    local pr = {}
+    for p = 1, prop_counts[i] do pr["p" .. p] = on_p end
+    factories[i] = make_factory(pr)
+  end
+  for r = 1, 120 do
+    for i = 1, #factories do
+      local o = factories[i](r)
+      assert(o.base_val == r)
+      if prop_counts[i] >= 1 then
+        o.p1 = 5
+        assert(o.p1 == 5)
+        o.p1 = 7
+        assert(o.p1 == 7)
+      end
+      if prop_counts[i] >= 16 then
+        o.p16 = 3
+        assert(o.p16 == 3)
+      end
+    end
+  end
+  assert(prop_hits == 120 * (5 * 7 + 3))
+
+  -- Wider pairs() loop body (12+ bytecodes, like GoToState SGTagsToEntTags)
+  local tag_map = { busy = "B", idle = "I", attack = "A", moving = "M" }
+  local function apply_tags(dst, active)
+    for k, v in pairs(tag_map) do
+      if active[k] then
+        dst[v] = (dst[v] or 0) + 1
+      else
+        dst[v] = (dst[v] or 0)
+      end
+    end
+  end
+  local acc = {}
+  local act = { busy = true, attack = true }
+  for r = 1, 200 do apply_tags(acc, act) end
+  assert(acc.B == 200 and acc.A == 200 and acc.I == 0 and acc.M == 0)
+
+  -- 43b. Blacklisted BC_IFORL / BC_IITERL inline unrolling (0..25 elements)
+  local function remove_by_val(t, val)
+    for i, v in ipairs(t) do
+      if v == val then
+        table.remove(t, i)
+        break
+      end
+    end
+  end
+  local function sum_small_for(n)
+    local s = 0
+    for i = 1, n do s = s + i end
+    return s
+  end
+  -- First warm up small helpers so their inner loops blacklist if leaving early
+  for r = 1, 100 do
+    local arr = { 10, 20, 30 }
+    remove_by_val(arr, 20)
+    assert(#arr == 2 and arr[1] == 10 and arr[2] == 30)
+  end
+  local tot_for = 0
+  for r = 1, 200 do
+    local n = (r == 195) and 25 or ((r % 4) + 1)
+    tot_for = tot_for + sum_small_for(n)
+    local arr = { 1, 2, 3, 4 }
+    if r == 190 then
+      arr = {}
+      for j = 1, 25 do arr[j] = j end
+      remove_by_val(arr, 24)
+      assert(#arr == 24)
+    else
+      remove_by_val(arr, (r % 5))
+      assert(#arr == ((r % 5 == 0) and 4 or 3))
+    end
+  end
+  assert(tot_for > 0)
+
+  -- 43c. sj_tab_proven_nonempty (next(t) == nil / if next(t)) soundness
+  local empty_cnt, nonempty_cnt = 0, 0
+  local function check_remove_and_next(t, k, do_clear)
+    local v = t[k]
+    if v then
+      if do_clear then t[k] = nil end
+      if next(t) == nil then empty_cnt = empty_cnt + 1
+      else nonempty_cnt = nonempty_cnt + 1 end
+    end
+  end
+  for r = 1, 200 do
+    local t = { a = 1 }
+    check_remove_and_next(t, "a", (r % 2 == 0))
+  end
+  assert(empty_cnt == 100 and nonempty_cnt == 100)
+
+  -- Weak table GC between read and next(t) == nil must NOT fold across GC!
+  local wt = setmetatable({}, { __mode = "v" })
+  local weak_empties = 0
+  for r = 1, 120 do
+    wt.k = { x = r }
+    local tmp = wt.k
+    assert(tmp.x == r)
+    tmp = nil
+    if r >= 100 then
+      collectgarbage("collect")
+    end
+    if next(wt) == nil then weak_empties = weak_empties + 1 end
+  end
+  assert(weak_empties == 21)
+
+  -- Table with only key `false`: `if next(t)` is falsy, `next(t) == nil` is false!
+  local ft = { [false] = 123 }
+  local ft_truthy, ft_isnil = 0, 0
+  for r = 1, 120 do
+    assert(ft[false] == 123)
+    if next(ft) then ft_truthy = ft_truthy + 1 end
+    if next(ft) == nil then ft_isnil = ft_isnil + 1 end
+  end
+  assert(ft_truthy == 0 and ft_isnil == 0)
+
+  -- 43d. Polymorphic property-proxy guard + setfenv soundness
+  local F1 = make_factory({ a = on_p })
+  local F2 = make_factory({ a = on_p })
+  local F3 = make_factory({ a = on_p })
+  local custom_rawset_calls = 0
+  local custom_env = setmetatable({
+    rawget = rawget,
+    getmetatable = getmetatable,
+    rawset = function(t, k, v)
+      custom_rawset_calls = custom_rawset_calls + 1
+      return rawset(t, k, v)
+    end,
+  }, { __index = _G })
+  local objs_d = { F1(1), F2(2), F3(3) }
+  for r = 1, 150 do
+    if r == 100 then
+      setfenv(getmetatable(objs_d[2]).__newindex, custom_env)
+    end
+    for i = 1, 3 do
+      objs_d[i]["dyn_" .. r] = r
+    end
+  end
+  assert(custom_rawset_calls == 51)
+
+  -- 43e. SJ_TAB_NOMETA_INDEX + SJ_TAB_IS_MT2 adversarial invalidation
+  local function make_oop_cls(nf)
+    local c = {}
+    c.__index = c
+    local mt2 = { __call = function(cls, id)
+      local o = { id = id }
+      for f = 1, nf do o["f" .. f] = f end
+      return setmetatable(o, cls)
+    end }
+    return setmetatable(c, mt2), mt2
+  end
+  local C_A, MT2_A = make_oop_cls(3)
+  local C_B, MT2_B = make_oop_cls(12)
+  local oA = C_A(1)
+  local oB = C_B(2)
+  -- Warm up absent lookups through obj -> C -> MT2 (sets SJ_TAB_NOMETA_INDEX!)
+  local sum_e = 0
+  for r = 1, 200 do
+    local o = (r % 2 == 0) and oA or oB
+    local x = o.ghost
+    if x then sum_e = sum_e + x end
+  end
+  assert(sum_e == 0)
+  -- Adversarial #1: reparent C_A via setmetatable(C_A, new_mt2) inside a hot loop
+  local sum_e1 = 0
+  for r = 1, 200 do
+    if r == 120 then
+      setmetatable(C_A, { __index = { ghost = 7 } })
+    end
+    local o = (r % 2 == 0) and oA or oB
+    local x = o.ghost
+    if x then sum_e1 = sum_e1 + x end
+  end
+  assert(sum_e1 == 41 * 7)  -- even r in 120..200 => 41 hits!
+  -- Adversarial #2: mutate MT2_B.__index directly (must trip sj_mt2_index_epoch!)
+  local sum_e2 = 0
+  for r = 1, 200 do
+    if r == 120 then
+      MT2_B.__index = { ghost = 11 }
+    end
+    local x = oB.ghost
+    if x then sum_e2 = sum_e2 + x end
+  end
+  assert(sum_e2 == 81 * 11)
+  -- Adversarial #3: brand-new class after epoch flip still works 100%
+  local C_C, MT2_C = make_oop_cls(6)
+  local oC = C_C(3)
+  local sum_e3 = 0
+  for r = 1, 200 do
+    if r == 100 then rawset(MT2_C, "__index", { ghost = 5 }) end
+    local x = oC.ghost
+    if x then sum_e3 = sum_e3 + x end
+  end
+  assert(sum_e3 == 101 * 5)
+
+  -- 43f. Polymorphic OOP receiver HREF promotion across 16 subclasses with varying hmask
+  local PolySubs, poly_objs = {}, {}
+  for i = 1, 16 do
+    local c = {}
+    c.__index = c
+    local tag = i
+    c.Compute = function(self)
+      return self.x + self.y + tag
+    end
+    PolySubs[i] = c
+    local o = { x = i * 2, y = i * 3 }
+    for f = 1, (i % 4) * 6 + 1 do o["pad_" .. i .. "_" .. f] = f end
+    poly_objs[i] = setmetatable(o, c)
+  end
+  local poly_sum = 0
+  for r = 1, 200 do
+    for i = 1, 16 do
+      poly_sum = poly_sum + poly_objs[i]:Compute()
+    end
+  end
+  assert(poly_sum == 200 * (16 * 17 / 2) * 6)
+end
+
 print("CONFORMANCE_MJIT_OK")
