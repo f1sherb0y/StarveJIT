@@ -1293,6 +1293,135 @@ int sj_dir_ent_retire_is_nonreentrant_r27(const void *netcomp,
                                           const void *ch_beg, const void *ch_end,
                                           const void *fl_beg, const void *fl_end);
 
+/* Round 28 (Opts 71B-71F + 71A-Part1):
+   - Opt 71B: EMPU Phase A overhaul (g_ew_verified_ok fix, zero-Lua-API
+     OnPhysicsWake skip via sj_phys_can_skip_cb_readonly, hoisted
+     ServerSleepPred::operator() 0x2747c0 client snapshot, cEntity::SetSleeping
+     wake OnWake-noop 0x06ea00 skip).
+   - Opt 71C: Bullet bulk-flush m_deferedcollide (bp[0x11d]) + 4-thread parallel
+     SSE2 collideTV with inline group/mask filter & prev_gid dedup + 128-color
+     giant-island constraint solver.
+   - Opt 71D: NetVar 64B event-string slab (15 < len <= 63, all 15 dtor0+dtor1
+     hooked), 1-entry same-GUID entity cache in sj_dir_nv_ctor_common, and
+     cached strlen in SjCstrHashSlot.
+   - Opt 71E: RM3 full-pipeline (PostSerialize clean-replica O(1) skip, initial-
+     sync Serialize support, zero-alloc stack-buffered cEntity::SerializeTags
+     0x1aa7e0, and fast reset-BitStream copy in SendSerializeIfChanged).
+   - Opt 71F: Variadic Physics:SetCollisionMask(1..6) metatable packer + 2-arg
+     Direct-Bridge, net_entity fast paths (value/set(nil)/set_local(nil)), and
+     FindEntities reusable scratch buffer. */
+
+/* Opt 71B: Hoisted ServerSleepPred::operator() (0x2747c0) client snapshot &
+   exact distance/vismask evaluator matching 0x2747c0 + 0x1b2a40. */
+#define SJ_FLUSH_CLIENT_SNAP_MAX 64u
+
+typedef struct SjFlushClientEntry {
+  const void *player_ent;
+  float       px;
+  float       pz;
+  uint64_t    client_bit;
+} SjFlushClientEntry;
+
+typedef struct SjFlushClientSnap {
+  int                valid;
+  uint32_t           count;
+  SjFlushClientEntry entries[SJ_FLUSH_CLIENT_SNAP_MAX];
+} SjFlushClientSnap;
+
+int sj_server_sleep_pred_eval_r28(const SjFlushClientSnap *snap,
+                                  const void *ent,
+                                  const void *root_ent,
+                                  float root_x, float root_z,
+                                  int has_net,
+                                  uint64_t cur_vismask,
+                                  uint8_t cur_sleeping,
+                                  int (*is_descendant_of)(const void *ent, const void *anc),
+                                  uint64_t *out_awake_mask,
+                                  uint8_t *out_should_sleep);
+
+/* Opt 71C-1: Stack-based SSE2 btDbvt::collideTV query matching createProxy
+   (0x393540..0x393790) + addOverlappingPair filter (0x397540) + prev_gid dedup.
+   Returns number of overlapping colliding proxies written (capped at max_out;
+   returns -1 on stack overflow requiring caller fallback). */
+int sj_bt_dbvt_collide_tv_sse2_r28(const uint8_t *root,
+                                   const uint8_t *self_proxy,
+                                   const uint8_t *self_leaf,
+                                   const float q_min[4],
+                                   const float q_max[4],
+                                   int32_t prev_gid,
+                                   int check_filter,
+                                   void **out_other_proxies,
+                                   int max_out);
+
+/* Opt 71C-2: 128-color giant-island constraint solver plan & colorer. */
+#define SJ_BT_SOLVER_MAX_COLORS_128 128u
+
+typedef struct SjBtColorPlan128 {
+  int32_t n_colors;
+  int32_t color_off[SJ_BT_SOLVER_MAX_COLORS_128 + 1u];
+  int32_t overflow_off;
+  int32_t overflow_cnt;
+  int32_t fric_overflow_cnt;
+} SjBtColorPlan128;
+
+int sj_bt_color_constraints_128_r28(int32_t n_bodies, const uint8_t *is_dyn,
+                                    int32_t n_contacts,
+                                    const int32_t *c_body_a,
+                                    const int32_t *c_body_b,
+                                    int32_t n_frics,
+                                    const int32_t *f_contact_idx,
+                                    int32_t *out_contact_order,
+                                    int32_t *out_c_fric0,
+                                    int32_t *out_c_fric1,
+                                    int32_t *out_fric_overflow,
+                                    SjBtColorPlan128 *out_plan);
+
+/* Opt 71D: 64B slab libstdc++ __cxx11::basic_string writer/freer & cached strlen. */
+int    sj_nv_evstr_write_long_r28(uint8_t *nv, SjSlabPool *slab,
+                                  const char *ev, size_t evlen);
+int    sj_nv_evstr_free_if_slab_r28(uint8_t *nv, SjSlabPool *slab);
+size_t sj_cstr_len_cached_r28(SjCstrHashSlot *cache, const char *s);
+
+/* Opt 71E-1: Clean-replica PostSerialize O(1) skip decision kernel. */
+int sj_netcomp_postser_can_skip_clean_r28(uint32_t last_mode, uint32_t bs_bits,
+                                          uint8_t tag_dirty,
+                                          uint8_t nv_ever_dirty);
+
+/* Opt 71E-3: Zero-alloc bit-exact cEntity::SerializeTags (0x1aa7e0) encoder
+   writing into caller's bit buffer (bit_pos updated in-place).
+   Returns 0/1 matching stock SerializeTags return value, or -1 if >63 tags. */
+int sj_ent_serialize_tags_encode_r28(const uint32_t *cur, uint32_t n_cur,
+                                     const uint32_t *prev, uint32_t n_prev,
+                                     int has_prev_vec,
+                                     uint8_t dirty_flag, uint8_t ever_tags_bit,
+                                     uint8_t full_sync, int is_net_order,
+                                     uint8_t *out_buf, uint32_t out_cap_bits,
+                                     uint32_t *io_bit_pos);
+
+/* Opt 71E-4: Fast byte-aligned Reset+Copy for RakNet::BitStream when dst is
+   reset (dst_bits==0) and src_read_off==0 with sufficient dst capacity.
+   Returns 1 if copied inline, 0 to fall back to stock BitStream::Write. */
+int sj_bs_fast_copy_reset_r28(uint8_t *dst_data, uint32_t dst_alloc_bits,
+                              uint32_t *dst_bits_used, uint32_t *dst_read_off,
+                              const uint8_t *src_data, uint32_t src_bits_used,
+                              uint32_t *src_read_off);
+
+/* Opt 71F-1: Variadic Physics:SetCollisionMask (1..6 masks) combiner. */
+int16_t sj_phys_pack_coll_mask_r28(const uint32_t *masks, int count);
+
+/* Opt 71A-Part2: Direct-Bridge Entity:Add* (x9), Sim:CreateEntity,
+   Entity:SetParent(parent_ent), and net_entity:set(inst)/set_local(inst)
+   pure pre-mutation safety & decision kernels. */
+int sj_dir_addcomp_precheck_r28(int has_ents_tab, int ents_has_mt,
+                                int has_inst_tab, int can_setstr,
+                                int has_mt_ref, int has_factory_clist);
+int sj_dir_createent_precheck_r28(int has_ents_tab, int ents_has_mt,
+                                  uint32_t next_guid, int can_setint,
+                                  int has_mt_ref, int has_str_entity);
+int sj_dir_setparent_decide_r28(const void *ent, const void *cur_parent,
+                                const void *new_parent, uint8_t pre_flush_flag);
+uint64_t sj_nv_entity_extract_netid_r28(const uint8_t *ent);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */

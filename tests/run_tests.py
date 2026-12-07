@@ -122,6 +122,30 @@ def test_r12_vm_c():
     print("  [PASS] Round 12A VM/JIT Direct-Bridge & Engine C-API suite (static + dynamic)")
 
 
+def test_r28_bridge_c():
+    src = os.path.join(ROOT, "tests", "c_api", "test_r28_bridge_c.c")
+    inc = os.path.join(ROOT, "vm", "src")
+    lib_a = os.path.join(ROOT, "lib", "libstarvejit.a")
+    lib_dir = os.path.join(ROOT, "lib")
+    with tempfile.TemporaryDirectory() as td:
+        bin_st = os.path.join(td, "test_r28_bridge_c_static")
+        run(["gcc", "-O2", "-Wall", "-Wextra", f"-I{inc}", src, lib_a, "-lm", "-ldl", "-o", bin_st])
+        for mjit in ("1", "0"):
+            env = dict(os.environ, STARVEJIT_MJIT=mjit)
+            out = run([bin_st], env=env, timeout=60)
+            assert "test_r28_bridge_c: PASS" in out, f"Unexpected static output (MJIT={mjit}): {out!r}"
+        so_path = os.path.join(lib_dir, "libstarvejit.so")
+        if os.path.exists(so_path):
+            bin_dyn = os.path.join(td, "test_r28_bridge_c_dyn")
+            run(["gcc", "-O2", "-Wall", "-Wextra", f"-I{inc}", src, f"-L{lib_dir}", "-lstarvejit",
+                 f"-Wl,-rpath,{lib_dir}", "-lm", "-ldl", "-o", bin_dyn])
+            for mjit in ("1", "0"):
+                env = dict(os.environ, STARVEJIT_MJIT=mjit)
+                out_dyn = run([bin_dyn], env=env, timeout=60)
+                assert "test_r28_bridge_c: PASS" in out_dyn, f"Unexpected dyn output (MJIT={mjit}): {out_dyn!r}"
+    print("  [PASS] Round 28A Bridge & Zero-Throw Table Helpers C-API suite (static + dynamic, MJIT=1/0)")
+
+
 def test_r13_core_fast_c():
     src = os.path.join(ROOT, "tests", "c_api", "test_r13_core_fast_c.c")
     inc = os.path.join(ROOT, "vm", "src")
@@ -693,6 +717,12 @@ def main():
     assert "R27_VM_OPT_OK" in run([SJ, "-joff", r27_path], env=env_r10, timeout=60)
     assert "R27_VM_OPT_OK" in run([SJ, r27_path], env=env_r25_m0, timeout=60)
     print("  [PASS] test_r27_vm_opt.lua (STARVEJIT_TNEW_PRESIZE=1 JIT/interp + MJIT=0)")
+    r28_path = os.path.join(ROOT, "tests", "conformance", "test_r28_vm_opt.lua")
+    test_lua_file(r28_path, "R28_VM_OPT_OK")
+    assert "R28_VM_OPT_OK" in run([SJ, r28_path], env=env_r10, timeout=60)
+    assert "R28_VM_OPT_OK" in run([SJ, "-joff", r28_path], env=env_r10, timeout=60)
+    assert "R28_VM_OPT_OK" in run([SJ, r28_path], env=env_r25_m0, timeout=60)
+    print("  [PASS] test_r28_vm_opt.lua (STARVEJIT_TNEW_PRESIZE=1 JIT/interp + MJIT=0)")
     mjit_path = os.path.join(ROOT, "tests", "conformance", "test_mjit.lua")
     test_lua_file(mjit_path, "CONFORMANCE_MJIT_OK")
     env_mjit0 = dict(os.environ, STARVEJIT_MJIT="0")
@@ -710,6 +740,7 @@ def main():
         print("  [SKIP] Stage B recff_c (interpreter-only build: LUAJIT_DISABLE_JIT)")
     test_r3_direct_bridge_c()
     test_r12_vm_c()
+    test_r28_bridge_c()
     test_r13_core_fast_c()
     test_gc_track_a_c()
     test_gc_track_a_remset_reduction()
