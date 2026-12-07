@@ -287,6 +287,353 @@ static void sj_adj_remove_swap(SjBulletAdj *adj, int32_t idx, int32_t last,
   adj->tracked_size = last;
 }
 
+/* =========================================================================
+** Pure-C Opt 7 / Opt 8 / Opt 9A Logic Helpers (host unit-testable)
+** ========================================================================= */
+
+static inline float sj_fabsf(float x)
+{
+  return (x < 0.0f) ? -x : x;
+}
+
+static inline int sj_isfinitef(float x)
+{
+  uint32_t bits;
+  memcpy(&bits, &x, sizeof(bits));
+  return (bits & 0x7f800000U) != 0x7f800000U;
+}
+
+/* --- Opt 7: Bloom NDC AABB Projection & Overlap State -------------------- */
+
+#define SJ_BLOOM_MAX_RECTS 64
+
+typedef struct SjBloomRect {
+  float minx;
+  float miny;
+  float maxx;
+  float maxy;
+} SjBloomRect;
+
+typedef struct SjBloomState {
+  SjBloomRect rects[SJ_BLOOM_MAX_RECTS];
+  int         count;
+  int         fullscreen;
+  int         pv_valid;
+  int32_t     last_view_id;
+  float       pv[16];
+} SjBloomState;
+
+static inline void sj_bloom_reset(SjBloomState *st)
+{
+  st->count = 0;
+  st->fullscreen = 0;
+  st->pv_valid = 0;
+  st->last_view_id = -1;
+}
+
+/* Conservative rotation-invariant upper bound on world matrix scale (>= 1.0). */
+static inline float sj_bloom_mat4_max_scale(const float m[16])
+{
+  float c0 = sj_fabsf(m[0]) + sj_fabsf(m[4]) + sj_fabsf(m[8]);
+  float c1 = sj_fabsf(m[1]) + sj_fabsf(m[5]) + sj_fabsf(m[9]);
+  float c2 = sj_fabsf(m[2]) + sj_fabsf(m[6]) + sj_fabsf(m[10]);
+  float s = c0 > c1 ? c0 : c1;
+  if (c2 > s) s = c2;
+  if (!(s > 1.0f) || !sj_isfinitef(s)) s = 1.0f;
+  return s;
+}
+
+/* Project an axis-aligned world box [x0..x1] x [y0..y1] x [z0..z1] through
+   row-major PV (column-vector convention: clip = PV * [x, y, z, 1]^T).
+   Returns 1 on success, 0 if any corner is behind camera (w <= 0.1) or non-finite. */
+static inline int sj_bloom_project_aabb(const float pv[16],
+                                        float x0, float y0, float z0,
+                                        float x1, float y1, float z1,
+                                        SjBloomRect *out_rect)
+{
+  const float xs[2] = { x0, x1 };
+  const float ys[2] = { y0, y1 };
+  const float zs[2] = { z0, z1 };
+  float minx = 0.0f, miny = 0.0f, maxx = 0.0f, maxy = 0.0f;
+  int first = 1;
+  int ix, iy, iz;
+
+  for (ix = 0; ix < 2; ix++) {
+    float x = xs[ix];
+    float px0 = pv[0] * x + pv[3];
+    float py0 = pv[4] * x + pv[7];
+    float pw0 = pv[12] * x + pv[15];
+    for (iy = 0; iy < 2; iy++) {
+      float y = ys[iy];
+      float pxy0 = px0 + pv[1] * y;
+      float pyy0 = py0 + pv[5] * y;
+      float pwy0 = pw0 + pv[13] * y;
+      for (iz = 0; iz < 2; iz++) {
+        float z = zs[iz];
+        float cw = pwy0 + pv[14] * z;
+        float inv_w, nx, ny;
+        if (!(cw > 0.1f) || !sj_isfinitef(cw))
+          return 0;
+        inv_w = 1.0f / cw;
+        nx = (pxy0 + pv[2] * z) * inv_w;
+        ny = (pyy0 + pv[6] * z) * inv_w;
+        if (!sj_isfinitef(nx) || !sj_isfinitef(ny))
+          return 0;
+        if (first) {
+          minx = maxx = nx;
+          miny = maxy = ny;
+          first = 0;
+        } else {
+          if (nx < minx) minx = nx;
+          if (nx > maxx) maxx = nx;
+          if (ny < miny) miny = ny;
+          if (ny > maxy) maxy = ny;
+        }
+      }
+    }
+  }
+  out_rect->minx = minx;
+  out_rect->miny = miny;
+  out_rect->maxx = maxx;
+  out_rect->maxy = maxy;
+  return 1;
+}
+
+static inline void sj_bloom_add_world_aabb(SjBloomState *st, const float pv[16],
+                                           float x0, float y0, float z0,
+                                           float x1, float y1, float z1)
+{
+  SjBloomRect r;
+  if (st->fullscreen)
+    return;
+  if (st->count >= SJ_BLOOM_MAX_RECTS) {
+    st->fullscreen = 1;
+    return;
+  }
+  if (!sj_bloom_project_aabb(pv, x0, y0, z0, x1, y1, z1, &r)) {
+    st->fullscreen = 1;
+    return;
+  }
+  st->rects[st->count++] = r;
+}
+
+static inline int sj_bloom_rects_overlap(const SjBloomRect *a, const SjBloomRect *b)
+{
+  return !(a->maxx < b->minx || a->minx > b->maxx ||
+           a->maxy < b->miny || a->miny > b->maxy);
+}
+
+static inline int sj_bloom_overlaps_any(const SjBloomState *st, const SjBloomRect *r)
+{
+  int i;
+  for (i = 0; i < st->count; i++) {
+    if (sj_bloom_rects_overlap(r, &st->rects[i]))
+      return 1;
+  }
+  return 0;
+}
+
+/* --- Opt 8: Uniform Value Cache, Hash-Slot Cache & fastanim_bones Trim --- */
+
+#define SJ_UC_VAL_SETS   2048U
+#define SJ_UC_VAL_MASK   (SJ_UC_VAL_SETS - 1U)
+#define SJ_UC_SLOT_CAP   512U
+#define SJ_UC_SLOT_MASK  (SJ_UC_SLOT_CAP - 1U)
+#define SJ_FASTANIM_BONES_HASH 0x16b27f9dU
+
+typedef struct SjUniformValEntry {
+  const void *shader;
+  const void *defs_base;
+  uint32_t    gl_prog;
+  int32_t     gl_loc;
+  uint16_t    type;
+  uint16_t    byte_size;
+  uint8_t     valid;
+  uint8_t     pad[3];
+  uint8_t     bytes[64];
+} SjUniformValEntry;
+
+typedef struct SjUniformValSet {
+  SjUniformValEntry way[2];
+  uint8_t           next_evict;
+} SjUniformValSet;
+
+typedef struct SjUniformValCache {
+  SjUniformValSet sets[SJ_UC_VAL_SETS];
+} SjUniformValCache;
+
+typedef struct SjUniformSlotEntry {
+  uint32_t hash;
+  uint32_t slot_idx;
+  uint32_t gen;
+} SjUniformSlotEntry;
+
+typedef struct SjUniformSlotCache {
+  const void        *last_utable;
+  uint32_t           last_num_slots;
+  uint32_t           gen;
+  SjUniformSlotEntry entries[SJ_UC_SLOT_CAP];
+} SjUniformSlotCache;
+
+static inline uint32_t sj_uc_mix32(uint32_t x)
+{
+  x ^= x >> 16;
+  x *= 0x7feb352dU;
+  x ^= x >> 15;
+  x *= 0x846ca68bU;
+  x ^= x >> 16;
+  return x;
+}
+
+static inline void sj_uc_slot_validate_table(SjUniformSlotCache *sc,
+                                             const void *utable,
+                                             uint32_t num_slots)
+{
+  if (sc->last_utable != utable || num_slots < sc->last_num_slots || sc->gen == 0) {
+    sc->gen++;
+    if (sc->gen == 0) {
+      memset(sc->entries, 0, sizeof(sc->entries));
+      sc->gen = 1;
+    }
+    sc->last_utable = utable;
+  }
+  sc->last_num_slots = num_slots;
+}
+
+static inline int sj_uc_slot_lookup(const SjUniformSlotCache *sc,
+                                    uint32_t hash, uint32_t num_slots,
+                                    uint32_t *out_slot_idx)
+{
+  uint32_t base = sj_uc_mix32(hash) & SJ_UC_SLOT_MASK;
+  uint32_t gen = sc->gen;
+  uint32_t p;
+
+  for (p = 0; p < 4; p++) {
+    const SjUniformSlotEntry *e = &sc->entries[(base + p) & SJ_UC_SLOT_MASK];
+    if (e->gen == gen && e->hash == hash) {
+      if (e->slot_idx < num_slots) {
+        *out_slot_idx = e->slot_idx;
+        return 1;
+      }
+      return 0;
+    }
+  }
+  return 0;
+}
+
+static inline void sj_uc_slot_insert(SjUniformSlotCache *sc,
+                                     uint32_t hash, uint32_t slot_idx)
+{
+  uint32_t base = sj_uc_mix32(hash) & SJ_UC_SLOT_MASK;
+  uint32_t gen = sc->gen;
+  uint32_t p;
+  SjUniformSlotEntry *target = &sc->entries[base];
+
+  for (p = 0; p < 4; p++) {
+    SjUniformSlotEntry *e = &sc->entries[(base + p) & SJ_UC_SLOT_MASK];
+    if (e->gen != gen || e->hash == hash) {
+      target = e;
+      break;
+    }
+  }
+  target->hash = hash;
+  target->slot_idx = slot_idx;
+  target->gen = gen;
+}
+
+/* Returns 1 if the cached uniform value matches (skip GL upload),
+   or 0 if GL upload is required (updating the cache entry). */
+static inline int sj_uc_val_check_and_update(SjUniformValCache *vc,
+                                             const void *shader,
+                                             const void *defs_base,
+                                             uint32_t gl_prog, int32_t gl_loc,
+                                             uint16_t type,
+                                             const void *data, size_t byte_size,
+                                             int force_upload)
+{
+  uint32_t h;
+  SjUniformValSet *set;
+  SjUniformValEntry *e;
+  int w;
+
+  if (gl_prog == 0 || gl_loc < 0 || byte_size == 0 || byte_size > 64)
+    return 0;
+
+  h = (gl_prog * 2654435761U) ^ ((uint32_t)gl_loc * 2246822519U);
+  h ^= h >> 16;
+  set = &vc->sets[h & SJ_UC_VAL_MASK];
+
+  for (w = 0; w < 2; w++) {
+    e = &set->way[w];
+    if (e->valid && e->gl_prog == gl_prog && e->gl_loc == gl_loc) {
+      if (!force_upload &&
+          e->shader == shader &&
+          e->defs_base == defs_base &&
+          e->type == type &&
+          e->byte_size == (uint16_t)byte_size &&
+          memcmp(e->bytes, data, byte_size) == 0) {
+        return 1;
+      }
+      e->shader = shader;
+      e->defs_base = defs_base;
+      e->type = type;
+      e->byte_size = (uint16_t)byte_size;
+      memcpy(e->bytes, data, byte_size);
+      return 0;
+    }
+  }
+
+  if (!set->way[0].valid) {
+    w = 0;
+  } else if (!set->way[1].valid) {
+    w = 1;
+  } else {
+    w = (int)(set->next_evict & 1U);
+    set->next_evict ^= 1U;
+  }
+  e = &set->way[w];
+  e->shader = shader;
+  e->defs_base = defs_base;
+  e->gl_prog = gl_prog;
+  e->gl_loc = gl_loc;
+  e->type = type;
+  e->byte_size = (uint16_t)byte_size;
+  e->valid = 1;
+  memcpy(e->bytes, data, byte_size);
+  return 0;
+}
+
+static inline int sj_fastanim_bone_vec4_count_from_n(uint32_t n)
+{
+  if (n == 0)
+    return 2;
+  if (n >= 32U)
+    return 64;
+  return (int)(n * 2U);
+}
+
+static inline int32_t sj_fastanim_trim_count(int32_t orig_count, int active_vec4s)
+{
+  if (active_vec4s > 0 && active_vec4s < orig_count)
+    return (int32_t)active_vec4s;
+  return orig_count;
+}
+
+/* --- Opt 9A: Bullet stepSimulation maxSubSteps Cap ----------------------- */
+
+static inline int sj_bt_clamp_step_params(int max_sub_steps, float fixed_time_step,
+                                          int cap, float *local_time)
+{
+  if (cap > 0 && max_sub_steps >= 4 &&
+      fixed_time_step > 0.0f && fixed_time_step < 0.02f) {
+    if (max_sub_steps > cap)
+      max_sub_steps = cap;
+    if (local_time && *local_time > fixed_time_step)
+      *local_time = fixed_time_step;
+  }
+  return max_sub_steps;
+}
+
 #ifndef SJ_BULLET_ADJ_UNIT_TEST
 
 /* =========================================================================
@@ -2555,6 +2902,668 @@ static int sj_install_opt6_jit_frame_reset(void)
 #endif /* STARVEJIT_HAS_JIT_FRAME_BUDGET */
 
 /* =========================================================================
+** Opt 7: 100%-Bit-Identical Bloom Occluder Culling
+** ========================================================================= */
+
+typedef void           (*set_render_target_fn)(void *renderer, int32_t rt_handle, int32_t clear_mode);
+typedef const float   *(*get_matrix_fn)(void *renderer, int32_t idx);
+typedef uint8_t        (*does_anim_bloom_fn)(void *anim_data);
+typedef void           (*drawable_render_fn)(void *self, void *renderer, void *a3,
+                                             void *a4, void *a5, uintptr_t a6);
+
+static set_render_target_fn g_orig_set_render_target = NULL;
+static get_matrix_fn        g_get_matrix = NULL;
+static does_anim_bloom_fn   g_does_anim_bloom = NULL;
+static drawable_render_fn   g_orig_anim_render = NULL;
+static drawable_render_fn   g_orig_vfx_render = NULL;
+static drawable_render_fn   g_orig_image_render = NULL;
+
+static SjBloomState g_bloom;
+
+/* Lazily compute PV = P * V for the current camera/view on the renderer's
+   matrix stack (renderer+0x870 = depth, +0x874 = view_id stack). Never calls
+   GetMatrix when depth == 0 (avoids engine assert inside SetRenderTarget). */
+static int sj_bloom_ensure_pv(void *renderer)
+{
+  const uint8_t *r = (const uint8_t *)renderer;
+  uint32_t depth;
+  int32_t view_id;
+  const float *P;
+  const float *V;
+
+  if (!r || !g_get_matrix) {
+    g_bloom.fullscreen = 1;
+    return 0;
+  }
+  depth = *(const uint32_t *)(r + 0x870);
+  if (depth == 0 || depth > 32U) {
+    g_bloom.fullscreen = 1;
+    return 0;
+  }
+  view_id = *(const int32_t *)(r + 0x874 + (size_t)(depth - 1U) * 4U);
+  if (g_bloom.pv_valid && g_bloom.last_view_id == view_id)
+    return 1;
+
+  P = g_get_matrix(renderer, 1);
+  V = g_get_matrix(renderer, 0);
+  if (!P || !V) {
+    g_bloom.fullscreen = 1;
+    return 0;
+  }
+  sj_mat4_mul_win64(g_bloom.pv, P, V);
+  g_bloom.last_view_id = view_id;
+  g_bloom.pv_valid = 1;
+  return 1;
+}
+
+static void sj_set_render_target_hook(void *renderer, int32_t rt_handle, int32_t clear_mode)
+{
+  if (renderer && *(const uint32_t *)((const uint8_t *)renderer + 0x938) == 1U)
+    sj_bloom_reset(&g_bloom);
+  g_orig_set_render_target(renderer, rt_handle, clear_mode);
+}
+
+static void sj_anim_render_bloom_hook(void *self, void *renderer, void *a3,
+                                      void *a4, void *a5, uintptr_t a6)
+{
+  if (renderer && self &&
+      *(const uint32_t *)((const uint8_t *)renderer + 0x938) == 1U) {
+    const uint8_t *d = (const uint8_t *)self;
+    int is_bloomer =
+      (*(const float *)(d + 0xa8) != 0.0f) ||
+      (d[0x1c3] != 0) ||
+      (*(const int32_t *)(d + 0xd0) != -1) ||
+      (*(const uint64_t *)(d + 0x1f8) != 0 && g_does_anim_bloom(self) != 0);
+
+    if (is_bloomer) {
+      if (!g_bloom.fullscreen && sj_bloom_ensure_pv(renderer)) {
+        const float *m = (const float *)(d + 0x18);
+        float he = 8.0f * sj_bloom_mat4_max_scale(m);
+        float cx = m[3], cy = m[7], cz = m[11];
+        sj_bloom_add_world_aabb(&g_bloom, g_bloom.pv,
+                                cx - he, cy - he, cz - he,
+                                cx + he, cy + he, cz + he);
+      }
+    } else if (d[0x131] == 0) { /* mDepthWrite == 0 */
+      if (g_bloom.count == 0 && !g_bloom.fullscreen)
+        return;
+      if (!g_bloom.fullscreen && sj_bloom_ensure_pv(renderer)) {
+        const float *m = (const float *)(d + 0x18);
+        float he = 6.0f * sj_bloom_mat4_max_scale(m);
+        float cx = m[3], cy = m[7], cz = m[11];
+        SjBloomRect rect;
+        if (sj_bloom_project_aabb(g_bloom.pv,
+                                  cx - he, cy - he, cz - he,
+                                  cx + he, cy + he, cz + he, &rect)) {
+          if (!sj_bloom_overlaps_any(&g_bloom, &rect))
+            return;
+        }
+      }
+    }
+  }
+  g_orig_anim_render(self, renderer, a3, a4, a5, a6);
+}
+
+static void sj_vfx_render_bloom_hook(void *self, void *renderer, void *a3,
+                                     void *a4, void *a5, uintptr_t a6)
+{
+  if (renderer && self && !g_bloom.fullscreen &&
+      *(const uint32_t *)((const uint8_t *)renderer + 0x938) == 1U) {
+    const uint8_t *d = (const uint8_t *)self;
+    const uint8_t *vfx_def = *(const uint8_t *const *)(d + 0x60);
+    uint32_t num = *(const uint32_t *)(d + 0x6c);
+
+    if (vfx_def && vfx_def[0x42] != 0 && num != 0) {
+      /* Verified at 0x1400b4a64 / 0x1400b4c72: [self+0x80] is AoS float[3*num]
+         particle positions; vfx_def[0x41] selects emitter-local space ([self+0x18]). */
+      const float *pos = *(const float *const *)(d + 0x80);
+      if (!pos || num > 4096U || !sj_bloom_ensure_pv(renderer)) {
+        g_bloom.fullscreen = 1;
+      } else {
+        float minx = pos[0], maxx = pos[0];
+        float miny = pos[1], maxy = pos[1];
+        float minz = pos[2], maxz = pos[2];
+        uint32_t i;
+        float pv_local[16];
+        const float *pv_use = g_bloom.pv;
+
+        for (i = 1; i < num; i++) {
+          float px = pos[i * 3U + 0U];
+          float py = pos[i * 3U + 1U];
+          float pz = pos[i * 3U + 2U];
+          if (px < minx) minx = px;
+          if (px > maxx) maxx = px;
+          if (py < miny) miny = py;
+          if (py > maxy) maxy = py;
+          if (pz < minz) minz = pz;
+          if (pz > maxz) maxz = pz;
+        }
+        if (vfx_def[0x41] != 0) {
+          sj_mat4_mul_win64(pv_local, g_bloom.pv, (const float *)(d + 0x18));
+          pv_use = pv_local;
+        }
+        sj_bloom_add_world_aabb(&g_bloom, pv_use,
+                                minx - 2.5f, miny - 2.5f, minz - 2.5f,
+                                maxx + 2.5f, maxy + 2.5f, maxz + 2.5f);
+      }
+    }
+  }
+  g_orig_vfx_render(self, renderer, a3, a4, a5, a6);
+}
+
+static void sj_image_render_bloom_hook(void *self, void *renderer, void *a3,
+                                       void *a4, void *a5, uintptr_t a6)
+{
+  if (renderer && self && !g_bloom.fullscreen &&
+      *(const uint32_t *)((const uint8_t *)renderer + 0x938) == 1U) {
+    const uint8_t *img_def = *(const uint8_t *const *)((const uint8_t *)self + 0x18);
+    if (img_def && img_def[0x35] != 0)
+      g_bloom.fullscreen = 1;
+  }
+  g_orig_image_render(self, renderer, a3, a4, a5, a6);
+}
+
+static int sj_install_opt7_bloom_cull(void)
+{
+  static const uint8_t sig_set_rt[16] = {
+    0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c,
+    0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48
+  };
+  static const uint8_t sig_get_mat[16] = {
+    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83,
+    0xec, 0x20, 0x83, 0xb9, 0x70, 0x08, 0x00, 0x00
+  };
+  static const uint8_t sig_bloom_sym[16] = {
+    0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c,
+    0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57
+  };
+  uintptr_t o_rt = 0, o_anim = 0, o_vfx = 0, o_img = 0;
+
+  if (!sj_opt_verify_bytes(0x379fb0UL, sig_set_rt, sizeof(sig_set_rt), "SetRenderTarget") ||
+      !sj_opt_verify_bytes(0x01e6e0UL, sig_get_mat, sizeof(sig_get_mat), "GetMatrix") ||
+      !sj_opt_verify_bytes(0x0f2f80UL, sig_bloom_sym, sizeof(sig_bloom_sym), "DoesAnimHaveAnyBloomingSymbol") ||
+      !sj_opt_verify_vtable_slot(0x4d1350UL, 0, 0x0f4080UL, "cRenderAnimData::Render") ||
+      !sj_opt_verify_vtable_slot(0x4ccfe0UL, 0, 0x0b4910UL, "cVFXEffect::Render") ||
+      !sj_opt_verify_vtable_slot(0x4cff90UL, 0, 0x0e4700UL, "cImageDrawable::Render")) {
+    return 0;
+  }
+
+  sj_bloom_reset(&g_bloom);
+  g_get_matrix      = (get_matrix_fn)(g_opt_exe_base + 0x01e6e0UL);
+  g_does_anim_bloom = (does_anim_bloom_fn)(g_opt_exe_base + 0x0f2f80UL);
+
+  if (!sj_opt_install_detour(0x379fb0UL, sig_set_rt, sizeof(sig_set_rt), 5,
+                             (uintptr_t)sj_set_render_target_hook, &o_rt,
+                             "SetRenderTarget")) {
+    return 0;
+  }
+  g_orig_set_render_target = (set_render_target_fn)o_rt;
+
+  if (!sj_opt_patch_vtable_slot(0x4ccfe0UL, 0, 0x0b4910UL,
+                                (uintptr_t)sj_vfx_render_bloom_hook, &o_vfx,
+                                "cVFXEffect::Render")) {
+    return 0;
+  }
+  g_orig_vfx_render = (drawable_render_fn)o_vfx;
+
+  if (!sj_opt_patch_vtable_slot(0x4cff90UL, 0, 0x0e4700UL,
+                                (uintptr_t)sj_image_render_bloom_hook, &o_img,
+                                "cImageDrawable::Render")) {
+    return 0;
+  }
+  g_orig_image_render = (drawable_render_fn)o_img;
+
+  if (!sj_opt_patch_vtable_slot(0x4d1350UL, 0, 0x0f4080UL,
+                                (uintptr_t)sj_anim_render_bloom_hook, &o_anim,
+                                "cRenderAnimData::Render")) {
+    return 0;
+  }
+  g_orig_anim_render = (drawable_render_fn)o_anim;
+
+  return 1;
+}
+
+/* =========================================================================
+** Opt 8: GLES2 Uniform Value Cache + Hash-Slot Cache + fastanim_bones Trim
+** ========================================================================= */
+
+typedef void (*gl_use_program_fn)(uint32_t program);
+typedef void (*gl_uniform1f_fn)(int32_t location, float v0);
+typedef void (*gl_uniform_fv_fn)(int32_t location, int32_t count, const float *value);
+typedef void (*gl_uniform_mat_fv_fn)(int32_t location, int32_t count,
+                                     uint8_t transpose, const float *value);
+
+typedef void (*apply_uniform_list_fn)(void *stage, void *defs_vec,
+                                      void *utable, void *render_state);
+typedef void (*apply_uniforms_fn)(void *shader, void *utable, void *render_state);
+
+typedef void (*draw_anim_frame_fn)(
+  void *a1, const uint8_t *frame, uintptr_t a3, uintptr_t a4,
+  uintptr_t a5,  uintptr_t a6,  uintptr_t a7,  uintptr_t a8,
+  uintptr_t a9,  uintptr_t a10, uintptr_t a11, uintptr_t a12,
+  uintptr_t a13, uintptr_t a14, uintptr_t a15, uintptr_t a16,
+  uintptr_t a17, uintptr_t a18, uintptr_t a19, uintptr_t a20,
+  uintptr_t a21, uintptr_t a22, uintptr_t a23, uintptr_t a24,
+  uintptr_t a25, uintptr_t a26);
+
+static gl_use_program_fn    *g_iat_glUseProgram = NULL;
+static gl_uniform1f_fn      *g_iat_glUniform1f = NULL;
+static gl_uniform_fv_fn     *g_iat_glUniform1fv = NULL;
+static gl_uniform_fv_fn     *g_iat_glUniform2fv = NULL;
+static gl_uniform_fv_fn     *g_iat_glUniform3fv = NULL;
+static gl_uniform_fv_fn     *g_iat_glUniform4fv = NULL;
+static gl_uniform_mat_fv_fn *g_iat_glUniformMatrix2fv = NULL;
+static gl_uniform_mat_fv_fn *g_iat_glUniformMatrix3fv = NULL;
+static gl_uniform_mat_fv_fn *g_iat_glUniformMatrix4fv = NULL;
+
+static apply_uniform_list_fn g_orig_apply_uniform_list = NULL;
+static apply_uniforms_fn     g_orig_apply_uniforms = NULL;
+static draw_anim_frame_fn    g_orig_draw_anim_frame = NULL;
+
+static SjUniformValCache  g_uc_val_cache;
+static SjUniformSlotCache g_uc_slot_cache;
+static DWORD              g_fastanim_tls_idx = TLS_OUT_OF_INDEXES;
+
+static inline int sj_get_fastanim_bone_count(void)
+{
+  if (g_fastanim_tls_idx == TLS_OUT_OF_INDEXES)
+    return 0;
+  return (int)(intptr_t)TlsGetValue(g_fastanim_tls_idx);
+}
+
+static inline void sj_set_fastanim_bone_count(int count)
+{
+  if (g_fastanim_tls_idx != TLS_OUT_OF_INDEXES)
+    TlsSetValue(g_fastanim_tls_idx, (LPVOID)(intptr_t)count);
+}
+
+static void sj_draw_anim_frame_hook(
+  void *a1, const uint8_t *frame, uintptr_t a3, uintptr_t a4,
+  uintptr_t a5,  uintptr_t a6,  uintptr_t a7,  uintptr_t a8,
+  uintptr_t a9,  uintptr_t a10, uintptr_t a11, uintptr_t a12,
+  uintptr_t a13, uintptr_t a14, uintptr_t a15, uintptr_t a16,
+  uintptr_t a17, uintptr_t a18, uintptr_t a19, uintptr_t a20,
+  uintptr_t a21, uintptr_t a22, uintptr_t a23, uintptr_t a24,
+  uintptr_t a25, uintptr_t a26)
+{
+  int prev = sj_get_fastanim_bone_count();
+  int next = 0;
+
+  if (frame) {
+    uint32_t n = *(const uint32_t *)(frame + 0x20);
+    next = sj_fastanim_bone_vec4_count_from_n(n);
+  }
+  sj_set_fastanim_bone_count(next);
+  g_orig_draw_anim_frame(a1, frame, a3, a4,
+                         a5, a6, a7, a8, a9, a10, a11, a12,
+                         a13, a14, a15, a16, a17, a18, a19, a20,
+                         a21, a22, a23, a24, a25, a26);
+  sj_set_fastanim_bone_count(prev);
+}
+
+static void sj_apply_uniform_list_opt(const void *shader, uint32_t gl_prog,
+                                      uint8_t *stage, uint8_t *defs_vec,
+                                      uint8_t *utable, void *render_state)
+{
+  const uint32_t *idx_it  = *(const uint32_t *const *)(stage + 0x40);
+  const uint32_t *idx_end = *(const uint32_t *const *)(stage + 0x48);
+  const uint8_t *defs_base;
+  uint32_t num_buckets;
+  const uint8_t *const *buckets;
+  uint8_t *stacks_begin;
+  uint8_t *stacks_end;
+  uint32_t num_slots;
+
+  if (idx_it == idx_end)
+    return;
+
+  defs_base    = *(const uint8_t *const *)(defs_vec + 0x08);
+  num_buckets  = *(const uint32_t *)(utable + 0x8018);
+  buckets      = *(const uint8_t *const *const *)(utable + 0x8010);
+  stacks_begin = *(uint8_t **)(utable + 0x8388);
+  stacks_end   = *(uint8_t **)(utable + 0x8390);
+
+  if (!defs_base || num_buckets == 0 || !buckets ||
+      !stacks_begin || stacks_end < stacks_begin) {
+    g_orig_apply_uniform_list(stage, defs_vec, utable, render_state);
+    return;
+  }
+
+  num_slots = (uint32_t)((size_t)(stacks_end - stacks_begin) / 0x90U);
+  sj_uc_slot_validate_table(&g_uc_slot_cache, utable, num_slots);
+
+  for (; idx_it != idx_end; idx_it++) {
+    uint32_t u_idx = *idx_it;
+    const uint8_t *def = defs_base + (size_t)u_idx * 0x48U;
+    uint8_t *b_begin = *(uint8_t **)(def + 0x30);
+    uint8_t *b_end   = *(uint8_t **)(def + 0x38);
+    int32_t type = *(const int32_t *)(def + 0x00);
+    uint8_t *b;
+
+    if (b_end <= b_begin)
+      continue;
+
+    for (b = b_begin; b < b_end; b += 0x18U) {
+      uint32_t hash = *(const uint32_t *)(b + 0x00);
+      uint32_t slot_idx = 0;
+      const uint8_t *st;
+      uint32_t depth;
+      const uint8_t *top;
+      uint32_t ver, prev_ver;
+      const float *data;
+      int32_t gl_loc;
+      int force_upload;
+      int32_t count;
+      size_t byte_size;
+
+      if (!sj_uc_slot_lookup(&g_uc_slot_cache, hash, num_slots, &slot_idx)) {
+        uint32_t bkt = hash % num_buckets;
+        const uint8_t *node = buckets[bkt];
+        const uint8_t *end_sentinel = buckets[num_buckets];
+
+        while (node != NULL) {
+          if (*(const uint32_t *)(node + 0x00) == hash)
+            break;
+          node = *(const uint8_t *const *)(node + 0x08);
+        }
+        if (node == NULL || node == end_sentinel) {
+          g_orig_apply_uniform_list(stage, defs_vec, utable, render_state);
+          return;
+        }
+        slot_idx = *(const uint32_t *)(node + 0x04);
+        if (slot_idx >= num_slots) {
+          g_orig_apply_uniform_list(stage, defs_vec, utable, render_state);
+          return;
+        }
+        sj_uc_slot_insert(&g_uc_slot_cache, hash, slot_idx);
+      }
+
+      st = stacks_begin + (size_t)slot_idx * 0x90U;
+      depth = *(const uint32_t *)(st + 0x88);
+      if (depth == 0) {
+        g_orig_apply_uniform_list(stage, defs_vec, utable, render_state);
+        return;
+      }
+
+      top = (st + 0x08) + ((size_t)(depth - 1U) << 4);
+      ver = *(const uint32_t *)(top + 0x00);
+      prev_ver = *(uint32_t *)(b + 0x10);
+      if (prev_ver == ver)
+        continue;
+
+      *(uint32_t *)(b + 0x10) = ver;
+      data = *(const float *const *)(top + 0x08);
+      gl_loc = *(const int32_t *)(b + 0x14);
+      force_upload = (prev_ver == 0U || prev_ver == 0xffffffffU);
+
+      switch (type) {
+      case 0:
+      case 1:
+        if (!sj_uc_val_check_and_update(&g_uc_val_cache, shader, defs_base,
+                                        gl_prog, gl_loc, (uint16_t)type,
+                                        data, 4U, force_upload)) {
+          (*g_iat_glUniform1f)(gl_loc, data[0]);
+        }
+        break;
+
+      case 2: {
+        intptr_t diff = *(const uint8_t *const *)(def + 0x18) -
+                        *(const uint8_t *const *)(def + 0x10);
+        count = (int32_t)(diff / 24);
+        if (count < 1) count = 1;
+        byte_size = (size_t)count * 8U;
+        if (byte_size > 64U ||
+            !sj_uc_val_check_and_update(&g_uc_val_cache, shader, defs_base,
+                                        gl_prog, gl_loc, (uint16_t)type,
+                                        data, byte_size, force_upload)) {
+          (*g_iat_glUniform2fv)(gl_loc, count, data);
+        }
+        break;
+      }
+
+      case 3: {
+        intptr_t diff = *(const uint8_t *const *)(def + 0x18) -
+                        *(const uint8_t *const *)(def + 0x10);
+        count = (int32_t)(diff / 24);
+        if (count < 1) count = 1;
+        byte_size = (size_t)count * 12U;
+        if (byte_size > 64U ||
+            !sj_uc_val_check_and_update(&g_uc_val_cache, shader, defs_base,
+                                        gl_prog, gl_loc, (uint16_t)type,
+                                        data, byte_size, force_upload)) {
+          (*g_iat_glUniform3fv)(gl_loc, count, data);
+        }
+        break;
+      }
+
+      case 4: {
+        intptr_t diff = *(const uint8_t *const *)(def + 0x18) -
+                        *(const uint8_t *const *)(def + 0x10);
+        count = (int32_t)(diff / 24);
+        if (count < 1) count = 1;
+        if (hash == SJ_FASTANIM_BONES_HASH) {
+          int32_t trimmed = sj_fastanim_trim_count(count, sj_get_fastanim_bone_count());
+          (*g_iat_glUniform4fv)(gl_loc, trimmed, data);
+        } else {
+          byte_size = (size_t)count * 16U;
+          if (byte_size > 64U ||
+              !sj_uc_val_check_and_update(&g_uc_val_cache, shader, defs_base,
+                                          gl_prog, gl_loc, (uint16_t)type,
+                                          data, byte_size, force_upload)) {
+            (*g_iat_glUniform4fv)(gl_loc, count, data);
+          }
+        }
+        break;
+      }
+
+      case 5:
+        if (!sj_uc_val_check_and_update(&g_uc_val_cache, shader, defs_base,
+                                        gl_prog, gl_loc, (uint16_t)type,
+                                        data, 4U, force_upload)) {
+          (*g_iat_glUniform1fv)(gl_loc, 1, data);
+        }
+        break;
+
+      case 6:
+        if (!sj_uc_val_check_and_update(&g_uc_val_cache, shader, defs_base,
+                                        gl_prog, gl_loc, (uint16_t)type,
+                                        data, 16U, force_upload)) {
+          (*g_iat_glUniform2fv)(gl_loc, 2, data);
+        }
+        break;
+
+      case 7:
+        if (!sj_uc_val_check_and_update(&g_uc_val_cache, shader, defs_base,
+                                        gl_prog, gl_loc, (uint16_t)type,
+                                        data, 36U, force_upload)) {
+          (*g_iat_glUniform3fv)(gl_loc, 3, data);
+        }
+        break;
+
+      case 8:
+        if (!sj_uc_val_check_and_update(&g_uc_val_cache, shader, defs_base,
+                                        gl_prog, gl_loc, (uint16_t)type,
+                                        data, 64U, force_upload)) {
+          (*g_iat_glUniform4fv)(gl_loc, 4, data);
+        }
+        break;
+
+      case 10:
+        if (!sj_uc_val_check_and_update(&g_uc_val_cache, shader, defs_base,
+                                        gl_prog, gl_loc, (uint16_t)type,
+                                        data, 16U, force_upload)) {
+          (*g_iat_glUniformMatrix2fv)(gl_loc, 1, 1, data);
+        }
+        break;
+
+      case 15:
+        if (!sj_uc_val_check_and_update(&g_uc_val_cache, shader, defs_base,
+                                        gl_prog, gl_loc, (uint16_t)type,
+                                        data, 36U, force_upload)) {
+          (*g_iat_glUniformMatrix3fv)(gl_loc, 1, 1, data);
+        }
+        break;
+
+      case 20:
+        if (!sj_uc_val_check_and_update(&g_uc_val_cache, shader, defs_base,
+                                        gl_prog, gl_loc, (uint16_t)type,
+                                        data, 64U, force_upload)) {
+          (*g_iat_glUniformMatrix4fv)(gl_loc, 1, 0, data);
+        }
+        break;
+
+      default:
+        /* Restore version so original ApplyUniformList handles error path. */
+        *(uint32_t *)(b + 0x10) = prev_ver;
+        g_orig_apply_uniform_list(stage, defs_vec, utable, render_state);
+        return;
+      }
+    }
+  }
+}
+
+static void sj_apply_uniforms_hook(void *shader, void *utable, void *render_state)
+{
+  uint8_t *s = (uint8_t *)shader;
+  uint8_t *rs = (uint8_t *)render_state;
+  uint32_t gl_prog;
+
+  if (!s || !utable || !rs) {
+    g_orig_apply_uniforms(shader, utable, render_state);
+    return;
+  }
+
+  gl_prog = *(const uint32_t *)(s + 0xec);
+  if (*(uint32_t *)(rs + 0x18) != *(const uint32_t *)(rs + 0x1c)) {
+    (*g_iat_glUseProgram)(gl_prog);
+    *(uint32_t *)(rs + 0x18) = *(const uint32_t *)(rs + 0x1c);
+  }
+
+  sj_apply_uniform_list_opt(shader, gl_prog, s + 0x08, s + 0x158,
+                            (uint8_t *)utable, render_state);
+  sj_apply_uniform_list_opt(shader, gl_prog, s + 0x60, s + 0x158,
+                            (uint8_t *)utable, render_state);
+}
+
+static int sj_install_opt8_uniform_cache(int *out_bones_trim)
+{
+  static const uint8_t sig_apply_uniforms[16] = {
+    0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c,
+    0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57
+  };
+  static const uint8_t sig_apply_list[16] = {
+    0x48, 0x8b, 0xc4, 0x4c, 0x89, 0x40, 0x18, 0x48,
+    0x89, 0x50, 0x10, 0x53, 0x57, 0x48, 0x81, 0xec
+  };
+  static const uint8_t sig_draw_anim[16] = {
+    0x4c, 0x89, 0x4c, 0x24, 0x20, 0x4c, 0x89, 0x44,
+    0x24, 0x18, 0x48, 0x89, 0x54, 0x24, 0x10, 0x48
+  };
+  uintptr_t o_apply = 0, o_apply2 = 0, o_draw = 0;
+
+  *out_bones_trim = 0;
+
+  if (!sj_opt_verify_bytes(0x387610UL, sig_apply_uniforms, sizeof(sig_apply_uniforms), "cShader::ApplyUniforms") ||
+      !sj_opt_verify_bytes(0x386f90UL, sig_apply_list, sizeof(sig_apply_list), "cShader::ApplyUniformList") ||
+      !sj_opt_verify_vtable_slot(0x53f988UL, 0, 0x387610UL, "cShader::ApplyUniforms_vt1")) {
+    return 0;
+  }
+
+  g_iat_glUniform1f        = (gl_uniform1f_fn *)(g_opt_exe_base + 0x4bb590UL);
+  g_iat_glUniform2fv       = (gl_uniform_fv_fn *)(g_opt_exe_base + 0x4bb598UL);
+  g_iat_glUniform3fv       = (gl_uniform_fv_fn *)(g_opt_exe_base + 0x4bb5a0UL);
+  g_iat_glUniform4fv       = (gl_uniform_fv_fn *)(g_opt_exe_base + 0x4bb5a8UL);
+  g_iat_glUniformMatrix2fv = (gl_uniform_mat_fv_fn *)(g_opt_exe_base + 0x4bb5b0UL);
+  g_iat_glUniformMatrix3fv = (gl_uniform_mat_fv_fn *)(g_opt_exe_base + 0x4bb5b8UL);
+  g_iat_glUniformMatrix4fv = (gl_uniform_mat_fv_fn *)(g_opt_exe_base + 0x4bb5c0UL);
+  g_iat_glUniform1fv       = (gl_uniform_fv_fn *)(g_opt_exe_base + 0x4bb5c8UL);
+  g_iat_glUseProgram       = (gl_use_program_fn *)(g_opt_exe_base + 0x4bb628UL);
+
+  if (!*g_iat_glUniform1f || !*g_iat_glUniform2fv || !*g_iat_glUniform3fv ||
+      !*g_iat_glUniform4fv || !*g_iat_glUniformMatrix2fv || !*g_iat_glUniformMatrix3fv ||
+      !*g_iat_glUniformMatrix4fv || !*g_iat_glUniform1fv || !*g_iat_glUseProgram) {
+    if (g_opt_log)
+      g_opt_log("EngineOpt skip UniformCache: unresolved GLESv2 IAT slot");
+    return 0;
+  }
+
+  memset(&g_uc_val_cache, 0, sizeof(g_uc_val_cache));
+  memset(&g_uc_slot_cache, 0, sizeof(g_uc_slot_cache));
+  g_orig_apply_uniform_list = (apply_uniform_list_fn)(g_opt_exe_base + 0x386f90UL);
+
+  if (!sj_opt_patch_vtable_slot(0x53f988UL, 0, 0x387610UL,
+                                (uintptr_t)sj_apply_uniforms_hook, &o_apply,
+                                "cShader::ApplyUniforms_vt1")) {
+    return 0;
+  }
+  g_orig_apply_uniforms = (apply_uniforms_fn)o_apply;
+
+  /* Patch derived shader vtable sharing cShader::ApplyUniforms (0x53f9f0). */
+  if (sj_opt_verify_vtable_slot(0x53f9f0UL, 0, 0x387610UL, "cShader::ApplyUniforms_vt2")) {
+    sj_opt_patch_vtable_slot(0x53f9f0UL, 0, 0x387610UL,
+                             (uintptr_t)sj_apply_uniforms_hook, &o_apply2,
+                             "cShader::ApplyUniforms_vt2");
+  }
+
+  /* Opt 8B: DrawAnimFrame prologue detour to trim fastanim_bones vec4 upload. */
+  if (sj_opt_verify_bytes(0x0f30e0UL, sig_draw_anim, sizeof(sig_draw_anim), "DrawAnimFrame")) {
+    g_fastanim_tls_idx = TlsAlloc();
+    if (g_fastanim_tls_idx != TLS_OUT_OF_INDEXES) {
+      if (sj_opt_install_detour(0x0f30e0UL, sig_draw_anim, sizeof(sig_draw_anim), 5,
+                                (uintptr_t)sj_draw_anim_frame_hook, &o_draw,
+                                "DrawAnimFrame")) {
+        g_orig_draw_anim_frame = (draw_anim_frame_fn)o_draw;
+        *out_bones_trim = 1;
+      }
+    }
+  }
+
+  return 1;
+}
+
+/* =========================================================================
+** Opt 9A: Win64 Client btDiscreteDynamicsWorld::stepSimulation Substep Cap
+** ========================================================================= */
+
+typedef int (*bt_step_sim_fn)(void *world, float timeStep,
+                              int maxSubSteps, float fixedTimeStep);
+
+static bt_step_sim_fn g_orig_bt_step_sim = NULL;
+static int            g_bt_max_substeps = 1;
+
+static int sj_bt_step_simulation_hook(void *world, float timeStep,
+                                      int maxSubSteps, float fixedTimeStep)
+{
+  if (world && g_bt_max_substeps > 0) {
+    float *local_time = (float *)((uint8_t *)world + 0x170);
+    maxSubSteps = sj_bt_clamp_step_params(maxSubSteps, fixedTimeStep,
+                                          g_bt_max_substeps, local_time);
+  }
+  return g_orig_bt_step_sim(world, timeStep, maxSubSteps, fixedTimeStep);
+}
+
+static int sj_install_opt9a_bt_substeps(void)
+{
+  static const uint8_t sig_step_sim[16] = {
+    0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x74,
+    0x24, 0x18, 0x57, 0x48, 0x83, 0xec, 0x30, 0x33
+  };
+  uintptr_t o_step = 0;
+
+  if (!sj_opt_verify_bytes(0x3ddfe0UL, sig_step_sim, sizeof(sig_step_sim),
+                           "btDiscreteDynamicsWorld::stepSimulation")) {
+    return 0;
+  }
+  if (!sj_opt_patch_vtable_slot(0x545830UL, 0, 0x3ddfe0UL,
+                                (uintptr_t)sj_bt_step_simulation_hook, &o_step,
+                                "btDiscreteDynamicsWorld::stepSimulation")) {
+    return 0;
+  }
+  g_orig_bt_step_sim = (bt_step_sim_fn)o_step;
+  return 1;
+}
+
+/* =========================================================================
 ** Public Entrypoint
 ** ========================================================================= */
 
@@ -2568,8 +3577,13 @@ void sj_dst_opt_win64_install(uintptr_t exe_base, int is_client,
   int opt4_mul = 0, opt4_tr = 0;
   int opt5_postupd = 0;
   int opt6_jit_reset = 0;
+  int opt7_bloom = 0;
+  int opt8_uc = 0, opt8_bones = 0;
+  int opt9a_bt_sub = 0;
   int want_opt1, want_opt2, want_opt3, want_opt4, want_opt5, want_opt6;
+  int want_opt7, want_opt8, want_opt9a;
   const char *budget_env;
+  const char *substeps_env;
 
   if (!exe_base || !is_client)
     return;
@@ -2595,6 +3609,20 @@ void sj_dst_opt_win64_install(uintptr_t exe_base, int is_client,
 #else
   want_opt6 = 0;
 #endif
+  want_opt7 = !sj_opt_env_is_disabled("STARVEJIT_DST_OPT_BLOOM_CULL");
+  want_opt8 = !sj_opt_env_is_disabled("STARVEJIT_DST_OPT_UNIFORM_CACHE");
+
+  g_bt_max_substeps = 1;
+  substeps_env = getenv("STARVEJIT_DST_BT_MAX_SUBSTEPS");
+  if (substeps_env && substeps_env[0] != '\0') {
+    char *endp = NULL;
+    long val = strtol(substeps_env, &endp, 10);
+    if (endp != substeps_env && val > 0 && val <= 16)
+      g_bt_max_substeps = (int)val;
+    else
+      g_bt_max_substeps = 0;
+  }
+  want_opt9a = (g_bt_max_substeps > 0);
 
   g_client_net_budget_ms = 5.0;
   budget_env = getenv("STARVEJIT_DST_CLIENT_NET_BUDGET_MS");
@@ -2624,11 +3652,18 @@ void sj_dst_opt_win64_install(uintptr_t exe_base, int is_client,
 #else
   (void)opt6_jit_reset;
 #endif
+  if (want_opt7)
+    opt7_bloom = sj_install_opt7_bloom_cull();
+  if (want_opt8)
+    opt8_uc = sj_install_opt8_uniform_cache(&opt8_bones);
+  if (want_opt9a)
+    opt9a_bt_sub = sj_install_opt9a_bt_substeps();
 
   sj_opt_seal_island();
 
   if (g_opt_log) {
     char pace_buf[48];
+    char bt_sub_buf[24];
     if (!want_opt3)
       snprintf(pace_buf, sizeof(pace_buf), "OFF");
     else if (opt3_pace)
@@ -2637,17 +3672,29 @@ void sj_dst_opt_win64_install(uintptr_t exe_base, int is_client,
     else
       snprintf(pace_buf, sizeof(pace_buf), "SKIP");
 
-    g_opt_log("Client engine opts: Bullet(adj=%s,defer=%s,phys=%s) VisOpt=%s "
-              "NetPace=%s Mat4(mul=%s,tr=%s) PostUpd=%s JitReset=%s",
+    if (!want_opt9a)
+      snprintf(bt_sub_buf, sizeof(bt_sub_buf), "OFF");
+    else if (opt9a_bt_sub)
+      snprintf(bt_sub_buf, sizeof(bt_sub_buf), "%d", g_bt_max_substeps);
+    else
+      snprintf(bt_sub_buf, sizeof(bt_sub_buf), "SKIP");
+
+    g_opt_log("Client engine opts: Bullet(adj=%s,defer=%s,phys=%s,sub=%s) VisOpt=%s "
+              "NetPace=%s Mat4(mul=%s,tr=%s) PostUpd=%s JitReset=%s "
+              "BloomCull=%s UniformCache=%s%s",
               !want_opt1 ? "OFF" : (opt1_adj     ? "ON" : "SKIP"),
               !want_opt1 ? "OFF" : (opt1_defer   ? "ON" : "SKIP"),
               !want_opt1 ? "OFF" : (opt1_phys    ? "ON" : "SKIP"),
+              bt_sub_buf,
               !want_opt2 ? "OFF" : (opt2_vis     ? "ON" : "SKIP"),
               pace_buf,
               !want_opt4 ? "OFF" : (opt4_mul     ? "ON" : "SKIP"),
               !want_opt4 ? "OFF" : (opt4_tr      ? "ON" : "SKIP"),
               !want_opt5 ? "OFF" : (opt5_postupd ? "ON" : "SKIP"),
-              !want_opt6 ? "OFF" : (opt6_jit_reset ? "ON" : "SKIP"));
+              !want_opt6 ? "OFF" : (opt6_jit_reset ? "ON" : "SKIP"),
+              !want_opt7 ? "OFF" : (opt7_bloom   ? "ON" : "SKIP"),
+              !want_opt8 ? "OFF" : (opt8_uc      ? "ON" : "SKIP"),
+              (want_opt8 && opt8_uc && opt8_bones) ? "+BoneTrim" : "");
   }
 }
 

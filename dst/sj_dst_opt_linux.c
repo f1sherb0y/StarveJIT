@@ -1006,6 +1006,53 @@
 #define DST_OFF_DB_ANIM_SETRAYTEST_M     0x0d04d0UL
 #define DST_OFF_DB_ANIM_SETRAYTEST_FN    0x0b5260UL
 
+/* Round 12 (Opts 51-55) verified Build 765779 offsets */
+/* Opt 51B: RM3::Dereference + Connection_RM3::DereferenceFromConstructedList */
+#define DST_OFF_RM3_DEREFERENCE          0x30c7f0UL
+#define DST_OFF_RM3_DEREF_CONSTRUCTED    0x30c670UL
+#define DST_OFF_NETCOMP_VTBL             0x51edf0UL
+
+/* Opt 53D: net_ushortarray Luna thunk, set/set_local regs, dtor0 & Deserialize */
+#define DST_OFF_DB_NV_USHORTARR_THUNK    0x1904f0UL
+#define DST_OFF_DB_NV_USHORTARR_SL_REG   0x52ab40UL
+#define DST_OFF_DB_NV_USHORTARR_SET_REG  0x52ab60UL
+#define DST_OFF_NV_DTOR0_USHORTARRAY     0x18eea0UL
+#define DST_OFF_NV_DESER_USHORTARRAY     0x198190UL
+
+/* Opt 54B/C: SimProxy::CreateEntity + EntityProxy + 5 cComponentProxy del_dtors */
+#define DST_OFF_SIM_PROXY_CREATE_ENTITY  0x1ca160UL
+#define DST_OFF_EM_CREATE_ENTITY         0x1b3bf0UL
+#define DST_OFF_ENTITY_PROXY_COUNTER     0x580de4UL
+#define DST_OFF_COMP_PROXY_DTOR1_NET     0x0f32b0UL
+#define DST_OFF_COMP_PROXY_DTOR1_TR      0x0aca10UL
+#define DST_OFF_COMP_PROXY_DTOR1_ANIM    0x0cd970UL
+#define DST_OFF_COMP_PROXY_DTOR1_SND     0x0fa930UL
+#define DST_OFF_COMP_PROXY_DTOR1_PHYS    0x12c090UL
+
+/* Opt 55C: btCollisionWorld::updateAabbs (vtable-only in Build 765779) */
+#define DST_OFF_BT_UPDATE_AABBS_FN       0x3884d0UL
+#define DST_OFF_BT_CW_UPDATE_AABBS_SL1   0x51c1a0UL
+#define DST_OFF_BT_CW_UPDATE_AABBS_SL2   0x521ce0UL
+#define DST_OFF_BT_CW_UPDATE_AABBS_SL3   0x521e08UL
+
+/* Round 13 (Opts 56, 57, 58, 55D) verified Build 765779 offsets */
+/* Opt 57C: Batched RM3 BroadcastDestructionList & LastSerializationResult dtor */
+#define DST_OFF_RM3_BCAST_DESTRUCT_LIST  0x30db40UL
+#define DST_OFF_RM3_BCAST_DESTRUCT       0x30deb0UL
+#define DST_OFF_RM3_LSR_DELETE           0x30aeb0UL
+#define DST_OFF_NM_GET_SERVER_ADDR       0x1fe230UL
+#define DST_OFF_SYSADDR_NE               0x2ec990UL
+#define DST_OFF_UNASSIGNED_SYSADDR       0x580280UL
+
+/* Opt 55D: btSequentialImpulseConstraintSolver giant-island parallel solver */
+#define DST_OFF_BT_SOLVER_VTBL           0x51bfa8UL
+#define DST_OFF_BT_SOLVER_SETUP          0x376fb0UL
+#define DST_OFF_BT_SOLVER_ITERS          0x3731c0UL
+#define DST_OFF_BT_SOLVER_FINISH         0x3735c0UL
+#define DST_OFF_BT_SOLVER_ROW_GENERIC    0x374660UL
+#define DST_OFF_BT_SOLVER_ROW_LOWER      0x374900UL
+#define DST_OFF_BT_SOLVER_SPLIT_IMPULSE  0x374b90UL
+
 #ifndef STARVEJIT_OPT_UNIT_TEST
 #define SJ_WAKE_BUDGET_DEFAULT           40
 #define SJ_WAKE_HEAVY_MS_DEFAULT         12
@@ -2480,12 +2527,29 @@ static int g_opt_flush_fast     = 1;
 static int g_opt_addtag_fast    = 1;
 static int g_opt_spawn_c_direct = 1;
 
-/* Opt 46A: Per-FlushPendingEntities wake verification & Ents batch context. */
+/* Round 12 feature flags (set in sj_dst_opt_linux_init; default 1 for unit tests). */
+static int g_opt_empu_v2         = 1;
+static int g_opt_emwu_fast       = 1;
+static int g_opt_nv_direct_v2    = 1;
+static int g_opt_spawn_entity_v2 = 1;
+static int g_opt_bullet_mt_v3    = 1;
+
+/* Round 13 feature flags (set in sj_dst_opt_linux_init; default 1 for unit tests). */
+static int g_opt_net_wall_fast   = 1;
+static int g_opt_empu_v3         = 1;
+static int g_opt_anim_rgba_dedup = 1;
+static int g_opt_bullet_solver_mt = 1;
+
+/* Opt 46A + Opt 51A: Per-FlushPendingEntities wake verification & Ents batch context. */
 typedef struct SjFlushWakeBatch {
   void *L;
   int ew_verified;
   int pw_verified;
+  int es_verified;
   int ents_verified;
+  int ew_recheck;
+  int pw_recheck;
+  int es_recheck;
   int heavy_frame_hit;
 } SjFlushWakeBatch;
 
@@ -4409,6 +4473,7 @@ static int install_opt_vismask_and_pacing(int want_vismask, int budget,
 #define SJ_NV_MAX_VARS         256u
 #define SJ_NV_MASK_WORDS       (SJ_NV_MAX_VARS / 64u)
 #define SJ_NV_EV_DIRTY_MAX     32u
+#define SJ_NV_EV_DIRTY_INLINE  4u
 
 typedef struct SjEntNetCache {
   void *ent;
@@ -4427,6 +4492,7 @@ typedef struct SjEntNetCache {
   uint8_t ev_dirty_overflow;
   uint8_t ev_dirty_pad[2];
   uint8_t *inline_vars[8];
+  uint8_t *ev_dirty_inline[SJ_NV_EV_DIRTY_INLINE];
   uint8_t **ev_dirty_list;
 } SjEntNetCache;
 #endif
@@ -4556,10 +4622,10 @@ static void sj_ev_dirty_slab_free(uint8_t **slab)
 
 SJ_OPT_API void sj_ent_cache_clear_ev_dirty(SjEntNetCache *c)
 {
-  if (c->ev_dirty_list) {
+  if (c->ev_dirty_list && c->ev_dirty_list != c->ev_dirty_inline) {
     sj_ev_dirty_slab_free(c->ev_dirty_list);
-    c->ev_dirty_list = NULL;
   }
+  c->ev_dirty_list = NULL;
   c->ev_dirty_cnt = 0;
   c->ev_dirty_overflow = 0;
 }
@@ -4758,6 +4824,14 @@ static void sj_ent_cache_record_ev_dirty_nv(SjEntNetCache *c, uint8_t *nv)
   if (c->ev_dirty_overflow)
     return;
   if (!c->ev_dirty_list) {
+    /* Opt 56: Use 4-slot inline buffer inside SjEntNetCache (zero slab alloc/free
+       for >99% of spawned entities that only dirty actioncomponentsdirty/namedirty!). */
+    if (g_opt_net_wall_fast) {
+      c->ev_dirty_list = c->ev_dirty_inline;
+      c->ev_dirty_inline[0] = nv;
+      c->ev_dirty_cnt = 1;
+      return;
+    }
     c->ev_dirty_list = sj_ev_dirty_slab_alloc();
     if (!c->ev_dirty_list) {
       c->ev_dirty_overflow = 1;
@@ -4770,6 +4844,24 @@ static void sj_ent_cache_record_ev_dirty_nv(SjEntNetCache *c, uint8_t *nv)
   for (i = 0; i < c->ev_dirty_cnt; i++) {
     if (c->ev_dirty_list[i] == nv)
       return;
+  }
+  if (c->ev_dirty_list == c->ev_dirty_inline) {
+    if (c->ev_dirty_cnt < SJ_NV_EV_DIRTY_INLINE) {
+      c->ev_dirty_inline[c->ev_dirty_cnt++] = nv;
+      return;
+    }
+    /* Promote from 4-slot inline buffer to 32-slot slab. */
+    {
+      uint8_t **slab = sj_ev_dirty_slab_alloc();
+      if (!slab) {
+        c->ev_dirty_overflow = 1;
+        return;
+      }
+      memcpy(slab, c->ev_dirty_inline, SJ_NV_EV_DIRTY_INLINE * sizeof(uint8_t *));
+      c->ev_dirty_list = slab;
+      c->ev_dirty_list[c->ev_dirty_cnt++] = nv;
+      return;
+    }
   }
   if (c->ev_dirty_cnt < SJ_NV_EV_DIRTY_MAX) {
     c->ev_dirty_list[c->ev_dirty_cnt++] = nv;
@@ -4974,23 +5066,188 @@ SJ_OPT_API int sj_ushort_vec_diff(const uint16_t *old_arr, size_t old_n,
   return (memcmp(old_arr, new_arr, old_n * sizeof(uint16_t)) != 0) ? 1 : 0;
 }
 
+/* Opt 53D: Lock-free 32B (<=16 u16) & 64B (<=32 u16) backing-buffer slabs for
+   net_ushortarray (eliminating ~10,000 operator new/delete pairs on F#35). */
+SJ_OPT_API void *sj_u16vec_slab_alloc(SjSlabPool *s16, SjSlabPool *s32,
+                                      size_t need_elems, size_t *out_cap,
+                                      void *(*fallback_alloc)(size_t))
+{
+  if (need_elems <= 16u && s16) {
+    void *p = sj_slab_alloc(s16);
+    if (p) {
+      if (out_cap) *out_cap = 16u;
+      return p;
+    }
+  }
+  if (need_elems <= 32u && s32) {
+    void *p = sj_slab_alloc(s32);
+    if (p) {
+      if (out_cap) *out_cap = 32u;
+      return p;
+    }
+  }
+  if (fallback_alloc) {
+    size_t cap = (need_elems < 8u) ? 8u : need_elems;
+    void *p = fallback_alloc(cap * sizeof(uint16_t));
+    if (p) {
+      if (out_cap) *out_cap = cap;
+      return p;
+    }
+  }
+  if (out_cap) *out_cap = 0;
+  return NULL;
+}
+
+SJ_OPT_API void sj_u16vec_slab_free(SjSlabPool *s16, SjSlabPool *s32, void *ptr,
+                                    void (*fallback_free)(void *))
+{
+  if (!ptr)
+    return;
+  if (s16 && sj_slab_free(s16, ptr))
+    return;
+  if (s32 && sj_slab_free(s32, ptr))
+    return;
+  if (fallback_free)
+    fallback_free(ptr);
+}
+
+static SjSlabPool g_slab_u16vec16;
+static SjSlabPool g_slab_u16vec32;
+static int g_slab_u16vec_active = 0;
+
+static void *sj_u16vec_op_new_wrap(size_t sz)
+{
+  typedef void *(*op_new_fn)(size_t s);
+  return ((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(sz);
+}
+
+static void sj_u16vec_op_del_wrap(void *p)
+{
+  typedef void (*op_del_fn)(void *ptr);
+  ((op_del_fn)(g_opt_pie + DST_OFF_OP_DELETE))(p);
+}
+
+static void sj_nv_u16vec_free_buf(void *buf)
+{
+  if (!buf)
+    return;
+  if (g_slab_u16vec_active) {
+    sj_u16vec_slab_free(&g_slab_u16vec16, &g_slab_u16vec32, buf,
+                        sj_u16vec_op_del_wrap);
+    return;
+  }
+  sj_u16vec_op_del_wrap(buf);
+}
+
+/* Migrate slab-owned u16vec buffer to operator new before invoking any stock
+   fallback (g_orig_nv_set[13], set_local, Deserialize) so operator delete NEVER
+   receives a slab pointer. */
+static void sj_nv_u16vec_unslab(uint8_t *n)
+{
+  uint16_t *beg;
+  if (!g_slab_u16vec_active || !n)
+    return;
+  beg = *(uint16_t **)(n + 0x40);
+  if (!beg)
+    return;
+  if (!sj_slab_owns(&g_slab_u16vec16, beg) &&
+      !sj_slab_owns(&g_slab_u16vec32, beg))
+    return;
+  {
+    uint16_t *end = *(uint16_t **)(n + 0x48);
+    size_t len = (end > beg) ? (size_t)(end - beg) : 0;
+    size_t new_cap = (len < 8u) ? 8u : len;
+    uint16_t *nbuf = (uint16_t *)sj_u16vec_op_new_wrap(new_cap * sizeof(uint16_t));
+    if (!nbuf)
+      return;
+    if (len > 0)
+      memcpy(nbuf, beg, len * sizeof(uint16_t));
+    sj_nv_u16vec_free_buf(beg);
+    *(uint16_t **)(n + 0x40) = nbuf;
+    *(uint16_t **)(n + 0x48) = nbuf + len;
+    *(uint16_t **)(n + 0x50) = nbuf + new_cap;
+  }
+}
+
+typedef void (*nv_dtor0_fn)(void *nv);
+typedef void (*nv_deser_fn)(void *nv, void *bs, uint8_t flag);
+static nv_dtor0_fn g_orig_nv_dtor0_13 = NULL;
+static nv_deser_fn g_orig_nv_deser_13 = NULL;
+
+static void sj_nv_dtor0_13_hook(void *nv)
+{
+  sj_nv_u16vec_unslab((uint8_t *)nv);
+  g_orig_nv_dtor0_13(nv);
+}
+
+static void sj_nv_deser_13_hook(void *nv, void *bs, uint8_t flag)
+{
+  sj_nv_u16vec_unslab((uint8_t *)nv);
+  g_orig_nv_deser_13(nv, bs, flag);
+}
+
 #ifndef STARVEJIT_OPT_UNIT_TEST
+static int sj_nv_ushortarray_apply_u16s(uint8_t *n, const uint16_t *tmp,
+                                        size_t len)
+{
+  uint16_t *beg   = *(uint16_t **)(n + 0x40);
+  uint16_t *end   = *(uint16_t **)(n + 0x48);
+  uint16_t *cap_p = *(uint16_t **)(n + 0x50);
+  size_t old_n = (size_t)(end - beg);
+  size_t cap   = (size_t)(cap_p - beg);
+  int changed  = sj_ushort_vec_diff(beg, old_n, tmp, len);
+
+  if (changed) {
+    if (len > cap) {
+      uint16_t *nbuf;
+      size_t new_cap = 0;
+      if (g_slab_u16vec_active && len <= 32u) {
+        nbuf = (uint16_t *)sj_u16vec_slab_alloc(
+            &g_slab_u16vec16, &g_slab_u16vec32, len, &new_cap,
+            sj_u16vec_op_new_wrap);
+      } else {
+        new_cap = (cap == 0) ? 8u : cap * 2u;
+        if (new_cap < len) new_cap = len;
+        nbuf = (uint16_t *)sj_u16vec_op_new_wrap(new_cap * sizeof(uint16_t));
+      }
+      if (!nbuf)
+        return -1;
+      if (len > 0)
+        memcpy(nbuf, tmp, len * sizeof(uint16_t));
+      if (beg)
+        sj_nv_u16vec_free_buf(beg);
+      *(uint16_t **)(n + 0x40) = nbuf;
+      *(uint16_t **)(n + 0x48) = nbuf + len;
+      *(uint16_t **)(n + 0x50) = nbuf + new_cap;
+    } else {
+      if (len > 0)
+        memcpy(beg, tmp, len * sizeof(uint16_t));
+      *(uint16_t **)(n + 0x48) = beg + len;
+    }
+  }
+  return changed;
+}
+
 /* Fast dense-array reader for net_ushortarray:set / set_local (0x197fd0).
    Returns >= 0 (1=changed, 0=unchanged) on fast-path completion, or -1 to
    fall back cleanly to stock 0x198110/0x198170 with zero mutation. */
 static int sj_nv_ushortarray_read_dense(uint8_t *n, lua_State *L)
 {
-  typedef void *(*op_new_fn)(size_t sz);
-  typedef void (*op_del_fn)(void *p);
   uint16_t tmp[64];
   size_t len, i;
   int top;
-  uint16_t *beg, *end, *cap_p;
-  size_t old_n, cap;
-  int changed;
 
   if (!g_opt_fast_addnet || lua_type(L, 1) != LUA_TTABLE)
     return -1;
+
+#ifdef STARVEJIT_HAS_R12_TABLE_HELPERS
+  if (g_opt_nv_direct_v2) {
+    int rlen = starvejit_read_dense_u16_array(L, 1, tmp, 64);
+    if (rlen < 0)
+      return -1;
+    return sj_nv_ushortarray_apply_u16s(n, tmp, (size_t)rlen);
+  }
+#endif
 
   len = lua_objlen(L, 1);
   if (len > 64u)
@@ -5034,35 +5291,7 @@ static int sj_nv_ushortarray_read_dense(uint8_t *n, lua_State *L)
   }
   lua_settop(L, top);
 
-  beg   = *(uint16_t **)(n + 0x40);
-  end   = *(uint16_t **)(n + 0x48);
-  cap_p = *(uint16_t **)(n + 0x50);
-  old_n = (size_t)(end - beg);
-  cap   = (size_t)(cap_p - beg);
-
-  changed = sj_ushort_vec_diff(beg, old_n, tmp, len);
-  if (changed) {
-    if (len > cap) {
-      size_t new_cap = (cap == 0) ? 8u : cap * 2u;
-      if (new_cap < len) new_cap = len;
-      uint16_t *nbuf = (uint16_t *)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(
-          new_cap * sizeof(uint16_t));
-      if (!nbuf)
-        return -1;
-      if (len > 0)
-        memcpy(nbuf, tmp, len * sizeof(uint16_t));
-      if (beg)
-        ((op_del_fn)(g_opt_pie + DST_OFF_OP_DELETE))(beg);
-      *(uint16_t **)(n + 0x40) = nbuf;
-      *(uint16_t **)(n + 0x48) = nbuf + len;
-      *(uint16_t **)(n + 0x50) = nbuf + new_cap;
-    } else {
-      if (len > 0)
-        memcpy(beg, tmp, len * sizeof(uint16_t));
-      *(uint16_t **)(n + 0x48) = beg + len;
-    }
-  }
-  return changed;
+  return sj_nv_ushortarray_apply_u16s(n, tmp, len);
 }
 
 static void sj_nv_enqueue_dirty_owner(uint8_t *owner, uint8_t *n)
@@ -5128,6 +5357,7 @@ static int sj_nv_set_13(void *nv, void *L)
     }
     return 0;
   }
+  sj_nv_u16vec_unslab(n);
 #endif
   return sj_nv_set_common(nv, L, g_orig_nv_set[13]);
 }
@@ -5149,9 +5379,69 @@ static int sj_nv_sl_13(void *nv, void *L)
     }
     return 0;
   }
+  sj_nv_u16vec_unslab(n);
 #endif
   return sj_nv_set_local_common(nv, L, g_orig_nv_set_local[13]);
 }
+
+#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_R12_TABLE_HELPERS) && defined(STARVEJIT_HAS_DIRECT_CFUNC_R12)
+/* Opt 53D: Direct-Bridge net_ushortarray:set & set_local via SJ_DARG_TAB_PTR. */
+static int32_t sj_dir_nv_ushortarray_set(void *nv, void *tab_ptr)
+{
+  uint8_t *n = (uint8_t *)nv;
+  uint16_t tmp[64];
+  int len, changed;
+  if (!n || !tab_ptr || !g_opt_nv_direct_v2)
+    return -1;
+  len = starvejit_read_dense_u16_table(tab_ptr, tmp, 64);
+  if (len < 0)
+    return -1;
+  changed = sj_nv_ushortarray_apply_u16s(n, tmp, (size_t)len);
+  if (changed < 0)
+    return -1;
+  if (changed || (n[0x08] & 0x04u)) {
+    uint8_t *owner = *(uint8_t **)(n + 0x30);
+    if (g_opt_netvar_evfast && !sj_nv_has_event_name(n)) {
+      n[0x08] = 0x0au;
+      if (owner) {
+        SjEntNetCache *c;
+        owner[0x1a9] |= 0x02u;
+        c = sj_ent_cache_get(owner, 0);
+        if (c) sj_ent_cache_on_set(c, n);
+      }
+    } else {
+      n[0x08] = 0x0bu;
+      sj_nv_enqueue_dirty_owner(owner, n);
+    }
+  }
+  return 0;
+}
+
+static int32_t sj_dir_nv_ushortarray_set_local(void *nv, void *tab_ptr)
+{
+  uint8_t *n = (uint8_t *)nv;
+  uint16_t tmp[64];
+  int len, changed;
+  uint8_t *owner;
+  if (!n || !tab_ptr || !g_opt_nv_direct_v2)
+    return -1;
+  len = starvejit_read_dense_u16_table(tab_ptr, tmp, 64);
+  if (len < 0)
+    return -1;
+  changed = sj_nv_ushortarray_apply_u16s(n, tmp, (size_t)len);
+  if (changed < 0)
+    return -1;
+  if (n[0x08] != 0x0bu)
+    n[0x08] |= 0x0cu;
+  owner = *(uint8_t **)(n + 0x30);
+  if (owner) {
+    owner[0x1a8] |= 0x02u;
+    SjEntNetCache *c = sj_ent_cache_get(owner, 0);
+    if (c) sj_ent_cache_on_set_local(c, n);
+  }
+  return 0;
+}
+#endif
 
 #define DEFINE_NV_HOOKS(i) \
   static int sj_nv_set_##i(void *nv, void *L) { \
@@ -5494,6 +5784,160 @@ SJ_OPT_API uint32_t sj_string_hash_fast_len(const char *s, size_t len)
   return h;
 }
 
+/* Opt 53A: 512-slot GC-safe interned-string SDBM hash cache (single 64B cache
+   line per slot; exact byte verification guarantees zero GC-reuse collisions). */
+#ifndef STARVEJIT_OPT_UNIT_TEST
+#define SJ_NV_HASH_CACHE_SIZE 512u
+#define SJ_NV_HASH_CACHE_MASK (SJ_NV_HASH_CACHE_SIZE - 1u)
+#define SJ_NV_HASH_KEY_MAX    40u
+
+typedef struct SjNvHashSlot {
+  const char *ptr;
+  uint32_t len;
+  uint32_t hash;
+  char key[SJ_NV_HASH_KEY_MAX];
+} SjNvHashSlot;
+#endif
+
+#ifndef STARVEJIT_OPT_UNIT_TEST
+static SjNvHashSlot g_nv_hash_cache[SJ_NV_HASH_CACHE_SIZE];
+#endif
+
+SJ_OPT_API uint32_t sj_nv_hash_cached(SjNvHashSlot *cache, const char *s,
+                                      size_t len)
+{
+  uint32_t idx, h;
+  SjNvHashSlot *sl;
+  if (!s || len == 0)
+    return 0u;
+  if (!cache || len > SJ_NV_HASH_KEY_MAX)
+    return sj_string_hash_fast_len(s, len);
+  idx = (uint32_t)((((uintptr_t)s >> 4) ^ ((uintptr_t)s >> 12) ^
+                    ((uint32_t)len * 2654435761u)) & SJ_NV_HASH_CACHE_MASK);
+  sl = &cache[idx];
+  if (sl->ptr == s && sl->len == (uint32_t)len &&
+      memcmp(sl->key, s, len) == 0)
+    return sl->hash;
+  h = sj_string_hash_fast_len(s, len);
+  sl->ptr = s;
+  sl->len = (uint32_t)len;
+  sl->hash = h;
+  memcpy(sl->key, s, len);
+  return h;
+}
+
+/* Opt 53B: Inline GNU libstdc++ std::_Rb_tree_insert_and_rebalance.
+   Layout: +0x00 uint32_t color (0=red, 1=black), +0x08 parent, +0x10 left,
+           +0x18 right. Header: +0x00 color=0, +0x08 root, +0x10 leftmost,
+           +0x18 rightmost. */
+typedef struct SjRbNodeBase {
+  uint32_t color;
+  uint32_t pad;
+  struct SjRbNodeBase *parent;
+  struct SjRbNodeBase *left;
+  struct SjRbNodeBase *right;
+} SjRbNodeBase;
+
+static inline void sj_rb_rotate_left(SjRbNodeBase *x, SjRbNodeBase **root_ptr)
+{
+  SjRbNodeBase *y = x->right;
+  x->right = y->left;
+  if (y->left != NULL)
+    y->left->parent = x;
+  y->parent = x->parent;
+  if (x == *root_ptr)
+    *root_ptr = y;
+  else if (x == x->parent->left)
+    x->parent->left = y;
+  else
+    x->parent->right = y;
+  y->left = x;
+  x->parent = y;
+}
+
+static inline void sj_rb_rotate_right(SjRbNodeBase *x, SjRbNodeBase **root_ptr)
+{
+  SjRbNodeBase *y = x->left;
+  x->left = y->right;
+  if (y->right != NULL)
+    y->right->parent = x;
+  y->parent = x->parent;
+  if (x == *root_ptr)
+    *root_ptr = y;
+  else if (x == x->parent->right)
+    x->parent->right = y;
+  else
+    x->parent->left = y;
+  y->right = x;
+  x->parent = y;
+}
+
+SJ_OPT_API void sj_rbtree_insert_and_rebalance(int insert_left, void *x_ptr,
+                                               void *p_ptr, void *header_ptr)
+{
+  SjRbNodeBase *x = (SjRbNodeBase *)x_ptr;
+  SjRbNodeBase *p = (SjRbNodeBase *)p_ptr;
+  SjRbNodeBase *hdr = (SjRbNodeBase *)header_ptr;
+  SjRbNodeBase **root_ptr = &hdr->parent;
+
+  x->parent = p;
+  x->left = NULL;
+  x->right = NULL;
+  x->color = 0u; /* _S_red */
+
+  if (insert_left) {
+    p->left = x; /* Also sets hdr->left = x when p == hdr */
+    if (p == hdr) {
+      hdr->parent = x;
+      hdr->right = x;
+    } else if (p == hdr->left) {
+      hdr->left = x;
+    }
+  } else {
+    p->right = x;
+    if (p == hdr->right)
+      hdr->right = x;
+  }
+
+  while (x != *root_ptr && x->parent->color == 0u) {
+    SjRbNodeBase *xpp = x->parent->parent;
+    if (x->parent == xpp->left) {
+      SjRbNodeBase *y = xpp->right;
+      if (y && y->color == 0u) {
+        x->parent->color = 1u;
+        y->color = 1u;
+        xpp->color = 0u;
+        x = xpp;
+      } else {
+        if (x == x->parent->right) {
+          x = x->parent;
+          sj_rb_rotate_left(x, root_ptr);
+        }
+        x->parent->color = 1u;
+        xpp->color = 0u;
+        sj_rb_rotate_right(xpp, root_ptr);
+      }
+    } else {
+      SjRbNodeBase *y = xpp->left;
+      if (y && y->color == 0u) {
+        x->parent->color = 1u;
+        y->color = 1u;
+        xpp->color = 0u;
+        x = xpp;
+      } else {
+        if (x == x->parent->left) {
+          x = x->parent;
+          sj_rb_rotate_right(x, root_ptr);
+        }
+        x->parent->color = 1u;
+        xpp->color = 0u;
+        sj_rb_rotate_left(xpp, root_ptr);
+      }
+    }
+  }
+  (*root_ptr)->color = 1u; /* _S_black */
+}
+
 /* Opt 25B: Single-pass libstdc++ std::_Rb_tree<uint32_t, cNetVar*> lookup.
    header layout: +0x08 _M_parent (root), node +0x10 _M_left, +0x18 _M_right,
    +0x20 uint32_t key, +0x28 void *val. */
@@ -5573,8 +6017,12 @@ static void sj_ent_register_nv_fast(void *ent, uint32_t hash, void *nv)
     } else {
       *(uint32_t *)(node + 0x20) = hash;
       *(void **)(node + 0x28) = nv;
-      ((rb_ins_rebal_fn)(g_opt_pie + DST_OFF_RBTREE_INS_REBAL))(
-          (uint8_t)(ins_left ? 1 : 0), node, parent, header);
+      if (g_opt_nv_direct_v2) {
+        sj_rbtree_insert_and_rebalance(ins_left ? 1 : 0, node, parent, header);
+      } else {
+        ((rb_ins_rebal_fn)(g_opt_pie + DST_OFF_RBTREE_INS_REBAL))(
+            (uint8_t)(ins_left ? 1 : 0), node, parent, header);
+      }
       *(uint64_t *)(e + 0x1a0) += 1u;
     }
   }
@@ -5735,6 +6183,12 @@ static int sj_verify_fn_source(lua_State *L, int fn_idx, const char *substr,
     return 0;
   fn_ptr = lua_topointer(L, fn_idx);
   if (!*cached_ptr) {
+#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_DST_CORE_FAST)
+    if (starvejit_is_dst_core_fast_fn(L, fn_idx)) {
+      *cached_ptr = fn_ptr;
+      return 1;
+    }
+#endif
     lua_Debug ar;
     memset(&ar, 0, sizeof(ar));
     lua_pushvalue(L, fn_idx);
@@ -5744,7 +6198,15 @@ static int sj_verify_fn_source(lua_State *L, int fn_idx, const char *substr,
     *cached_ptr = fn_ptr;
     return 1;
   }
-  return (fn_ptr == *cached_ptr) ? 1 : 0;
+  if (fn_ptr == *cached_ptr)
+    return 1;
+#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_DST_CORE_FAST)
+  if (starvejit_is_dst_core_fast_fn(L, fn_idx)) {
+    *cached_ptr = fn_ptr;
+    return 1;
+  }
+#endif
+  return 0;
 }
 
 static int sj_verify_stock_push_event(lua_State *L, const uint8_t *sim,
@@ -6063,6 +6525,9 @@ static void sj_ent_register_nv_hook(void *ent, uint32_t hash, void *nv)
   if (c) sj_ent_cache_on_register_nv(c);
 }
 
+#define SJ_EV_BRAIN_MT_CACHE_SIZE 32u
+#define SJ_EV_BRAIN_MT_CACHE_MASK (SJ_EV_BRAIN_MT_CACHE_SIZE - 1u)
+
 typedef struct SjEvBatchCtx {
   const void *sim;
 #if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES)
@@ -6075,6 +6540,10 @@ typedef struct SjEvBatchCtx {
   int stock_ok;
   int sg_brain_ok;
   int active;
+#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_R12_TABLE_HELPERS)
+  const void *brain_mt_cache[SJ_EV_BRAIN_MT_CACHE_SIZE];
+  uint8_t     brain_mt_state[SJ_EV_BRAIN_MT_CACHE_SIZE];
+#endif
 } SjEvBatchCtx;
 
 static void sj_ev_batch_release(SjEvBatchCtx *b)
@@ -6092,6 +6561,10 @@ static void sj_ev_batch_release(SjEvBatchCtx *b)
     b->stock_ok = 0;
     b->sg_brain_ok = 0;
     b->active = 0;
+#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_R12_TABLE_HELPERS)
+    memset(b->brain_mt_cache, 0, sizeof(b->brain_mt_cache));
+    memset(b->brain_mt_state, 0, sizeof(b->brain_mt_state));
+#endif
   }
 }
 
@@ -6194,6 +6667,37 @@ static void sj_ent_clear_all_event_bits_direct(uint8_t *e, SjEntNetCache *c,
   }
 }
 
+#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_R12_TABLE_HELPERS)
+/* Opt 52: Zero-copy event-name pointer collection (avoids 96B strcpy during
+   collect + sort; only copied to stack if an event actually fires!). */
+static int sj_ev_collect_nv_ptr(uint8_t *nv, const char *ev_ptrs[32],
+                                uint32_t ev_lens[32], size_t *io_ev_count)
+{
+  uint64_t slen;
+  const char *sptr;
+  size_t k, cnt = *io_ev_count;
+  if (!nv || !(nv[0x08] & 0x01u))
+    return 1;
+  slen = *(const uint64_t *)(nv + 0x18);
+  if (slen == 0)
+    return 1;
+  if (slen >= 96u)
+    return 0; /* overflow -> safe fallback */
+  sptr = *(const char *const *)(nv + 0x10);
+  for (k = 0; k < cnt; k++) {
+    if (ev_lens[k] == (uint32_t)slen &&
+        (ev_ptrs[k] == sptr || memcmp(ev_ptrs[k], sptr, (size_t)slen) == 0))
+      return 1;
+  }
+  if (cnt >= 32u)
+    return 0; /* overflow -> safe fallback */
+  ev_ptrs[cnt] = sptr;
+  ev_lens[cnt] = (uint32_t)slen;
+  *io_ev_count = cnt + 1u;
+  return 1;
+}
+#endif
+
 static int sj_ev_collect_nv_name(uint8_t *nv, char ev_names[32][96],
                                  size_t *io_ev_count)
 {
@@ -6219,10 +6723,54 @@ static int sj_ev_collect_nv_name(uint8_t *nv, char ev_names[32][96],
   return 1;
 }
 
-static void sj_ent_push_dirty_events_impl(void *ent, SjEvBatchCtx *batch)
+/* Opt 56: Only run the ev_count==0 early Lua probe before collecting dirty
+   event pointers when we would otherwise walk a large RB-tree (>16 nodes).
+   When use_incremental or use_mask is active, collecting 1-4 dirty pointers
+   takes ~15ns whereas the early probe does ~22 Lua hash lookups and returns 0
+   on ~100% of creatures/buildings (cutting filter calls in half on F#35!). */
+SJ_OPT_API int sj_emwu_should_early_probe(int use_incremental, int use_mask,
+                                          uint64_t node_count,
+                                          int net_wall_fast)
+{
+  if (!net_wall_fast)
+    return 1;
+  if (use_incremental || use_mask)
+    return 0;
+  return (node_count > 16u) ? 1 : 0;
+}
+
+#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_R12_TABLE_HELPERS) && defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES)
+__attribute__((noinline))
+static void sj_ent_fire_dirty_events_cold(void *sim, uint32_t guid,
+                                          SjEvBatchCtx *batch,
+                                          const char *const *ev_ptrs,
+                                          const uint32_t *ev_lens,
+                                          const uint8_t *skip_mask,
+                                          size_t zc_count)
+{
+  sim_push_ev_fn push_ev = (sim_push_ev_fn)(g_opt_pie + DST_OFF_SIM_PUSH_EVENT);
+  char ev_names[32][96];
+  size_t i, fi = 0;
+
+  /* Copy surviving event strings to stack BEFORE invoking Lua PushEvent
+     so entity destruction inside listener 0 cannot dangle ev_ptrs[1..]. */
+  for (i = 0; i < zc_count; i++) {
+    if (!skip_mask[i]) {
+      memcpy(ev_names[fi], ev_ptrs[i], (size_t)ev_lens[i] + 1u);
+      fi++;
+    }
+  }
+  sj_ev_batch_release(batch);
+  for (i = 0; i < fi; i++)
+    push_ev(sim, ev_names[i], guid);
+}
+#endif
+
+static void sj_ent_push_dirty_events_impl(void *ent, SjEntNetCache *c_hint,
+                                          SjEvBatchCtx *batch)
 {
   uint8_t *e = (uint8_t *)ent;
-  SjEntNetCache *c = sj_ent_cache_get(e, 0);
+  SjEntNetCache *c = c_hint ? c_hint : sj_ent_cache_get(e, 0);
   uint64_t node_count;
   void *sim;
   uint32_t guid;
@@ -6288,6 +6836,193 @@ static void sj_ent_push_dirty_events_impl(void *ent, SjEvBatchCtx *batch)
 
   sim = *(void **)(e + 0xc8);
   guid = *(const uint32_t *)(e + 0x08);
+
+#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_R12_TABLE_HELPERS) && defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES)
+  /* Opt 52 + Opt 56: Single-probe zero-stack GCtab* dirty-event filter +
+     fast 1-event inline path + zero-copy collection + cold fire helper. */
+  if (g_opt_emwu_fast) {
+    const char *ev_ptrs[32];
+    uint32_t ev_lens[32];
+    size_t zc_count = 0;
+    int zc_overflow = 0;
+
+    if (g_opt_netvar_evfast && g_opt_event_wake_skip && sim &&
+        sj_emwu_should_early_probe(use_incremental, use_mask, node_count,
+                                   g_opt_net_wall_fast) &&
+        sj_ev_batch_ensure(batch, sim)) {
+      int early_rc = starvejit_filter_dirty_events(
+          batch->L, batch->ents_idx, guid,
+          g_opt_netvar_evfast_sg ? batch->sg_brain_ok : 0,
+          g_ev_stock_sg_mt, g_ev_stock_sg_islist_fn, g_ev_stock_brain_push_fn,
+          batch->brain_mt_cache, batch->brain_mt_state,
+          SJ_EV_BRAIN_MT_CACHE_MASK, NULL, NULL, 0, NULL);
+      if (early_rc == 1) {
+        sj_ent_clear_all_event_bits_direct(e, c, node_count);
+        return;
+      }
+    }
+
+    if (use_incremental) {
+      if (g_opt_net_wall_fast && c->ev_dirty_cnt == 1u) {
+        /* Ultra-fast 1-event path (>90% of spawned entities: actioncomponentsdirty). */
+        uint8_t *nv = c->ev_dirty_list[0];
+        if (nv && (nv[0x08] & 0x01u)) {
+          uint64_t slen = *(const uint64_t *)(nv + 0x18);
+          if (slen > 0) {
+            if (slen >= 96u) {
+              sj_ent_cache_clear_ev_dirty(c);
+              memset(c->event_mask, 0, sizeof(c->event_mask));
+              sj_ev_batch_release(batch);
+              g_orig_ent_push_dirty_ev(ent);
+              return;
+            }
+            ev_ptrs[0] = *(const char *const *)(nv + 0x10);
+            ev_lens[0] = (uint32_t)slen;
+            zc_count = 1u;
+          }
+          nv[0x08] &= (uint8_t)~0x01u;
+        }
+        sj_ent_cache_clear_ev_dirty(c);
+      } else {
+        uint8_t i;
+        for (i = 0; i < c->ev_dirty_cnt; i++) {
+          if (!sj_ev_collect_nv_ptr(c->ev_dirty_list[i], ev_ptrs, ev_lens, &zc_count)) {
+            zc_overflow = 1;
+            break;
+          }
+        }
+        if (zc_overflow) {
+          sj_ent_cache_clear_ev_dirty(c);
+          memset(c->event_mask, 0, sizeof(c->event_mask));
+          sj_ev_batch_release(batch);
+          g_orig_ent_push_dirty_ev(ent);
+          return;
+        }
+        {
+          uint8_t *snap[SJ_NV_EV_DIRTY_MAX];
+          uint8_t cnt = c->ev_dirty_cnt;
+          memcpy(snap, c->ev_dirty_list, (size_t)cnt * sizeof(uint8_t *));
+          sj_ent_cache_clear_ev_dirty(c);
+          for (i = 0; i < cnt; i++) {
+            if (snap[i]) snap[i][0x08] &= (uint8_t)~0x01u;
+          }
+        }
+      }
+    } else if (use_mask) {
+      uint32_t w, nw = c->mask_words;
+      if (nw > SJ_NV_MASK_WORDS) nw = SJ_NV_MASK_WORDS;
+      for (w = 0; w < nw && !zc_overflow; w++) {
+        uint64_t bits = c->event_mask[w];
+        while (bits != 0) {
+          uint32_t b = (uint32_t)__builtin_ctzll(bits);
+          bits &= bits - 1;
+          if (!sj_ev_collect_nv_ptr(c->vars[(w << 6) + b], ev_ptrs, ev_lens, &zc_count)) {
+            zc_overflow = 1;
+            break;
+          }
+        }
+      }
+      if (!zc_overflow && c->ev_dirty_cnt > 0 && c->ev_dirty_list) {
+        uint8_t i;
+        for (i = 0; i < c->ev_dirty_cnt; i++) {
+          if (!sj_ev_collect_nv_ptr(c->ev_dirty_list[i], ev_ptrs, ev_lens, &zc_count)) {
+            zc_overflow = 1;
+            break;
+          }
+        }
+      }
+      if (zc_overflow) {
+        memset(c->event_mask, 0, nw * sizeof(uint64_t));
+        sj_ent_cache_clear_ev_dirty(c);
+        sj_ev_batch_release(batch);
+        g_orig_ent_push_dirty_ev(ent);
+        return;
+      }
+      for (w = 0; w < nw; w++) {
+        uint64_t bits = c->event_mask[w];
+        if (!bits) continue;
+        c->event_mask[w] = 0;
+        while (bits != 0) {
+          uint32_t b = (uint32_t)__builtin_ctzll(bits);
+          bits &= bits - 1;
+          c->vars[(w << 6) + b][0x08] &= (uint8_t)~0x01u;
+        }
+      }
+      if (c->ev_dirty_cnt > 0 && c->ev_dirty_list) {
+        uint8_t i;
+        for (i = 0; i < c->ev_dirty_cnt; i++) {
+          if (c->ev_dirty_list[i])
+            c->ev_dirty_list[i][0x08] &= (uint8_t)~0x01u;
+        }
+      }
+      sj_ent_cache_clear_ev_dirty(c);
+    } else {
+      const SjRbNode *header = (const SjRbNode *)(e + 0x180);
+      const SjRbNode *node = *(const SjRbNode *const *)(e + 0x190);
+      uint64_t visited = 0;
+      while (node && node != header && visited < node_count) {
+        if (!sj_ev_collect_nv_ptr(node->val, ev_ptrs, ev_lens, &zc_count)) {
+          zc_overflow = 1;
+          break;
+        }
+        node = sj_rb_next(node);
+        visited++;
+      }
+      if (zc_overflow) {
+        if (c) {
+          sj_ent_cache_clear_ev_dirty(c);
+          memset(c->event_mask, 0, sizeof(c->event_mask));
+        }
+        sj_ev_batch_release(batch);
+        g_orig_ent_push_dirty_ev(ent);
+        return;
+      }
+      sj_ent_clear_all_event_bits_direct(e, c, node_count);
+    }
+
+    if (zc_count == 0 || !sim)
+      return;
+
+    /* Pointer insertion-sort preserving exact std::set<std::string> order. */
+    if (zc_count > 1) {
+      size_t i, j;
+      for (i = 1; i < zc_count; i++) {
+        const char *tp = ev_ptrs[i];
+        uint32_t tl = ev_lens[i];
+        j = i;
+        while (j > 0 && strcmp(ev_ptrs[j - 1], tp) > 0) {
+          ev_ptrs[j] = ev_ptrs[j - 1];
+          ev_lens[j] = ev_lens[j - 1];
+          j--;
+        }
+        ev_ptrs[j] = tp;
+        ev_lens[j] = tl;
+      }
+    }
+
+    {
+      uint8_t skip_mask[32];
+      size_t i, to_fire = 0;
+      memset(skip_mask, 0, zc_count);
+      if (g_opt_event_wake_skip && sj_ev_batch_ensure(batch, sim)) {
+        (void)starvejit_filter_dirty_events(
+            batch->L, batch->ents_idx, guid,
+            g_opt_netvar_evfast_sg ? batch->sg_brain_ok : 0,
+            g_ev_stock_sg_mt, g_ev_stock_sg_islist_fn, g_ev_stock_brain_push_fn,
+            batch->brain_mt_cache, batch->brain_mt_state,
+            SJ_EV_BRAIN_MT_CACHE_MASK, ev_ptrs, ev_lens, zc_count, skip_mask);
+      }
+      for (i = 0; i < zc_count; i++) {
+        if (!skip_mask[i]) to_fire++;
+      }
+      if (to_fire > 0) {
+        sj_ent_fire_dirty_events_cold(sim, guid, batch, ev_ptrs, ev_lens,
+                                      skip_mask, zc_count);
+      }
+    }
+    return;
+  }
+#endif
 
 #if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES)
   /* Opt 31B + Opt 37 + Opt 47C: Single Ents[guid] lookup reused across the early
@@ -6581,7 +7316,7 @@ static void sj_ent_push_dirty_events_hook(void *ent)
 {
   SjEvBatchCtx local_batch;
   memset(&local_batch, 0, sizeof(local_batch));
-  sj_ent_push_dirty_events_impl(ent, &local_batch);
+  sj_ent_push_dirty_events_impl(ent, NULL, &local_batch);
   sj_ev_batch_release(&local_batch);
 }
 
@@ -6611,13 +7346,19 @@ static void sj_net_comp_wall_update_hook(void)
 
   raw_n = (size_t)(end - beg);
   void *stack_buf[1024];
+  SjEntNetCache *stack_c[1024];
   void **scratch = stack_buf;
+  SjEntNetCache **scratch_c = stack_c;
   int heap_buf = 0;
   if (raw_n > 1024) {
     scratch = (void **)malloc(raw_n * sizeof(void *));
-    if (!scratch) {
+    scratch_c = (SjEntNetCache **)malloc(raw_n * sizeof(SjEntNetCache *));
+    if (!scratch || !scratch_c) {
+      free(scratch == stack_buf ? NULL : scratch);
+      free(scratch_c == stack_c ? NULL : scratch_c);
       /* OOM fallback: process in-place after resetting queue chunk-by-chunk */
       scratch = stack_buf;
+      scratch_c = stack_c;
       raw_n = 1024;
     } else {
       heap_buf = 1;
@@ -6639,7 +7380,9 @@ static void sj_net_comp_wall_update_hook(void)
               g_opt_netvar_evfast))
         continue;
     }
-    scratch[count++] = ent;
+    scratch[count] = ent;
+    scratch_c[count] = c;
+    count++;
   }
 
   /* Reset vector before invoking Lua PushEvent handlers so re-entrant writes
@@ -6659,13 +7402,21 @@ static void sj_net_comp_wall_update_hook(void)
     memset(&batch, 0, sizeof(batch));
     for (i = 0; i < count; i++) {
       uint8_t *e = (uint8_t *)scratch[i];
+      if (g_opt_net_wall_fast && i + 2u < count) {
+        __builtin_prefetch(scratch[i + 2u], 0, 1);
+        if (scratch_c[i + 2u])
+          __builtin_prefetch(scratch_c[i + 2u], 1, 1);
+      }
       if (e[0x1f4] == 0)
-        sj_ent_push_dirty_events_impl(e, &batch);
+        sj_ent_push_dirty_events_impl(e, g_opt_net_wall_fast ? scratch_c[i] : NULL, &batch);
     }
     sj_ev_batch_release(&batch);
   }
 
-  if (heap_buf) free(scratch);
+  if (heap_buf) {
+    free(scratch);
+    free(scratch_c);
+  }
 }
 
 static void sj_nv_clear_dirty_queue_hook(void *ent)
@@ -7033,6 +7784,66 @@ SJ_OPT_API int sj_anim_colour_unchanged(uint32_t current_rgba, double r,
   uint32_t packed = sj_anim_pack_rgba(r, g, b, a);
   if (out_rgba) *out_rgba = packed;
   return (packed == current_rgba) ? 1 : 0;
+}
+
+/* Opt 58: Bitwise-safe AnimState SetAddColour/SetMultColour RGBA dedup & 1-entry MRU. */
+#ifndef STARVEJIT_OPT_UNIT_TEST
+typedef struct SjAnimRgbaMru {
+  const void *comp;
+  uint64_t    r_bits;
+  uint64_t    g_bits;
+  uint64_t    b_bits;
+  uint64_t    a_bits;
+  uint32_t    packed_rgba;
+  uint32_t    valid;
+} SjAnimRgbaMru;
+#endif
+
+static inline uint64_t sj_f64_to_u64_bits(double v)
+{
+  uint64_t u;
+  memcpy(&u, &v, sizeof(u));
+  return u;
+}
+
+SJ_OPT_API int sj_anim_rgba_dedup_raw(uint32_t cur_rgba, double r, double g,
+                                      double b, double a, uint32_t *out_rgba)
+{
+  /* Stock 0xd8c49 clamps NaN to 0xff and 0xb3e50 compares packed uint32_t
+     directly against mAddColour (+0xac) / mMultColour (+0xb0), so exact
+     packed uint32_t equality is bit-exact! */
+  return sj_anim_colour_unchanged(cur_rgba, r, g, b, a, out_rgba);
+}
+
+SJ_OPT_API int sj_anim_rgba_mru_hit(const SjAnimRgbaMru *mru, const void *comp,
+                                    uint32_t cur_rgba, double r, double g,
+                                    double b, double a)
+{
+  if (!mru || !mru->valid || mru->comp != comp || mru->packed_rgba != cur_rgba)
+    return 0;
+  return (mru->r_bits == sj_f64_to_u64_bits(r) &&
+          mru->g_bits == sj_f64_to_u64_bits(g) &&
+          mru->b_bits == sj_f64_to_u64_bits(b) &&
+          mru->a_bits == sj_f64_to_u64_bits(a)) ? 1 : 0;
+}
+
+SJ_OPT_API void sj_anim_rgba_mru_store(SjAnimRgbaMru *mru, const void *comp,
+                                       double r, double g, double b, double a,
+                                       uint32_t packed_rgba)
+{
+  if (!mru) return;
+  /* Never cache NaN bit patterns in MRU. */
+  if (isnan(r) || isnan(g) || isnan(b) || isnan(a)) {
+    mru->valid = 0u;
+    return;
+  }
+  mru->comp = comp;
+  mru->r_bits = sj_f64_to_u64_bits(r);
+  mru->g_bits = sj_f64_to_u64_bits(g);
+  mru->b_bits = sj_f64_to_u64_bits(b);
+  mru->a_bits = sj_f64_to_u64_bits(a);
+  mru->packed_rgba = packed_rgba;
+  mru->valid = 1u;
 }
 
 #ifdef STARVEJIT_OPT_UNIT_TEST
@@ -9493,13 +10304,16 @@ static int g_opt_anim_tag_addcomp = 0;
 static int g_opt_spawn_traceable = 0;
 static int g_opt_postspawn_fast = 0;
 
+static SjAnimRgbaMru g_anim_add_mru = { NULL, 0, 0, 0, 0, 0, 0 };
+static SjAnimRgbaMru g_anim_mult_mru = { NULL, 0, 0, 0, 0, 0, 0 };
+
 static int32_t sj_dir_anim_set_add_rgba(void *proxy, double rgba_d)
 {
   typedef void (*anim_setcol_fn)(void *comp, const uint32_t *rgba);
   uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
   uint32_t rgba = (uint32_t)rgba_d;
   if (!comp) return -1;
-  if (*(const uint32_t *)(comp + 0xac) == rgba)
+  if (g_opt_anim_rgba_dedup && *(const uint32_t *)(comp + 0xac) == rgba)
     return 0;
   ((anim_setcol_fn)(g_opt_pie + DST_OFF_ANIM_SETADDCOL_FN))(comp, &rgba);
   return 0;
@@ -9511,7 +10325,7 @@ static int32_t sj_dir_anim_set_mult_rgba(void *proxy, double rgba_d)
   uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
   uint32_t rgba = (uint32_t)rgba_d;
   if (!comp) return -1;
-  if (*(const uint32_t *)(comp + 0xb0) == rgba)
+  if (g_opt_anim_rgba_dedup && *(const uint32_t *)(comp + 0xb0) == rgba)
     return 0;
   ((anim_setcol_fn)(g_opt_pie + DST_OFF_ANIM_SETMULTCOL_FN))(comp, &rgba);
   return 0;
@@ -9670,11 +10484,22 @@ static int32_t sj_dir_anim_set_add_colour5(void *proxy, double r, double g, doub
 {
   typedef void (*anim_setcol_fn)(void *comp, const uint32_t *rgba);
   uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
-  uint32_t rgba;
+  uint32_t cur, rgba;
   if (!comp) return -1;
-  if (sj_anim_colour_unchanged(*(const uint32_t *)(comp + 0xac), r, g, b, a, &rgba))
-    return 0;
+  cur = *(const uint32_t *)(comp + 0xac);
+  if (g_opt_anim_rgba_dedup) {
+    if (sj_anim_rgba_mru_hit(&g_anim_add_mru, comp, cur, r, g, b, a))
+      return 0;
+    if (sj_anim_rgba_dedup_raw(cur, r, g, b, a, &rgba)) {
+      sj_anim_rgba_mru_store(&g_anim_add_mru, comp, r, g, b, a, rgba);
+      return 0;
+    }
+  } else {
+    rgba = sj_anim_pack_rgba(r, g, b, a);
+  }
   ((anim_setcol_fn)(g_opt_pie + DST_OFF_ANIM_SETADDCOL_FN))(comp, &rgba);
+  if (g_opt_anim_rgba_dedup)
+    sj_anim_rgba_mru_store(&g_anim_add_mru, comp, r, g, b, a, rgba);
   return 0;
 }
 
@@ -9682,11 +10507,22 @@ static int32_t sj_dir_anim_set_mult_colour5(void *proxy, double r, double g, dou
 {
   typedef void (*anim_setcol_fn)(void *comp, const uint32_t *rgba);
   uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
-  uint32_t rgba;
+  uint32_t cur, rgba;
   if (!comp) return -1;
-  if (sj_anim_colour_unchanged(*(const uint32_t *)(comp + 0xb0), r, g, b, a, &rgba))
-    return 0;
+  cur = *(const uint32_t *)(comp + 0xb0);
+  if (g_opt_anim_rgba_dedup) {
+    if (sj_anim_rgba_mru_hit(&g_anim_mult_mru, comp, cur, r, g, b, a))
+      return 0;
+    if (sj_anim_rgba_dedup_raw(cur, r, g, b, a, &rgba)) {
+      sj_anim_rgba_mru_store(&g_anim_mult_mru, comp, r, g, b, a, rgba);
+      return 0;
+    }
+  } else {
+    rgba = sj_anim_pack_rgba(r, g, b, a);
+  }
   ((anim_setcol_fn)(g_opt_pie + DST_OFF_ANIM_SETMULTCOL_FN))(comp, &rgba);
+  if (g_opt_anim_rgba_dedup)
+    sj_anim_rgba_mru_store(&g_anim_mult_mru, comp, r, g, b, a, rgba);
   return 0;
 }
 #endif
@@ -9838,12 +10674,23 @@ static int sj_anim_set_add_colour_hook(void *proxy, lua_State *L)
       lua_type(L, 2) == LUA_TNUMBER &&
       lua_type(L, 3) == LUA_TNUMBER &&
       lua_type(L, 4) == LUA_TNUMBER) {
+    double r = lua_tonumber(L, 1), g = lua_tonumber(L, 2);
+    double b = lua_tonumber(L, 3), a = lua_tonumber(L, 4);
+    uint32_t cur = *(const uint32_t *)(comp + 0xac);
     uint32_t rgba;
-    if (sj_anim_colour_unchanged(*(const uint32_t *)(comp + 0xac),
-                                 lua_tonumber(L, 1), lua_tonumber(L, 2),
-                                 lua_tonumber(L, 3), lua_tonumber(L, 4), &rgba))
-      return 0;
+    if (g_opt_anim_rgba_dedup) {
+      if (sj_anim_rgba_mru_hit(&g_anim_add_mru, comp, cur, r, g, b, a))
+        return 0;
+      if (sj_anim_rgba_dedup_raw(cur, r, g, b, a, &rgba)) {
+        sj_anim_rgba_mru_store(&g_anim_add_mru, comp, r, g, b, a, rgba);
+        return 0;
+      }
+    } else {
+      rgba = sj_anim_pack_rgba(r, g, b, a);
+    }
     ((anim_setcol_fn)(g_opt_pie + DST_OFF_ANIM_SETADDCOL_FN))(comp, &rgba);
+    if (g_opt_anim_rgba_dedup)
+      sj_anim_rgba_mru_store(&g_anim_add_mru, comp, r, g, b, a, rgba);
     return 0;
   }
   return g_orig_anim_set_add_colour(proxy, L);
@@ -9861,12 +10708,23 @@ static int sj_anim_set_mult_colour_hook(void *proxy, lua_State *L)
       lua_type(L, 2) == LUA_TNUMBER &&
       lua_type(L, 3) == LUA_TNUMBER &&
       lua_type(L, 4) == LUA_TNUMBER) {
+    double r = lua_tonumber(L, 1), g = lua_tonumber(L, 2);
+    double b = lua_tonumber(L, 3), a = lua_tonumber(L, 4);
+    uint32_t cur = *(const uint32_t *)(comp + 0xb0);
     uint32_t rgba;
-    if (sj_anim_colour_unchanged(*(const uint32_t *)(comp + 0xb0),
-                                 lua_tonumber(L, 1), lua_tonumber(L, 2),
-                                 lua_tonumber(L, 3), lua_tonumber(L, 4), &rgba))
-      return 0;
+    if (g_opt_anim_rgba_dedup) {
+      if (sj_anim_rgba_mru_hit(&g_anim_mult_mru, comp, cur, r, g, b, a))
+        return 0;
+      if (sj_anim_rgba_dedup_raw(cur, r, g, b, a, &rgba)) {
+        sj_anim_rgba_mru_store(&g_anim_mult_mru, comp, r, g, b, a, rgba);
+        return 0;
+      }
+    } else {
+      rgba = sj_anim_pack_rgba(r, g, b, a);
+    }
     ((anim_setcol_fn)(g_opt_pie + DST_OFF_ANIM_SETMULTCOL_FN))(comp, &rgba);
+    if (g_opt_anim_rgba_dedup)
+      sj_anim_rgba_mru_store(&g_anim_mult_mru, comp, r, g, b, a, rgba);
     return 0;
   }
   return g_orig_anim_set_mult_colour(proxy, L);
@@ -9907,6 +10765,10 @@ static int install_opt_anim_colour_fast(void)
 
 static int g_direct_bridge_r9_on = 1;
 static int g_direct_bridge_r11_raytest_ok = 0;
+#ifdef STARVEJIT_HAS_DIRECT_CFUNC_R12
+static int sj_verify_r12_nv_direct(void);
+static int sj_register_r12_nv_direct(struct lua_State *L);
+#endif
 
 static int verify_opt_direct_bridge(int en_r8, int en_r9)
 {
@@ -10056,6 +10918,10 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
       extra += 1;
     }
   }
+#ifdef STARVEJIT_HAS_DIRECT_CFUNC_R12
+  if (g_opt_nv_direct_v2)
+    extra += sj_verify_r12_nv_direct();
+#endif
   return (int)nspec + extra;
 }
 
@@ -10205,6 +11071,11 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
     if (starvejit_register_direct_cfunc(L, &d) == 0) reg_ok++;
 #endif
   }
+
+#ifdef STARVEJIT_HAS_DIRECT_CFUNC_R12
+  if (g_opt_nv_direct_v2)
+    reg_ok += sj_register_r12_nv_direct(L);
+#endif
 
   return reg_ok;
 }
@@ -10859,6 +11730,65 @@ typedef struct SjCompAwakePool {
 static SjCompAwakePool g_comp_awake_pools[SJ_COMP_AWAKE_MAX_POOLS];
 static uint32_t        g_comp_awake_pool_cnt = 0;
 
+/* Opt 57A: 128-slot direct-mapped open-addressing pointer hash table replacing
+   the O(64) linear scan in sj_comp_awake_get_index (~8,700 calls on F#35). */
+#ifndef STARVEJIT_OPT_UNIT_TEST
+#define SJ_COMP_AWAKE_HT_SIZE 128u
+#define SJ_COMP_AWAKE_HT_MASK (SJ_COMP_AWAKE_HT_SIZE - 1u)
+
+typedef struct SjCompAwakeHtSlot {
+  void    *vec;
+  uint32_t pool_idx_plus1;
+  uint32_t pad;
+} SjCompAwakeHtSlot;
+#endif
+
+static SjCompAwakeHtSlot g_comp_awake_ht[SJ_COMP_AWAKE_HT_SIZE];
+
+static inline uint32_t sj_comp_awake_ptr_hash(const void *vec)
+{
+  uintptr_t x = (uintptr_t)vec;
+  x ^= x >> 16;
+  x *= 0x45d9f3bu;
+  return (uint32_t)((x >> 4) ^ (x >> 12)) & SJ_COMP_AWAKE_HT_MASK;
+}
+
+SJ_OPT_API uint32_t sj_comp_awake_ht_lookup(const SjCompAwakeHtSlot *ht,
+                                            const void *vec)
+{
+  uint32_t pos;
+  uint32_t probe;
+  if (!ht || !vec)
+    return 0u;
+  pos = sj_comp_awake_ptr_hash(vec);
+  for (probe = 0u; probe < SJ_COMP_AWAKE_HT_SIZE; probe++) {
+    uint32_t idx = (pos + probe) & SJ_COMP_AWAKE_HT_MASK;
+    if (ht[idx].vec == vec)
+      return ht[idx].pool_idx_plus1;
+    if (ht[idx].vec == NULL)
+      return 0u;
+  }
+  return 0u;
+}
+
+SJ_OPT_API void sj_comp_awake_ht_insert(SjCompAwakeHtSlot *ht, void *vec,
+                                        uint32_t pool_idx)
+{
+  uint32_t pos;
+  uint32_t probe;
+  if (!ht || !vec)
+    return;
+  pos = sj_comp_awake_ptr_hash(vec);
+  for (probe = 0u; probe < SJ_COMP_AWAKE_HT_SIZE; probe++) {
+    uint32_t idx = (pos + probe) & SJ_COMP_AWAKE_HT_MASK;
+    if (ht[idx].vec == NULL || ht[idx].vec == vec) {
+      ht[idx].vec = vec;
+      ht[idx].pool_idx_plus1 = pool_idx + 1u;
+      return;
+    }
+  }
+}
+
 typedef void (*comp_awake_fn)(void *mgr, void *comp);
 static comp_awake_fn g_orig_comp_add_awake = NULL;
 
@@ -10870,26 +11800,51 @@ static void sj_comp_awake_clear_all(void)
     g_comp_awake_pools[i].vec = NULL;
   }
   g_comp_awake_pool_cnt = 0;
+  memset(g_comp_awake_ht, 0, sizeof(g_comp_awake_ht));
 }
 
 static SjAwakeIndex *sj_comp_awake_get_index(void *vec)
 {
-  uint32_t i;
-  for (i = 0; i < g_comp_awake_pool_cnt; i++) {
-    if (g_comp_awake_pools[i].vec == vec)
-      return &g_comp_awake_pools[i].idx;
-  }
-  if (g_comp_awake_pool_cnt < SJ_COMP_AWAKE_MAX_POOLS) {
-    SjCompAwakePool *p = &g_comp_awake_pools[g_comp_awake_pool_cnt++];
-    p->vec = vec;
-    if (!p->idx.slots) {
-      memset(&p->idx, 0, sizeof(p->idx));
-      p->idx.mgr = vec;
-    } else {
-      sj_awake_idx_clear(&p->idx);
-      p->idx.mgr = vec;
+  if (g_opt_empu_v3) {
+    uint32_t hit = sj_comp_awake_ht_lookup(g_comp_awake_ht, vec);
+    if (hit != 0u)
+      return &g_comp_awake_pools[hit - 1u].idx;
+    if (g_comp_awake_pool_cnt < SJ_COMP_AWAKE_MAX_POOLS) {
+      uint32_t pidx = g_comp_awake_pool_cnt++;
+      SjCompAwakePool *p = &g_comp_awake_pools[pidx];
+      p->vec = vec;
+      if (!p->idx.slots) {
+        memset(&p->idx, 0, sizeof(p->idx));
+        p->idx.mgr = vec;
+      } else {
+        sj_awake_idx_clear(&p->idx);
+        p->idx.mgr = vec;
+      }
+      sj_comp_awake_ht_insert(g_comp_awake_ht, vec, pidx);
+      return &p->idx;
     }
-    return &p->idx;
+    return NULL;
+  }
+  {
+    uint32_t i;
+    for (i = 0; i < g_comp_awake_pool_cnt; i++) {
+      if (g_comp_awake_pools[i].vec == vec)
+        return &g_comp_awake_pools[i].idx;
+    }
+    if (g_comp_awake_pool_cnt < SJ_COMP_AWAKE_MAX_POOLS) {
+      uint32_t pidx = g_comp_awake_pool_cnt++;
+      SjCompAwakePool *p = &g_comp_awake_pools[pidx];
+      p->vec = vec;
+      if (!p->idx.slots) {
+        memset(&p->idx, 0, sizeof(p->idx));
+        p->idx.mgr = vec;
+      } else {
+        sj_awake_idx_clear(&p->idx);
+        p->idx.mgr = vec;
+      }
+      sj_comp_awake_ht_insert(g_comp_awake_ht, vec, pidx);
+      return &p->idx;
+    }
   }
   return NULL;
 }
@@ -10977,6 +11932,27 @@ static void sj_comp_add_to_awake_hook(void *mgr, void *comp_ptr)
   uint8_t *comp = (uint8_t *)comp_ptr;
   if (!comp || comp[0x08] != 0)
     return;
+  /* Opt 57A: Direct fast-append when comp->mAwakeVec (+0x10) is already bound
+     and has spare capacity (matches 0x1b5897..0x1b58c5 without trampoline call). */
+  if (g_opt_empu_v3) {
+    uint8_t *vec = *(uint8_t **)(comp + 0x10);
+    if (vec) {
+      void **end = *(void ***)(vec + 0x08);
+      void **cap = *(void ***)(vec + 0x10);
+      if (end < cap) {
+        void **begin = *(void ***)(vec + 0x00);
+        size_t old_len = (end >= begin) ? (size_t)(end - begin) : 0;
+        SjAwakeIndex *ai;
+        *end = comp_ptr;
+        *(void ***)(vec + 0x08) = end + 1;
+        comp[0x08] = 1;
+        ai = sj_comp_awake_get_index(vec);
+        if (ai && ai->tracked_count == old_len)
+          sj_awake_idx_record_add(ai, comp_ptr, (uint32_t)old_len);
+        return;
+      }
+    }
+  }
   g_orig_comp_add_awake(mgr, comp_ptr);
   if (comp[0x08] != 0) {
     uint8_t *vec = *(uint8_t **)(comp + 0x10);
@@ -11136,6 +12112,201 @@ static void *sj_find_comp_factory(uint8_t *mgr, uint32_t type_id)
   return NULL;
 }
 
+/* Opt 51B: O(N) sorted pointer list compaction & RM3::Dereference fast-path. */
+SJ_OPT_API int sj_rm3_bsearch_ptr(void *const *sorted, size_t n, const void *key)
+{
+  size_t lo = 0, hi = n;
+  uintptr_t kv = (uintptr_t)key;
+  while (lo < hi) {
+    size_t mid = lo + ((hi - lo) >> 1);
+    uintptr_t mv = (uintptr_t)sorted[mid];
+    if (mv == kv) return 1;
+    if (mv < kv) lo = mid + 1u;
+    else         hi = mid;
+  }
+  return 0;
+}
+
+SJ_OPT_API uint32_t sj_rm3_compact_ptr_list(void **arr, uint32_t n,
+                                            void *const *rem_sorted, size_t k)
+{
+  uint32_t r, w = 0;
+  uintptr_t min_p, max_p;
+  if (!arr || n == 0 || !rem_sorted || k == 0)
+    return n;
+  min_p = (uintptr_t)rem_sorted[0];
+  max_p = (uintptr_t)rem_sorted[k - 1u];
+  for (r = 0; r < n; r++) {
+    void *elem = arr[r];
+    uintptr_t ev = (uintptr_t)elem;
+    if (ev >= min_p && ev <= max_p && sj_rm3_bsearch_ptr(rem_sorted, k, elem))
+      continue;
+    if (w != r)
+      arr[w] = elem;
+    w++;
+  }
+  return w;
+}
+
+/* Opt 57C: Single-pass O(N) compaction of a Connection_RM3 list of
+   LastSerializationResult* (where *(void**)lsr == Replica3* replica).
+   Collects removed lsr pointers into out_lsr[] (if capacity permits). */
+SJ_OPT_API uint32_t sj_rm3_compact_lsr_list(void **arr, uint32_t n,
+                                            void *const *rem_sorted, size_t k,
+                                            void **out_lsr, size_t *io_lsr_cnt,
+                                            size_t max_lsr)
+{
+  uint32_t r, w = 0;
+  uintptr_t min_p, max_p;
+  if (!arr || n == 0 || !rem_sorted || k == 0)
+    return n;
+  min_p = (uintptr_t)rem_sorted[0];
+  max_p = (uintptr_t)rem_sorted[k - 1u];
+  for (r = 0; r < n; r++) {
+    void *lsr = arr[r];
+    if (lsr != NULL) {
+      void *rep = *(void *const *)lsr;
+      uintptr_t rv = (uintptr_t)rep;
+      if (rv >= min_p && rv <= max_p && sj_rm3_bsearch_ptr(rem_sorted, k, rep)) {
+        if (out_lsr && io_lsr_cnt && *io_lsr_cnt < max_lsr)
+          out_lsr[(*io_lsr_cnt)++] = lsr;
+        continue;
+      }
+    }
+    if (w != r)
+      arr[w] = lsr;
+    w++;
+  }
+  return w;
+}
+
+static int sj_pd_raw_ptr_cmp(const void *pa, const void *pb)
+{
+  uintptr_t a = *(const uintptr_t *)pa;
+  uintptr_t b = *(const uintptr_t *)pb;
+  return (a < b) ? -1 : ((a > b) ? 1 : 0);
+}
+
+SJ_OPT_API size_t sj_rm3_dedup_ptrs(void **ptrs, size_t n)
+{
+  size_t r, w;
+  if (!ptrs || n <= 1u)
+    return n;
+  qsort(ptrs, n, sizeof(void *), sj_pd_raw_ptr_cmp);
+  w = 1u;
+  for (r = 1u; r < n; r++) {
+    if (ptrs[r] != ptrs[w - 1u])
+      ptrs[w++] = ptrs[r];
+  }
+  return w;
+}
+
+typedef void (*rm3_bcast_destruct_fn)(void *rm, void *rep, const void *excl);
+static rm3_bcast_destruct_fn g_orig_rm3_bcast_destruct = NULL;
+static int    g_rm3_bcast_hooked = 0;
+static int    g_rm3_deref_hooked = 0;
+static void  *g_pd_rm3 = NULL;
+static void  *g_pd_bcast_rm = NULL;
+static void **g_pd_reps = NULL;
+static size_t g_pd_reps_cnt = 0;
+static int    g_pd_rm3_conns_compacted = 0;
+
+static void sj_rm3_bcast_destruct_hook(void *rm, void *rep, const void *excl)
+{
+  if (g_opt_empu_v3 && rm != NULL && rm == g_pd_bcast_rm &&
+      g_pd_reps_cnt > 0 && sj_rm3_bsearch_ptr(g_pd_reps, g_pd_reps_cnt, rep))
+    return;
+  g_orig_rm3_bcast_destruct(rm, rep, excl);
+}
+
+static void sj_rm3_dereference_hook(void *rm_ptr, void *rep, uint8_t world_id)
+{
+  typedef void (*deref_conn_fn)(void *conn, void *replica, void *rm);
+  uint8_t *rm = (uint8_t *)rm_ptr;
+  uint8_t *world = *(uint8_t **)(rm + 0x88 + (size_t)world_id * 8u);
+  uint32_t conn_cnt, i;
+  int in_batch;
+
+  if (!world)
+    return;
+
+  in_batch = (world_id == 0 && rm_ptr == g_pd_rm3 && g_pd_reps_cnt > 0 &&
+              sj_rm3_bsearch_ptr(g_pd_reps, g_pd_reps_cnt, rep)) ? 1 : 0;
+
+  /* Opt 57C: When BOTH userReplicaList AND all connections' 4 LSR lists were
+     already batch-compacted in Phase D Pass 3, return immediately in O(1)! */
+  if (in_batch && g_pd_rm3_conns_compacted)
+    return;
+
+  /* Step 1: Remove rep from world->userReplicaList ([world+0x10], [world+0x18]).
+     Skip O(N) scan completely when already batch-compacted in Phase D Pass 3! */
+  if (!in_batch) {
+    uint32_t n = *(uint32_t *)(world + 0x18);
+    if (n > 0) {
+      void **arr = *(void ***)(world + 0x10);
+      uint32_t idx;
+      for (idx = 0; idx < n; idx++) {
+        if (arr[idx] == rep) {
+          uint32_t tail = n - 1u - idx;
+          if (tail > 0)
+            memmove(arr + idx, arr + idx + 1u, (size_t)tail * sizeof(void *));
+          *(uint32_t *)(world + 0x18) = n - 1u;
+          break;
+        }
+      }
+    }
+  }
+
+  /* Step 2: Dereference from every active connection's constructed list. */
+  conn_cnt = *(uint32_t *)(world + 0x08);
+  if (conn_cnt > 0) {
+    deref_conn_fn deref_conn =
+        (deref_conn_fn)(g_opt_pie + DST_OFF_RM3_DEREF_CONSTRUCTED);
+    for (i = 0; i < conn_cnt; i++) {
+      void **conns = *(void ***)(world + 0x00);
+      deref_conn(conns[i], rep, rm_ptr);
+      conn_cnt = *(uint32_t *)(world + 0x08);
+    }
+  }
+}
+
+static int install_opt_rm3_deref(void)
+{
+  /* 0x30c7f0: ReplicaManager3::Dereference (16B verified prologue) */
+  static const uint8_t p_deref[16] = {
+    0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x0f,0xb6,0xd2,0x49,0x89,0xf5,0x41,0x54,0x49,0x89
+  };
+  /* 0x30deb0: ReplicaManager3::BroadcastDestruction (endbr64 + push r13 + mov ecx, 0x90f = 7B stolen) */
+  static const uint8_t p_bcast[11] = {
+    0xf3,0x0f,0x1e,0xfa, 0x41,0x55, 0xb9,0x0f,0x09,0x00,0x00
+  };
+  static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
+  int ok = g_rm3_deref_hooked ? 1 : 0;
+
+  if (!g_rm3_deref_hooked) {
+    if (opt_verify_bytes(DST_OFF_RM3_DEREF_CONSTRUCTED, endbr64, 4, "rm3_deref_conn") &&
+        opt_install_dropin(DST_OFF_RM3_DEREFERENCE, p_deref, sizeof(p_deref),
+                           (void *)sj_rm3_dereference_hook, "rm3_dereference")) {
+      g_rm3_deref_hooked = 1;
+      ok = 1;
+    }
+  }
+  if (g_opt_empu_v3 && !g_rm3_bcast_hooked &&
+      opt_verify_bytes(DST_OFF_RM3_BCAST_DESTRUCT_LIST, endbr64, 4, "rm3_bcast_list") &&
+      opt_verify_bytes(DST_OFF_RM3_LSR_DELETE, endbr64, 4, "rm3_lsr_del") &&
+      opt_verify_bytes(DST_OFF_NM_GET_SERVER_ADDR, endbr64, 4, "nm_get_srv_addr") &&
+      opt_verify_bytes(DST_OFF_SYSADDR_NE, endbr64, 4, "sysaddr_ne")) {
+    void *o_bcast = NULL;
+    if (opt_install_callorig(DST_OFF_RM3_BCAST_DESTRUCT, p_bcast, 7,
+                             (void *)sj_rm3_bcast_destruct_hook, &o_bcast,
+                             "rm3_bcast_destruct")) {
+      g_orig_rm3_bcast_destruct = (rm3_bcast_destruct_fn)o_bcast;
+      g_rm3_bcast_hooked = 1;
+    }
+  }
+  return ok;
+}
+
 static int sj_em_phase_d_batch(void *mgr)
 {
   typedef void (*on_remove_ent_fn)(void *sim, uint32_t guid);
@@ -11155,7 +12326,7 @@ static int sj_em_phase_d_batch(void *mgr)
   int heap_bufs = 0;
   size_t i, unique_k = 0;
 
-  if (k < 2u)
+  if (k < (g_opt_empu_v2 ? 1u : 2u))
     return 0;
 
   if (k > buf_cap) {
@@ -11347,11 +12518,167 @@ static int sj_em_phase_d_batch(void *mgr)
             mutex_fn mtx_lock   = (mutex_fn)(g_opt_pie + DST_OFF_MUTEX_LOCK);
             mutex_fn mtx_unlock = (mutex_fn)(g_opt_pie + DST_OFF_MUTEX_UNLOCK);
             size_t t;
-            for (t = 0; t < tf_cnt; t++) {
-              mtx_lock(m + 0x130);
-              free_fn(alloc, to_free[t]);
-              mtx_unlock(m + 0x130);
+            void *stack_reps[256];
+            void **rep_ptrs = NULL;
+            int rep_heap = 0;
+            size_t n_reps = 0;
+            void *batch_rm = NULL;
+
+            /* Opt 51B + Opt 57C: When destroying >=2 cNetworkComponents:
+               1. Call ReplicaManager3::BroadcastDestructionList ONCE for the
+                  entire batch (while conn->constructedList is still intact!).
+               2. Pre-compact world->userReplicaList AND all connections' 4
+                  LastSerializationResult* lists (0x30/0x40/0x50/0x60) in one
+                  O(N) pass each, freeing unique removed LSRs via 0x30aeb0! */
+            if (g_opt_empu_v2 && g_rm3_deref_hooked && tf_cnt >= 2u &&
+                to_free[0] != NULL &&
+                *(void **)to_free[0] == (void *)(g_opt_pie + DST_OFF_NETCOMP_VTBL)) {
+              uint8_t *nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
+              void *rm = nm ? *(void **)(nm + 0x250) : NULL;
+              uint8_t *world0 = rm ? *(uint8_t **)((uint8_t *)rm + 0x88) : NULL;
+              if (world0 && *(uint32_t *)(world0 + 0x18) > 0) {
+                if (tf_cnt <= 256u) {
+                  rep_ptrs = stack_reps;
+                } else {
+                  rep_ptrs = (void **)malloc(tf_cnt * sizeof(void *));
+                  if (rep_ptrs) rep_heap = 1;
+                }
+                if (rep_ptrs) {
+                  int all_have_nidm = 1;
+                  for (t = 0; t < tf_cnt; t++) {
+                    uint8_t *net = (uint8_t *)to_free[t];
+                    if (net && *(void **)(net + 0x68) == rm) {
+                      rep_ptrs[n_reps++] = (void *)(net + 0x20);
+                      if (*(void **)(net + 0x30) == NULL)
+                        all_have_nidm = 0;
+                    }
+                  }
+                  if (n_reps >= 2u) {
+                    /* Step 1 (Opt 57C): Batch BroadcastDestructionList in exact
+                       original destruction order BEFORE compacting conn lists! */
+                    if (g_opt_empu_v3 && g_rm3_bcast_hooked && nm[0x2d1] != 0) {
+                      typedef struct SjSysAddr16 { uint64_t lo; uint64_t hi; } SjSysAddr16;
+                      typedef struct SjRakPtrList {
+                        void **arr;
+                        uint32_t size;
+                        uint32_t alloc;
+                      } SjRakPtrList;
+                      typedef SjSysAddr16 (*get_srv_addr_fn)(void *nm_p);
+                      typedef uint8_t (*sysaddr_ne_fn)(const SjSysAddr16 *a, const SjSysAddr16 *b);
+                      typedef void (*bcast_list_fn)(void *rm_p, const SjRakPtrList *list,
+                                                    const SjSysAddr16 *excl, uint8_t world_id);
+                      SjSysAddr16 excl = ((get_srv_addr_fn)(g_opt_pie + DST_OFF_NM_GET_SERVER_ADDR))(nm);
+                      const SjSysAddr16 *unass =
+                          (const SjSysAddr16 *)(g_opt_pie + DST_OFF_UNASSIGNED_SYSADDR);
+                      if (((sysaddr_ne_fn)(g_opt_pie + DST_OFF_SYSADDR_NE))(&excl, unass) != 0) {
+                        SjRakPtrList blist;
+                        blist.arr = rep_ptrs;
+                        blist.size = (uint32_t)n_reps;
+                        blist.alloc = (uint32_t)n_reps;
+                        ((bcast_list_fn)(g_opt_pie + DST_OFF_RM3_BCAST_DESTRUCT_LIST))(
+                            rm, &blist, &excl, 0u);
+                        g_pd_bcast_rm = rm;
+                      }
+                    }
+
+                    /* Step 2: Sort rep_ptrs ascending and compact userReplicaList. */
+                    {
+                      uint32_t ul_n = *(uint32_t *)(world0 + 0x18);
+                      void **ul_arr = *(void ***)(world0 + 0x10);
+                      qsort(rep_ptrs, n_reps, sizeof(void *), sj_pd_raw_ptr_cmp);
+                      *(uint32_t *)(world0 + 0x18) =
+                          sj_rm3_compact_ptr_list(ul_arr, ul_n, rep_ptrs, n_reps);
+                    }
+
+                    /* Step 3 (Opt 57C): Pre-compact ALL connections' 4 LSR lists
+                       (0x30/0x40/0x50/0x60) in one O(N) pass each and free unique
+                       removed LastSerializationResult* objects once via 0x30aeb0! */
+                    g_pd_rm3_conns_compacted = 0;
+                    if (g_opt_empu_v3 && g_rm3_bcast_hooked && all_have_nidm) {
+                      typedef void (*lsr_del_fn)(void *lsr);
+                      lsr_del_fn lsr_del = (lsr_del_fn)(g_opt_pie + DST_OFF_RM3_LSR_DELETE);
+                      uint32_t conn_cnt = *(uint32_t *)(world0 + 0x08);
+                      void **conns = *(void ***)(world0 + 0x00);
+                      void *stack_lsrs[512];
+                      void **lsr_buf = stack_lsrs;
+                      size_t lsr_cap = 512u;
+                      int lsr_heap = 0;
+                      int all_conns_ok = 1;
+                      uint32_t ci;
+
+                      if (conn_cnt > 0 && n_reps * 4u > lsr_cap) {
+                        size_t need = n_reps * 4u;
+                        void **nb = (void **)malloc(need * sizeof(void *));
+                        if (nb) {
+                          lsr_buf = nb;
+                          lsr_cap = need;
+                          lsr_heap = 1;
+                        } else {
+                          all_conns_ok = 0;
+                        }
+                      }
+
+                      if (all_conns_ok) {
+                        static const size_t k_conn_list_offs[4] = { 0x30u, 0x40u, 0x50u, 0x60u };
+                        for (ci = 0; ci < conn_cnt; ci++) {
+                          uint8_t *conn = (uint8_t *)conns[ci];
+                          size_t lsr_cnt = 0;
+                          size_t li, ui, uniq;
+                          if (!conn) continue;
+                          for (li = 0; li < 4u; li++) {
+                            size_t off = k_conn_list_offs[li];
+                            uint32_t ln = *(uint32_t *)(conn + off + 0x08u);
+                            if (ln > 0) {
+                              void **larr = *(void ***)(conn + off);
+                              *(uint32_t *)(conn + off + 0x08u) = sj_rm3_compact_lsr_list(
+                                  larr, ln, rep_ptrs, n_reps,
+                                  lsr_buf, &lsr_cnt, lsr_cap);
+                            }
+                          }
+                          if (lsr_cnt > 0) {
+                            uniq = sj_rm3_dedup_ptrs(lsr_buf, lsr_cnt);
+                            for (ui = 0; ui < uniq; ui++)
+                              lsr_del(lsr_buf[ui]);
+                          }
+                        }
+                        g_pd_rm3_conns_compacted = 1;
+                      }
+                      if (lsr_heap)
+                        free(lsr_buf);
+                    }
+
+                    batch_rm = rm;
+                    g_pd_rm3 = rm;
+                    g_pd_reps = rep_ptrs;
+                    g_pd_reps_cnt = n_reps;
+                  }
+                }
+              }
             }
+
+            if (g_opt_empu_v2) {
+              /* Opt 51B: Hoist mFactoryMutex outside the component free loop. */
+              mtx_lock(m + 0x130);
+              for (t = 0; t < tf_cnt; t++)
+                free_fn(alloc, to_free[t]);
+              mtx_unlock(m + 0x130);
+            } else {
+              for (t = 0; t < tf_cnt; t++) {
+                mtx_lock(m + 0x130);
+                free_fn(alloc, to_free[t]);
+                mtx_unlock(m + 0x130);
+              }
+            }
+
+            if (batch_rm) {
+              g_pd_rm3 = NULL;
+              g_pd_bcast_rm = NULL;
+              g_pd_reps = NULL;
+              g_pd_reps_cnt = 0;
+              g_pd_rm3_conns_compacted = 0;
+            }
+            if (rep_heap)
+              free(rep_ptrs);
           }
         }
       }
@@ -12754,9 +14081,25 @@ SJ_OPT_API void sj_pw_mt_cache_store(SjPwMtCache *c, const void *mt, uint8_t sta
   sl->status = status;
 }
 
+#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_R12_TABLE_HELPERS)
+/* Opt 51A + Opt 54A: 256-slot direct-mapped MT caches for zero-stack GCtab*
+   component checks (cleared once per FlushPendingEntities, NOT on exempt wakes). */
+static const void *g_pw_r12_mt_ptrs[SJ_PW_MT_CACHE_SIZE];
+static uint8_t     g_pw_r12_mt_states[SJ_PW_MT_CACHE_SIZE];
+static const void *g_ew_r12_mt_ptrs[SJ_PW_MT_CACHE_SIZE];
+static uint8_t     g_ew_r12_mt_states[SJ_PW_MT_CACHE_SIZE];
+static const void *g_es_r12_mt_ptrs[SJ_PW_MT_CACHE_SIZE];
+static uint8_t     g_es_r12_mt_states[SJ_PW_MT_CACHE_SIZE];
+#endif
+
 static void sj_pw_mt_cache_invalidate_global(void)
 {
   sj_pw_mt_cache_invalidate(&g_pw_mt_cache);
+#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_R12_TABLE_HELPERS)
+  memset(g_pw_r12_mt_states, 0, sizeof(g_pw_r12_mt_states));
+  memset(g_ew_r12_mt_states, 0, sizeof(g_ew_r12_mt_states));
+  memset(g_es_r12_mt_states, 0, sizeof(g_es_r12_mt_states));
+#endif
 }
 
 SJ_OPT_API int sj_wake_should_predefer_heavy(int fifo_active, int sim_playing,
@@ -12777,6 +14120,7 @@ static lua_State  *g_pw_L = NULL;
 static const void *g_pw_stock_fn_ptr = NULL;
 static int         g_pw_class_idx_found = 0;
 static int         g_pw_class_idx_ref = LUA_NOREF;
+static const void *g_pw_class_idx_ptr = NULL;
 static int         g_pw_str_onpw_ref = LUA_NOREF;
 static int         g_pw_str_comps_ref = LUA_NOREF;
 static int         g_pw_str_index_ref = LUA_NOREF;
@@ -12813,8 +14157,18 @@ static void sj_pw_ensure_str_refs(lua_State *L)
 static int sj_pw_check_components_cached(lua_State *L, int ents_idx,
                                          uint32_t guid, int class_idx)
 {
-  int top = lua_gettop(L);
-  int comps_idx;
+  int top, comps_idx;
+
+#ifdef STARVEJIT_HAS_R12_TABLE_HELPERS
+  if (g_opt_empu_v2) {
+    return starvejit_check_components_no_field(
+        L, ents_idx, guid, "OnPhysicsWake", 13u,
+        g_pw_class_idx_ptr,
+        g_pw_r12_mt_ptrs, g_pw_r12_mt_states, SJ_PW_MT_CACHE_SIZE - 1u);
+  }
+#endif
+
+  top = lua_gettop(L);
 
   sj_pw_ensure_str_refs(L);
 
@@ -12926,12 +14280,23 @@ static int sj_pw_check_components_cached(lua_State *L, int ents_idx,
 
 static void sj_flush_batch_invalidate_lua(void)
 {
+  if (g_opt_empu_v2) {
+    /* Opt 51A: Do NOT blindly wipe component MT caches or Ents ref on every
+       exempt entity wake (e.g. firefx). Mark cheap pointer re-verify instead! */
+    if (g_flush_wake_batch) {
+      g_flush_wake_batch->ew_recheck = 1;
+      g_flush_wake_batch->pw_recheck = 1;
+      g_flush_wake_batch->es_recheck = 1;
+    }
+    return;
+  }
   if (g_flush_wake_batch) {
     g_flush_wake_batch->ew_verified = 0;
     g_flush_wake_batch->pw_verified = 0;
+    g_flush_wake_batch->es_verified = 0;
     g_flush_wake_batch->ents_verified = 0;
   }
-  sj_pw_mt_cache_invalidate(&g_pw_mt_cache);
+  sj_pw_mt_cache_invalidate_global();
 }
 
 /* Push _G.Ents onto L's stack (using per-FlushPendingEntities cached ref when
@@ -12997,7 +14362,7 @@ static void sj_pw_discover_class_index(lua_State *L, int ents_idx, uint32_t guid
   }
 
   lua_pushnil(L);
-  while (comp_checked < 8 && lua_next(L, -2) != 0) {
+  while (comp_checked < 32 && lua_next(L, -2) != 0) {
     comp_checked++;
     if (lua_istable(L, -1) && lua_getmetatable(L, -1)) {
       lua_getfield(L, -1, "__index");
@@ -13010,6 +14375,7 @@ static void sj_pw_discover_class_index(lua_State *L, int ents_idx, uint32_t guid
             ar.linedefined == 28) {
           if (g_pw_class_idx_ref != LUA_NOREF)
             luaL_unref(L, LUA_REGISTRYINDEX, g_pw_class_idx_ref);
+          g_pw_class_idx_ptr = lua_topointer(L, -1);
           lua_pushvalue(L, -1);
           g_pw_class_idx_ref = luaL_ref(L, LUA_REGISTRYINDEX);
           g_pw_class_idx_found = 1;
@@ -13048,17 +14414,34 @@ static int sj_try_skip_on_physics_wake(void *phys_comp)
     g_pw_stock_fn_ptr = NULL;
     g_pw_class_idx_found = 0;
     g_pw_class_idx_ref = LUA_NOREF;
+    g_pw_class_idx_ptr = NULL;
     g_pw_str_onpw_ref = LUA_NOREF;
     g_pw_str_comps_ref = LUA_NOREF;
     g_pw_str_index_ref = LUA_NOREF;
     g_pw_str_under_ref = LUA_NOREF;
+    sj_pw_mt_cache_invalidate_global();
   }
 
-  /* Opt 46A: Verify _G.OnPhysicsWake ONCE per FlushPendingEntities batch
-     (invalidated immediately whenever any wake returns 0 and enters Lua). */
+  /* Opt 46A + Opt 51A: Verify _G.OnPhysicsWake ONCE per FlushPendingEntities
+     batch; after Lua runs, re-verify via single raw pointer check without
+     wiping the component MT cache unless _G.OnPhysicsWake actually changed. */
   if (b && b->L == (void *)L && b->pw_verified != 0) {
     if (b->pw_verified < 0)
       return 0;
+    if (b->pw_recheck) {
+      lua_getfield(L, LUA_GLOBALSINDEX, "OnPhysicsWake");
+      {
+        const void *fn_ptr = lua_isfunction(L, -1) ? lua_topointer(L, -1) : NULL;
+        lua_pop(L, 1);
+        if (!g_pw_stock_fn_ptr || fn_ptr != g_pw_stock_fn_ptr) {
+          b->pw_verified = -1;
+          b->ents_verified = 0;
+          sj_pw_mt_cache_invalidate_global();
+          return 0;
+        }
+      }
+      b->pw_recheck = 0;
+    }
   } else {
     lua_getfield(L, LUA_GLOBALSINDEX, "OnPhysicsWake");
     if (!lua_isfunction(L, -1)) {
@@ -13598,14 +14981,169 @@ static int sj_ent_has_wake_exempt_tag(const uint8_t *ent)
   return 0;
 }
 
-static void sj_on_entity_sleep_intercept(void *ent)
+#if defined(STARVEJIT_OPT_UNIT_TEST) || defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES)
+SJ_OPT_API int sj_entity_sleep_skip_decide(int stock_ok, int has_any_field,
+                                           int has_sleep_listener,
+                                           int comps_no_sleep)
+{
+  return (stock_ok && has_any_field == 0 &&
+          has_sleep_listener == 0 && comps_no_sleep == 1) ? 1 : 0;
+}
+#endif
+
+#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES) && defined(STARVEJIT_HAS_R12_TABLE_HELPERS)
+static lua_State  *g_es_stock_L = NULL;
+static const void *g_es_stock_sleep_fn = NULL;
+static const void *g_es_stock_push_ev_fn = NULL;
+static const void *g_es_stock_push_ev_int_fn = NULL;
+static const void *g_es_stock_disable_brain_fn = NULL;
+
+static int sj_verify_stock_entity_sleep(lua_State *L)
+{
+  int top = lua_gettop(L);
+  int ok = 0;
+
+  if (L != g_es_stock_L) {
+    g_es_stock_L = L;
+    g_es_stock_sleep_fn = NULL;
+    g_es_stock_push_ev_fn = NULL;
+    g_es_stock_push_ev_int_fn = NULL;
+    g_es_stock_disable_brain_fn = NULL;
+  }
+
+  lua_getfield(L, LUA_GLOBALSINDEX, "OnEntitySleep");
+  if (!sj_verify_fn_source(L, -1, "mainfunctions.lua", &g_es_stock_sleep_fn))
+    goto done;
+
+  lua_getfield(L, LUA_GLOBALSINDEX, "EntityScript");
+  if (!lua_istable(L, -1))
+    goto done;
+
+  lua_getfield(L, -1, "OnEntitySleep");
+  if (!lua_isnil(L, -1))
+    goto done;
+  lua_pop(L, 1);
+
+  lua_getfield(L, -1, "PushEvent");
+  if (!sj_verify_fn_source(L, -1, "entityscript.lua", &g_es_stock_push_ev_fn))
+    goto done;
+  lua_pop(L, 1);
+
+  lua_getfield(L, -1, "PushEvent_Internal");
+  if (!sj_verify_fn_source(L, -1, "entityscript.lua", &g_es_stock_push_ev_int_fn))
+    goto done;
+  lua_pop(L, 1);
+
+  lua_getfield(L, -1, "_DisableBrain_Internal");
+  if (!sj_verify_fn_source(L, -1, "entityscript.lua", &g_es_stock_disable_brain_fn))
+    goto done;
+
+  ok = 1;
+done:
+  lua_settop(L, top);
+  return ok;
+}
+
+/* Opt 54A: C-level no-op OnEntitySleep fast-skip at 0x1aa750. */
+static int sj_try_skip_on_entity_sleep(const uint8_t *sim, uint32_t guid)
+{
+  static const char *const k_sleep_fields[10] = {
+    "sg", "brain", "brainfn", "_braindisabled",
+    "emitter", "OnEntitySleep", "sleepstatepending",
+    "PushEvent", "PushEvent_Internal", "_DisableBrain_Internal"
+  };
+  lua_State *L = *(lua_State *const *)(sim + 0xd8);
+  SjFlushWakeBatch *b = g_flush_wake_batch;
+  int top, skip = 0;
+  if (!L) return 0;
+
+  if (b && b->L == (void *)L && b->es_verified != 0) {
+    if (b->es_verified < 0)
+      return 0;
+    if (b->es_recheck) {
+      lua_getfield(L, LUA_GLOBALSINDEX, "OnEntitySleep");
+      {
+        const void *fn_ptr = lua_isfunction(L, -1) ? lua_topointer(L, -1) : NULL;
+        lua_pop(L, 1);
+        if (!g_es_stock_sleep_fn || fn_ptr != g_es_stock_sleep_fn) {
+          b->es_verified = -1;
+          b->ents_verified = 0;
+          sj_pw_mt_cache_invalidate_global();
+          return 0;
+        }
+      }
+      b->es_recheck = 0;
+    }
+  } else {
+    int ok = sj_verify_stock_entity_sleep(L);
+    if (b) {
+      b->L = (void *)L;
+      b->es_verified = ok ? 1 : -1;
+      b->es_recheck = 0;
+    }
+    if (!ok)
+      return 0;
+  }
+
+  top = lua_gettop(L);
+  if (sj_flush_push_ents(L)) {
+    int ents_idx = lua_gettop(L);
+    int has_any = starvejit_table_has_any_nonzero_field(
+        L, ents_idx, guid, k_sleep_fields, 10);
+    if (has_any == 0) {
+      int has_ev = starvejit_table_nested_has_key(
+          L, ents_idx, guid, "event_listeners", "entitysleep");
+      if (has_ev == 0) {
+        int no_sleep;
+        if (L != g_pw_L) {
+          g_pw_L = L;
+          g_pw_stock_fn_ptr = NULL;
+          g_pw_class_idx_found = 0;
+          g_pw_class_idx_ref = LUA_NOREF;
+          g_pw_class_idx_ptr = NULL;
+          g_pw_str_onpw_ref = LUA_NOREF;
+          g_pw_str_comps_ref = LUA_NOREF;
+          g_pw_str_index_ref = LUA_NOREF;
+          g_pw_str_under_ref = LUA_NOREF;
+          sj_pw_mt_cache_invalidate_global();
+        }
+        if (!g_pw_class_idx_found)
+          sj_pw_discover_class_index(L, ents_idx, guid);
+        no_sleep = starvejit_check_components_no_field(
+            L, ents_idx, guid, "OnEntitySleep", 13u,
+            g_pw_class_idx_ptr,
+            g_es_r12_mt_ptrs, g_es_r12_mt_states, SJ_PW_MT_CACHE_SIZE - 1u);
+        skip = sj_entity_sleep_skip_decide(1, has_any, has_ev,
+                                           (no_sleep == 1) ? 1 : 0);
+      }
+    }
+  }
+  lua_settop(L, top);
+  return skip;
+}
+#endif
+
+static int sj_on_entity_sleep_intercept(void *ent)
 {
   const uint8_t *e = (const uint8_t *)ent;
   uint32_t guid;
-  if (!g_wake_fifo.active || !e || g_wake_fifo.map_size == 0)
-    return;
+  if (!e)
+    return 0;
   guid = *(const uint32_t *)(e + 0x08);
-  sj_wake_fifo_cancel(&g_wake_fifo, guid);
+  if (g_wake_fifo.active && g_wake_fifo.map_size > 0)
+    sj_wake_fifo_cancel(&g_wake_fifo, guid);
+
+#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES) && defined(STARVEJIT_HAS_R12_TABLE_HELPERS)
+  if (g_opt_spawn_entity_v2 && g_opt_event_wake_skip) {
+    const uint8_t *sim = *(const uint8_t *const *)(e + 0xc8);
+    if (sim && sj_try_skip_on_entity_sleep(sim, guid))
+      return 1;
+  }
+#endif
+#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_TABLE_HELPERS)
+  sj_flush_batch_invalidate_lua();
+#endif
+  return 0;
 }
 
 #if defined(STARVEJIT_OPT_UNIT_TEST) || defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES)
@@ -13690,16 +15228,32 @@ static int sj_try_skip_on_entity_wake(const uint8_t *sim, uint32_t guid)
   int top, skip = 0;
   if (!L) return 0;
 
-  /* Opt 46A: Verify stock OnEntityWake + EntityScript ONCE per FlushPendingEntities
-     call (invalidated immediately if any wake returns 0 and runs Lua). */
+  /* Opt 46A + Opt 51A: Verify stock OnEntityWake + EntityScript ONCE per
+     FlushPendingEntities call; after Lua runs, cheaply re-check _G.OnEntityWake
+     pointer before doing full re-verification. */
   if (b && b->L == (void *)L && b->ew_verified != 0) {
     if (b->ew_verified < 0)
       return 0;
+    if (b->ew_recheck) {
+      lua_getfield(L, LUA_GLOBALSINDEX, "OnEntityWake");
+      {
+        const void *fn_ptr = lua_isfunction(L, -1) ? lua_topointer(L, -1) : NULL;
+        lua_pop(L, 1);
+        if (!g_ew_stock_wake_fn || fn_ptr != g_ew_stock_wake_fn) {
+          b->ew_verified = -1;
+          b->ents_verified = 0;
+          sj_pw_mt_cache_invalidate_global();
+          return 0;
+        }
+      }
+      b->ew_recheck = 0;
+    }
   } else {
     int ok = sj_verify_stock_entity_wake(L);
     if (b) {
       b->L = (void *)L;
       b->ew_verified = ok ? 1 : -1;
+      b->ew_recheck = 0;
     }
     if (!ok)
       return 0;
@@ -13714,9 +15268,36 @@ static int sj_try_skip_on_entity_wake(const uint8_t *sim, uint32_t guid)
       int has_ev = starvejit_table_nested_has_key(
           L, ents_idx, guid, "event_listeners", "entitywake");
       if (has_ev == 0) {
-        int comps_empty = starvejit_table_subtable_empty(
-            L, ents_idx, guid, "components");
-        skip = sj_entity_wake_skip_decide(1, has_any, has_ev, comps_empty);
+#ifdef STARVEJIT_HAS_R12_TABLE_HELPERS
+        if (g_opt_empu_v2) {
+          int no_wake;
+          if (L != g_pw_L) {
+            g_pw_L = L;
+            g_pw_stock_fn_ptr = NULL;
+            g_pw_class_idx_found = 0;
+            g_pw_class_idx_ref = LUA_NOREF;
+            g_pw_class_idx_ptr = NULL;
+            g_pw_str_onpw_ref = LUA_NOREF;
+            g_pw_str_comps_ref = LUA_NOREF;
+            g_pw_str_index_ref = LUA_NOREF;
+            g_pw_str_under_ref = LUA_NOREF;
+            sj_pw_mt_cache_invalidate_global();
+          }
+          if (!g_pw_class_idx_found)
+            sj_pw_discover_class_index(L, ents_idx, guid);
+          no_wake = starvejit_check_components_no_field(
+              L, ents_idx, guid, "OnEntityWake", 12u,
+              g_pw_class_idx_ptr,
+              g_ew_r12_mt_ptrs, g_ew_r12_mt_states, SJ_PW_MT_CACHE_SIZE - 1u);
+          skip = sj_entity_wake_skip_decide(1, has_any, has_ev,
+                                            (no_wake == 1) ? 1 : 0);
+        } else
+#endif
+        {
+          int comps_empty = starvejit_table_subtable_empty(
+              L, ents_idx, guid, "components");
+          skip = sj_entity_wake_skip_decide(1, has_any, has_ev, comps_empty);
+        }
       }
     }
   }
@@ -13955,45 +15536,56 @@ static int install_opt_wake_pace(int budget)
        !opt_verify_vtable_slot(DST_OFF_EM_VTBL + 0x08, DST_OFF_EM_DEL_DTOR, "em_del_dtor")))
     return 0;
 
-  st_sleep = opt_tramp_alloc(32);
+  st_sleep = opt_tramp_alloc(48);
   st_wake  = opt_tramp_alloc(48);
   if (!st_sleep || !st_wake)
     return 0;
 
-  /* Sleep-cancel stub (30 bytes):
+  /* Sleep-cancel + Opt 54A no-op skip stub (38 bytes):
        mov rdi, rbx
        movabs rax, sj_on_entity_sleep_intercept
        call rax
-       movabs rdx, g_opt_pie + 0x448e50 ("OnEntitySleep")
-       jmp 0x1aa78e */
-  rel_sleep_tail = (intptr_t)((g_opt_pie + DST_OFF_ENT_LUA_CALL_TAIL) - (uintptr_t)(st_sleep + 30));
-  /* Wake-pace stub (38 bytes):
-       mov rdi, rbx
-       movabs rax, sj_on_entity_wake_intercept
-       call rax
        test eax, eax
        jnz 0x1aa6e9 (pop rbx; pop rbp; pop r12; ret)
-       movabs rdx, g_opt_pie + 0x448e5e ("OnEntityWake")
+       movabs rdx, g_opt_pie + 0x448e50 ("OnEntitySleep")
        jmp 0x1aa78e */
-  rel_wake_ret  = (intptr_t)((g_opt_pie + DST_OFF_ENT_SETSLEEP_RET)  - (uintptr_t)(st_wake + 23));
-  rel_wake_tail = (intptr_t)((g_opt_pie + DST_OFF_ENT_LUA_CALL_TAIL) - (uintptr_t)(st_wake + 38));
-  if (rel_sleep_tail < INT32_MIN || rel_sleep_tail > INT32_MAX ||
-      rel_wake_ret   < INT32_MIN || rel_wake_ret   > INT32_MAX ||
-      rel_wake_tail  < INT32_MIN || rel_wake_tail  > INT32_MAX)
-    return 0;
-  r32_sleep_tail = (int32_t)rel_sleep_tail;
-  r32_wake_ret   = (int32_t)rel_wake_ret;
-  r32_wake_tail  = (int32_t)rel_wake_tail;
+  {
+    intptr_t rel_sleep_ret = (intptr_t)((g_opt_pie + DST_OFF_ENT_SETSLEEP_RET) - (uintptr_t)(st_sleep + 23));
+    int32_t r32_sleep_ret;
+    rel_sleep_tail = (intptr_t)((g_opt_pie + DST_OFF_ENT_LUA_CALL_TAIL) - (uintptr_t)(st_sleep + 38));
+    /* Wake-pace stub (38 bytes):
+         mov rdi, rbx
+         movabs rax, sj_on_entity_wake_intercept
+         call rax
+         test eax, eax
+         jnz 0x1aa6e9 (pop rbx; pop rbp; pop r12; ret)
+         movabs rdx, g_opt_pie + 0x448e5e ("OnEntityWake")
+         jmp 0x1aa78e */
+    rel_wake_ret  = (intptr_t)((g_opt_pie + DST_OFF_ENT_SETSLEEP_RET)  - (uintptr_t)(st_wake + 23));
+    rel_wake_tail = (intptr_t)((g_opt_pie + DST_OFF_ENT_LUA_CALL_TAIL) - (uintptr_t)(st_wake + 38));
+    if (rel_sleep_ret  < INT32_MIN || rel_sleep_ret  > INT32_MAX ||
+        rel_sleep_tail < INT32_MIN || rel_sleep_tail > INT32_MAX ||
+        rel_wake_ret   < INT32_MIN || rel_wake_ret   > INT32_MAX ||
+        rel_wake_tail  < INT32_MIN || rel_wake_tail  > INT32_MAX)
+      return 0;
+    r32_sleep_ret  = (int32_t)rel_sleep_ret;
+    r32_sleep_tail = (int32_t)rel_sleep_tail;
+    r32_wake_ret   = (int32_t)rel_wake_ret;
+    r32_wake_tail  = (int32_t)rel_wake_tail;
 
-  memset(st_sleep, 0x90, 32);
-  st_sleep[0]  = 0x48; st_sleep[1]  = 0x89; st_sleep[2]  = 0xdf;
-  st_sleep[3]  = 0x48; st_sleep[4]  = 0xb8;
-  memcpy(st_sleep + 5, &fn_sleep, sizeof(fn_sleep));
-  st_sleep[13] = 0xff; st_sleep[14] = 0xd0;
-  st_sleep[15] = 0x48; st_sleep[16] = 0xba;
-  memcpy(st_sleep + 17, &str_sleep, sizeof(str_sleep));
-  st_sleep[25] = 0xe9;
-  memcpy(st_sleep + 26, &r32_sleep_tail, sizeof(r32_sleep_tail));
+    memset(st_sleep, 0x90, 48);
+    st_sleep[0]  = 0x48; st_sleep[1]  = 0x89; st_sleep[2]  = 0xdf;
+    st_sleep[3]  = 0x48; st_sleep[4]  = 0xb8;
+    memcpy(st_sleep + 5, &fn_sleep, sizeof(fn_sleep));
+    st_sleep[13] = 0xff; st_sleep[14] = 0xd0;
+    st_sleep[15] = 0x85; st_sleep[16] = 0xc0;
+    st_sleep[17] = 0x0f; st_sleep[18] = 0x85;
+    memcpy(st_sleep + 19, &r32_sleep_ret, sizeof(r32_sleep_ret));
+    st_sleep[23] = 0x48; st_sleep[24] = 0xba;
+    memcpy(st_sleep + 25, &str_sleep, sizeof(str_sleep));
+    st_sleep[33] = 0xe9;
+    memcpy(st_sleep + 34, &r32_sleep_tail, sizeof(r32_sleep_tail));
+  }
 
   memset(st_wake, 0x90, 48);
   st_wake[0]  = 0x48; st_wake[1]  = 0x89; st_wake[2]  = 0xdf;
@@ -14679,6 +16271,75 @@ static void sj_dbvt_collide_pair(const SjDbvtNode *rootA, const SjDbvtNode *root
     free(stk);
 }
 
+/* Opt 55A: Lock-free read-only btHashedOverlappingPairCache probe (0x3969c0). */
+static inline int32_t sj_asr32(int32_t v, int shift)
+{
+  return (v < 0) ? ~(~v >> shift) : (v >> shift);
+}
+
+SJ_OPT_API uint32_t sj_bt_pair_hash_raw(int32_t id0, int32_t id1)
+{
+  int32_t lo = (id0 <= id1) ? id0 : id1;
+  int32_t hi = (id0 <= id1) ? id1 : id0;
+  uint32_t k = ((uint32_t)hi << 16) | (uint32_t)lo;
+  int32_t key;
+  k = k + ~(k << 15);
+  key = (int32_t)k;
+  k = (uint32_t)(key ^ sj_asr32(key, 10));
+  k = k + (k << 3);
+  key = (int32_t)k;
+  k = (uint32_t)(key ^ sj_asr32(key, 6));
+  k = k + ~(k << 11);
+  key = (int32_t)k;
+  return (uint32_t)(key ^ sj_asr32(key, 16));
+}
+
+SJ_OPT_API int sj_bt_paircache_contains_raw(const void *pairCache,
+                                            const void *p0, const void *p1)
+{
+  const uint8_t *pc = (const uint8_t *)pairCache;
+  int32_t id0, id1, lo, hi, cap, ht_size, bucket, idx;
+  const int32_t *ht_data, *next_data;
+  const uint8_t *pairs;
+
+  if (!pc || !p0 || !p1)
+    return 0;
+  cap = *(const int32_t *)(pc + 0x10);
+  ht_size = *(const int32_t *)(pc + 0x3c);
+  if (cap <= 0 || ht_size <= 0)
+    return 0;
+  id0 = *(const int32_t *)((const uint8_t *)p0 + 0x18);
+  id1 = *(const int32_t *)((const uint8_t *)p1 + 0x18);
+  lo = (id0 <= id1) ? id0 : id1;
+  hi = (id0 <= id1) ? id1 : id0;
+  bucket = (int32_t)(sj_bt_pair_hash_raw(lo, hi) & (uint32_t)(cap - 1));
+  if (bucket < 0 || bucket >= ht_size)
+    return 0;
+  ht_data = *(const int32_t *const *)(pc + 0x48);
+  if (!ht_data)
+    return 0;
+  idx = ht_data[bucket];
+  if (idx == -1)
+    return 0;
+  pairs = *(const uint8_t *const *)(pc + 0x18);
+  next_data = *(const int32_t *const *)(pc + 0x68);
+  while (idx != -1) {
+    const uint8_t *pair = pairs + (size_t)idx * 0x20u;
+    const uint8_t *pr0 = *(const uint8_t *const *)(pair + 0x00);
+    const uint8_t *pr1 = *(const uint8_t *const *)(pair + 0x08);
+    if (*(const int32_t *)(pr0 + 0x18) == lo &&
+        *(const int32_t *)(pr1 + 0x18) == hi)
+      return 1;
+    idx = next_data[idx];
+  }
+  return 0;
+}
+
+static int sj_dbvt_collide_trees_mt(const SjDbvtNode *root0,
+                                    const SjDbvtNode *root1,
+                                    uint8_t *bp, uint8_t *pairCache,
+                                    void *(*add_pair_fn)(void *, void *, void *));
+
 static void sj_dbvt_collide_trees(void *broadphase)
 {
   typedef void *(*add_pair_fn_t)(void *, void *, void *);
@@ -14696,6 +16357,12 @@ static void sj_dbvt_collide_trees(void *broadphase)
   pc_vtbl = *(void *const *const *)pairCache;
   add_pair_fn = (add_pair_fn_t)pc_vtbl[0x10 / sizeof(void *)];
   has_filter_cb = (*(void *const *)(pairCache + 0x28) != NULL);
+
+  if (g_opt_bullet_mt_v3 && !has_filter_cb &&
+      *(void **)pairCache == (void *)(g_opt_pie + DST_OFF_BT_PAIRCACHE_VTBL)) {
+    if (sj_dbvt_collide_trees_mt(root0, root1, bp, pairCache, add_pair_fn))
+      return;
+  }
 
   if (root1)
     sj_dbvt_collide_pair(root0, root1, bp, pairCache, add_pair_fn, has_filter_cb);
@@ -15244,6 +16911,56 @@ static bt_build_process_islands_fn g_orig_bt_build_process_islands = NULL;
 /* Persistent per-worker Bullet solvers for Opt 42D (0x138B each, 16B aligned). */
 static void *g_bt_worker_solvers[SJ_BT_POOL_MAX_THREADS];
 
+/* Opt 55A: Per-worker new-pair staging buffers for parallel btDbvtBroadphase. */
+typedef struct SjBtNewPair {
+  void *p0;
+  void *p1;
+} SjBtNewPair;
+
+typedef struct SjBtBpWorkerOut {
+  SjBtNewPair *items;
+  size_t cnt;
+  size_t cap;
+  int updates;
+  int pad;
+} SjBtBpWorkerOut;
+
+static SjBtBpWorkerOut g_bt_bp_new[SJ_BT_POOL_MAX_THREADS];
+
+/* Opt 55C: Scratch buffers for parallel btCollisionWorld::updateAabbs. */
+typedef void (*bt_update_aabbs_fn)(void *world);
+static bt_update_aabbs_fn g_orig_bt_update_aabbs = NULL;
+static void **g_bt_aabb_objs = NULL;
+static uint8_t *g_bt_aabb_status = NULL;
+static size_t g_bt_aabb_cap = 0;
+
+/* Opt 55D: Giant-island graph-colored parallel Bullet constraint solver scratch. */
+static int      g_bt_solver_mt_ok   = 0;
+static uint8_t *g_bt_col_dyn        = NULL;
+static size_t   g_bt_col_dyn_cap    = 0;
+static int32_t *g_bt_col_a          = NULL;
+static int32_t *g_bt_col_b          = NULL;
+static int32_t *g_bt_col_c_ord      = NULL;
+static int32_t *g_bt_col_c_f0       = NULL;
+static int32_t *g_bt_col_c_f1       = NULL;
+static size_t   g_bt_col_c_cap      = 0;
+static int32_t *g_bt_col_f_ci       = NULL;
+static int32_t *g_bt_col_f_ovf      = NULL;
+static size_t   g_bt_col_f_cap      = 0;
+
+#ifndef STARVEJIT_OPT_UNIT_TEST
+#define SJ_BT_SOLVER_MAX_COLORS 64u
+
+typedef struct SjBtColorPlan {
+  int32_t  color_off[SJ_BT_SOLVER_MAX_COLORS + 1u];
+  int32_t  n_colors;
+  int32_t  overflow_off;
+  int32_t  overflow_cnt;
+  int32_t  fric_overflow_cnt;
+} SjBtColorPlan;
+#endif
+static void sj_bt_update_aabbs_hook(void *world);
+
 /* Scratch buffers for Opt 42C (narrowphase) — reused across frames, main thread owned. */
 typedef struct SjBtParPair {
   uint32_t pair_idx;
@@ -15331,6 +17048,27 @@ static void sj_bt_mt_cleanup(void)
   free(g_bt_isl_workers);  g_bt_isl_workers = NULL;
   free(g_bt_isl_par_idx);  g_bt_isl_par_idx = NULL;
   g_bt_isl_par_cap = 0;
+  /* Opt 55A/C worker buffers */
+  {
+    int wi;
+    for (wi = 0; wi < SJ_BT_POOL_MAX_THREADS; wi++) {
+      free(g_bt_bp_new[wi].items);
+      g_bt_bp_new[wi].items = NULL;
+      g_bt_bp_new[wi].cnt = 0;
+      g_bt_bp_new[wi].cap = 0;
+    }
+  }
+  free(g_bt_aabb_objs);    g_bt_aabb_objs = NULL;
+  free(g_bt_aabb_status);  g_bt_aabb_status = NULL;
+  g_bt_aabb_cap = 0;
+  free(g_bt_col_dyn);      g_bt_col_dyn = NULL;    g_bt_col_dyn_cap = 0;
+  free(g_bt_col_a);        g_bt_col_a = NULL;
+  free(g_bt_col_b);        g_bt_col_b = NULL;
+  free(g_bt_col_c_ord);    g_bt_col_c_ord = NULL;
+  free(g_bt_col_c_f0);     g_bt_col_c_f0 = NULL;
+  free(g_bt_col_c_f1);     g_bt_col_c_f1 = NULL;   g_bt_col_c_cap = 0;
+  free(g_bt_col_f_ci);     g_bt_col_f_ci = NULL;
+  free(g_bt_col_f_ovf);    g_bt_col_f_ovf = NULL;  g_bt_col_f_cap = 0;
 }
 
 __attribute__((destructor))
@@ -15436,15 +17174,17 @@ static void sj_bt_narrow_worker_fn(int tid, int nthreads, void *ctx)
     uint8_t *co1 = pp->co1;
     float normalOnB[3], pointOnB[3], depth = 0.0f, skip_thresh = 0.0f;
 
-    if (pp->kind == 1) {
+    if (pp->kind == 1 || pp->kind == 3) {
       const uint8_t *s0 = *(const uint8_t *const *)(co0 + 0xc8);
       const uint8_t *s1 = *(const uint8_t *const *)(co1 + 0xc8);
       float c0[3], u0[3], h0, r0, c1[3], u1[3], h1, r1;
       if (!sj_bt_extract_single_cap_or_sphere(s0, (const float *)(co0 + 0x08), c0, u0, &h0, &r0) ||
           !sj_bt_extract_single_cap_or_sphere(s1, (const float *)(co1 + 0x08), c1, u1, &h1, &r1))
         continue;
-      *(int *)(algo + 0x44) = *(const int *)(s0 + 0x60);
-      *(int *)(algo + 0x48) = *(const int *)(s1 + 0x60);
+      if (algo) {
+        *(int *)(algo + 0x44) = *(const int *)(s0 + 0x60);
+        *(int *)(algo + 0x48) = *(const int *)(s1 + 0x60);
+      }
       sj_bt_capsule_capsule_contact(c0, u0, h0, r0, c1, u1, h1, r1,
                                     normalOnB, pointOnB, &depth);
       skip_thresh = (r0 + r1) * 0.05f + 0.05f;
@@ -15476,7 +17216,7 @@ static void sj_bt_narrow_worker_fn(int tid, int nthreads, void *ctx)
     }
 
     {
-      void *m = *(void **)(algo + 0x38);
+      void *m = algo ? *(void **)(algo + 0x38) : NULL;
       if (m) {
         sj_bt_emit_existing_manifold_worker(algo, co0, co1, m,
                                             normalOnB, pointOnB, depth);
@@ -15603,7 +17343,48 @@ static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
 
     cflags = *(const uint32_t *)(co0 + 0xe0) | *(const uint32_t *)(co1 + 0xe0);
     algo = *(uint8_t **)(pair + 0x10);
-    if ((cflags & 0x8u) == 0 && algo != NULL) {
+    if ((cflags & 0x8u) == 0 && algo == NULL && g_opt_bullet_mt_v3) {
+      /* Opt 55B: Parallel analytical narrowphase for brand-new (algo == NULL)
+         pairs — ~85% of fat-AABB pairs separate cleanly with ZERO findAlgorithm
+         or btCompoundCompoundCollisionAlgorithm allocation! */
+      const uint8_t *sh0 = *(const uint8_t *const *)(co0 + 0xc8);
+      const uint8_t *sh1 = *(const uint8_t *const *)(co1 + 0xc8);
+      if (sh0 && sh1) {
+        int s0_cap = sj_bt_shape_is_single_cap_or_sphere(sh0);
+        int s1_cap = sj_bt_shape_is_single_cap_or_sphere(sh1);
+        if (s0_cap && s1_cap) {
+          SjBtParPair *pp = &g_bt_par_pairs[n_par++];
+          pp->pair_idx = (uint32_t)i;
+          pp->kind = 3;
+          pp->swapped = 0;
+          pp->pad = 0;
+          pp->algo = NULL;
+          pp->co0 = co0;
+          pp->co1 = co1;
+          continue;
+        } else if (s0_cap && *(const int *)(sh1 + 0x08) == 28) {
+          SjBtParPair *pp = &g_bt_par_pairs[n_par++];
+          pp->pair_idx = (uint32_t)i;
+          pp->kind = 4;
+          pp->swapped = 0;
+          pp->pad = 0;
+          pp->algo = NULL;
+          pp->co0 = co0;
+          pp->co1 = co1;
+          continue;
+        } else if (s1_cap && *(const int *)(sh0 + 0x08) == 28) {
+          SjBtParPair *pp = &g_bt_par_pairs[n_par++];
+          pp->pair_idx = (uint32_t)i;
+          pp->kind = 4;
+          pp->swapped = 1;
+          pp->pad = 0;
+          pp->algo = NULL;
+          pp->co0 = co0;
+          pp->co1 = co1;
+          continue;
+        }
+      }
+    } else if ((cflags & 0x8u) == 0 && algo != NULL) {
       void *avtbl = *(void **)algo;
       if (avtbl == cc_vtbl) {
         typedef void (*bt_cc_rem_children_fn)(void *algo);
@@ -15692,21 +17473,28 @@ static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
       if (take_staged) {
         const SjBtStagedContact *sc = &g_bt_stages[w].items[sw];
         uint8_t *algo = sc->algo;
-        void *m = *(void **)(algo + 0x38);
-        if (!m) {
-          void *adisp = *(void **)(algo + 0x08);
-          void *const *dvtbl = *(void *const *const *)adisp;
-          m = ((disp_new_manifold_fn)dvtbl[0x18 / sizeof(void *)])(
-              adisp, sc->co0, sc->co1);
-          if (m) {
-            *(void **)(algo + 0x38) = m;
-            algo[0x40] = 1;
+        if (!algo) {
+          /* Opt 55B: Only the ~15% of algo==NULL pairs that actually penetrate
+             invoke near_cb (findAlgorithm + analytical hook) in ascending order! */
+          uint8_t *pair = pairs_base + (size_t)sc->pair_idx * 0x20u;
+          near_cb(pair, dispatcher, dispatchInfo);
+        } else {
+          void *m = *(void **)(algo + 0x38);
+          if (!m) {
+            void *adisp = *(void **)(algo + 0x08);
+            void *const *dvtbl = *(void *const *const *)adisp;
+            m = ((disp_new_manifold_fn)dvtbl[0x18 / sizeof(void *)])(
+                adisp, sc->co0, sc->co1);
+            if (m) {
+              *(void **)(algo + 0x38) = m;
+              algo[0x40] = 1;
+            }
           }
-        }
-        if (m) {
-          sj_bt_emit_existing_manifold_worker(algo, sc->co0, sc->co1, m,
-                                              sc->normalOnB, sc->pointOnB,
-                                              sc->depth);
+          if (m) {
+            sj_bt_emit_existing_manifold_worker(algo, sc->co0, sc->co1, m,
+                                                sc->normalOnB, sc->pointOnB,
+                                                sc->depth);
+          }
         }
         sw++;
         while (w < nw && sw >= g_bt_stages[w].cnt) { w++; sw = 0; }
@@ -15789,6 +17577,504 @@ static void sj_bt_island_worker_fn(int tid, int nthreads, void *ctx)
 SJ_OPT_API int sj_bt_should_parallel_islands(int n_par, int total_par_mans)
 {
   return (n_par >= 2 && total_par_mans >= 24) ? 1 : 0;
+}
+
+/* Opt 55D: Giant-island graph-colored parallel Bullet constraint solver. */
+SJ_OPT_API int sj_bt_should_parallel_giant_island(int man_cnt, int has_kinematic,
+                                                  int num_threads)
+{
+  return (!has_kinematic && man_cnt >= 96 && num_threads >= 2) ? 1 : 0;
+}
+
+SJ_OPT_API int sj_bt_color_constraints(int32_t n_bodies, const uint8_t *body_is_dyn,
+                                       int32_t n_contacts, const int32_t *c_body_a,
+                                       const int32_t *c_body_b,
+                                       int32_t n_frics, const int32_t *f_contact_idx,
+                                       int32_t *out_contact_order,
+                                       int32_t *out_c_fric0,
+                                       int32_t *out_c_fric1,
+                                       int32_t *out_fric_overflow,
+                                       SjBtColorPlan *out_plan)
+{
+  uint64_t stack_masks[512];
+  uint8_t  stack_ccol[2048];
+  uint64_t *used_masks = stack_masks;
+  uint8_t  *c_color = stack_ccol;
+  int heap_masks = 0, heap_ccol = 0;
+  int32_t c_counts[SJ_BT_SOLVER_MAX_COLORS + 1u];
+  int32_t c_cursor[SJ_BT_SOLVER_MAX_COLORS + 1u];
+  int32_t n_colors = 0;
+  int32_t fric_ovf_cnt = 0;
+  int32_t i, c, off;
+
+  if (!body_is_dyn || !c_body_a || !c_body_b || !out_contact_order || !out_plan ||
+      n_bodies <= 0 || n_contacts <= 0 || n_frics < 0)
+    return 0;
+  if (n_frics > 0 && (!f_contact_idx || !out_c_fric0 || !out_c_fric1 || !out_fric_overflow))
+    return 0;
+
+  if ((size_t)n_bodies > 512u) {
+    used_masks = (uint64_t *)calloc((size_t)n_bodies, sizeof(uint64_t));
+    if (!used_masks)
+      return 0;
+    heap_masks = 1;
+  } else {
+    memset(used_masks, 0, (size_t)n_bodies * sizeof(uint64_t));
+  }
+
+  if ((size_t)n_contacts > 2048u) {
+    c_color = (uint8_t *)malloc((size_t)n_contacts * sizeof(uint8_t));
+    if (!c_color) {
+      if (heap_masks) free(used_masks);
+      return 0;
+    }
+    heap_ccol = 1;
+  }
+
+  memset(c_counts, 0, sizeof(c_counts));
+
+  for (i = 0; i < n_contacts; i++) {
+    int32_t idA = c_body_a[i];
+    int32_t idB = c_body_b[i];
+    uint64_t conflict = 0ULL;
+    uint8_t dynA, dynB;
+    int32_t col;
+
+    if (idA < 0 || idA >= n_bodies || idB < 0 || idB >= n_bodies) {
+      if (heap_masks) free(used_masks);
+      if (heap_ccol) free(c_color);
+      return 0;
+    }
+    dynA = body_is_dyn[idA];
+    dynB = body_is_dyn[idB];
+    if (dynA) conflict |= used_masks[idA];
+    if (dynB) conflict |= used_masks[idB];
+
+    if (~conflict != 0ULL) {
+      col = (int32_t)__builtin_ctzll(~conflict);
+      if (dynA) used_masks[idA] |= (1ULL << col);
+      if (dynB) used_masks[idB] |= (1ULL << col);
+      if (col + 1 > n_colors) n_colors = col + 1;
+    } else {
+      col = (int32_t)SJ_BT_SOLVER_MAX_COLORS; /* overflow */
+    }
+    c_color[i] = (uint8_t)col;
+    c_counts[col]++;
+  }
+
+  if (out_c_fric0 && out_c_fric1) {
+    for (i = 0; i < n_contacts; i++) {
+      out_c_fric0[i] = -1;
+      out_c_fric1[i] = -1;
+    }
+  }
+
+  /* Bind each friction constraint (up to 2 directions per contact) directly to
+     its parent contact so BOTH friction directions of contact ci run on the
+     SAME thread — guaranteeing ZERO data races across threads! */
+  for (i = 0; i < n_frics; i++) {
+    int32_t ci = f_contact_idx[i];
+    if (ci >= 0 && ci < n_contacts && c_color[ci] < SJ_BT_SOLVER_MAX_COLORS) {
+      if (out_c_fric0[ci] < 0)
+        out_c_fric0[ci] = i;
+      else if (out_c_fric1[ci] < 0)
+        out_c_fric1[ci] = i;
+      else
+        out_fric_overflow[fric_ovf_cnt++] = i;
+    } else {
+      out_fric_overflow[fric_ovf_cnt++] = i;
+    }
+  }
+
+  memset(out_plan, 0, sizeof(*out_plan));
+  out_plan->n_colors = n_colors;
+
+  off = 0;
+  for (c = 0; c < n_colors; c++) {
+    out_plan->color_off[c] = off;
+    c_cursor[c] = off;
+    off += c_counts[c];
+  }
+  out_plan->color_off[n_colors] = off;
+  out_plan->overflow_off = off;
+  out_plan->overflow_cnt = c_counts[SJ_BT_SOLVER_MAX_COLORS];
+  out_plan->fric_overflow_cnt = fric_ovf_cnt;
+  c_cursor[SJ_BT_SOLVER_MAX_COLORS] = off;
+
+  for (i = 0; i < n_contacts; i++) {
+    uint8_t col = c_color[i];
+    out_contact_order[c_cursor[col]++] = i;
+  }
+
+  if (heap_masks) free(used_masks);
+  if (heap_ccol) free(c_color);
+  return 1;
+}
+
+typedef struct SjBtSpinBarrier {
+  _Atomic uint32_t arrived;
+  _Atomic uint32_t sense;
+} SjBtSpinBarrier;
+
+static inline void sj_bt_spin_barrier_wait(SjBtSpinBarrier *bar, int nthreads,
+                                           uint32_t *io_sense)
+{
+  uint32_t target = (*io_sense) ^ 1u;
+  *io_sense = target;
+  if (atomic_fetch_add_explicit(&bar->arrived, 1u, memory_order_acq_rel) + 1u ==
+      (uint32_t)nthreads) {
+    atomic_store_explicit(&bar->arrived, 0u, memory_order_relaxed);
+    atomic_store_explicit(&bar->sense, target, memory_order_release);
+  } else {
+    while (atomic_load_explicit(&bar->sense, memory_order_acquire) != target) {
+      __asm__ volatile("pause" ::: "memory");
+    }
+  }
+}
+
+typedef void (*bt_resolve_row_fn)(void *solver, void *bodyA, void *bodyB, void *c);
+
+typedef struct SjBtGiantSolverJob {
+  void *solver;
+  uint8_t *bodies_arr;
+  uint8_t *contacts_arr;
+  uint8_t *frics_arr;
+  uint8_t *rolls_arr;
+  int32_t n_rolls;
+  int32_t num_iters;
+  int32_t split_impulse;
+  int32_t interleave_fric;
+  const int32_t *c_order;
+  const int32_t *c_fric0;
+  const int32_t *c_fric1;
+  const int32_t *f_ovf;
+  const SjBtColorPlan *plan;
+  bt_resolve_row_fn resolve_lower;
+  bt_resolve_row_fn resolve_generic;
+  bt_resolve_row_fn resolve_split;
+  SjBtSpinBarrier barrier;
+} SjBtGiantSolverJob;
+
+static inline void sj_bt_resolve_one_fric(void *solver, uint8_t *bodies,
+                                          uint8_t *contacts, uint8_t *frics,
+                                          int32_t fi,
+                                          bt_resolve_row_fn resolve_generic)
+{
+  uint8_t *fc = frics + (size_t)fi * 0xa0u;
+  int32_t ci = *(const int32_t *)(fc + 0x94);
+  float applied = *(const float *)(contacts + (size_t)ci * 0xa0u + 0x64u);
+  if (applied > 0.0f) {
+    float lim = applied * (*(const float *)(fc + 0x68));
+    int32_t idA = *(const int32_t *)(fc + 0x98);
+    int32_t idB = *(const int32_t *)(fc + 0x9c);
+    *(float *)(fc + 0x7c) = lim;
+    *(float *)(fc + 0x78) = -lim;
+    resolve_generic(solver, bodies + (size_t)idA * 0xf8u,
+                    bodies + (size_t)idB * 0xf8u, fc);
+  }
+}
+
+static void sj_bt_giant_solver_worker_fn(int tid, int nthreads, void *ctx)
+{
+  SjBtGiantSolverJob *job = (SjBtGiantSolverJob *)ctx;
+  void *solver = job->solver;
+  uint8_t *bodies = job->bodies_arr;
+  uint8_t *contacts = job->contacts_arr;
+  uint8_t *frics = job->frics_arr;
+  const int32_t *c_ord = job->c_order;
+  const int32_t *c_f0 = job->c_fric0;
+  const int32_t *c_f1 = job->c_fric1;
+  const int32_t *f_ovf = job->f_ovf;
+  const SjBtColorPlan *plan = job->plan;
+  int32_t n_colors = plan->n_colors;
+  int32_t iter, col, num_iters = job->num_iters;
+  uint32_t sense = 0u;
+
+  /* Phase 1: Split impulse penetration iterations (if enabled). */
+  if (job->split_impulse != 0) {
+    bt_resolve_row_fn resolve_split = job->resolve_split;
+    for (iter = 0; iter < num_iters; iter++) {
+      for (col = 0; col < n_colors; col++) {
+        int32_t base = plan->color_off[col];
+        int32_t cnt  = plan->color_off[col + 1] - base;
+        int32_t s = (int32_t)(((int64_t)cnt * tid) / nthreads);
+        int32_t e = (int32_t)(((int64_t)cnt * (tid + 1)) / nthreads);
+        int32_t k;
+        for (k = s; k < e; k++) {
+          uint8_t *c = contacts + (size_t)c_ord[base + k] * 0xa0u;
+          int32_t idA = *(const int32_t *)(c + 0x98);
+          int32_t idB = *(const int32_t *)(c + 0x9c);
+          resolve_split(solver, bodies + (size_t)idA * 0xf8u,
+                        bodies + (size_t)idB * 0xf8u, c);
+        }
+        sj_bt_spin_barrier_wait(&job->barrier, nthreads, &sense);
+      }
+      if (plan->overflow_cnt > 0) {
+        if (tid == 0) {
+          int32_t k, base = plan->overflow_off, cnt = plan->overflow_cnt;
+          for (k = 0; k < cnt; k++) {
+            uint8_t *c = contacts + (size_t)c_ord[base + k] * 0xa0u;
+            int32_t idA = *(const int32_t *)(c + 0x98);
+            int32_t idB = *(const int32_t *)(c + 0x9c);
+            resolve_split(solver, bodies + (size_t)idA * 0xf8u,
+                          bodies + (size_t)idB * 0xf8u, c);
+          }
+        }
+        sj_bt_spin_barrier_wait(&job->barrier, nthreads, &sense);
+      }
+    }
+  }
+
+  /* Phase 2: Velocity constraint iterations (interleaved or separate friction). */
+  {
+    bt_resolve_row_fn resolve_lower = job->resolve_lower;
+    bt_resolve_row_fn resolve_generic = job->resolve_generic;
+    int interleave = (job->interleave_fric != 0 && frics != NULL);
+    for (iter = 0; iter < num_iters; iter++) {
+      for (col = 0; col < n_colors; col++) {
+        int32_t base = plan->color_off[col];
+        int32_t cnt  = plan->color_off[col + 1] - base;
+        int32_t s = (int32_t)(((int64_t)cnt * tid) / nthreads);
+        int32_t e = (int32_t)(((int64_t)cnt * (tid + 1)) / nthreads);
+        int32_t k;
+        for (k = s; k < e; k++) {
+          int32_t ci = c_ord[base + k];
+          uint8_t *c = contacts + (size_t)ci * 0xa0u;
+          int32_t idA = *(const int32_t *)(c + 0x98);
+          int32_t idB = *(const int32_t *)(c + 0x9c);
+          resolve_lower(solver, bodies + (size_t)idA * 0xf8u,
+                        bodies + (size_t)idB * 0xf8u, c);
+          if (interleave) {
+            if (c_f0[ci] >= 0)
+              sj_bt_resolve_one_fric(solver, bodies, contacts, frics,
+                                     c_f0[ci], resolve_generic);
+            if (c_f1[ci] >= 0)
+              sj_bt_resolve_one_fric(solver, bodies, contacts, frics,
+                                     c_f1[ci], resolve_generic);
+          }
+        }
+        sj_bt_spin_barrier_wait(&job->barrier, nthreads, &sense);
+      }
+      if (plan->overflow_cnt > 0) {
+        if (tid == 0) {
+          int32_t k, base = plan->overflow_off, cnt = plan->overflow_cnt;
+          for (k = 0; k < cnt; k++) {
+            uint8_t *c = contacts + (size_t)c_ord[base + k] * 0xa0u;
+            int32_t idA = *(const int32_t *)(c + 0x98);
+            int32_t idB = *(const int32_t *)(c + 0x9c);
+            resolve_lower(solver, bodies + (size_t)idA * 0xf8u,
+                          bodies + (size_t)idB * 0xf8u, c);
+          }
+        }
+        sj_bt_spin_barrier_wait(&job->barrier, nthreads, &sense);
+      }
+
+      if (frics && !interleave) {
+        for (col = 0; col < n_colors; col++) {
+          int32_t base = plan->color_off[col];
+          int32_t cnt  = plan->color_off[col + 1] - base;
+          int32_t s = (int32_t)(((int64_t)cnt * tid) / nthreads);
+          int32_t e = (int32_t)(((int64_t)cnt * (tid + 1)) / nthreads);
+          int32_t k;
+          for (k = s; k < e; k++) {
+            int32_t ci = c_ord[base + k];
+            if (c_f0[ci] >= 0)
+              sj_bt_resolve_one_fric(solver, bodies, contacts, frics,
+                                     c_f0[ci], resolve_generic);
+            if (c_f1[ci] >= 0)
+              sj_bt_resolve_one_fric(solver, bodies, contacts, frics,
+                                     c_f1[ci], resolve_generic);
+          }
+          sj_bt_spin_barrier_wait(&job->barrier, nthreads, &sense);
+        }
+      }
+
+      if (frics && plan->fric_overflow_cnt > 0) {
+        if (tid == 0) {
+          int32_t k;
+          for (k = 0; k < plan->fric_overflow_cnt; k++) {
+            sj_bt_resolve_one_fric(solver, bodies, contacts, frics,
+                                   f_ovf[k], resolve_generic);
+          }
+        }
+        sj_bt_spin_barrier_wait(&job->barrier, nthreads, &sense);
+      }
+
+      if (job->n_rolls > 0 && job->rolls_arr) {
+        if (tid == 0) {
+          int32_t k;
+          for (k = 0; k < job->n_rolls; k++) {
+            uint8_t *rc = job->rolls_arr + (size_t)k * 0xa0u;
+            int32_t ci = *(const int32_t *)(rc + 0x94);
+            float applied = *(const float *)(contacts + (size_t)ci * 0xa0u + 0x64u);
+            if (applied > 0.0f) {
+              float fr = *(const float *)(rc + 0x68);
+              float lim = applied * fr;
+              int32_t idA = *(const int32_t *)(rc + 0x98);
+              int32_t idB = *(const int32_t *)(rc + 0x9c);
+              if (fr < lim) lim = fr;
+              *(float *)(rc + 0x7c) = lim;
+              *(float *)(rc + 0x78) = -lim;
+              resolve_generic(solver, bodies + (size_t)idA * 0xf8u,
+                              bodies + (size_t)idB * 0xf8u, rc);
+            }
+          }
+        }
+        sj_bt_spin_barrier_wait(&job->barrier, nthreads, &sense);
+      }
+    }
+  }
+}
+
+static int sj_bt_solve_giant_island_mt(void *solver_ptr,
+                                       void **bodies, int numBodies,
+                                       void **manifolds, int numManifolds,
+                                       const void *solver_info,
+                                       void *debug_drawer)
+{
+  typedef float (*bt_solver_setup_fn)(void *, void **, int, void **, int,
+                                      void **, int, const void *, void *);
+  typedef float (*bt_solver_finish_fn)(void *, void **, int, const void *);
+  uint8_t *s = (uint8_t *)solver_ptr;
+  const uint8_t *info = (const uint8_t *)solver_info;
+  int32_t n_bodies, n_c, n_nc, n_f, n_r, n_iters, max_ov;
+  uint8_t *bodies_arr, *contacts_arr, *frics_arr, *rolls_arr;
+  SjBtColorPlan plan;
+  int32_t i;
+
+  if (!g_opt_bullet_solver_mt || !g_bt_solver_mt_ok || !g_bt_mt_pool ||
+      g_bt_mt_pool->num_threads < 2 || !s || !info ||
+      *(void **)s != (void *)(g_opt_pie + DST_OFF_BT_SOLVER_VTBL))
+    return 0;
+
+  /* 1. Stock setup (0x376fb0) populates solver pools. */
+  ((bt_solver_setup_fn)(g_opt_pie + DST_OFF_BT_SOLVER_SETUP))(
+      solver_ptr, bodies, numBodies, manifolds, numManifolds,
+      NULL, 0, solver_info, debug_drawer);
+
+  n_bodies = *(const int32_t *)(s + 0x0c);
+  n_c      = *(const int32_t *)(s + 0x2c);
+  n_nc     = *(const int32_t *)(s + 0x4c);
+  n_f      = *(const int32_t *)(s + 0x6c);
+  n_r      = *(const int32_t *)(s + 0x8c);
+  n_iters  = *(const int32_t *)(info + 0x14);
+  max_ov   = *(const int32_t *)(s + 0x128);
+  if (max_ov > n_iters) n_iters = max_ov;
+
+  bodies_arr   = *(uint8_t **)(s + 0x18);
+  contacts_arr = *(uint8_t **)(s + 0x38);
+  frics_arr    = *(uint8_t **)(s + 0x78);
+  rolls_arr    = *(uint8_t **)(s + 0x98);
+
+  if (n_nc > 0 || n_c < 96 || n_bodies <= 1 || n_iters <= 0 ||
+      !bodies_arr || !contacts_arr) {
+    /* Safe fallback to stock iterations + finish. */
+    ((bt_solver_setup_fn)(g_opt_pie + DST_OFF_BT_SOLVER_ITERS))(
+        solver_ptr, bodies, numBodies, manifolds, numManifolds,
+        NULL, 0, solver_info, debug_drawer);
+    ((bt_solver_finish_fn)(g_opt_pie + DST_OFF_BT_SOLVER_FINISH))(
+        solver_ptr, bodies, numBodies, solver_info);
+    return 1;
+  }
+
+  /* Ensure scratch buffers. */
+  if ((size_t)n_bodies > g_bt_col_dyn_cap) {
+    size_t ncap = (size_t)n_bodies + 128u;
+    uint8_t *nd = (uint8_t *)realloc(g_bt_col_dyn, ncap);
+    if (!nd) goto serial_fallback;
+    g_bt_col_dyn = nd;
+    g_bt_col_dyn_cap = ncap;
+  }
+  if ((size_t)n_c > g_bt_col_c_cap) {
+    size_t ncap = (size_t)n_c + 256u;
+    int32_t *na  = (int32_t *)realloc(g_bt_col_a, ncap * sizeof(int32_t));
+    int32_t *nb  = (int32_t *)realloc(g_bt_col_b, ncap * sizeof(int32_t));
+    int32_t *no  = (int32_t *)realloc(g_bt_col_c_ord, ncap * sizeof(int32_t));
+    int32_t *nf0 = (int32_t *)realloc(g_bt_col_c_f0, ncap * sizeof(int32_t));
+    int32_t *nf1 = (int32_t *)realloc(g_bt_col_c_f1, ncap * sizeof(int32_t));
+    if (na)  g_bt_col_a = na;
+    if (nb)  g_bt_col_b = nb;
+    if (no)  g_bt_col_c_ord = no;
+    if (nf0) g_bt_col_c_f0 = nf0;
+    if (nf1) g_bt_col_c_f1 = nf1;
+    if (!na || !nb || !no || !nf0 || !nf1) goto serial_fallback;
+    g_bt_col_c_cap = ncap;
+  }
+  if (n_f > 0 && (size_t)n_f > g_bt_col_f_cap) {
+    size_t ncap = (size_t)n_f + 256u;
+    int32_t *nc = (int32_t *)realloc(g_bt_col_f_ci, ncap * sizeof(int32_t));
+    int32_t *no = (int32_t *)realloc(g_bt_col_f_ovf, ncap * sizeof(int32_t));
+    if (nc) g_bt_col_f_ci = nc;
+    if (no) g_bt_col_f_ovf = no;
+    if (!nc || !no) goto serial_fallback;
+    g_bt_col_f_cap = ncap;
+  }
+
+  for (i = 0; i < n_bodies; i++) {
+    g_bt_col_dyn[i] =
+        (*(void *const *)(bodies_arr + (size_t)i * 0xf8u + 0xf0u) != NULL) ? 1u : 0u;
+  }
+  for (i = 0; i < n_c; i++) {
+    const uint8_t *c = contacts_arr + (size_t)i * 0xa0u;
+    g_bt_col_a[i] = *(const int32_t *)(c + 0x98);
+    g_bt_col_b[i] = *(const int32_t *)(c + 0x9c);
+  }
+  for (i = 0; i < n_f; i++) {
+    const uint8_t *fc = frics_arr + (size_t)i * 0xa0u;
+    int32_t ci = *(const int32_t *)(fc + 0x94);
+    if (ci >= 0 && ci < n_c &&
+        *(const int32_t *)(fc + 0x98) == g_bt_col_a[ci] &&
+        *(const int32_t *)(fc + 0x9c) == g_bt_col_b[ci]) {
+      g_bt_col_f_ci[i] = ci;
+    } else {
+      g_bt_col_f_ci[i] = -1; /* force serial friction overflow for 100% safety */
+    }
+  }
+
+  if (!sj_bt_color_constraints(n_bodies, g_bt_col_dyn, n_c, g_bt_col_a, g_bt_col_b,
+                               n_f, g_bt_col_f_ci, g_bt_col_c_ord,
+                               g_bt_col_c_f0, g_bt_col_c_f1, g_bt_col_f_ovf,
+                               &plan)) {
+    goto serial_fallback;
+  }
+
+  /* 2. Single-dispatch parallel colored iterations across all threads. */
+  {
+    SjBtGiantSolverJob job;
+    job.solver = solver_ptr;
+    job.bodies_arr = bodies_arr;
+    job.contacts_arr = contacts_arr;
+    job.frics_arr = (n_f > 0) ? frics_arr : NULL;
+    job.rolls_arr = (n_r > 0) ? rolls_arr : NULL;
+    job.n_rolls = n_r;
+    job.num_iters = n_iters;
+    job.split_impulse = *(const int32_t *)(info + 0x2c);
+    job.interleave_fric = ((*(const int32_t *)(info + 0x40) & 0x200) != 0) ? 1 : 0;
+    job.c_order = g_bt_col_c_ord;
+    job.c_fric0 = g_bt_col_c_f0;
+    job.c_fric1 = g_bt_col_c_f1;
+    job.f_ovf   = g_bt_col_f_ovf;
+    job.plan = &plan;
+    job.resolve_lower   = (bt_resolve_row_fn)(g_opt_pie + DST_OFF_BT_SOLVER_ROW_LOWER);
+    job.resolve_generic = (bt_resolve_row_fn)(g_opt_pie + DST_OFF_BT_SOLVER_ROW_GENERIC);
+    job.resolve_split   = (bt_resolve_row_fn)(g_opt_pie + DST_OFF_BT_SOLVER_SPLIT_IMPULSE);
+    atomic_init(&job.barrier.arrived, 0u);
+    atomic_init(&job.barrier.sense, 0u);
+    sj_bt_pool_run(g_bt_mt_pool, sj_bt_giant_solver_worker_fn, &job);
+  }
+
+  /* 3. Stock finish (0x3735c0) writes velocities back to btRigidBodies. */
+  ((bt_solver_finish_fn)(g_opt_pie + DST_OFF_BT_SOLVER_FINISH))(
+      solver_ptr, bodies, numBodies, solver_info);
+  return 1;
+
+serial_fallback:
+  ((bt_solver_setup_fn)(g_opt_pie + DST_OFF_BT_SOLVER_ITERS))(
+      solver_ptr, bodies, numBodies, manifolds, numManifolds,
+      NULL, 0, solver_info, debug_drawer);
+  ((bt_solver_finish_fn)(g_opt_pie + DST_OFF_BT_SOLVER_FINISH))(
+      solver_ptr, bodies, numBodies, solver_info);
+  return 1;
 }
 
 static void sj_bt_build_and_process_islands_hook(void *mgr_ptr, void *dispatcher,
@@ -15911,72 +18197,102 @@ static void sj_bt_build_and_process_islands_hook(void *mgr_ptr, void *dispatcher
     }
   }
 
-  /* 4. Opt 48A: Dispatch parallel island solves if >= 2 islands AND >= 24 manifolds. */
-  if (sj_bt_should_parallel_islands(n_par, total_par_mans)) {
+  /* 4. Opt 55D + Opt 48A:
+     - Solve any giant non-kinematic island (man_cnt >= 96) with ALL threads via
+       graph-colored parallel constraint solver (fixes 3-idle-threads bottleneck!).
+     - Dispatch remaining non-kinematic islands in parallel via LPT if >= 2 islands
+       and >= 24 manifolds, else serially. */
+  {
+    void *const *cb_vtbl = *(void *const *const *)cb;
+    process_island_vfn proc_isl =
+        (process_island_vfn)cb_vtbl[0x10 / sizeof(void *)];
+    void *main_solver = *(void **)(cb + 0x10);
+    const void *solver_info = *(const void *const *)(cb + 0x08);
+    void *debug_drawer = *(void **)(cb + 0x28);
+    int nw = g_bt_mt_pool->num_threads;
+    int n_small_par = 0, total_small_mans = 0;
     size_t i;
-    int p = 0;
-    if ((size_t)n_par > g_bt_isl_par_cap) {
-      size_t ncap = (size_t)n_par + 64u;
-      int *mc = (int *)realloc(g_bt_isl_man_cnts, ncap * sizeof(int));
-      int *wk = (int *)realloc(g_bt_isl_workers, ncap * sizeof(int));
-      int *pi = (int *)realloc(g_bt_isl_par_idx, ncap * sizeof(int));
-      if (mc) g_bt_isl_man_cnts = mc;
-      if (wk) g_bt_isl_workers = wk;
-      if (pi) g_bt_isl_par_idx = pi;
-      if (mc && wk && pi) g_bt_isl_par_cap = ncap;
-    }
 
-    if ((size_t)n_par <= g_bt_isl_par_cap) {
-      SjBtIslandJob ijob;
+    if (g_opt_bullet_solver_mt && g_bt_solver_mt_ok) {
       for (i = 0; i < n_islands; i++) {
-        if (!g_bt_isl_descs[i].has_kinematic) {
-          g_bt_isl_par_idx[p] = (int)i;
-          g_bt_isl_man_cnts[p] = g_bt_isl_descs[i].man_cnt;
-          p++;
+        SjBtIslandDesc *d = &g_bt_isl_descs[i];
+        if (sj_bt_should_parallel_giant_island(d->man_cnt, d->has_kinematic, nw)) {
+          if (sj_bt_solve_giant_island_mt(
+                  main_solver,
+                  (d->body_cnt > 0) ? (g_bt_isl_bodies + d->body_off) : NULL,
+                  d->body_cnt,
+                  (d->man_cnt > 0) ? (mans + d->man_off) : NULL,
+                  d->man_cnt, solver_info, debug_drawer)) {
+            d->has_kinematic = 2; /* mark solved */
+            continue;
+          }
+        }
+        if (d->has_kinematic == 0) {
+          n_small_par++;
+          total_small_mans += d->man_cnt;
         }
       }
-      sj_bt_partition_islands_lpt(g_bt_isl_man_cnts, n_par,
-                                  g_bt_mt_pool->num_threads, g_bt_isl_workers);
-      ijob.bodies_flat = g_bt_isl_bodies;
-      ijob.manifolds = mans;
-      ijob.descs = g_bt_isl_descs;
-      ijob.par_indices = g_bt_isl_par_idx;
-      ijob.worker_of_par = g_bt_isl_workers;
-      ijob.n_par = n_par;
-      ijob.solver_info = *(const void *const *)(cb + 0x08);
-      ijob.debug_drawer = *(void **)(cb + 0x28);
-      ijob.dispatcher = *(void **)(cb + 0x30);
-      sj_bt_pool_run(g_bt_mt_pool, sj_bt_island_worker_fn, &ijob);
+    } else {
+      n_small_par = n_par;
+      total_small_mans = total_par_mans;
+    }
 
-      /* Solve any kinematic islands serially on main thread. */
-      {
-        void *const *cb_vtbl = *(void *const *const *)cb;
-        process_island_vfn proc_isl =
-            (process_island_vfn)cb_vtbl[0x10 / sizeof(void *)];
+    if (sj_bt_should_parallel_islands(n_small_par, total_small_mans)) {
+      int p = 0;
+      if ((size_t)n_small_par > g_bt_isl_par_cap) {
+        size_t ncap = (size_t)n_small_par + 64u;
+        int *mc = (int *)realloc(g_bt_isl_man_cnts, ncap * sizeof(int));
+        int *wk = (int *)realloc(g_bt_isl_workers, ncap * sizeof(int));
+        int *pi = (int *)realloc(g_bt_isl_par_idx, ncap * sizeof(int));
+        if (mc) g_bt_isl_man_cnts = mc;
+        if (wk) g_bt_isl_workers = wk;
+        if (pi) g_bt_isl_par_idx = pi;
+        if (mc && wk && pi) g_bt_isl_par_cap = ncap;
+      }
+
+      if ((size_t)n_small_par <= g_bt_isl_par_cap) {
+        SjBtIslandJob ijob;
+        for (i = 0; i < n_islands; i++) {
+          if (g_bt_isl_descs[i].has_kinematic == 0) {
+            g_bt_isl_par_idx[p] = (int)i;
+            g_bt_isl_man_cnts[p] = g_bt_isl_descs[i].man_cnt;
+            p++;
+          }
+        }
+        sj_bt_partition_islands_lpt(g_bt_isl_man_cnts, n_small_par,
+                                    nw, g_bt_isl_workers);
+        ijob.bodies_flat = g_bt_isl_bodies;
+        ijob.manifolds = mans;
+        ijob.descs = g_bt_isl_descs;
+        ijob.par_indices = g_bt_isl_par_idx;
+        ijob.worker_of_par = g_bt_isl_workers;
+        ijob.n_par = n_small_par;
+        ijob.solver_info = solver_info;
+        ijob.debug_drawer = debug_drawer;
+        ijob.dispatcher = *(void **)(cb + 0x30);
+        sj_bt_pool_run(g_bt_mt_pool, sj_bt_island_worker_fn, &ijob);
+
+        /* Solve any kinematic islands serially on main thread. */
         for (i = 0; i < n_islands; i++) {
           const SjBtIslandDesc *d = &g_bt_isl_descs[i];
-          if (d->has_kinematic) {
+          if (d->has_kinematic == 1) {
             proc_isl(cb, g_bt_isl_bodies + d->body_off, d->body_cnt,
                      (d->man_cnt > 0) ? (mans + d->man_off) : NULL,
                      d->man_cnt, d->island_id);
           }
         }
+        return;
       }
-      return;
     }
-  }
 
-  /* Serial fallback when below threshold: invoke stock callback->processIsland. */
-  {
-    void *const *cb_vtbl = *(void *const *const *)cb;
-    process_island_vfn proc_isl =
-        (process_island_vfn)cb_vtbl[0x10 / sizeof(void *)];
-    size_t i;
+    /* Serial fallback for remaining unsolved islands. */
     for (i = 0; i < n_islands; i++) {
       const SjBtIslandDesc *d = &g_bt_isl_descs[i];
-      proc_isl(cb, g_bt_isl_bodies + d->body_off, d->body_cnt,
-               (d->man_cnt > 0) ? (mans + d->man_off) : NULL,
-               d->man_cnt, d->island_id);
+      if (d->has_kinematic != 2) {
+        proc_isl(cb, g_bt_isl_bodies + d->body_off, d->body_cnt,
+                 (d->man_cnt > 0) ? (mans + d->man_off) : NULL,
+                 d->man_cnt, d->island_id);
+      }
     }
   }
 }
@@ -16070,9 +18386,402 @@ static int install_opt_bullet_mt(int ok_bullet_narrow, int num_threads,
       return 0;
     }
     atexit(sj_bt_mt_cleanup);
+
+    /* Opt 55D: Verify btSequentialImpulseConstraintSolver vtable & row resolvers. */
+    if (g_opt_bullet_solver_mt && (ok & 2)) {
+      static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
+      if (opt_verify_vtable_slot(DST_OFF_BT_SOLVER_VTBL + 0x48, DST_OFF_BT_SOLVER_FINISH, "bt_solv_fin") &&
+          opt_verify_vtable_slot(DST_OFF_BT_SOLVER_VTBL + 0x58, DST_OFF_BT_SOLVER_SETUP,  "bt_solv_set") &&
+          opt_verify_vtable_slot(DST_OFF_BT_SOLVER_VTBL + 0x60, DST_OFF_BT_SOLVER_ITERS,  "bt_solv_itr") &&
+          opt_verify_bytes(DST_OFF_BT_SOLVER_ROW_GENERIC, endbr64, 4, "bt_row_gen") &&
+          opt_verify_bytes(DST_OFF_BT_SOLVER_ROW_LOWER,   endbr64, 4, "bt_row_low") &&
+          opt_verify_bytes(DST_OFF_BT_SOLVER_SPLIT_IMPULSE, endbr64, 4, "bt_row_spl")) {
+        g_bt_solver_mt_ok = 1;
+        ok |= 8;
+      }
+    }
+
+    /* Opt 55C: Hook btCollisionWorld::updateAabbs vtable slots (0x3884d0). */
+    if (g_opt_bullet_mt_v3 && (ok_bullet_narrow & 8) &&
+        opt_verify_vtable_slot(DST_OFF_BT_CW_UPDATE_AABBS_SL1, DST_OFF_BT_UPDATE_AABBS_FN, "bt_upd_aabbs1") &&
+        opt_verify_vtable_slot(DST_OFF_BT_CW_UPDATE_AABBS_SL2, DST_OFF_BT_UPDATE_AABBS_FN, "bt_upd_aabbs2") &&
+        opt_verify_vtable_slot(DST_OFF_BT_CW_UPDATE_AABBS_SL3, DST_OFF_BT_UPDATE_AABBS_FN, "bt_upd_aabbs3")) {
+      void *orig_ua = NULL;
+      if (opt_patch_vtable_slot(DST_OFF_BT_CW_UPDATE_AABBS_SL1, DST_OFF_BT_UPDATE_AABBS_FN,
+                                (void *)sj_bt_update_aabbs_hook, &orig_ua, "bt_upd_aabbs1") &&
+          opt_patch_vtable_slot(DST_OFF_BT_CW_UPDATE_AABBS_SL2, DST_OFF_BT_UPDATE_AABBS_FN,
+                                (void *)sj_bt_update_aabbs_hook, NULL, "bt_upd_aabbs2") &&
+          opt_patch_vtable_slot(DST_OFF_BT_CW_UPDATE_AABBS_SL3, DST_OFF_BT_UPDATE_AABBS_FN,
+                                (void *)sj_bt_update_aabbs_hook, NULL, "bt_upd_aabbs3")) {
+        g_orig_bt_update_aabbs = (bt_update_aabbs_fn)orig_ua;
+        ok |= 4;
+      }
+    }
   }
 
   return ok;
+}
+
+/* Opt 55A: Parallel btDbvtBroadphase worker & deterministic commit. */
+typedef struct SjBtDbvtJob {
+  const SjDbvtStackPair *work;
+  size_t n_work;
+  const uint8_t *pairCache;
+} SjBtDbvtJob;
+
+static void sj_bt_dbvt_worker_fn(int tid, int nthreads, void *ctx)
+{
+  const SjBtDbvtJob *job = (const SjBtDbvtJob *)ctx;
+  size_t n = job->n_work;
+  size_t start = (n * (size_t)tid) / (size_t)nthreads;
+  size_t end   = (n * (size_t)(tid + 1)) / (size_t)nthreads;
+  SjBtBpWorkerOut *out = &g_bt_bp_new[tid];
+  const uint8_t *pc = job->pairCache;
+  SjDbvtStackPair inline_stk[1024];
+  SjDbvtStackPair *stk = inline_stk;
+  size_t cap = 1024;
+  size_t w;
+
+  out->cnt = 0;
+  out->updates = 0;
+
+  for (w = start; w < end; w++) {
+    size_t sp = 0;
+    stk[sp++] = job->work[w];
+    while (sp > 0) {
+      const SjDbvtNode *a = stk[--sp].a;
+      const SjDbvtNode *b = stk[sp].b;
+
+      if (sp + 4u > cap) {
+        size_t ncap = cap * 2u;
+        SjDbvtStackPair *nstk;
+        if (stk == inline_stk) {
+          nstk = (SjDbvtStackPair *)malloc(ncap * sizeof(SjDbvtStackPair));
+          if (nstk) memcpy(nstk, inline_stk, sp * sizeof(SjDbvtStackPair));
+        } else {
+          nstk = (SjDbvtStackPair *)realloc(stk, ncap * sizeof(SjDbvtStackPair));
+        }
+        if (!nstk) break;
+        stk = nstk;
+        cap = ncap;
+      }
+
+      if (a == b) {
+        if (a->child1 != NULL) {
+          stk[sp].a = a->child0; stk[sp].b = a->child0; sp++;
+          stk[sp].a = a->child1; stk[sp].b = a->child1; sp++;
+          stk[sp].a = a->child0; stk[sp].b = a->child1; sp++;
+        }
+        continue;
+      }
+
+      if (!sj_bt_aabb_overlap_sse2(a->mins, a->maxs, b->mins, b->maxs))
+        continue;
+
+      if (a->child1 != NULL) {
+        if (b->child1 != NULL) {
+          stk[sp].a = a->child0; stk[sp].b = b->child0; sp++;
+          stk[sp].a = a->child1; stk[sp].b = b->child0; sp++;
+          stk[sp].a = a->child0; stk[sp].b = b->child1; sp++;
+          stk[sp].a = a->child1; stk[sp].b = b->child1; sp++;
+        } else {
+          stk[sp].a = a->child0; stk[sp].b = b; sp++;
+          stk[sp].a = a->child1; stk[sp].b = b; sp++;
+        }
+      } else if (b->child1 != NULL) {
+        stk[sp].a = a; stk[sp].b = b->child0; sp++;
+        stk[sp].a = a; stk[sp].b = b->child1; sp++;
+      } else {
+        uint8_t *p0 = (uint8_t *)a->child0;
+        uint8_t *p1 = (uint8_t *)b->child0;
+        int16_t g0 = *(const int16_t *)(p0 + 0x08);
+        int16_t m0 = *(const int16_t *)(p0 + 0x0a);
+        int16_t g1 = *(const int16_t *)(p1 + 0x08);
+        int16_t m1 = *(const int16_t *)(p1 + 0x0a);
+        if ((g0 & m1) == 0 || (g1 & m0) == 0)
+          continue;
+        out->updates += 1;
+        /* Lock-free read-only probe: skip ~99% already-cached pairs! */
+        if (sj_bt_paircache_contains_raw(pc, p0, p1))
+          continue;
+        if (out->cnt == out->cap) {
+          size_t ncap = (out->cap > 0) ? (out->cap * 2u) : 64u;
+          SjBtNewPair *ni = (SjBtNewPair *)realloc(
+              out->items, ncap * sizeof(SjBtNewPair));
+          if (!ni) continue;
+          out->items = ni;
+          out->cap = ncap;
+        }
+        out->items[out->cnt].p0 = p0;
+        out->items[out->cnt].p1 = p1;
+        out->cnt++;
+      }
+    }
+  }
+
+  if (stk != inline_stk)
+    free(stk);
+}
+
+static int sj_dbvt_collide_trees_mt(const SjDbvtNode *root0,
+                                    const SjDbvtNode *root1,
+                                    uint8_t *bp, uint8_t *pairCache,
+                                    void *(*add_pair_fn)(void *, void *, void *))
+{
+  SjDbvtStackPair cur_q[512];
+  SjDbvtStackPair nxt_q[512];
+  size_t n_cur = 0, target, i;
+  int nw, w, rounds;
+
+  if (!g_bt_mt_pool || g_bt_mt_pool->num_threads < 2)
+    return 0;
+  nw = g_bt_mt_pool->num_threads;
+  target = (size_t)nw * 32u;
+  if (target > 256u) target = 256u;
+
+  if (root1) {
+    cur_q[n_cur].a = root0;
+    cur_q[n_cur].b = root1;
+    n_cur++;
+  }
+  cur_q[n_cur].a = root0;
+  cur_q[n_cur].b = root0;
+  n_cur++;
+
+  /* Expand top tree levels BFS-style until >= target work items. */
+  for (rounds = 0; rounds < 8 && n_cur < target; rounds++) {
+    size_t n_nxt = 0;
+    int any_split = 0;
+    for (i = 0; i < n_cur; i++) {
+      const SjDbvtNode *a = cur_q[i].a;
+      const SjDbvtNode *b = cur_q[i].b;
+      if (n_nxt + 4u > 512u) {
+        if (n_nxt < 512u) nxt_q[n_nxt++] = cur_q[i];
+        continue;
+      }
+      if (a == b) {
+        if (a->child1 != NULL) {
+          nxt_q[n_nxt].a = a->child0; nxt_q[n_nxt].b = a->child0; n_nxt++;
+          nxt_q[n_nxt].a = a->child1; nxt_q[n_nxt].b = a->child1; n_nxt++;
+          nxt_q[n_nxt].a = a->child0; nxt_q[n_nxt].b = a->child1; n_nxt++;
+          any_split = 1;
+        }
+        continue;
+      }
+      if (!sj_bt_aabb_overlap_sse2(a->mins, a->maxs, b->mins, b->maxs))
+        continue;
+      if (a->child1 != NULL) {
+        if (b->child1 != NULL) {
+          nxt_q[n_nxt].a = a->child0; nxt_q[n_nxt].b = b->child0; n_nxt++;
+          nxt_q[n_nxt].a = a->child1; nxt_q[n_nxt].b = b->child0; n_nxt++;
+          nxt_q[n_nxt].a = a->child0; nxt_q[n_nxt].b = b->child1; n_nxt++;
+          nxt_q[n_nxt].a = a->child1; nxt_q[n_nxt].b = b->child1; n_nxt++;
+          any_split = 1;
+        } else {
+          nxt_q[n_nxt].a = a->child0; nxt_q[n_nxt].b = b; n_nxt++;
+          nxt_q[n_nxt].a = a->child1; nxt_q[n_nxt].b = b; n_nxt++;
+          any_split = 1;
+        }
+      } else if (b->child1 != NULL) {
+        nxt_q[n_nxt].a = a; nxt_q[n_nxt].b = b->child0; n_nxt++;
+        nxt_q[n_nxt].a = a; nxt_q[n_nxt].b = b->child1; n_nxt++;
+        any_split = 1;
+      } else {
+        nxt_q[n_nxt++] = cur_q[i];
+      }
+    }
+    memcpy(cur_q, nxt_q, n_nxt * sizeof(SjDbvtStackPair));
+    n_cur = n_nxt;
+    if (!any_split || n_cur == 0)
+      break;
+  }
+
+  if (n_cur < 16u)
+    return 0; /* Too few work items -> serial path avoids wakeup overhead. */
+
+  {
+    SjBtDbvtJob job;
+    job.work = cur_q;
+    job.n_work = n_cur;
+    job.pairCache = pairCache;
+    sj_bt_pool_run(g_bt_mt_pool, sj_bt_dbvt_worker_fn, &job);
+  }
+
+  for (w = 0; w < nw; w++) {
+    size_t j;
+    *(int *)(bp + 0xfc) += g_bt_bp_new[w].updates;
+    for (j = 0; j < g_bt_bp_new[w].cnt; j++) {
+      add_pair_fn(pairCache, g_bt_bp_new[w].items[j].p0,
+                  g_bt_bp_new[w].items[j].p1);
+    }
+  }
+  return 1;
+}
+
+/* Opt 55C: Parallel btCollisionWorld::updateAabbs (0x3884d0). */
+typedef struct SjBtAabbJob {
+  void *const *objs;
+  uint8_t *status;
+  size_t n_objs;
+  uint8_t force_update_inactive;
+  float thresh;
+  float max_diag_sq;
+} SjBtAabbJob;
+
+static void sj_bt_aabb_worker_fn(int tid, int nthreads, void *ctx)
+{
+  typedef void (*get_aabb_fn)(const void *shape, const void *tr,
+                              float *mn, float *mx);
+  const SjBtAabbJob *job = (const SjBtAabbJob *)ctx;
+  size_t n = job->n_objs;
+  size_t start = (n * (size_t)tid) / (size_t)nthreads;
+  size_t end   = (n * (size_t)(tid + 1)) / (size_t)nthreads;
+  float thresh = job->thresh;
+  float max_diag_sq = job->max_diag_sq;
+  uint8_t w_flag40 = job->force_update_inactive;
+  size_t k;
+
+  for (k = start; k < end; k++) {
+    uint8_t *co = (uint8_t *)job->objs[k];
+    uint8_t *proxy = *(uint8_t **)(co + 0xc0);
+    uint8_t *shape = *(uint8_t **)(co + 0xc8);
+    if (!proxy || !shape || (w_flag40 != 0 && *(const int *)(co + 0x100) == 2)) {
+      job->status[k] = 2u;
+      continue;
+    }
+    {
+      uint8_t *leaf = *(uint8_t **)(proxy + 0x40);
+      int stage = *(const int *)(proxy + 0x58);
+      if (!leaf || stage == 2) {
+        job->status[k] = 2u;
+        continue;
+      }
+      {
+        float mn[4], mx[4];
+        void *const *svtbl = *(void *const *const *)shape;
+        ((get_aabb_fn)svtbl[0x10 / sizeof(void *)])(shape, co + 0x08, mn, mx);
+        mn[0] -= thresh; mn[1] -= thresh; mn[2] -= thresh; mn[3] = 0.0f;
+        mx[0] += thresh; mx[1] += thresh; mx[2] += thresh; mx[3] = 0.0f;
+
+        if ((*(const int *)(co + 0xe0) & 1) == 0) {
+          float dx = mx[0] - mn[0], dy = mx[1] - mn[1], dz = mx[2] - mn[2];
+          float diag_sq = dx * dx + dy * dy + dz * dz;
+          if (!(diag_sq < max_diag_sq)) {
+            job->status[k] = 2u;
+            continue;
+          }
+        }
+        if (sj_bt_aabb_contains_sse2((const float *)(leaf + 0x00),
+                                     (const float *)(leaf + 0x10), mn, mx)) {
+          memcpy(proxy + 0x1c, mn, 16);
+          memcpy(proxy + 0x2c, mx, 16);
+          job->status[k] = 1u;
+        } else {
+          job->status[k] = 2u;
+        }
+      }
+    }
+  }
+}
+
+static void sj_bt_update_aabbs_hook(void *world)
+{
+  uint8_t *w = (uint8_t *)world;
+  int n, i;
+  void **objs;
+  uint8_t force_all;
+  uint8_t *bp;
+  size_t active_cnt = 0;
+
+  if (!w) return;
+  n = *(const int *)(w + 0x0c);
+  if (n <= 0) return;
+
+  bp = *(uint8_t **)(w + 0x60);
+  if (!g_opt_bullet_mt_v3 || !g_bt_mt_pool || g_bt_mt_pool->num_threads < 2 ||
+      !g_orig_bt_upd_single_aabb || !bp ||
+      *(void **)bp != (void *)(g_opt_pie + DST_OFF_BT_DBVT_VTBL)) {
+    g_orig_bt_update_aabbs(world);
+    return;
+  }
+
+  objs = *(void ***)(w + 0x18);
+  force_all = w[0x70];
+
+  if ((size_t)n > g_bt_aabb_cap) {
+    size_t ncap = (size_t)n + 256u;
+    void **no = (void **)realloc(g_bt_aabb_objs, ncap * sizeof(void *));
+    uint8_t *ns = (uint8_t *)realloc(g_bt_aabb_status, ncap * sizeof(uint8_t));
+    if (!no || !ns) {
+      if (no) g_bt_aabb_objs = no;
+      if (ns) g_bt_aabb_status = ns;
+      g_orig_bt_update_aabbs(world);
+      return;
+    }
+    g_bt_aabb_objs = no;
+    g_bt_aabb_status = ns;
+    g_bt_aabb_cap = ncap;
+  }
+
+  for (i = 0; i < n; i++) {
+    uint8_t *co = (uint8_t *)objs[i];
+    if (!force_all) {
+      int st = *(const int *)(co + 0xec);
+      if (st == 2 || st == 5)
+        continue;
+    }
+    g_bt_aabb_objs[active_cnt++] = co;
+  }
+
+  if (active_cnt == 0)
+    return;
+
+  if (active_cnt < 128u) {
+    size_t k;
+    for (k = 0; k < active_cnt; k++)
+      sj_bt_upd_single_aabb_hook(world, g_bt_aabb_objs[k]);
+    return;
+  }
+
+  {
+    SjBtAabbJob job;
+    job.objs = g_bt_aabb_objs;
+    job.status = g_bt_aabb_status;
+    job.n_objs = active_cnt;
+    job.force_update_inactive = w[0x40];
+    job.thresh = *(const float *)(g_opt_pie + DST_OFF_BT_CONTACT_THRESH_F32);
+    job.max_diag_sq = *(const float *)(g_opt_pie + DST_OFF_BT_MAX_DIAG_SQ_F32);
+    sj_bt_pool_run(g_bt_mt_pool, sj_bt_aabb_worker_fn, &job);
+  }
+
+  {
+    int cur_stage = *(const int *)(bp + 0xec);
+    size_t k;
+    for (k = 0; k < active_cnt; k++) {
+      uint8_t *co = (uint8_t *)g_bt_aabb_objs[k];
+      if (g_bt_aabb_status[k] == 1u) {
+        uint8_t *proxy = *(uint8_t **)(co + 0xc0);
+        int stage = *(const int *)(proxy + 0x58);
+        *(uint32_t *)(bp + 0x104) += 1u;
+        if (stage != cur_stage) {
+          void *prev = *(void **)(proxy + 0x48);
+          void *next = *(void **)(proxy + 0x50);
+          void *head;
+          if (prev) *(void **)((uint8_t *)prev + 0x50) = next;
+          else      *(void **)(bp + 0xc8 + (size_t)stage * 8u) = next;
+          if (next) *(void **)((uint8_t *)next + 0x48) = prev;
+          head = *(void **)(bp + 0xc8 + (size_t)cur_stage * 8u);
+          *(void **)(proxy + 0x48) = NULL;
+          *(void **)(proxy + 0x50) = head;
+          *(int *)(proxy + 0x58) = cur_stage;
+          if (head) *(void **)((uint8_t *)head + 0x48) = proxy;
+          *(void **)(bp + 0xc8 + (size_t)cur_stage * 8u) = proxy;
+        }
+      } else {
+        g_orig_bt_upd_single_aabb(world, co);
+      }
+    }
+  }
 }
 
 /* Opt 48B: cPhysicsWorld::Update substep cap installer (shares 0x1bfa00 hook with Opt 18). */
@@ -16435,7 +19144,9 @@ static void sj_netvar_ctor_impl(void *nv_ptr, lua_State *L,
     if (ent) {
       size_t nlen = 0;
       const char *name = lua_tolstring(L, arg_base + 1, &nlen);
-      uint32_t h = sj_string_hash_fast_len(name, nlen);
+      uint32_t h = g_opt_nv_direct_v2
+          ? sj_nv_hash_cached(g_nv_hash_cache, name, nlen)
+          : sj_string_hash_fast_len(name, nlen);
       if (g_opt_netvar_fast_reg && g_orig_ent_register_nv)
         sj_ent_register_nv_fast(ent, h, nv);
       else
@@ -16661,7 +19372,7 @@ static void sj_nv_dtor1_array(void *nv_ptr)
   void *buf = *(void **)(nv + 0x40);
   uint8_t *evp;
   if (buf)
-    ((op_del_fn)(g_opt_pie + DST_OFF_OP_DELETE))(buf);
+    sj_nv_u16vec_free_buf(buf);
   *(uintptr_t *)(nv + 0x00) = g_opt_pie + DST_OFF_NETVAR_BASE_VTBL;
   evp = *(uint8_t **)(nv + 0x10);
   if (evp != nv + 0x20)
@@ -16776,6 +19487,18 @@ static int sj_nv_ctor_lua_fast(lua_State *L, int idx)
   }
 
   /* Construct 24B Luna userdata with O(1) cached metatable ref. */
+#ifdef STARVEJIT_HAS_UDATA_HELPERS
+  ud = (uint8_t *)starvejit_newuserdata_mt_push(L, 0x18u, mt_ref);
+  if (ud) {
+    *(void **)(ud + 0x00) = nv;
+    *(void **)(ud + 0x08) = (void *)(g_opt_pie + sp->cn_rva);
+    ud[0x10] = 1u;
+    cnt = *(uint32_t *)(g_opt_pie + sp->cnt_rva) + 1u;
+    *(uint32_t *)(ud + 0x14) = cnt;
+    *(uint32_t *)(g_opt_pie + sp->cnt_rva) = cnt;
+    return 1;
+  }
+#endif
   ud = (uint8_t *)lua_newuserdata(L, 0x18u);
   *(void **)(ud + 0x00) = nv;
   *(void **)(ud + 0x08) = (void *)(g_opt_pie + sp->cn_rva);
@@ -16787,6 +19510,287 @@ static int sj_nv_ctor_lua_fast(lua_State *L, int idx)
   lua_setmetatable(L, -2);
   return 1;
 }
+
+#if defined(STARVEJIT_HAS_DIRECT_CFUNC_R12) && defined(STARVEJIT_HAS_UDATA_HELPERS)
+/* Opt 53C: Direct-Bridge SJ_DRET_UDATA leaf for ALL 15 net_* constructors!
+   Zero Lua C-API calls, zero lj_gc_check, zero rollback on failure (allocates
+   nv, rbnode, and GCudata* BEFORE mutating ent->mNetVars). */
+static void *sj_dir_nv_ctor_common(lua_State *L, double guid_d,
+                                   const char *name, const char *ev, int idx)
+{
+  typedef void *(*op_new_fn)(size_t sz);
+  typedef void (*op_del_fn)(void *p);
+  typedef void (*str_m_replace_fn)(void *str_obj, size_t pos, size_t len1,
+                                   const char *s, size_t len2);
+  typedef void (*rakstr_ctor_fn)(void *rs);
+
+  const SjNvCtorSpec *sp = &k_nv_ctor_specs[idx];
+  int mt_ref;
+  uint32_t guid, h = 0u, cnt;
+  uint8_t *nm, *ent = NULL, *nv = NULL, *rbnode = NULL, *ud_pay = NULL;
+  void *rb_parent = NULL, *ud_gc = NULL;
+  int ins_left = 1, dup = 0;
+
+  if (!L || !name || !g_opt_nv_direct_v2 || !g_slab_nv_active)
+    return NULL;
+  if (L != g_nv_mt_L || g_nv_mt_refs[idx] == LUA_NOREF)
+    return NULL;
+  mt_ref = g_nv_mt_refs[idx];
+
+  /* Validate guid as non-negative uint32 range. */
+  if (!(guid_d >= 0.0 && guid_d <= 4294967295.0))
+    return NULL;
+  guid = (uint32_t)(int64_t)guid_d;
+
+  /* Look up entity and verify non-duplicate hash BEFORE allocating anything. */
+  nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
+  if (nm) {
+    uint8_t *p1 = *(uint8_t **)(nm + 0x2d8);
+    uint8_t *p2 = p1 ? *(uint8_t **)(p1 + 0x40) : NULL;
+    void *em = p2 ? *(void **)(p2 + 0xa0) : NULL;
+    if (em)
+      ent = (uint8_t *)sj_get_entity_by_guid(em, guid);
+  }
+  if (ent) {
+    size_t nlen = strlen(name);
+    h = sj_nv_hash_cached(g_nv_hash_cache, name, nlen);
+    rb_parent = sj_rbtree_find_insert_pos(ent + 0x180, h, &ins_left, &dup);
+    if (dup)
+      return NULL; /* Fall back cleanly to duplicate warning path. */
+  }
+
+  /* Allocate nv, rbnode (if ent), and GCudata* BEFORE mutating ent->mNetVars. */
+  nv = (uint8_t *)sj_slab_alloc(sp->obj_size <= 0x40u ? &g_slab_nv64 : &g_slab_nv96);
+  if (!nv)
+    return NULL;
+
+  if (ent) {
+    if (g_slab_rbnode_active)
+      rbnode = (uint8_t *)sj_slab_alloc(&g_slab_rbnode);
+    if (!rbnode)
+      rbnode = (uint8_t *)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(0x30u);
+    if (!rbnode) {
+      sj_nv_free_storage(nv);
+      return NULL;
+    }
+  }
+
+  ud_gc = starvejit_newuserdata_mt_nothrow(L, 0x18u, mt_ref, (void **)&ud_pay);
+  if (!ud_gc || !ud_pay) {
+    if (rbnode) {
+      if (!g_slab_rbnode_active || !sj_slab_free(&g_slab_rbnode, rbnode))
+        ((op_del_fn)(g_opt_pie + DST_OFF_OP_DELETE))(rbnode);
+    }
+    sj_nv_free_storage(nv);
+    return NULL;
+  }
+
+  /* From here onward, initialization is 100% infallible! */
+  *(void **)(nv + 0x00)    = (void *)(g_opt_pie + DST_OFF_NETVAR_BASE_VTBL);
+  nv[0x08]                 = 0u;
+  *(uint8_t **)(nv + 0x10) = nv + 0x20;
+  *(uint64_t *)(nv + 0x18) = 0ULL;
+  nv[0x20]                 = 0u;
+  *(void **)(nv + 0x30)    = NULL;
+
+  if (ent) {
+    *(uint32_t *)(rbnode + 0x20) = h;
+    *(void **)(rbnode + 0x28)    = nv;
+    sj_rbtree_insert_and_rebalance(ins_left ? 1 : 0, rbnode, rb_parent, ent + 0x180);
+    *(uint64_t *)(ent + 0x1a0) += 1u;
+    {
+      SjEntNetCache *c = sj_ent_cache_get(ent, 0);
+      if (c) sj_ent_cache_on_register_nv(c);
+    }
+    if (*(void **)(ent + 0x1b8) != NULL)
+      *(void **)(nv + 0x30) = ent;
+  }
+
+  if (ev && ev[0] != '\0') {
+    size_t evlen = strlen(ev);
+    if (evlen <= 15u) {
+      memcpy(nv + 0x20, ev, evlen + 1u);
+      *(uint64_t *)(nv + 0x18) = (uint64_t)evlen;
+    } else {
+      ((str_m_replace_fn)(g_opt_pie + DST_OFF_STR_M_REPLACE))(
+          nv + 0x10, 0u, 0u, ev, evlen);
+    }
+  }
+
+  *(uintptr_t *)(nv + 0x00) = g_opt_pie + sp->vtbl_rva;
+  switch (sp->init_kind) {
+  case SJ_NVI_ZERO_U8:
+    nv[0x38] = 0u;
+    break;
+  case SJ_NVI_ZERO_U16:
+    *(uint16_t *)(nv + 0x38) = 0u;
+    break;
+  case SJ_NVI_ZERO_U32:
+    *(uint32_t *)(nv + 0x38) = 0u;
+    break;
+  case SJ_NVI_HASH:
+    *(uint32_t *)(nv + 0x38) = 0u;
+    *(uint32_t *)(nv + 0x3c) = 0u;
+    *(void **)(nv + 0x40) = *(void *const *)(g_opt_pie + DST_OFF_DB_EMPTY_STR_PTR);
+    break;
+  case SJ_NVI_STRING:
+    ((rakstr_ctor_fn)(g_opt_pie + DST_OFF_RAKSTR_CTOR))(nv + 0x38);
+    break;
+  case SJ_NVI_ENTITY:
+    *(uint64_t *)(nv + 0x38) = UINT64_MAX;
+    break;
+  case SJ_NVI_ARRAY_U8:
+    nv[0x38] = 0u;
+    *(uint64_t *)(nv + 0x40) = 0ULL;
+    *(uint64_t *)(nv + 0x48) = 0ULL;
+    *(uint64_t *)(nv + 0x50) = 0ULL;
+    break;
+  case SJ_NVI_ARRAY_U16:
+    *(uint16_t *)(nv + 0x38) = 0u;
+    *(uint64_t *)(nv + 0x40) = 0ULL;
+    *(uint64_t *)(nv + 0x48) = 0ULL;
+    *(uint64_t *)(nv + 0x50) = 0ULL;
+    break;
+  }
+
+  *(void **)(ud_pay + 0x00) = nv;
+  *(void **)(ud_pay + 0x08) = (void *)(g_opt_pie + sp->cn_rva);
+  ud_pay[0x10] = 1u;
+  cnt = *(uint32_t *)(g_opt_pie + sp->cnt_rva) + 1u;
+  *(uint32_t *)(ud_pay + 0x14) = cnt;
+  *(uint32_t *)(g_opt_pie + sp->cnt_rva) = cnt;
+  return ud_gc;
+}
+
+#define DEFINE_NV_DIR_CTOR(idx) \
+  static void *sj_dir_nv_ctor_##idx(lua_State *L, double guid_d, \
+                                    const char *name, const char *ev) { \
+    return sj_dir_nv_ctor_common(L, guid_d, name, ev, idx); \
+  }
+
+DEFINE_NV_DIR_CTOR(0)
+DEFINE_NV_DIR_CTOR(1)
+DEFINE_NV_DIR_CTOR(2)
+DEFINE_NV_DIR_CTOR(3)
+DEFINE_NV_DIR_CTOR(4)
+DEFINE_NV_DIR_CTOR(5)
+DEFINE_NV_DIR_CTOR(6)
+DEFINE_NV_DIR_CTOR(7)
+DEFINE_NV_DIR_CTOR(8)
+DEFINE_NV_DIR_CTOR(9)
+DEFINE_NV_DIR_CTOR(10)
+DEFINE_NV_DIR_CTOR(11)
+DEFINE_NV_DIR_CTOR(12)
+DEFINE_NV_DIR_CTOR(13)
+DEFINE_NV_DIR_CTOR(14)
+#undef DEFINE_NV_DIR_CTOR
+
+static void *const k_nv_dir_ctors[SJ_NV_NUM_TYPES] = {
+  (void *)sj_dir_nv_ctor_0,  (void *)sj_dir_nv_ctor_1,  (void *)sj_dir_nv_ctor_2,
+  (void *)sj_dir_nv_ctor_3,  (void *)sj_dir_nv_ctor_4,  (void *)sj_dir_nv_ctor_5,
+  (void *)sj_dir_nv_ctor_6,  (void *)sj_dir_nv_ctor_7,  (void *)sj_dir_nv_ctor_8,
+  (void *)sj_dir_nv_ctor_9,  (void *)sj_dir_nv_ctor_10, (void *)sj_dir_nv_ctor_11,
+  (void *)sj_dir_nv_ctor_12, (void *)sj_dir_nv_ctor_13, (void *)sj_dir_nv_ctor_14
+};
+
+static int g_direct_bridge_r12_u16arr_ok = 0;
+
+static int sj_verify_r12_nv_direct(void)
+{
+  static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
+  int i, count = 0;
+  g_direct_bridge_r12_u16arr_ok = 0;
+
+  if (g_slab_nv_active) {
+    for (i = 0; i < SJ_NV_NUM_TYPES; i++) {
+      if (g_orig_nv_lua_ctor[i] != NULL)
+        count++;
+    }
+  }
+
+#ifdef STARVEJIT_HAS_R12_TABLE_HELPERS
+  if (g_opt_netvar_on && g_opt_fast_addnet) {
+    const char *cn = *(const char *const *)(g_opt_pie + DST_OFF_NV_CN_USHORTARRAY);
+    const char *set_nm = *(const char *const *)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_SET_REG);
+    uintptr_t set_fn   = *(const uintptr_t *)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_SET_REG + 8);
+    intptr_t  set_adj  = *(const intptr_t  *)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_SET_REG + 16);
+    const char *sl_nm  = *(const char *const *)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_SL_REG);
+    uintptr_t sl_fn    = *(const uintptr_t *)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_SL_REG + 8);
+    intptr_t  sl_adj   = *(const intptr_t  *)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_SL_REG + 16);
+    if (opt_verify_bytes(DST_OFF_DB_NV_USHORTARR_THUNK, endbr64, 4, "nv_u16arr_thunk") &&
+        cn && strcmp(cn, "net_ushortarray") == 0 &&
+        set_nm && strcmp(set_nm, "set") == 0 && set_fn == 0x41UL && set_adj == 0 &&
+        sl_nm && strcmp(sl_nm, "set_local") == 0 && sl_fn == 0x39UL && sl_adj == 0) {
+      g_direct_bridge_r12_u16arr_ok = 1;
+      count += 2;
+    }
+  }
+#endif
+
+  return count;
+}
+
+static int sj_register_r12_nv_direct(struct lua_State *L)
+{
+  int i, reg_ok = 0;
+  if (!L || !g_opt_pie)
+    return 0;
+
+  if (g_slab_nv_active) {
+    for (i = 0; i < SJ_NV_NUM_TYPES; i++) {
+      SJDirectCFuncDesc d;
+      if (g_orig_nv_lua_ctor[i] == NULL)
+        continue;
+      memset(&d, 0, sizeof(d));
+      d.lua_cfunc = (lua_CFunction)(g_opt_pie + k_nv_ctor_specs[i].ctor_rva);
+      d.match_uv0_lud = 0;
+      d.native_fn = k_nv_dir_ctors[i];
+      d.nlua_args = 4;
+      d.min_lua_args = 3;
+      d.nnative_args = 4;
+      d.arg_kinds[0] = SJ_DARG_LUA_STATE;   d.arg_lua_pos[0] = 0;
+      d.arg_kinds[1] = SJ_DARG_NUM;         d.arg_lua_pos[1] = 2;
+      d.arg_kinds[2] = SJ_DARG_STR_PTR;     d.arg_lua_pos[2] = 3;
+      d.arg_kinds[3] = SJ_DARG_OPT_STR_PTR; d.arg_lua_pos[3] = 4;
+      d.ret_kind = SJ_DRET_UDATA;
+      d.flags = 0;
+      if (starvejit_register_direct_cfunc(L, &d) == 0)
+        reg_ok++;
+    }
+  }
+
+#ifdef STARVEJIT_HAS_R12_TABLE_HELPERS
+  if (g_direct_bridge_r12_u16arr_ok) {
+    SJDirectCFuncDesc d;
+    memset(&d, 0, sizeof(d));
+    d.lua_cfunc = (lua_CFunction)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_THUNK);
+    d.match_uv0_lud = 1;
+    d.expected_uv0_lud = (void *)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_SET_REG);
+    d.native_fn = (void *)sj_dir_nv_ushortarray_set;
+    d.nlua_args = 2;
+    d.nnative_args = 2;
+    d.arg_kinds[0] = SJ_DARG_SELF_THIS;
+    d.arg_kinds[1] = SJ_DARG_TAB_PTR;
+    d.ret_kind = SJ_DRET_VOID;
+    d.flags = 0;
+    d.ud_mt_name = "net_ushortarray";
+    d.min_ud_len = 24u;
+    d.tag_ofs = 8u;
+    d.this_ofs = 0u;
+    d.expected_tag = (void *)(g_opt_pie + DST_OFF_NV_CN_USHORTARRAY);
+    if (starvejit_register_direct_cfunc(L, &d) == 0)
+      reg_ok++;
+
+    d.expected_uv0_lud = (void *)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_SL_REG);
+    d.native_fn = (void *)sj_dir_nv_ushortarray_set_local;
+    if (starvejit_register_direct_cfunc(L, &d) == 0)
+      reg_ok++;
+  }
+#endif
+
+  return reg_ok;
+}
+#endif /* STARVEJIT_HAS_DIRECT_CFUNC_R12 && STARVEJIT_HAS_UDATA_HELPERS */
 
 #define DEFINE_NV_LUA_CTOR(idx) \
   static int sj_nv_lua_ctor_##idx(lua_State *L) { return sj_nv_ctor_lua_fast(L, idx); }
@@ -16896,6 +19900,28 @@ static int install_opt_netvar_slab_db(int ok_netvar)
         sj_slab_init(&g_slab_nv96, 0x60u, 1024u);
         g_slab_nv_active = 1;
         any_ok = 1;
+        /* Opt 53D: Activate 32B/64B backing slabs for net_ushortarray ONLY if
+           dtor0, Deserialize, set, and set_local are all hooked so operator
+           delete can never receive a slab-allocated buffer. */
+        if (g_opt_nv_direct_v2 && ok_netvar) {
+          void *o_d0 = NULL, *o_ds = NULL;
+          if (opt_verify_vtable_slot(DST_OFF_NV_VTBL_USHORTARRAY + 0x00,
+                                     DST_OFF_NV_DTOR0_USHORTARRAY, "nv_u16_dtor0") &&
+              opt_verify_vtable_slot(DST_OFF_NV_VTBL_USHORTARRAY + 0x18,
+                                     DST_OFF_NV_DESER_USHORTARRAY, "nv_u16_deser") &&
+              opt_patch_vtable_slot(DST_OFF_NV_VTBL_USHORTARRAY + 0x00,
+                                    DST_OFF_NV_DTOR0_USHORTARRAY,
+                                    (void *)sj_nv_dtor0_13_hook, &o_d0, "nv_u16_dtor0") &&
+              opt_patch_vtable_slot(DST_OFF_NV_VTBL_USHORTARRAY + 0x18,
+                                    DST_OFF_NV_DESER_USHORTARRAY,
+                                    (void *)sj_nv_deser_13_hook, &o_ds, "nv_u16_deser")) {
+            g_orig_nv_dtor0_13 = (nv_dtor0_fn)o_d0;
+            g_orig_nv_deser_13 = (nv_deser_fn)o_ds;
+            sj_slab_init(&g_slab_u16vec16, 32u, 4096u);
+            sj_slab_init(&g_slab_u16vec32, 64u, 2048u);
+            g_slab_u16vec_active = 1;
+          }
+        }
       }
     }
 
@@ -16949,14 +19975,26 @@ static int install_opt_netvar_slab_db(int ok_netvar)
 typedef void (*sim_update_fn)(void *sim, float dt, int force);
 static sim_update_fn g_orig_sim_update = NULL;
 
+static lua_State *g_core_fast_installed_L = NULL;
+
 static void sj_sim_update_hook(void *sim, float dt, int force)
 {
   sj_cli_cmask_cache_reset_global();
 #if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_JIT_FRAME_BUDGET)
   if (sim != NULL) {
     lua_State *L = *(lua_State **)((uint8_t *)sim + 0xd8);
-    if (L != NULL)
+    if (L != NULL) {
       starvejit_jit_frame_reset(L);
+#ifdef STARVEJIT_HAS_DST_CORE_FAST
+      if (L != g_core_fast_installed_L) {
+        int n_inst = starvejit_install_dst_core_fast(L);
+        if (n_inst > 0) {
+          g_core_fast_installed_L = L;
+          fprintf(stderr, "[starvejit-dst-opt] Track 13A DST Core Fast-Primitives installed (%d hooks)\n", n_inst);
+        }
+      }
+#endif
+    }
   }
 #endif
   g_orig_sim_update(sim, dt, force);
@@ -18409,8 +21447,21 @@ static void *sj_find_comp_complist(uint8_t *mgr, uint32_t type_id)
   return NULL;
 }
 
+/* Opt 54C: Lock-free 32B slab pool for all 5 cComponentProxy types
+   (activated ONLY when all 5 vtbl[1] deleting dtors patch cleanly!). */
+static SjSlabPool g_slab_cproxy32;
+static int g_slab_cproxy_active = 0;
+
+static void sj_cproxy_del_dtor_hook(void *p)
+{
+  typedef void (*op_del_fn)(void *ptr);
+  if (g_slab_cproxy_active && sj_slab_free(&g_slab_cproxy32, p))
+    return;
+  ((op_del_fn)(g_opt_pie + DST_OFF_OP_DELETE))(p);
+}
+
 /* Unified fast Entity:AddNetwork / AddTransform / AddAnimState / AddSoundEmitter / AddPhysics
-   (Opt 34B + Opt 39D cached Ents/MT/name refs + Opt 40C). */
+   (Opt 34B + Opt 39D cached Ents/MT/name refs + Opt 40C + Opt 54C udata/slab). */
 static int sj_ent_add_comp_fast(lua_State *L, int slot_idx)
 {
   typedef void *(*op_new_fn)(size_t sz);
@@ -18514,8 +21565,18 @@ static int sj_ent_add_comp_fast(lua_State *L, int slot_idx)
     }
   }
 
-  /* Construct cComponentProxy (0x20 bytes). */
-  cproxy = (uint8_t *)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(0x20u);
+  /* Opt 39D + Opt 54C: Check cached MT ref BEFORE allocating cproxy (zero leak). */
+  comp_cn = *(const char *const *)(g_opt_pie + sl->cn_rva);
+  sj_addcomp_ensure_lua_refs(L, slot_idx, comp_cn);
+  if (g_addcomp_mt_refs[slot_idx] == LUA_NOREF)
+    return orig_fn(L);
+
+  /* Construct cComponentProxy (0x20 bytes, 32B slab when active). */
+  cproxy = (g_opt_spawn_entity_v2 && g_slab_cproxy_active)
+      ? (uint8_t *)sj_slab_alloc(&g_slab_cproxy32)
+      : NULL;
+  if (!cproxy)
+    cproxy = (uint8_t *)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(0x20u);
   if (!cproxy)
     return orig_fn(L);
   sim  = *(uint8_t **)(ent + 0xc8);
@@ -18527,21 +21588,30 @@ static int sj_ent_add_comp_fast(lua_State *L, int slot_idx)
   *(uint32_t *)(cproxy + 0x18)  = guid;
   *(uint32_t *)(cproxy + 0x1c)  = step;
 
-  /* Opt 39D: Use O(1) cached luaL_ref for component MT, Ents table, and field name. */
-  comp_cn = *(const char *const *)(g_opt_pie + sl->cn_rva);
-  sj_addcomp_ensure_lua_refs(L, slot_idx, comp_cn);
-  if (g_addcomp_mt_refs[slot_idx] == LUA_NOREF)
-    return orig_fn(L);
-
-  ud_out = (uint8_t *)lua_newuserdata(L, 0x18u);
-  *(void **)(ud_out + 0x00) = cproxy;
-  *(void **)(ud_out + 0x08) = (void *)(g_opt_pie + sl->cn_rva);
-  ud_out[0x10] = 1u;
-  cnt = *(uint32_t *)(g_opt_pie + sl->cnt_rva) + 1u;
-  *(uint32_t *)(ud_out + 0x14) = cnt;
-  *(uint32_t *)(g_opt_pie + sl->cnt_rva) = cnt;
-  lua_rawgeti(L, LUA_REGISTRYINDEX, g_addcomp_mt_refs[slot_idx]);
-  lua_setmetatable(L, -2);
+#ifdef STARVEJIT_HAS_UDATA_HELPERS
+  ud_out = g_opt_spawn_entity_v2
+      ? (uint8_t *)starvejit_newuserdata_mt_push(L, 0x18u, g_addcomp_mt_refs[slot_idx])
+      : NULL;
+  if (ud_out) {
+    *(void **)(ud_out + 0x00) = cproxy;
+    *(void **)(ud_out + 0x08) = (void *)(g_opt_pie + sl->cn_rva);
+    ud_out[0x10] = 1u;
+    cnt = *(uint32_t *)(g_opt_pie + sl->cnt_rva) + 1u;
+    *(uint32_t *)(ud_out + 0x14) = cnt;
+    *(uint32_t *)(g_opt_pie + sl->cnt_rva) = cnt;
+  } else
+#endif
+  {
+    ud_out = (uint8_t *)lua_newuserdata(L, 0x18u);
+    *(void **)(ud_out + 0x00) = cproxy;
+    *(void **)(ud_out + 0x08) = (void *)(g_opt_pie + sl->cn_rva);
+    ud_out[0x10] = 1u;
+    cnt = *(uint32_t *)(g_opt_pie + sl->cnt_rva) + 1u;
+    *(uint32_t *)(ud_out + 0x14) = cnt;
+    *(uint32_t *)(g_opt_pie + sl->cnt_rva) = cnt;
+    lua_rawgeti(L, LUA_REGISTRYINDEX, g_addcomp_mt_refs[slot_idx]);
+    lua_setmetatable(L, -2);
+  }
 
   /* Store Ents[guid][comp_cn] = ud_out using O(1) cached refs + lua_rawgeti. */
   ud_idx = lua_gettop(L);
@@ -18811,51 +21881,58 @@ static int sj_sim_proxy_spawn_prefab_hook(void *sim_proxy, lua_State *L)
     return 1;
   }
 
-  /* Fast 1-arg path: TheSim:SpawnPrefab("prefab_name") (no skin / skin_id / creator). */
-  if (lua_gettop(L) == 1 && lua_type(L, 1) == LUA_TSTRING) {
-    uint8_t ok;
-    uint32_t guid;
-    uint8_t *ent;
-    uint8_t *nm;
+  /* Fast nil-skin path: scripts/mainfunctions.lua:435 calls
+     TheSim:SpawnPrefab(name, skin, skin_id, creator, skin_custom) with top==5
+     and args 2..5 == nil, so accept both 1-arg and 5-arg nil-tail calls! */
+  {
+    int top = lua_gettop(L);
+    if (top >= 1 && top <= 5 && lua_type(L, 1) == LUA_TSTRING &&
+        (top == 1 || (lua_isnoneornil(L, 2) && lua_isnoneornil(L, 3) &&
+                      lua_isnoneornil(L, 4) && lua_isnoneornil(L, 5)))) {
+      uint8_t ok;
+      uint32_t guid;
+      uint8_t *ent;
+      uint8_t *nm;
 
-    sj_push_spawn_prefab_from_sim(L, sim);
-    lua_pushvalue(L, 1);
-    ok = ((sim_call_lua_ret_fn)(g_opt_pie + DST_OFF_SIM_CALL_LUA))(sim, 1, 1);
-    if (!ok) {
-      lua_pushnil(L);
-      return 1;
-    }
+      sj_push_spawn_prefab_from_sim(L, sim);
+      lua_pushvalue(L, 1);
+      ok = ((sim_call_lua_ret_fn)(g_opt_pie + DST_OFF_SIM_CALL_LUA))(sim, 1, 1);
+      if (!ok) {
+        lua_pushnil(L);
+        return 1;
+      }
 
-    if (lua_isnumber(L, -1))
-      guid = (uint32_t)lua_tointeger(L, -1);
-    else
-      guid = (uint32_t)((luaL_checkint_fn)(g_opt_pie + DST_OFF_LUAL_CHECKINTEGER))(L, -1);
-    lua_pop(L, 1);
+      if (lua_isnumber(L, -1))
+        guid = (uint32_t)lua_tointeger(L, -1);
+      else
+        guid = (uint32_t)((luaL_checkint_fn)(g_opt_pie + DST_OFF_LUAL_CHECKINTEGER))(L, -1);
+      lua_pop(L, 1);
 
-    ent = (uint8_t *)sj_get_entity_by_guid(*(void **)(sim + 0xa0), guid);
-    if (!ent) {
-      lua_pushnil(L);
-      return 1;
-    }
+      ent = (uint8_t *)sj_get_entity_by_guid(*(void **)(sim + 0xa0), guid);
+      if (!ent) {
+        lua_pushnil(L);
+        return 1;
+      }
 
 #ifdef STARVEJIT_HAS_DIRECT_CFUNC
-    sj_ent_post_spawn_fast(ent);
+      sj_ent_post_spawn_fast(ent);
 #else
-    ((ent_void_fn)(g_opt_pie + DST_OFF_ENT_POST_SPAWN_FN))(ent);
+      ((ent_void_fn)(g_opt_pie + DST_OFF_ENT_POST_SPAWN_FN))(ent);
 #endif
 
-    /* Exact match to 0x1a1f62..0x1a1f9f: auto-reference networked entity on server. */
-    nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
-    if (nm && nm[0x2d1] != 0) {
-      uint8_t *net = *(uint8_t **)(ent + 0x1b8);
-      if (net && *(void **)(net + 0x68) == NULL) {
-        void *rm = *(void **)(nm + 0x250);
-        ((rm3_ref_fn)(g_opt_pie + DST_OFF_RM3_REFERENCE))(rm, net + 0x20, 0);
+      /* Exact match to 0x1a1f62..0x1a1f9f: auto-reference networked entity on server. */
+      nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
+      if (nm && nm[0x2d1] != 0) {
+        uint8_t *net = *(uint8_t **)(ent + 0x1b8);
+        if (net && *(void **)(net + 0x68) == NULL) {
+          void *rm = *(void **)(nm + 0x250);
+          ((rm3_ref_fn)(g_opt_pie + DST_OFF_RM3_REFERENCE))(rm, net + 0x20, 0);
+        }
       }
-    }
 
-    lua_pushnumber(L, (lua_Number)(*(const uint32_t *)(ent + 0x08)));
-    return 1;
+      lua_pushnumber(L, (lua_Number)(*(const uint32_t *)(ent + 0x08)));
+      return 1;
+    }
   }
 
   return g_orig_sim_proxy_spawn_prefab(sim_proxy, L);
@@ -18887,6 +21964,194 @@ static int install_opt_fast_spawn_sim(void)
   }
 #endif
   return 0;
+}
+
+/* =========================================================================
+** Opt 54B/C: Fast SimProxy::CreateEntity (pre-sized Ents[guid] + cached refs)
+**            & 32B cComponentProxy Slab Pool
+** ========================================================================= */
+
+#ifndef STARVEJIT_OPT_UNIT_TEST
+typedef int (*sim_proxy_ce_fn)(void *sim_proxy, lua_State *L);
+static sim_proxy_ce_fn g_orig_sim_proxy_create_entity = NULL;
+static lua_State *g_ce_L = NULL;
+static int g_ce_mt_ref = LUA_NOREF;
+static int g_ce_ents_ref = LUA_NOREF;
+static int g_ce_ent_str_ref = LUA_NOREF;
+
+static int sj_ce_ensure_refs(lua_State *L)
+{
+  if (L != g_ce_L) {
+    g_ce_L = L;
+    g_ce_mt_ref = LUA_NOREF;
+    g_ce_ents_ref = LUA_NOREF;
+    g_ce_ent_str_ref = LUA_NOREF;
+  }
+  if (g_ce_mt_ref == LUA_NOREF) {
+    const char *cn = *(const char *const *)(g_opt_pie + DST_OFF_DB_ENTITY_CN);
+    if (!cn) return 0;
+    lua_getfield(L, LUA_REGISTRYINDEX, cn);
+    if (lua_isnil(L, -1)) {
+      lua_pop(L, 1);
+      return 0;
+    }
+    g_ce_mt_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+  }
+  if (g_ce_ents_ref == LUA_NOREF) {
+    lua_getfield(L, LUA_GLOBALSINDEX, "Ents");
+    if (!lua_istable(L, -1)) {
+      lua_pop(L, 1);
+      return 0;
+    }
+    if (lua_getmetatable(L, -1)) {
+      lua_pop(L, 2);
+      return 0; /* Ents has custom metatable -> keep stock fallback. */
+    }
+    g_ce_ents_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+  }
+  if (g_ce_ent_str_ref == LUA_NOREF) {
+    lua_pushliteral(L, "Entity");
+    g_ce_ent_str_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+  }
+  return 1;
+}
+
+static int sj_sim_proxy_create_entity_hook(void *sim_proxy, lua_State *L)
+{
+  typedef void *(*em_create_ent_fn)(void *mgr, int arg);
+  typedef void *(*op_new_fn)(size_t sz);
+  uint8_t *sim, *ent, *ent_sim, *proxy, *ud;
+  uint32_t guid, step, cnt;
+  int ud_idx;
+
+  if (!g_opt_spawn_entity_v2 || !sim_proxy || !L)
+    return g_orig_sim_proxy_create_entity(sim_proxy, L);
+  sim = *(uint8_t **)sim_proxy;
+  if (!sim || !sj_ce_ensure_refs(L))
+    return g_orig_sim_proxy_create_entity(sim_proxy, L);
+
+  ent = (uint8_t *)((em_create_ent_fn)(g_opt_pie + DST_OFF_EM_CREATE_ENTITY))(
+      *(void **)(sim + 0xa0), 0);
+  proxy = (uint8_t *)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(0x18u);
+  if (!ent || !proxy)
+    return luaL_error(L, "CreateEntity allocation failed");
+
+  /* Inline EntityProxy::EntityProxy (0x1b0d60). */
+  ent_sim = *(uint8_t **)(ent + 0xc8);
+  guid    = *(const uint32_t *)(ent + 0x08);
+  step    = *(const uint32_t *)(ent_sim + 0xa8);
+  *(void **)(proxy + 0x00)    = ent;
+  *(void **)(proxy + 0x08)    = ent_sim;
+  *(uint32_t *)(proxy + 0x10) = guid;
+  *(uint32_t *)(proxy + 0x14) = step;
+
+  /* Allocate 24B Luna Entity userdata with cached MT ref. */
+#ifdef STARVEJIT_HAS_UDATA_HELPERS
+  ud = (uint8_t *)starvejit_newuserdata_mt_push(L, 0x18u, g_ce_mt_ref);
+  if (ud) {
+    *(void **)(ud + 0x00) = proxy;
+    *(void **)(ud + 0x08) = (void *)(g_opt_pie + DST_OFF_DB_ENTITY_CN);
+    ud[0x10] = 1u;
+    cnt = *(uint32_t *)(g_opt_pie + DST_OFF_ENTITY_PROXY_COUNTER) + 1u;
+    *(uint32_t *)(ud + 0x14) = cnt;
+    *(uint32_t *)(g_opt_pie + DST_OFF_ENTITY_PROXY_COUNTER) = cnt;
+  } else
+#endif
+  {
+    ud = (uint8_t *)lua_newuserdata(L, 0x18u);
+    *(void **)(ud + 0x00) = proxy;
+    *(void **)(ud + 0x08) = (void *)(g_opt_pie + DST_OFF_DB_ENTITY_CN);
+    ud[0x10] = 1u;
+    cnt = *(uint32_t *)(g_opt_pie + DST_OFF_ENTITY_PROXY_COUNTER) + 1u;
+    *(uint32_t *)(ud + 0x14) = cnt;
+    *(uint32_t *)(g_opt_pie + DST_OFF_ENTITY_PROXY_COUNTER) = cnt;
+    lua_rawgeti(L, LUA_REGISTRYINDEX, g_ce_mt_ref);
+    lua_setmetatable(L, -2);
+  }
+  ud_idx = lua_gettop(L);
+
+  /* Ents[guid] = pre-sized { Entity = ud } (16 hash slots -> zero rehashes!). */
+  lua_rawgeti(L, LUA_REGISTRYINDEX, g_ce_ents_ref);
+  lua_createtable(L, 0, 16);
+  lua_rawgeti(L, LUA_REGISTRYINDEX, g_ce_ent_str_ref);
+  lua_pushvalue(L, ud_idx);
+  lua_rawset(L, -3);
+  if (guid <= (uint32_t)INT32_MAX) {
+    lua_rawseti(L, -2, (int)guid);
+  } else {
+    lua_pushnumber(L, (lua_Number)guid);
+    lua_insert(L, -2);
+    lua_rawset(L, -3);
+  }
+  lua_pop(L, 1); /* pop Ents; leave ud on top */
+  return 1;
+}
+#endif
+
+static int install_opt_spawn_entity_v2(void)
+{
+  int ok = 0;
+#ifndef STARVEJIT_OPT_UNIT_TEST
+  /* 54B: SimProxy::CreateEntity (0x1ca160, 6B stolen after endbr64). */
+  static const uint8_t p_ce[16] = {
+    0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x55,0x48,0x89,0xf5, 0x31,0xf6,0x53,0x48,0x8b,0x07
+  };
+  static const uint8_t p_em_ce[16] = {
+    0xf3,0x0f,0x1e,0xfa, 0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x89,0xf5,0x53,0x48,0x89
+  };
+  void *o_ce = NULL;
+  if (opt_verify_bytes(DST_OFF_EM_CREATE_ENTITY, p_em_ce, sizeof(p_em_ce), "em_create_ent") &&
+      opt_install_callorig(DST_OFF_SIM_PROXY_CREATE_ENTITY, p_ce, 6,
+                           (void *)sj_sim_proxy_create_entity_hook, &o_ce,
+                           "sim_proxy_create_entity")) {
+    g_orig_sim_proxy_create_entity = (sim_proxy_ce_fn)o_ce;
+    ok |= 1;
+  }
+
+  /* 54C: 32B cComponentProxy slab pool — verify & patch ALL 5 vtbl[1] del_dtors. */
+  {
+    static const uintptr_t vtbls[5] = {
+      DST_OFF_ENT_COMP_PROXY_VTBL,
+      DST_OFF_COMP_PROXY_VTBL_TR,
+      DST_OFF_COMP_PROXY_VTBL_ANIM,
+      DST_OFF_COMP_PROXY_VTBL_SND,
+      DST_OFF_COMP_PROXY_VTBL_PHYS
+    };
+    static const uintptr_t dtors[5] = {
+      DST_OFF_COMP_PROXY_DTOR1_NET,
+      DST_OFF_COMP_PROXY_DTOR1_TR,
+      DST_OFF_COMP_PROXY_DTOR1_ANIM,
+      DST_OFF_COMP_PROXY_DTOR1_SND,
+      DST_OFF_COMP_PROXY_DTOR1_PHYS
+    };
+    static const char *const names[5] = {
+      "cproxy_dtor_net", "cproxy_dtor_tr", "cproxy_dtor_anim",
+      "cproxy_dtor_snd", "cproxy_dtor_phys"
+    };
+    int i, all_ok = 1;
+    for (i = 0; i < 5; i++) {
+      if (!opt_verify_vtable_slot(vtbls[i] + 0x08, dtors[i], names[i])) {
+        all_ok = 0;
+        break;
+      }
+    }
+    if (all_ok) {
+      for (i = 0; i < 5; i++) {
+        if (!opt_patch_vtable_slot(vtbls[i] + 0x08, dtors[i],
+                                   (void *)sj_cproxy_del_dtor_hook, NULL, names[i])) {
+          all_ok = 0;
+          break;
+        }
+      }
+      if (all_ok) {
+        sj_slab_init(&g_slab_cproxy32, 0x20u, 4096u);
+        g_slab_cproxy_active = 1;
+        ok |= 2;
+      }
+    }
+  }
+#endif
+  return ok;
 }
 
 static int install_opt_spawn_traceable(int ok_fast_spawn_sim,
@@ -18935,6 +22200,8 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   int en_postspawn_fast, en_spawn_traceable;
   int en_bullet_mt, en_checksleepers, en_autoconstruct;
   int en_flush_fast, en_bullet_mt_v2, en_addtag_fast, en_spawn_c_direct;
+  int en_empu_v2, en_emwu_fast, en_nv_direct_v2, en_spawn_entity_v2, en_bullet_mt_v3;
+  int en_net_wall_fast, en_empu_v3, en_anim_rgba_dedup, en_bullet_solver_mt;
   int budget, wake_budget, bt_iters, wake_heavy_ms, wake_drain_cap_ms;
   int bt_mt_threads, bt_mt_min_pairs, bt_max_substeps;
   int ok_qt = 0, ok_mat4 = 0, ok_contact = 0, ok_pu = 0;
@@ -18950,6 +22217,7 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   int ok_empu_headless = 0, ok_netvar_slab_db = 0, ok_anim_tag_addcomp = 0, ok_spawn_traceable = 0;
   int ok_bullet_mt = 0, ok_checksleepers = 0, ok_autoconstruct = 0;
   int ok_flush_fast = 0, ok_bt_subcap = 0;
+  int ok_rm3_deref = 0, ok_spawn_entity_v2 = 0;
   char summary[2048];
   size_t pos = 0;
 
@@ -19018,6 +22286,17 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   en_bullet_mt_v2     = env_opt_enabled("STARVEJIT_DST_OPT_BULLET_MT_V2",     "STARVEJIT_NO_OPT48");
   en_addtag_fast      = env_opt_enabled("STARVEJIT_DST_OPT_ADDTAG_FAST",      "STARVEJIT_NO_OPT49");
   en_spawn_c_direct   = env_opt_enabled("STARVEJIT_DST_OPT_SPAWN_C_DIRECT",   "STARVEJIT_NO_OPT50");
+  /* Round 12 (Opts 51-55) */
+  en_empu_v2          = env_opt_enabled("STARVEJIT_DST_OPT_EMPU_V2",          "STARVEJIT_NO_OPT51");
+  en_emwu_fast        = env_opt_enabled("STARVEJIT_DST_OPT_EMWU_FAST",        "STARVEJIT_NO_OPT52");
+  en_nv_direct_v2     = env_opt_enabled("STARVEJIT_DST_OPT_NV_DIRECT_V2",     "STARVEJIT_NO_OPT53");
+  en_spawn_entity_v2  = env_opt_enabled("STARVEJIT_DST_OPT_SPAWN_ENTITY_V2",  "STARVEJIT_NO_OPT54");
+  en_bullet_mt_v3     = env_opt_enabled("STARVEJIT_DST_OPT_BULLET_MT_V3",     "STARVEJIT_NO_OPT55");
+  /* Round 13 (Opts 56, 57, 58, 55D) */
+  en_net_wall_fast    = env_opt_enabled("STARVEJIT_DST_OPT_NET_WALL_FAST",    "STARVEJIT_NO_OPT56");
+  en_empu_v3          = env_opt_enabled("STARVEJIT_DST_OPT_EMPU_V3",          "STARVEJIT_NO_OPT57");
+  en_anim_rgba_dedup  = env_opt_enabled("STARVEJIT_DST_OPT_ANIM_RGBA_DEDUP",  "STARVEJIT_NO_OPT58");
+  en_bullet_solver_mt = env_opt_enabled("STARVEJIT_DST_OPT_BULLET_SOLVER_MT", "STARVEJIT_NO_OPT55D");
   /* Opt 45C: smart default replica pacing budget = 256 when Opt 45 enabled. */
   budget              = env_int_default("STARVEJIT_DST_SERVER_REPLICA_BUDGET",
                                         en_autoconstruct ? 256 : 0);
@@ -19037,6 +22316,15 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   g_opt_flush_fast = en_flush_fast;
   g_opt_addtag_fast = en_addtag_fast;
   g_opt_spawn_c_direct = en_spawn_c_direct;
+  g_opt_empu_v2 = en_empu_v2;
+  g_opt_emwu_fast = en_emwu_fast;
+  g_opt_nv_direct_v2 = en_nv_direct_v2;
+  g_opt_spawn_entity_v2 = en_spawn_entity_v2;
+  g_opt_bullet_mt_v3 = en_bullet_mt_v3;
+  g_opt_net_wall_fast = en_net_wall_fast;
+  g_opt_empu_v3 = en_empu_v3;
+  g_opt_anim_rgba_dedup = en_anim_rgba_dedup;
+  g_opt_bullet_solver_mt = en_bullet_solver_mt;
   g_direct_bridge_r8_on = en_direct_r8;
 #if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_DIRECT_CFUNC)
   g_direct_bridge_r9_on = (en_netvar_slab_db || en_anim_tag_addcomp ||
@@ -19062,6 +22350,7 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   if (en_ref_int)          ok_ref_int          = install_opt_ref_internal();
   if (en_awake)            ok_awake            = install_opt_awake_index();
   if (en_flush_fast)       ok_flush_fast       = install_opt_flush_fast();
+  if (en_empu_v2 || en_empu_v3) ok_rm3_deref = install_opt_rm3_deref();
   if (en_find_ent)         ok_find_ent         = install_opt_find_entities();
   if (en_checksleepers)    ok_checksleepers    = install_opt_checksleepers();
   if (en_phys_defer)       ok_phys_defer       = install_opt_phys_defer();
@@ -19084,6 +22373,7 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   if (en_fast_addnet)      ok_fast_addnet      = install_opt_fast_addnet(ok_vismask, ok_netvar);
   if (en_anim_tag_addcomp) ok_anim_tag_addcomp = install_opt_anim_tag_addcomp();
   if (en_fast_spawn_sim)   ok_fast_spawn_sim   = install_opt_fast_spawn_sim();
+  if (en_spawn_entity_v2)  ok_spawn_entity_v2  = install_opt_spawn_entity_v2();
   if (en_postspawn_fast || en_spawn_traceable)
     ok_spawn_traceable = install_opt_spawn_traceable(ok_fast_spawn_sim, en_postspawn_fast, en_spawn_traceable);
   if (en_direct && en_direct_r8) ok_anim_col   = install_opt_anim_colour_fast();
@@ -19124,6 +22414,17 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   APPEND_OPT(ok_ref_int, "rm3-ref-o1");
   APPEND_OPT(ok_awake, "awake-o1");
   APPEND_OPT(ok_flush_fast, "flush-fast");
+  APPEND_OPT(en_empu_v2 && ok_rm3_deref, "empu-v2+rm3-deref");
+  APPEND_OPT(en_empu_v2 && !ok_rm3_deref, "empu-v2");
+  APPEND_OPT(en_emwu_fast && ok_netvar, "emwu-fast");
+  APPEND_OPT(en_nv_direct_v2 && ok_netvar_slab_db, "nv-direct-v2");
+  APPEND_OPT(ok_spawn_entity_v2, "spawn-ent-v2");
+  APPEND_OPT(en_bullet_mt_v3 && (ok_bullet_mt & 4), "bullet-mt-v3");
+  APPEND_OPT(en_net_wall_fast && ok_netvar, "net-wall-fast");
+  APPEND_OPT(en_empu_v3 && ok_flush_fast && g_rm3_bcast_hooked, "empu-v3+rm3-bcast");
+  APPEND_OPT(en_empu_v3 && ok_flush_fast && !g_rm3_bcast_hooked, "empu-v3");
+  APPEND_OPT(en_anim_rgba_dedup && ok_anim_col, "anim-rgba-dedup");
+  APPEND_OPT(en_bullet_solver_mt && (ok_bullet_mt & 8), "bullet-solver-mt");
   APPEND_OPT(ok_find_ent, "findent-gather");
   APPEND_OPT(ok_checksleepers, "checksleepers-fast");
   APPEND_OPT(ok_phys_defer, "phys-defer");

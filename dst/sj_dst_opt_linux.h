@@ -73,6 +73,7 @@ void sj_bs_write_zero_bits_raw(uint32_t *bits_used, uint8_t *data,
 #define SJ_NV_MAX_VARS         256u
 #define SJ_NV_MASK_WORDS       (SJ_NV_MAX_VARS / 64u)
 #define SJ_NV_EV_DIRTY_MAX     32u
+#define SJ_NV_EV_DIRTY_INLINE  4u
 
 typedef struct SjEntNetCache {
   void *ent;
@@ -91,6 +92,7 @@ typedef struct SjEntNetCache {
   uint8_t ev_dirty_overflow;
   uint8_t ev_dirty_pad[2];
   uint8_t *inline_vars[8];
+  uint8_t *ev_dirty_inline[SJ_NV_EV_DIRTY_INLINE];
   uint8_t **ev_dirty_list;
 } SjEntNetCache;
 
@@ -572,6 +574,118 @@ int  sj_cli_cmask_cache_lookup(const SjCliCmaskCache *cc,
 void sj_cli_cmask_cache_store(SjCliCmaskCache *cc,
                               uint64_t sa_q0, uint16_t sa_w4,
                               int found, uint64_t cmask);
+
+/* Round 12 (Opts 51-55): EMPU v2, EMWU Zero-Stack, NetVar Direct v2,
+   Spawn Entity v2, Bullet MT v3 */
+
+/* Opt 51B: RM3 userReplicaList O(N) batch compaction & sorted lookup */
+int      sj_rm3_bsearch_ptr(void *const *sorted, size_t n, const void *key);
+uint32_t sj_rm3_compact_ptr_list(void **arr, uint32_t n,
+                                 void *const *rem_sorted, size_t k);
+
+/* Opt 53A: 512-slot GC-safe interned-string SDBM hash cache */
+#define SJ_NV_HASH_CACHE_SIZE 512u
+#define SJ_NV_HASH_CACHE_MASK (SJ_NV_HASH_CACHE_SIZE - 1u)
+#define SJ_NV_HASH_KEY_MAX    40u
+
+typedef struct SjNvHashSlot {
+  const char *ptr;
+  uint32_t len;
+  uint32_t hash;
+  char key[SJ_NV_HASH_KEY_MAX];
+} SjNvHashSlot;
+
+uint32_t sj_nv_hash_cached(SjNvHashSlot *cache, const char *s, size_t len);
+
+/* Opt 53B: Inline libstdc++ _Rb_tree_insert_and_rebalance */
+void sj_rbtree_insert_and_rebalance(int insert_left, void *x_ptr,
+                                    void *p_ptr, void *header_ptr);
+
+/* Opt 53D: net_ushortarray 32B/64B backing-buffer slab helpers */
+void *sj_u16vec_slab_alloc(SjSlabPool *s16, SjSlabPool *s32, size_t need_elems,
+                           size_t *out_cap, void *(*fallback_alloc)(size_t));
+void  sj_u16vec_slab_free(SjSlabPool *s16, SjSlabPool *s32, void *ptr,
+                          void (*fallback_free)(void *));
+
+/* Opt 54A: OnEntitySleep no-op skip decision kernel */
+int sj_entity_sleep_skip_decide(int stock_ok, int has_any_field,
+                                int has_sleep_listener, int comps_no_sleep);
+
+/* Opt 55A: Lock-free read-only btHashedOverlappingPairCache probe */
+uint32_t sj_bt_pair_hash_raw(int32_t id0, int32_t id1);
+int      sj_bt_paircache_contains_raw(const void *pairCache,
+                                      const void *p0, const void *p1);
+
+/* Round 13 (Opts 56, 57, 58, 55D): Net WallUpdate Fast, EMPU v3,
+   AnimState RGBA Dedup, Giant-Island Parallel Bullet Solver */
+
+/* Opt 56: Inline 4-slot dirty-event list & single-probe EMWU gate */
+int sj_emwu_should_early_probe(int use_incremental, int use_mask,
+                               uint64_t node_count, int net_wall_fast);
+
+/* Opt 57A: 128-slot direct-mapped open-addressing component awake-pool hash */
+#define SJ_COMP_AWAKE_HT_SIZE 128u
+#define SJ_COMP_AWAKE_HT_MASK (SJ_COMP_AWAKE_HT_SIZE - 1u)
+
+typedef struct SjCompAwakeHtSlot {
+  void    *vec;
+  uint32_t pool_idx_plus1;
+  uint32_t pad;
+} SjCompAwakeHtSlot;
+
+uint32_t sj_comp_awake_ht_lookup(const SjCompAwakeHtSlot *ht, const void *vec);
+void     sj_comp_awake_ht_insert(SjCompAwakeHtSlot *ht, void *vec,
+                                 uint32_t pool_idx);
+
+/* Opt 57C: Batched Connection_RM3 LastSerializationResult* list compaction */
+uint32_t sj_rm3_compact_lsr_list(void **arr, uint32_t n,
+                                 void *const *rem_sorted, size_t k,
+                                 void **out_lsr, size_t *io_lsr_cnt,
+                                 size_t max_lsr);
+size_t   sj_rm3_dedup_ptrs(void **ptrs, size_t n);
+
+/* Opt 58: Bitwise-safe AnimState RGBA dedup & 1-entry MRU */
+typedef struct SjAnimRgbaMru {
+  const void *comp;
+  uint64_t    r_bits;
+  uint64_t    g_bits;
+  uint64_t    b_bits;
+  uint64_t    a_bits;
+  uint32_t    packed_rgba;
+  uint32_t    valid;
+} SjAnimRgbaMru;
+
+int sj_anim_rgba_dedup_raw(uint32_t cur_rgba, double r, double g,
+                           double b, double a, uint32_t *out_rgba);
+int sj_anim_rgba_mru_hit(const SjAnimRgbaMru *mru, const void *comp,
+                         uint32_t cur_rgba, double r, double g,
+                         double b, double a);
+void sj_anim_rgba_mru_store(SjAnimRgbaMru *mru, const void *comp,
+                            double r, double g, double b, double a,
+                            uint32_t packed_rgba);
+
+/* Opt 55D: Giant-island graph-colored parallel Bullet constraint solver */
+#define SJ_BT_SOLVER_MAX_COLORS 64u
+
+typedef struct SjBtColorPlan {
+  int32_t  color_off[SJ_BT_SOLVER_MAX_COLORS + 1u];
+  int32_t  n_colors;
+  int32_t  overflow_off;
+  int32_t  overflow_cnt;
+  int32_t  fric_overflow_cnt;
+} SjBtColorPlan;
+
+int sj_bt_should_parallel_giant_island(int man_cnt, int has_kinematic,
+                                       int num_threads);
+int sj_bt_color_constraints(int32_t n_bodies, const uint8_t *body_is_dyn,
+                            int32_t n_contacts, const int32_t *c_body_a,
+                            const int32_t *c_body_b,
+                            int32_t n_frics, const int32_t *f_contact_idx,
+                            int32_t *out_contact_order,
+                            int32_t *out_c_fric0,
+                            int32_t *out_c_fric1,
+                            int32_t *out_fric_overflow,
+                            SjBtColorPlan *out_plan);
 
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
