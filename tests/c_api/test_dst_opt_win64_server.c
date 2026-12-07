@@ -710,9 +710,229 @@ static void test_live_win64_direct_bridge_jit(void)
   lua_close(L);
 }
 
+/* =========================================================================
+** [9] Opt 64A: Mandatory Zero-Lua-Reentry Leaf-Safety Guards
+** ========================================================================= */
+static void test_opt64a_leaf_guards(void)
+{
+  printf("[9] Testing Opt 64A zero-Lua-reentry leaf-safety guards...\n");
+  /* Small move (<= 1.0f), no phys -> SAFE */
+  CHECK(sj_srv_dir_setpos_is_leaf_safe(1, 1, 0, 0.5f, 0.0f, 0.5f, 0, 0, 1, 0) == 1,
+        "setpos small delta <= 1.0 safe");
+  /* Large move (> 1.0f) when registered & sleep on -> UNSAFE */
+  CHECK(sj_srv_dir_setpos_is_leaf_safe(1, 1, 0, 1.1f, 0.0f, 0.0f, 0, 0, 1, 0) == 0,
+        "setpos delta > 1.0 unsafe");
+  /* NaN delta -> UNSAFE */
+  CHECK(sj_srv_dir_setpos_is_leaf_safe(1, 1, 0, 0.0f / 0.0f, 0.0f, 0.0f, 0, 0, 1, 0) == 0,
+        "setpos NaN unsafe");
+  /* Has parent when registered & sleep on -> UNSAFE */
+  CHECK(sj_srv_dir_setpos_is_leaf_safe(1, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 1, 0) == 0,
+        "setpos has_parent unsafe");
+  /* Sleep off -> large move SAFE if no phys sleep risk */
+  CHECK(sj_srv_dir_setpos_is_leaf_safe(1, 0, 1, 99.0f, 0.0f, 0.0f, 0, 0, 1, 0) == 1,
+        "setpos sleep_off safe");
+  /* Physics in bullet, !want_active, body_flag0 -> UNSAFE (OnPhysicsSleep) */
+  CHECK(sj_srv_dir_setpos_is_leaf_safe(0, 0, 0, 0.0f, 0.0f, 0.0f, 1, 1, 0, 1) == 0,
+        "setpos phys sleep trigger unsafe");
+  /* Physics in bullet, want_active=1 -> SAFE */
+  CHECK(sj_srv_dir_setpos_is_leaf_safe(0, 0, 0, 0.0f, 0.0f, 0.0f, 1, 1, 1, 1) == 1,
+        "setpos phys want_active safe");
+
+  /* Physics velocity/damping waker guard */
+  CHECK(sj_srv_phys_vel_is_leaf_safe(0, 0) == 1, "phys vel no waker safe");
+  CHECK(sj_srv_phys_vel_is_leaf_safe(1, 0) == 1, "phys vel waker disabled safe");
+  CHECK(sj_srv_phys_vel_is_leaf_safe(1, 1) == 0, "phys vel waker enabled unsafe");
+}
+
+/* =========================================================================
+** [10] Opt 12: cAnimManager Self-Verifying O(1) FindBuild & FindAnim Caches
+** ========================================================================= */
+static void test_anim_manager_caches(void)
+{
+  SjMsvcBuildEntry builds[3];
+  SjMsvcAnimEntry  anims[2];
+  SjMsvcBankEntry  banks[2];
+  int dummy_mgr = 0, hit = 0;
+  void *bptr;
+  const SjMsvcAnimEntry *ae;
+
+  printf("[10] Testing Opt 12 cAnimManager self-verifying O(1) index caches...\n");
+  sj_srv_anim_cache_reset();
+
+  memset(builds, 0, sizeof(builds));
+  builds[0].hash = 0x100u; builds[0].build_ptr = (void *)(uintptr_t)0x1111;
+  builds[1].hash = 0x200u; builds[1].build_ptr = (void *)(uintptr_t)0x2222;
+  builds[2].hash = 0x300u; builds[2].build_ptr = (void *)(uintptr_t)0x3333;
+
+  bptr = sj_srv_anim_cache_lookup_build(&dummy_mgr, builds, builds + 3, 0x200u, &hit);
+  CHECK(hit == 0 && bptr == NULL, "FindBuild cold miss");
+  sj_srv_anim_cache_store_build(&dummy_mgr, builds, builds + 3, 0x200u, 1);
+  bptr = sj_srv_anim_cache_lookup_build(&dummy_mgr, builds, builds + 3, 0x200u, &hit);
+  CHECK(hit == 1 && bptr == (void *)(uintptr_t)0x2222, "FindBuild warm O(1) hit");
+  /* Vector shrink/realloc self-verifies and invalidates cleanly */
+  bptr = sj_srv_anim_cache_lookup_build(&dummy_mgr, builds, builds + 2, 0x200u, &hit);
+  CHECK(hit == 0 && bptr == NULL, "FindBuild end-pointer change auto-invalidates");
+
+  memset(anims, 0, sizeof(anims));
+  anims[0].hash = 0xaaaa0001u;
+  anims[1].hash = 0xbbbb0002u;
+  memset(banks, 0, sizeof(banks));
+  banks[0].hash = 0x10u; banks[0].anim_beg = anims; banks[0].anim_end = anims + 2;
+  banks[1].hash = 0x20u; banks[1].anim_beg = anims; banks[1].anim_end = anims + 1;
+
+  ae = sj_srv_anim_cache_lookup_anim(&dummy_mgr, banks, banks + 2, 0x10u, 0xbbbb0002u, &hit);
+  CHECK(hit == 0 && ae == NULL, "FindAnim cold miss");
+  sj_srv_anim_cache_store_anim(&dummy_mgr, banks, banks + 2, 0x10u, 0xbbbb0002u, 0, 1);
+  ae = sj_srv_anim_cache_lookup_anim(&dummy_mgr, banks, banks + 2, 0x10u, 0xbbbb0002u, &hit);
+  CHECK(hit == 1 && ae == &anims[1], "FindAnim warm O(1) hit");
+  /* Mutate inner anim_end -> self-verifies out-of-bounds cleanly */
+  banks[0].anim_end = anims + 1;
+  ae = sj_srv_anim_cache_lookup_anim(&dummy_mgr, banks, banks + 2, 0x10u, 0xbbbb0002u, &hit);
+  CHECK(hit == 0 && ae == NULL, "FindAnim inner vector shrink auto-invalidates");
+}
+
+/* =========================================================================
+** [11] Opt 13: Multi-Tag Match & Pathfinder Flag Parser Kernels
+** ========================================================================= */
+static void test_multitag_and_pf_flags(void)
+{
+  const uint32_t tags[4] = { 10u, 20u, 30u, 40u };
+  const uint32_t q_hit_any[2] = { 99u, 30u };
+  const uint32_t q_hit_all[2] = { 10u, 40u };
+  const uint32_t q_miss[2]    = { 15u, 25u };
+  uint8_t pf[6] = {0, 0, 0, 0, 0, 0};
+
+  printf("[11] Testing Opt 13 multi-tag & Pathfinder::IsClear flag kernels...\n");
+  CHECK(sj_srv_tagset_match_multi(tags, 4, q_hit_any, 2, 0) == 1, "HasAnyTag match");
+  CHECK(sj_srv_tagset_match_multi(tags, 4, q_miss, 2, 0) == 0, "HasAnyTag miss");
+  CHECK(sj_srv_tagset_match_multi(tags, 4, q_hit_all, 2, 1) == 1, "HasAllTags match");
+  CHECK(sj_srv_tagset_match_multi(tags, 4, q_hit_any, 2, 1) == 0, "HasAllTags partial miss");
+  /* Exact DST semantics: 0 query args returns false for BOTH HasAnyTag and HasAllTags */
+  CHECK(sj_srv_tagset_match_multi(tags, 4, q_hit_all, 0, 0) == 0, "HasAnyTag empty -> 0");
+  CHECK(sj_srv_tagset_match_multi(tags, 4, q_hit_all, 0, 1) == 0, "HasAllTags empty -> 0");
+
+  CHECK(sj_srv_pf_apply_flag_hash(pf, sj_srv_string_hash("ignorecreep"), 1) == 1 && pf[0] == 1, "pf ignorecreep");
+  CHECK(sj_srv_pf_apply_flag_hash(pf, sj_srv_string_hash("ignorewalls"), 1) == 1 && pf[1] == 1, "pf ignorewalls");
+  CHECK(sj_srv_pf_apply_flag_hash(pf, sj_srv_string_hash("allowocean"), 1) == 1 && pf[2] == 1, "pf allowocean");
+  CHECK(sj_srv_pf_apply_flag_hash(pf, 0x9390a778u, 1) == 1 && pf[3] == 1, "pf flag[3] (0x9390a778)");
+  CHECK(sj_srv_pf_apply_flag_hash(pf, sj_srv_string_hash("ignoreland"), 1) == 1 && pf[4] == 1, "pf ignoreland");
+  CHECK(sj_srv_pf_apply_flag_hash(pf, 0x5784f61fu, 1) == 1 && pf[5] == 1, "pf flag[5] (0x5784f61f)");
+  CHECK(sj_srv_pf_apply_flag_hash(pf, sj_srv_string_hash("unknown_flag"), 1) == 0, "pf unknown flag ignored");
+}
+
+/* =========================================================================
+** [12] Opt 14: RM3 11-Class Clean-Entity & SendSerializeIfChanged Kernels
+** ========================================================================= */
+static void test_rm3_clean_kernels(void)
+{
+  /* Construct a synthetic image buffer to simulate exe_base + vtable RVAs */
+  static uint8_t fake_img[0x460000];
+  uintptr_t base = (uintptr_t)fake_img;
+  uint8_t comp[0x200];
+  uint8_t snd_vec[0x20];
+  void *getnet_this = (void *)(base + 0x22b070UL);
+
+  printf("[12] Testing Opt 14 RM3 11-class clean-entity & SendSerializeIfChanged kernels...\n");
+  memset(fake_img, 0, sizeof(fake_img));
+
+  /* Populate +0x80 (slot 16) = GetNetworkInterface_This for networked vtables */
+  {
+    static const uintptr_t net_vts[] = {
+      0x44d8f0UL, 0x44db30UL, 0x44e7a0UL, 0x44e970UL, 0x453eb0UL,
+      0x454390UL, 0x454930UL, 0x454db0UL, 0x455780UL, 0x455c00UL, 0x457410UL
+    };
+    size_t i;
+    for (i = 0; i < sizeof(net_vts) / sizeof(net_vts[0]); i++)
+      *(void **)(fake_img + net_vts[i] + 0x80) = getnet_this;
+  }
+
+  /* Transform (0x453eb0): dirty u16 @ +0x1ba */
+  memset(comp, 0, sizeof(comp));
+  *(void **)comp = (void *)(base + 0x453eb0UL);
+  CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 1, "RM3 Transform clean");
+  *(uint16_t *)(comp + 0x1ba) = 2;
+  CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 0, "RM3 Transform dirty");
+
+  /* AnimState (0x454930): dirty u32 @ +0xa0 */
+  memset(comp, 0, sizeof(comp));
+  *(void **)comp = (void *)(base + 0x454930UL);
+  CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 1, "RM3 AnimState clean");
+  *(uint32_t *)(comp + 0xa0) = 1;
+  CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 0, "RM3 AnimState dirty");
+
+  /* Physics (0x454db0): dirty u16 @ +0xb4 */
+  memset(comp, 0, sizeof(comp));
+  *(void **)comp = (void *)(base + 0x454db0UL);
+  CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 1, "RM3 Physics clean");
+  *(uint16_t *)(comp + 0xb4) = 4;
+  CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 0, "RM3 Physics dirty");
+
+  /* SoundEmitter (0x454390): pending vec empty & +0x7b==0 */
+  memset(comp, 0, sizeof(comp));
+  memset(snd_vec, 0, sizeof(snd_vec));
+  *(void **)comp = (void *)(base + 0x454390UL);
+  *(void **)(comp + 0x80) = snd_vec;
+  CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 1, "RM3 SoundEmitter clean");
+  comp[0x7b] = 1;
+  CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 0, "RM3 SoundEmitter dirty flag");
+  comp[0x7b] = 0;
+  *(void **)(snd_vec + 0x10) = (void *)(uintptr_t)0x100;
+  CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 0, "RM3 SoundEmitter pending sounds dirty");
+
+  /* Non-networked component -> clean */
+  memset(comp, 0, sizeof(comp));
+  *(void **)comp = (void *)(base + 0x440000UL); /* slot +0x80 == NULL != getnet_this */
+  CHECK(sj_srv_rm3_comp_is_clean(comp, base) == 1, "RM3 non-networked comp always clean");
+
+  /* SendSerializeIfChanged decision kernel */
+  CHECK(sj_srv_rm3_send_serialize_decide(1, 1, 0, 0, 0, 0, 2, 0, 0) == 1, "RM3 mode=2 bs=0 -> fast ret 1");
+  CHECK(sj_srv_rm3_send_serialize_decide(1, 1, 0, 0, 0, 0, 0, 0, 1) == 2, "RM3 mode=0 bs=0 clean -> set 2 & ret 1");
+  CHECK(sj_srv_rm3_send_serialize_decide(1, 1, 0, 0, 0, 0, 0, 0, 0) == 0, "RM3 dirty -> stock");
+  CHECK(sj_srv_rm3_send_serialize_decide(1, 1, 1, 0, 0, 0, 2, 0, 1) == 0, "RM3 force_send -> stock");
+  CHECK(sj_srv_rm3_send_serialize_decide(1, 1, 0, 1, 0, 0, 0, 0, 1) == 0, "RM3 initial -> stock");
+}
+
+/* =========================================================================
+** [13] Opt 16: Scalar NetVar Apply & Value Direct-Bridge Kernels
+** ========================================================================= */
+static void test_netvar_fast_kernels(void)
+{
+  uint8_t nv[0x50];
+  double out = 0.0;
+
+  printf("[13] Testing Opt 16 scalar NetVar apply & Direct-Bridge value kernels...\n");
+  memset(nv, 0, sizeof(nv));
+  /* set(3.5f) from 0.0f -> dirty=1 */
+  CHECK(sj_srv_nv_apply_f32(nv, 3.5f, 0) == 1, "net_float set changed -> mark dirty");
+  CHECK(sj_srv_dir_nv_float_val(nv, &out) == 1 && fabs(out - 3.5) < 1e-6, "net_float value == 3.5");
+  /* set(3.5f) unchanged, flags=0 -> dirty=0 */
+  CHECK(sj_srv_nv_apply_f32(nv, 3.5f, 0) == 0, "net_float set unchanged -> skip dirty");
+  /* set_local(7.25f) -> sets flags |= 0x0c, returns 0 */
+  CHECK(sj_srv_nv_apply_f32(nv, 7.25f, 1) == 0 && (nv[0x08] & 0x0cu) == 0x0cu,
+        "net_float set_local sets 0x0c");
+  /* Subsequent set(7.25f) sees local-dirty bit 0x04 -> MUST mark dirty! */
+  CHECK(sj_srv_nv_apply_f32(nv, 7.25f, 0) == 1, "net_float set after set_local marks dirty");
+  /* When flags == 0x0b, set_local preserves 0x0b */
+  nv[0x08] = 0x0bu;
+  CHECK(sj_srv_nv_apply_f32(nv, 1.0f, 1) == 0 && nv[0x08] == 0x0bu,
+        "net_float set_local preserves 0x0b");
+
+  /* u8 / bool / u16 / u32 */
+  memset(nv, 0, sizeof(nv));
+  CHECK(sj_srv_nv_apply_u8(nv, 42, 0) == 1 && sj_srv_dir_nv_u8_val(nv, &out) == 1 && out == 42.0,
+        "net_byte set & value");
+  CHECK(sj_srv_nv_apply_u8(nv, 42, 0) == 0, "net_byte unchanged skip");
+  CHECK(sj_srv_dir_nv_bool_val(nv) == 1, "net_bool non-zero -> true");
+  CHECK(sj_srv_nv_apply_u8(nv, 0, 0) == 1 && sj_srv_dir_nv_bool_val(nv) == 0, "net_bool false");
+  memset(nv, 0, sizeof(nv));
+  CHECK(sj_srv_nv_apply_u16(nv, 65000u, 0) == 1 && *(uint16_t *)(nv + 0x40) == 65000u, "net_ushortint set");
+  memset(nv, 0, sizeof(nv));
+  CHECK(sj_srv_nv_apply_u32(nv, 0xdeadbeefu, 0) == 1 && *(uint32_t *)(nv + 0x40) == 0xdeadbeefu, "net_uint set");
+}
+
 int main(void)
 {
-  printf("=== StarveJIT Win64 Dedicated Server Opt Wave 1 Unit Tests ===\n");
+  printf("=== StarveJIT Win64 Dedicated Server Opt Wave 1 + Wave 2 Unit Tests ===\n");
   test_msvc_layouts();
   test_bullet_adj();
   test_bullet_substeps_and_slab();
@@ -721,6 +941,11 @@ int main(void)
   test_bsearch_kernels();
   test_win32_zip_index();
   test_live_win64_direct_bridge_jit();
+  test_opt64a_leaf_guards();
+  test_anim_manager_caches();
+  test_multitag_and_pf_flags();
+  test_rm3_clean_kernels();
+  test_netvar_fast_kernels();
 
   printf("\n=== Summary: %d/%d assertions passed (%d failed) ===\n",
          g_tests_run - g_tests_failed, g_tests_run, g_tests_failed);

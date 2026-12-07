@@ -8,7 +8,7 @@
 **   AddressOfEntryPoint = 0x0043a0ac
 **   ImageBase           = 0x140000000
 **
-** Wave 1 Optimizations (zero network protocol changes, zero Lua script edits):
+** Wave 1 + Wave 2 Optimizations (zero network protocol changes, zero Lua edits):
 **   Opt 1:  Bullet Physics 5-layer fix
 **             - O(degree) per-proxy adjacency index (btHashedOverlappingPairCache)
 **             - btDbvtBroadphase::m_deferedcollide = 1 (ctor + resetPool)
@@ -23,10 +23,18 @@
 **   Opt 7:  Zero-copy SpatialHash::QueryCircle (both cached & raw visitors)
 **   Opt 8:  SimProxy::FindEntities fast path (eliminates Klei's dead 2nd query
 **           + batched starvejit_table_gather_ints)
-**   Opt 9:  Fast Luna<T>::thunk cached-metatable dispatch (7 hottest classes)
-**   Opt 10: Win64 Direct-Bridge (35 verified zero-Lua-reentry C++ leaf intrinsics)
+**   Opt 9:  Fast Luna<T>::thunk cached-metatable dispatch (14 server classes)
+**   Opt 10: Win64 Direct-Bridge (160+ verified zero-Lua-reentry C++ leaves
+**           with mandatory Opt 64A wake/sleep leaf-safety guards)
 **   Opt 11: Win32 mmap ZIP EOCD/CD O(1) index + reusable LLP64 zlib z_stream
 **           engine (verified against DST's statically linked zlib 1.2.3)
+**   Opt 12: cAnimManager::FindBuild & FindAnim self-verifying O(1) index caches
+**   Opt 13: Fast C++ proxy paths: EntityProxy::HasAnyTag/HasAllTags/SetParent,
+**           PhysicsProxy::SetCollisionMask, PathfinderProxy::IsClear,
+**           SimProxy::FindEntities_Registered (reusable buffer + gather_ints)
+**   Opt 14: Connection_RM3::SendSerializeIfChanged 11-class clean-entity skip
+**   Opt 15: cEntityManager::Update & WallUpdate O(1) noop pool skip
+**   Opt 16: NetVar scalar + net_string fast set/set_local (nv-lua-set-fast)
 **
 ** Every target RVA, prologue byte sequence, vtable slot, and .data function
 ** pointer is verified before patching a single byte. Any mismatch cleanly
@@ -188,7 +196,7 @@ int  sj_srv_zip_get_data_slice(const SjWinZipIndex *idx,
                                const uint8_t **out_ptr,
                                uint32_t *out_comp_size);
 
-/* Opt 10: Direct-Bridge leaf helpers exposed for live Wine StarveJIT testing */
+/* Opt 10: Direct-Bridge leaf helpers & Opt 64A safety guards */
 int32_t sj_srv_dir_ent_is_valid(void *proxy);
 int32_t sj_srv_dir_ent_is_awake(void *proxy);
 int32_t sj_srv_dir_ent_get_guid(void *proxy, double *out);
@@ -198,6 +206,81 @@ int32_t sj_srv_dir_tr_get_scale(void *proxy, double *out3);
 int32_t sj_srv_dir_phys_get_radius(void *proxy, double *out);
 int32_t sj_srv_dir_phys_get_motor_vel(void *proxy, double *out3);
 int32_t sj_srv_dir_anim_is_cur(void *proxy, uint32_t hash);
+int32_t sj_srv_dir_nv_float_val(void *nv, double *out);
+int32_t sj_srv_dir_nv_u8_val(void *nv, double *out);
+int32_t sj_srv_dir_nv_bool_val(void *nv);
+
+int sj_srv_dir_setpos_is_leaf_safe(int ent_registered, int em_sleep_on,
+                                   int has_parent, float dx, float dy, float dz,
+                                   int has_phys, int phys_in_bullet,
+                                   int phys_want_active, int phys_body_flag0);
+int sj_srv_phys_vel_is_leaf_safe(int has_waker, int waker_enabled);
+
+/* Opt 12: Self-verifying O(1) AnimManager index cache kernels */
+typedef struct SjMsvcBuildEntry {
+  uint32_t hash;
+  uint32_t pad04;
+  void    *debug_str;
+  void    *build_ptr;
+} SjMsvcBuildEntry;
+
+typedef struct SjMsvcAnimEntry {
+  uint32_t hash;
+  uint32_t pad04;
+  void    *debug_str;
+  uint8_t  bank_anim_data[0x40];
+} SjMsvcAnimEntry;
+
+typedef struct SjMsvcBankEntry {
+  uint32_t         hash;
+  uint32_t         pad04;
+  void            *debug_str;
+  void            *alloc_proxy;
+  SjMsvcAnimEntry *anim_beg;
+  SjMsvcAnimEntry *anim_end;
+  SjMsvcAnimEntry *anim_cap;
+} SjMsvcBankEntry;
+
+void *sj_srv_anim_cache_lookup_build(const void *mgr,
+                                     const SjMsvcBuildEntry *beg,
+                                     const SjMsvcBuildEntry *end,
+                                     uint32_t hash, int *out_hit);
+void  sj_srv_anim_cache_store_build(const void *mgr,
+                                    const SjMsvcBuildEntry *beg,
+                                    const SjMsvcBuildEntry *end,
+                                    uint32_t hash, uint32_t idx);
+const SjMsvcAnimEntry *sj_srv_anim_cache_lookup_anim(const void *mgr,
+                                                     const SjMsvcBankEntry *beg,
+                                                     const SjMsvcBankEntry *end,
+                                                     uint32_t bank_hash,
+                                                     uint32_t anim_hash,
+                                                     int *out_hit);
+void sj_srv_anim_cache_store_anim(const void *mgr,
+                                  const SjMsvcBankEntry *beg,
+                                  const SjMsvcBankEntry *end,
+                                  uint32_t bank_hash, uint32_t anim_hash,
+                                  uint32_t bank_idx, uint32_t anim_idx);
+void sj_srv_anim_cache_reset(void);
+
+/* Opt 13: Multi-tag match & Pathfinder flag parser kernels */
+int sj_srv_tagset_match_multi(const uint32_t *tags, uint32_t count,
+                              const uint32_t *query, size_t nq,
+                              int require_all);
+int sj_srv_pf_apply_flag_hash(uint8_t flags[6], uint32_t hash, uint8_t val);
+
+/* Opt 14: RM3 11-class clean-entity & SendSerializeIfChanged kernels */
+int sj_srv_rm3_comp_is_clean(const uint8_t *comp, uintptr_t exe_base);
+int sj_srv_rm3_send_serialize_decide(int is_netcomp_vtbl, int has_net_id,
+                                     int force_send, int is_initial,
+                                     int nm_is_client, int ent_invalid,
+                                     uint32_t last_mode, uint32_t bs_bits,
+                                     int all_clean);
+
+/* Opt 16: Scalar NetVar value-apply kernel (returns 1 if MarkDirty needed) */
+int sj_srv_nv_apply_f32(uint8_t *nv, float v, int is_local);
+int sj_srv_nv_apply_u8(uint8_t *nv, uint8_t v, int is_local);
+int sj_srv_nv_apply_u16(uint8_t *nv, uint16_t v, int is_local);
+int sj_srv_nv_apply_u32(uint8_t *nv, uint32_t v, int is_local);
 int32_t sj_srv_dir_anim_get_facing(void *proxy, double *out);
 
 #endif /* STARVEJIT_WIN64_SRV_UNIT_TEST */
