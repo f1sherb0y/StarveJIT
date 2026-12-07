@@ -1192,6 +1192,97 @@ static void test_benchmark(void)
   lua_close(L);
 }
 
+/* --- Test 8: Tier-1.5 Pure-x64 Per-Site Direct-Bridge IC (SJMjitCallIC) --- */
+static void test_mjit_direct_ic(void)
+{
+  lua_State *L = luaL_newstate();
+  MockObj obj;
+  setup_mock_env(L);
+
+  memset(&obj, 0, sizeof(obj));
+  obj.x = 3.5; obj.y = -2.0; obj.z = 10.25;
+  obj.bool_state = 1;
+  obj.tags[0] = test_sdbm_hash("player", 6);
+  obj.tags[1] = test_sdbm_hash("hero", 4);
+  obj.ntags = 2;
+  push_mock_ud(L, &obj, g_mock_mt_name, (void *)&g_mock_mt_name, sizeof(MockProxy));
+  lua_setglobal(L, "obj");
+
+  /* Check whether Tier-1 Method JIT is active in this process. */
+  const char *mjit_env = getenv("STARVEJIT_MJIT");
+  int mjit_on = (mjit_env != NULL && mjit_env[0] == '1');
+
+  /* Use a BC_FNEW closure inside each test function so it stays in Tier-1.5
+  ** (never promoted to Tier-2), guaranteeing STUB_CALL_IC executes pure-x64 Direct-Bridge IC! */
+  reset_counters();
+  run_lua(L,
+    "local function mjit_exercise(o, i)\n"
+    "  local tag_f = function() return i end\n"  /* forces Tier-1.5! */
+    "  o:set_pos(i + 0.5, i * 2, -i)\n"
+    "  local x, y, z = o:get_pos()\n"
+    "  assert(x == i + 0.5 and y == i * 2 and z == -i)\n"
+    "  local sum = o:get_num()\n"
+    "  assert(sum == (i + 0.5) + (i * 2) + (-i))\n"
+    "  o:set_bool((i % 2) == 1)\n"
+    "  assert(o:check_bool() == ((i % 2) == 1))\n"
+    "  assert(o:check_opt_bool() == ((i % 2) == 1))\n"
+    "  o:set_str('hello_' .. tostring(i))\n"
+    "  assert(o:has_tag_hash('player') == true)\n"
+    "  assert(o:has_tag_hash('missing') == false)\n"
+    "  return tag_f()\n"
+    "end\n"
+    "for i = 1, 200 do\n"
+    "  assert(mjit_exercise(obj, i) == i)\n"
+    "end\n"
+  );
+  if (mjit_on)
+    assert(g_direct_hits >= 180 * 7);
+  else
+    assert(g_lua_hits + g_direct_hits >= 200 * 7);
+
+  /* Test rc < 0 bail-to-C-func fallback from pure-x64 Direct-Bridge IC! */
+  obj.bail_on_next = 1;
+  obj.bool_state = 1;
+  reset_counters();
+  run_lua(L,
+    "local function mjit_bail(o)\n"
+    "  local f = function() return 1 end\n"
+    "  return o:check_bool(), f()\n"
+    "end\n"
+    "for i = 1, 40 do\n"
+    "  local b, k = mjit_bail(obj)\n"
+    "  assert(b == true and k == 1)\n"
+    "end\n"
+  );
+  assert(g_lua_hits >= 1);
+  if (mjit_on)
+    assert(g_direct_hits >= 25);
+
+  /* Measure pure Tier-1.5 Direct-Bridge IC speed (get_pos + has_tag_hash inside Tier-1.5) */
+  if (is_jit_enabled(L)) {
+    double t0 = now_sec(), t1;
+    reset_counters();
+    run_lua(L,
+      "local function mjit_bench_pos(o)\n"
+      "  local f = function() return 0 end\n"
+      "  local x, y, z = o:get_pos()\n"
+      "  return x + y + z + (f and 0 or 1)\n"
+      "end\n"
+      "local s = 0\n"
+      "for i = 1, 200000 do\n"
+      "  s = s + mjit_bench_pos(obj)\n"
+      "end\n"
+      "assert(s ~= 0)\n"
+    );
+    t1 = now_sec();
+    printf("  [BENCH] Tier-1.5 Direct-Bridge IC get_pos (200k): %.2f ns/call (direct_hits=%llu)\n",
+           (t1 - t0) * 5000.0, (unsigned long long)g_direct_hits);
+  }
+
+  lua_close(L);
+  printf("  [OK] test_mjit_direct_ic\n");
+}
+
 int main(void)
 {
   printf("=== Round 3B Direct-to-Native C++ Intrinsic Bridge Stress Suite ===\n");
@@ -1202,6 +1293,7 @@ int main(void)
   test_nofprclobber_16xmm();
   test_sink_safety();
   test_benchmark();
+  test_mjit_direct_ic();
   printf("R3_DIRECT_BRIDGE_C_OK\n");
   return 0;
 }

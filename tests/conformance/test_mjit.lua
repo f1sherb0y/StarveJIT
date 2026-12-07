@@ -883,4 +883,588 @@ do
   assert(total == expected_one * 400)
 end
 
+-- 19. Track 17A: Per-closure TNEW(0,0) feedback (1-site, 2-site, template, presized, array) + TNEW(asize>0,0)
+do
+  -- Single-site template-eligible closure (same fixed string keys -> tpl_state == 3)
+  local function make_fixed_obj(x)
+    local o = {}
+    o.a = x
+    o.b = x + 1
+    o.c = x + 2
+    o.d = x + 3
+    o.e = x + 4
+    o.f = x + 5
+    return o
+  end
+  -- Single-site polymorphic non-template closure (varying keys -> tpl_state == 4, hbits > 0)
+  local function make_poly_obj(i)
+    local o = {}
+    o["k" .. (i % 7)] = i
+    o["m" .. (i % 11)] = i * 2
+    o["n" .. (i % 13)] = i * 3
+    o["p" .. (i % 17)] = i * 4
+    o["q" .. (i % 19)] = i * 5
+    return o
+  end
+  -- Two-site closure (must NOT confuse site 1 and site 2 via fn->l.sj_tnew_pcoffs!)
+  local function make_two_sites(i)
+    local a = {}
+    a.x = i; a.y = i + 1; a.z = i + 2
+    local b = {}
+    b[1] = i; b[2] = i + 1; b[3] = i + 2; b[4] = i + 3
+    local c = { nil, i }  -- BC_TNEW(asize=3, hbits=0) -> STUB_TNEW_ARR
+    return a, b, c
+  end
+  local s = 0
+  for i = 1, 300 do
+    local o1 = make_fixed_obj(i)
+    local o2 = make_poly_obj(i)
+    local a, b, c = make_two_sites(i)
+    s = s + o1.a + o1.f + o2["k" .. (i % 7)] + a.z + b[4] + c[2]
+  end
+  assert(s > 0)
+  -- Verify GC safety after many slab/skel allocations
+  collectgarbage("collect")
+end
+
+-- 20. Track 17A: Tier-2 Property-Proxy Metatable Fast-Path + Live Invalidation + Coroutine Yield Safety
+do
+  local function pp_index(t, k)
+    local p = rawget(t, "_")[k]
+    if p ~= nil then return p[1] end
+    return getmetatable(t)[k]
+  end
+  local function pp_newindex(t, k, v)
+    local p = rawget(t, "_")[k]
+    if p == nil then
+      rawset(t, k, v)
+    else
+      local old = p[1]
+      p[1] = v
+      p[2](t, v, old)
+    end
+  end
+  local base_cls = { base_val = 777 }
+  base_cls.__index = base_cls
+  local cls = setmetatable({ __index = pp_index, __newindex = pp_newindex }, base_cls)
+  function cls:GetVal() return self.x + self.prop + self.base_val end
+
+  -- Hot Tier-2 loop doing __newindex rawset + __index method + __index prop[1] + inheritance!
+  local objs = {}
+  for i = 1, 120 do
+    local o = setmetatable({ _ = { prop = { i * 10, function() end } } }, cls)
+    objs[i] = o
+  end
+  local acc = 0
+  for round = 1, 4 do
+    for i = 1, 120 do
+      local o = objs[i]
+      o.x = i + round          -- __newindex (first round: missing key -> rawset; later: direct hit)
+      o.y = nil                -- missing key nil write (no-op)
+      acc = acc + o:GetVal()   -- __index method + __index prop[1] + __index inherited base_val!
+    end
+  end
+  assert(acc > 0)
+
+  -- Live invalidation after Tier-2 traces AND Tier-1 prop-proxy paths are hot!
+  local live_setter_calls = 0
+  local hot_obj = objs[1]
+  hot_obj._.fresh = { 5, function(self, v, old) live_setter_calls = live_setter_calls + (v - old) end }
+  local function write_fresh(o, v) o.fresh = v; return o.fresh end
+  for i = 1, 100 do
+    assert(write_fresh(hot_obj, 5 + i) == 5 + i)
+  end
+  assert(live_setter_calls == 100)
+
+  -- Coroutine yield inside a property setter MUST NOT corrupt `old` (cframe_canyield check)!
+  local co_old_seen, co_v_seen = nil, nil
+  local co_obj = setmetatable({ _ = {
+    yp = { 100, function(self, v, old)
+      co_old_seen = old
+      co_v_seen = v
+      coroutine.yield("YIELDED")
+    end }
+  } }, cls)
+  local function set_in_co(o, v) o.yp = v; return o.yp end
+  -- Warm up set_in_co into Tier-1 first!
+  for i = 1, 40 do
+    local dummy = setmetatable({ _ = { yp = { i, function() end } } }, cls)
+    assert(set_in_co(dummy, i + 1) == i + 1)
+  end
+  local co = coroutine.create(function() return set_in_co(co_obj, 250) end)
+  local ok1, yv = coroutine.resume(co)
+  assert(ok1 and yv == "YIELDED" and co_old_seen == 100 and co_v_seen == 250)
+  local ok2, rv = coroutine.resume(co)
+  assert(ok2 and rv == 250 and co_obj.yp == 250)
+
+  -- Live _G.getmetatable / _G.rawget / mt.__metatable mutation after hot Tier-1/Tier-2!
+  local orig_getmt = getmetatable
+  local custom_mt_tbl = { GetVal = function() return 99999 end }
+  _G.getmetatable = function() return custom_mt_tbl end
+  assert(objs[2]:GetVal() == 99999)
+  _G.getmetatable = orig_getmt
+  assert(objs[2]:GetVal() ~= 99999)
+
+  -- Adding __metatable on cls must immediately disable prop-proxy __index bypass!
+  cls.__metatable = { GetVal = function() return 88888 end }
+  assert(objs[3]:GetVal() == 88888)
+  cls.__metatable = nil
+end
+
+-- 21. Track 17A: Tier-1.5 BC_GGET IC Invalidation (_G rehash, nil + __index, setfenv, jit.flush)
+do
+  _G.__sj_gget_ic_val = 42
+  local function read_g()
+    return __sj_gget_ic_val
+  end
+  for i = 1, 60 do assert(read_g() == 42) end
+  -- Force _G rehash by inserting 250 fresh globals
+  for i = 1, 250 do _G["__sj_rehash_g_" .. i] = i end
+  _G.__sj_gget_ic_val = 99
+  for i = 1, 30 do assert(read_g() == 99) end
+  -- Swap function environment via setfenv!
+  local env2 = { __sj_gget_ic_val = 777 }
+  setfenv(read_g, env2)
+  for i = 1, 30 do assert(read_g() == 777) end
+  -- Environment with __index when key becomes nil
+  setmetatable(env2, { __index = function() return 1234 end })
+  env2.__sj_gget_ic_val = nil
+  for i = 1, 30 do assert(read_g() == 1234) end
+  -- Clean up _G
+  _G.__sj_gget_ic_val = nil
+  for i = 1, 250 do _G["__sj_rehash_g_" .. i] = nil end
+  if jit and jit.flush then
+    jit.flush()
+    assert(read_g() == 1234)
+  end
+end
+
+-- 22. Track 17A: Tier-1.5 Inline TSETS/TSETV Empty-Slot + Collision + Tombstone + GC Barrier
+do
+  local function fill_and_mutate(t, prefix)
+    t.f1 = 1; t.f2 = 2; t.f3 = 3; t.f4 = 4
+    t.f5 = 5; t.f6 = 6; t.f7 = 7; t.f8 = 8
+    t.f3 = nil          -- create tombstone
+    t.f3 = 33           -- tombstone reuse!
+    t.missing_nil = nil -- nil to missing key = no-op
+    t[prefix .. "a"] = { v = 10 }
+    t[prefix .. "b"] = { v = 20 }
+    t[prefix .. "a"] = nil
+    t[prefix .. "a"] = { v = 100 }
+    return t.f1 + t.f3 + t.f8 + t[prefix .. "a"].v + t[prefix .. "b"].v
+  end
+  local old_t = {}
+  old_t.seed = 1
+  collectgarbage("collect")  -- promote old_t to black/old
+  for i = 1, 80 do
+    local fresh = {}
+    assert(fill_and_mutate(fresh, "p" .. i .. "_") == 1 + 33 + 8 + 100 + 20)
+    if i % 10 == 0 then
+      assert(fill_and_mutate(old_t, "old_" .. i .. "_") == 1 + 33 + 8 + 100 + 20)
+      collectgarbage("step", 5)
+    end
+  end
+  collectgarbage("collect")
+  assert(old_t.old_80_a.v == 100 and old_t.old_80_b.v == 20)
+end
+
+-- 23. Track 17A: Direct Native Tier-2 -> Tier-1 Trampoline (Stack Growth + Vararg + Deep Recursion)
+do
+  -- Deep recursion with stack growth inside Tier-1 called from Tier-2 loop!
+  local function deep_rec(n)
+    local a, b, c, d = n, n + 1, n + 2, n + 3
+    if n <= 0 then return a + b + c + d end
+    return deep_rec(n - 1) + 1
+  end
+  local sum_rec = 0
+  for i = 1, 300 do
+    sum_rec = sum_rec + deep_rec(40)
+  end
+  assert(sum_rec == (0 + 1 + 2 + 3 + 40) * 300)
+
+  -- Vararg bridged function called from Tier-2 loop (must route via vm_pcall safely)
+  local function varg_bridge(tag, ...)
+    local c = tag
+    local f = function() return c end  -- forces BC_FNEW -> bridged!
+    local n = select("#", ...)
+    local s = f()
+    for i = 1, n do s = s + (select(i, ...) or 0) end
+    return s
+  end
+  local vs = 0
+  for i = 1, 300 do
+    vs = vs + varg_bridge(i, 1, 2, 3)
+  end
+  assert(vs == (300 * 301) / 2 + 6 * 300)
+end
+
+-- 24. Track 17A: lj_tab_isempty / next(t) / table.remove (Draining Hash, [false] key, Edge Cases!)
+do
+  -- 24a. Drain a 1024-entry hash table one-by-one checking BOTH `next(t) == nil` and `not next(t)`!
+  local function drain_test(use_bool_cmp)
+    local h = {}
+    local keys = {}
+    for i = 1, 600 do
+      local k = "ent_" .. i
+      h[k] = i
+      keys[i] = k
+    end
+    local non_empty_cnt, empty_cnt = 0, 0
+    for i = 1, 600 do
+      h[keys[i]] = nil
+      if use_bool_cmp then
+        if not next(h) then empty_cnt = empty_cnt + 1 else non_empty_cnt = non_empty_cnt + 1 end
+      else
+        if next(h) == nil then empty_cnt = empty_cnt + 1 else non_empty_cnt = non_empty_cnt + 1 end
+      end
+    end
+    assert(non_empty_cnt == 599 and empty_cnt == 1)
+  end
+  for r = 1, 4 do
+    drain_test(false)
+    drain_test(true)
+  end
+
+  -- 24b. CRITICAL semantic edge case: table with ONLY `[false] = 1`!
+  -- `next(t) == nil` MUST be false, while `if next(t) then` MUST be false (because key `false` is falsy)!
+  local tf = { [false] = 123 }
+  local function check_false_key(t)
+    local is_nil = (next(t) == nil)
+    local is_truthy = false
+    if next(t) then is_truthy = true end
+    return is_nil, is_truthy
+  end
+  for i = 1, 200 do
+    local is_nil, is_truthy = check_false_key(tf)
+    assert(is_nil == false and is_truthy == false)
+  end
+  -- Now switch from normal table to [false] table inside a hot Tier-2 loop!
+  local normal_t = { a = 1 }
+  for i = 1, 200 do
+    local cur = (i == 180) and tf or normal_t
+    local is_nil, is_truthy = check_false_key(cur)
+    if i == 180 then
+      assert(is_nil == false and is_truthy == false)
+    else
+      assert(is_nil == false and is_truthy == true)
+    end
+  end
+
+  -- 24c. table.remove fast path in Tier-1 (pop, shift, empty, out-of-range, nil pos)
+  local function test_tremove()
+    local a = { 10, 20, 30, 40, 50 }
+    assert(table.remove(a) == 50 and #a == 4)
+    assert(table.remove(a, 1) == 10 and #a == 3 and a[1] == 20 and a[3] == 40)
+    assert(table.remove(a, nil) == 40 and #a == 2)
+    assert(table.remove(a, 0) == nil and #a == 2)
+    assert(table.remove(a, 99) == nil and #a == 2)
+    assert(select("#", table.remove(a, 99)) == 0)
+    local empty = {}
+    assert(select("#", table.remove(empty)) == 0)
+    return a[1] + a[2]
+  end
+  for i = 1, 60 do
+    assert(test_tremove() == 50)
+  end
+end
+
+-- 25. Track 18A: Re-entrant Nested Tier-2 <-> Tier-1 Execution (Depth 1..12, pcall, Uncaught Error, Stack Grow, Deferred Flush!)
+do
+  -- 25a. T2_outer -> T1_mid (BC_FNEW) -> T2_inner (hot loop) -> T1_leaf (BC_FNEW)
+  local function leaf_fnew(x, do_err)
+    local cap = x
+    local f = function() cap = cap + 1; return cap end
+    if do_err then error("DEPTH2_BOOM_" .. tostring(x)) end
+    return f()
+  end
+
+  local function inner_t2_loop(n, err_at)
+    local s = 0
+    for i = 1, n do
+      s = s + leaf_fnew(i, i == err_at)
+    end
+    return s
+  end
+
+  -- Pre-warm inner_t2_loop into Tier-2!
+  assert(inner_t2_loop(120, -1) == 120 * 121 / 2 + 120)
+
+  local function mid_t1_bridge(n, err_at, catch_inner)
+    local tag = n
+    local f = function() return tag end  -- BC_FNEW -> bridged to Tier-1
+    if catch_inner then
+      local ok, res = pcall(inner_t2_loop, n, err_at)
+      if not ok then
+        return f() + (tostring(res):find("DEPTH2_BOOM_", 1, true) and 100000 or -1)
+      end
+      return f() + res
+    else
+      return f() + inner_t2_loop(n, err_at)
+    end
+  end
+
+  -- Normal nested T2 -> T1 -> T2 -> T1
+  local acc = 0
+  for i = 1, 200 do
+    acc = acc + mid_t1_bridge(20, -1, false)
+  end
+  assert(acc == 200 * (20 + (20 * 21 / 2 + 20)))
+
+  -- Error thrown at depth 2 caught by pcall at depth 1 (depth 0 outer T2 trace MUST continue cleanly!)
+  local caught_acc = 0
+  for i = 1, 150 do
+    caught_acc = caught_acc + mid_t1_bridge(20, (i == 100) and 15 or -1, true)
+  end
+  assert(caught_acc == 149 * (20 + (20 * 21 / 2 + 20)) + (20 + 100000))
+
+  -- Uncaught error thrown at depth 2 unwinds cleanly all the way out of depth 0 outer T2 trace!
+  local ok_unc, err_unc = pcall(function()
+    local s = 0
+    for i = 1, 150 do
+      s = s + mid_t1_bridge(20, (i == 120) and 12 or -1, false)
+    end
+    return s
+  end)
+  assert(not ok_unc and tostring(err_unc):find("DEPTH2_BOOM_12", 1, true))
+
+  -- Deep mutual recursion exceeding SJ_CCALL_MAX_DEPTH (= 8) safely falls back at depth >= 8!
+  local mut_b
+  local function mut_a(d)
+    local k = d
+    local f = function() return k end
+    if d <= 0 then return f() end
+    return f() + mut_b(d - 1)
+  end
+  mut_b = function(d)
+    local s = 0
+    for i = 1, 2 do
+      if d > 0 then s = s + mut_a(d - 1) end
+    end
+    return s + d
+  end
+  local m_exp = mut_a(10)
+  local m_sum = 0
+  for i = 1, 120 do
+    m_sum = m_sum + mut_a(10)
+  end
+  assert(m_sum == m_exp * 120)
+
+  -- Stack reallocation inside depth 2 (deep recursion inside inner T2 -> T1)
+  local function grow_rec(n)
+    local a, b, c, d, e = n, n + 1, n + 2, n + 3, n + 4
+    if n <= 0 then return a + b + c + d + e end
+    return grow_rec(n - 1) + 1
+  end
+  local function mid_grow(n)
+    local f = function() return 1 end
+    return f() + grow_rec(n)
+  end
+  local g_sum = 0
+  for i = 1, 150 do
+    g_sum = g_sum + mid_grow((i == 120) and 180 or 10)
+  end
+  assert(g_sum == 149 * (1 + 10 + 10) + (1 + 10 + 180))
+
+  -- Deferred jit.flush() triggered inside depth 2 must wait until depth == 0 and never crash!
+  if jit and jit.flush then
+    local function leaf_flush(do_flush)
+      local f = function() return 7 end
+      if do_flush then jit.flush() end
+      return f()
+    end
+    local function inner_flush(do_flush)
+      local s = 0
+      for i = 1, 60 do
+        s = s + leaf_flush(do_flush and i == 40)
+      end
+      return s
+    end
+    inner_flush(false)
+    local function mid_flush(do_flush)
+      local f = function() return 3 end
+      return f() + inner_flush(do_flush)
+    end
+    local fl_sum = 0
+    for i = 1, 120 do
+      fl_sum = fl_sum + mid_flush(i == 100)
+    end
+    assert(fl_sum == 120 * (3 + 60 * 7))
+  end
+end
+
+-- 26. Track 18A: Recursive BRIDGE_ME BC_JITERL (BehaviourNode:Stop pattern) + STUB_ITERC FF_ipairs_aux Edge Cases
+do
+  local Node = {}
+  Node.__index = Node
+  function Node:Stop()
+    local cnt = 1
+    if self.children then
+      for i, child in ipairs(self.children) do
+        cnt = cnt + child:Stop()
+      end
+    end
+    return cnt
+  end
+  local function build_bt(depth, fanout)
+    local n = setmetatable({ id = depth }, Node)
+    if depth > 0 then
+      n.children = {}
+      for i = 1, fanout do
+        n.children[i] = build_bt(depth - 1, fanout)
+      end
+    end
+    return n
+  end
+  local bt_root = build_bt(3, 3)  -- 1 + 3 + 9 + 27 = 40 nodes
+  -- First warm up Node:Stop's inner ipairs loop directly so BC_JITERL compiles!
+  local flat = setmetatable({ children = {} }, Node)
+  for i = 1, 80 do flat.children[i] = setmetatable({}, Node) end
+  for i = 1, 5 do assert(flat:Stop() == 81) end
+  -- Now call recursive bt_root:Stop() from a hot Tier-2 outer loop!
+  local stop_sum = 0
+  for i = 1, 300 do
+    stop_sum = stop_sum + bt_root:Stop()
+  end
+  assert(stop_sum == 300 * 40)
+
+  -- STUB_ITERC FF_ipairs_aux edge cases (empty, hole, hash-part integer keys, rb == 2, custom iter)
+  local function test_iterc_edges()
+    local s1 = 0
+    for i, v in ipairs({}) do s1 = s1 + i + v end
+    assert(s1 == 0)
+
+    local s2 = 0
+    for i, v in ipairs({ 10, 20, nil, 40 }) do s2 = s2 + i * 100 + v end
+    assert(s2 == 110 + 220)
+
+    -- Hash-part integer keys (hmask != 0) must still iterate properly!
+    local ht = { a = 1, b = 2, c = 3 }
+    ht[1] = 11; ht[2] = 22; ht[3] = 33
+    local s3 = 0
+    for i, v in ipairs(ht) do s3 = s3 + i * 100 + v end
+    assert(s3 == 111 + 222 + 333)
+
+    -- Single loop variable (rb == 2: `for i in ipairs(t)`)
+    local s4 = 0
+    for i in ipairs({ "a", "b", "c", "d" }) do s4 = s4 + i end
+    assert(s4 == 10)
+
+    -- Custom iterator (non-ipairs) via BC_ITERC
+    local function range_it(lim, cur)
+      cur = cur + 1
+      if cur <= lim then return cur, cur * 10 end
+    end
+    local s5 = 0
+    for k, v in range_it, 5, 0 do s5 = s5 + k + v end
+    assert(s5 == 15 + 150)
+    return s2 + s3 + s4 + s5
+  end
+  for i = 1, 60 do
+    assert(test_iterc_edges() == 330 + 666 + 10 + 165)
+  end
+end
+
+-- 27. Track 18A: 1-Byte g->sj_prop_builtins_ok Live Invalidation (All 4 Tiers) + Polymorphic hmask IR_HREF
+do
+  local function pp_idx(t, k)
+    local p = rawget(t, "_")[k]
+    if p ~= nil then return p[1] end
+    return getmetatable(t)[k]
+  end
+  local function pp_newidx(t, k, v)
+    local p = rawget(t, "_")[k]
+    if p == nil then
+      rawset(t, k, v)
+    else
+      local old = p[1]
+      p[1] = v
+      p[2](t, v, old)
+    end
+  end
+  local cls = { __index = pp_idx, __newindex = pp_newidx }
+  function cls:Read() return self.val end
+
+  -- Create objects with 4 different hmask sizes (polymorphic hmask test for IR_HREF(t, pkey)!)
+  local poly_objs = {}
+  local sizes = { 1, 4, 16, 40 }
+  for i = 1, 160 do
+    local o = { _ = { val = { i, function() end } } }
+    local nf = sizes[((i - 1) % 4) + 1]
+    for f = 1, nf do o["pad_" .. f] = f end
+    setmetatable(o, cls)
+    poly_objs[i] = o
+  end
+
+  local s = 0
+  for r = 1, 3 do
+    for i = 1, 160 do
+      local o = poly_objs[i]
+      o.dyn_w = i + r
+      s = s + o:Read() + o.dyn_w
+    end
+  end
+  assert(s > 0)
+
+  -- Live invalidation of g->sj_prop_builtins_ok INSIDE an already-compiled hot Tier-2 trace!
+  local orig_rawget = rawget
+  local orig_rawset = rawset
+  local orig_getmt = getmetatable
+  local rg_hits, rs_hits, gm_hits = 0, 0, 0
+  local patch_rg = function(t, k) rg_hits = rg_hits + 1; return orig_rawget(t, k) end
+  local patch_rs = function(t, k, v) rs_hits = rs_hits + 1; return orig_rawset(t, k, v) end
+  local patch_gm = function(t) gm_hits = gm_hits + 1; return orig_getmt(t) end
+
+  -- 27a. Mutate _G.rawset via direct Tier-2 GSET mid-loop!
+  for i = 1, 160 do
+    local o = setmetatable({ _ = {} }, cls)
+    if i == 120 then _G.rawset = patch_rs end
+    o.k_live = i
+  end
+  _G.rawset = orig_rawset
+  assert(rs_hits >= 41)
+
+  -- 27b. Mutate _G["rawget"] via dynamic TSETV mid-loop!
+  local k_rg = "rawget"
+  for i = 1, 160 do
+    local o = poly_objs[i]
+    if i == 120 then _G[k_rg] = patch_rg end
+    local v = o.val
+    assert(v == i)
+  end
+  _G.rawget = orig_rawget
+  assert(rg_hits >= 41)
+
+  -- 27c. Mutate _G.getmetatable via C rawset(_G, ...) mid-loop!
+  for i = 1, 160 do
+    local o = poly_objs[i]
+    if i == 120 then orig_rawset(_G, "getmetatable", patch_gm) end
+    local m = o.Read
+    assert(m == cls.Read)
+  end
+  _G.getmetatable = orig_getmt
+  assert(gm_hits >= 41)
+end
+
+-- 28. Track 18A: Dual-Site TNEW(0,0) Feedback in Same Closure (class.lua `obj = {}` + `obj._ = {}`)
+do
+  local function make_dual_obj(i)
+    local obj = {}
+    obj.a = i; obj.b = i + 1; obj.c = i + 2; obj.d = i + 3
+    obj.e = i + 4; obj.f = i + 5; obj.g = i + 6; obj.h = i + 7
+    obj._ = {}
+    obj._.p1 = { i, 1 }
+    obj._.p2 = { i + 1, 2 }
+    local arr = {}
+    arr[1] = i; arr[2] = i * 2; arr[3] = i * 3; arr[4] = i * 4
+    return obj, arr
+  end
+  local tot = 0
+  for i = 1, 400 do
+    local o, a = make_dual_obj(i)
+    tot = tot + o.a + o.h + o._.p1[1] + o._.p2[1] + a[4]
+  end
+  assert(tot == 400 * 401 / 2 * 8 + 400 * (7 + 1))
+  collectgarbage("collect")
+end
+
 print("CONFORMANCE_MJIT_OK")

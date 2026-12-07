@@ -586,7 +586,7 @@ uint32_t sj_rm3_compact_ptr_list(void **arr, uint32_t n,
 /* Opt 53A: 512-slot GC-safe interned-string SDBM hash cache */
 #define SJ_NV_HASH_CACHE_SIZE 512u
 #define SJ_NV_HASH_CACHE_MASK (SJ_NV_HASH_CACHE_SIZE - 1u)
-#define SJ_NV_HASH_KEY_MAX    40u
+#define SJ_NV_HASH_KEY_MAX    56u
 
 typedef struct SjNvHashSlot {
   const char *ptr;
@@ -757,6 +757,144 @@ int sj_bt_sync_motion_can_skip_pos(float nx, float ny, float nz,
 int sj_bt_quantized_bvh_has_overlap(const uint8_t *bvh,
                                     const float aabb_min[3],
                                     const float aabb_max[3]);
+
+/* Round 17 (Opts 60A-60E): FindEntities v2, Bullet v5, EMPU v5, Direct-Bridge R17, LoadLua Fast */
+
+/* Opt 60A: Fast FindEntities tag-set matching, CLASSIFIED auto-exclusion,
+   column-wise SpatialHash scan, and scalar dist2 sort */
+typedef struct SjFindEntItem {
+  float    dist2;
+  uint32_t guid;
+} SjFindEntItem;
+
+int  sj_find_ent_add_tag_unique(uint32_t *tags, uint32_t *io_cnt,
+                                uint32_t cap, uint32_t tag);
+void sj_find_ent_apply_classified_rule(const uint32_t *must, uint32_t n_must,
+                                       uint32_t *cant, uint32_t *io_n_cant,
+                                       uint32_t cant_cap,
+                                       const uint32_t *oneof, uint32_t n_oneof);
+int  sj_find_ent_match_tags_u32(const uint32_t *etags, uint32_t ecnt,
+                                const uint32_t *must, uint32_t n_must,
+                                const uint32_t *cant, uint32_t n_cant,
+                                const uint32_t *oneof, uint32_t n_oneof);
+void sj_find_ent_sort_items(SjFindEntItem *items, size_t n);
+size_t sj_find_ent_scan_cells_raw(const SjSpatialCell *cells_beg,
+                                  const SjSpatialCell *cells_end,
+                                  float cell_sz,
+                                  float qx, float qy, float qz, float r,
+                                  const uint32_t *must, uint32_t n_must,
+                                  const uint32_t *cant, uint32_t n_cant,
+                                  const uint32_t *oneof, uint32_t n_oneof,
+                                  SjFindEntItem *out_items, size_t max_items);
+
+/* Opt 60B: Fat-margin createProxy AABB inflation & batch PhysDefer drain */
+void   sj_bt_inflate_aabb_margin(const float in_min[4], const float in_max[4],
+                                 float margin,
+                                 float out_min[4], float out_max[4]);
+size_t sj_phys_defer_drain_all(SjPhysDeferQueue *q, void **out_items,
+                               size_t max_items);
+
+/* Opt 60C: 4-slot MRU SpatialHash cell index cache & single-pass RB-tree lookup */
+#define SJ_SH_CELL_MRU_SIZE 4u
+
+typedef struct SjShCellMruSlot {
+  const void *sh;
+  const void *cells_beg;
+  int32_t     cx;
+  int32_t     cz;
+  size_t      cell_idx;
+} SjShCellMruSlot;
+
+typedef struct SjShCellMru {
+  SjShCellMruSlot slots[SJ_SH_CELL_MRU_SIZE];
+  uint32_t        next_evict;
+} SjShCellMru;
+
+const SjSpatialCell *sj_sh_cell_mru_find(SjShCellMru *mru, const void *sh,
+                                         const SjSpatialCell *beg,
+                                         const SjSpatialCell *end,
+                                         int32_t cx, int32_t cz);
+void *sj_sh_rbtree_find_ptr(void *header, const void *key,
+                            int *out_insert_left, int *out_found);
+
+/* Opt 60E: Zero-alloc libzip FNV-1a hashtable lookup & safe relative path check */
+int32_t sj_zip_ht_lookup_raw(const void *ht, const char *name);
+int     sj_path_is_simple_safe_rel(const char *path, size_t *out_len);
+
+/* Round 18 (Opts 61A-61D): Spawn R18, Direct-Bridge R18, Physics/EMPU R18, FindEnt v3 */
+
+/* Opt 61A-1: Zero-strlen pointer-indexed NUL-safe SDBM C-string hash cache */
+#define SJ_CSTR_HASH_CACHE_SIZE 512u
+#define SJ_CSTR_HASH_CACHE_MASK (SJ_CSTR_HASH_CACHE_SIZE - 1u)
+#define SJ_CSTR_HASH_KEY_MAX    56u
+
+typedef struct SjCstrHashSlot {
+  const char *ptr;
+  uint32_t    hash;
+  uint32_t    len;
+  char        key[SJ_CSTR_HASH_KEY_MAX]; /* NUL-terminated for single-pass compare */
+} SjCstrHashSlot;
+
+uint32_t sj_cstr_hash_cached(SjCstrHashSlot *cache, const char *s);
+
+/* Opt 61A-2: 2-slot MRU + negative-miss cache for SjEntNetCache lookups */
+typedef struct SjEntCacheMru {
+  const void *ent[2];
+  void       *val[2];
+  const void *miss_ent;
+  uint32_t    next_evict;
+} SjEntCacheMru;
+
+int  sj_ent_cache_mru_lookup(const SjEntCacheMru *mru, const void *ent,
+                             int create, void **out_val);
+void sj_ent_cache_mru_record(SjEntCacheMru *mru, const void *ent, void *val);
+void sj_ent_cache_mru_invalidate(SjEntCacheMru *mru, const void *ent);
+
+/* Opt 61B: Exact zero-Lua-reentry decision kernel for Direct-Bridge Physics
+   methods that call UpdateActiveState (SetShape / SetActive / SetDontRemoveOnSleep).
+   Returns: 0 = safe direct (no Lua possible), 1 = safe direct with notify_lua
+   suppressed (wake proved no-op), -1 = must fall back to stock Lua C-call. */
+int sj_phys_direct_action_decide(int has_body, int in_world, int want_after,
+                                 int notify_lua, int wake_skip_proven);
+
+/* Opt 61C: Exact createProxy fat-AABB margin & O(1) swap-with-last cell erase */
+float sj_bt_create_proxy_margin(uint32_t cflags, float contact_thresh);
+int   sj_sh_cell_swap_erase(void **beg, void ***io_end, const void *target);
+
+/* Opt 61D: 8-slot GC-safe & mutation-safe FindEntities tag-table cache */
+#define SJ_FE_TAG_TAB_CACHE_SIZE 8u
+#define SJ_FE_TAG_TAB_MAX_ELEMS  8u
+
+typedef struct SjFeTagTabSlot {
+  const void *tab;
+  uint32_t    asize;
+  uint32_t    n_elems;
+  uint32_t    n_tags;
+  uint8_t     valid;
+  const void *str_ptrs[SJ_FE_TAG_TAB_MAX_ELEMS];
+  uint32_t    str_hashes[SJ_FE_TAG_TAB_MAX_ELEMS];
+  uint32_t    str_lens[SJ_FE_TAG_TAB_MAX_ELEMS];
+  uint32_t    tags[SJ_FE_TAG_TAB_MAX_ELEMS];
+} SjFeTagTabSlot;
+
+typedef struct SjFeTagTabCache {
+  SjFeTagTabSlot slots[SJ_FE_TAG_TAB_CACHE_SIZE];
+  uint32_t       next_evict;
+} SjFeTagTabCache;
+
+int  sj_fe_tag_tab_cache_lookup(const SjFeTagTabCache *cache, const void *tab,
+                                uint32_t asize, uint32_t n_elems,
+                                const void *const *str_ptrs,
+                                const uint32_t *str_hashes,
+                                const uint32_t *str_lens,
+                                uint32_t *out_tags, uint32_t *out_cnt,
+                                uint32_t max_tags);
+void sj_fe_tag_tab_cache_insert(SjFeTagTabCache *cache, const void *tab,
+                                uint32_t asize, uint32_t n_elems,
+                                const void *const *str_ptrs,
+                                const uint32_t *str_hashes,
+                                const uint32_t *str_lens,
+                                const uint32_t *tags, uint32_t n_tags);
 
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
