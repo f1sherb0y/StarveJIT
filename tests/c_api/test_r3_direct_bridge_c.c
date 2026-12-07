@@ -1005,6 +1005,23 @@ static void test_guards_and_deopt(void)
   assert(g_total_side_effects == 600);
   assert(g_direct_hits == 0); /* None of these should take the direct path. */
 
+  /* 4c2. Repeated fallible -1 deopts must compile a BC_FUNCC side trace via
+  ** sj_jit_ccall (zero double-exec, zero infinite warming stall). */
+  reset_counters();
+  run_lua(L,
+    "for i = 1, 300 do\n"
+    "  if i == 101 then trigger_bail(200) end\n"
+    "  local x, y, z = good_ud:get_pos()\n"
+    "  assert(x == 5 and y == 6 and z == 7)\n"
+    "end\n"
+  );
+  assert(g_total_side_effects == 300);
+  if (jit_on) {
+    assert(g_lua_hits >= 200);
+    assert(g_direct_hits >= 30 && g_direct_hits <= 100);
+    assert(g_direct_hits + g_lua_hits == 300);
+  }
+
   /* 4d. Registry metatable mutation BEFORE trace recording must be respected! */
   lua_newtable(L);
   lua_setfield(L, LUA_REGISTRYINDEX, g_mock_mt_name);
