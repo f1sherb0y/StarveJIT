@@ -1358,9 +1358,234 @@ static void test_find_ent_sse2_tag_matcher(void)
   }
 }
 
+/* =========================================================================
+** [19] Opt 9 v3 & Opt 10 v5: Luna MT-Node & Direct-Bridge Wave 5 Guards
+** ========================================================================= */
+static void test_wave5_luna_and_db_guards(void)
+{
+  int dummy_reg = 0, dummy_node = 0, dummy_str = 0, dummy_mt = 0, dummy_other = 0;
+  int dummy_ent = 0, dummy_parent = 0, dummy_other_p = 0;
+
+  printf("[19] Testing Opt 9 v3 & Opt 10 v5 Luna MT-Node & Direct-Bridge Wave 5 guards...\n");
+
+  /* Mutation/rehash-safe cached registry MT Node* validator */
+  CHECK(sj_srv_luna_cached_mt_valid(&dummy_reg, &dummy_reg, 63u, 63u,
+                                    &dummy_node, &dummy_str, &dummy_str,
+                                    1, &dummy_mt, &dummy_mt) == 1,
+        "luna cached MT node valid");
+  CHECK(sj_srv_luna_cached_mt_valid(&dummy_reg, &dummy_other, 63u, 63u,
+                                    &dummy_node, &dummy_str, &dummy_str,
+                                    1, &dummy_mt, &dummy_mt) == 0,
+        "luna cached MT node rejects different registry");
+  CHECK(sj_srv_luna_cached_mt_valid(&dummy_reg, &dummy_reg, 127u, 63u,
+                                    &dummy_node, &dummy_str, &dummy_str,
+                                    1, &dummy_mt, &dummy_mt) == 0,
+        "luna cached MT node rejects rehashed hmask");
+  CHECK(sj_srv_luna_cached_mt_valid(&dummy_reg, &dummy_reg, 63u, 63u,
+                                    &dummy_node, &dummy_other, &dummy_str,
+                                    1, &dummy_mt, &dummy_mt) == 0,
+        "luna cached MT node rejects key mismatch");
+  CHECK(sj_srv_luna_cached_mt_valid(&dummy_reg, &dummy_reg, 63u, 63u,
+                                    &dummy_node, &dummy_str, &dummy_str,
+                                    1, &dummy_other, &dummy_mt) == 0,
+        "luna cached MT node rejects mutated MT value");
+
+  /* Entity:Retire Lua-reentry guard */
+  CHECK(sj_srv_ent_retire_is_nonreentrant(NULL, &dummy_ent, &dummy_ent,
+                                          &dummy_ent, &dummy_ent) == 1,
+        "ent retire leaf nonreentrant");
+  CHECK(sj_srv_ent_retire_is_nonreentrant(&dummy_ent, &dummy_ent, &dummy_ent,
+                                          &dummy_ent, &dummy_ent) == 0,
+        "ent retire with netcomp bails out");
+  CHECK(sj_srv_ent_retire_is_nonreentrant(NULL, &dummy_ent, &dummy_parent,
+                                          &dummy_ent, &dummy_ent) == 0,
+        "ent retire with children bails out");
+  CHECK(sj_srv_ent_retire_is_nonreentrant(NULL, &dummy_ent, &dummy_ent,
+                                          &dummy_ent, &dummy_parent) == 0,
+        "ent retire with followers bails out");
+
+  /* Entity:SetParent pre-flush guard */
+  CHECK(sj_srv_setparent_decide(&dummy_ent, &dummy_parent, &dummy_parent, 0u) == 0,
+        "setparent same parent is no-op");
+  CHECK(sj_srv_setparent_decide(&dummy_ent, NULL, &dummy_parent, 0u) == -1,
+        "setparent post-flush bails out (sleep/wake safety)");
+  CHECK(sj_srv_setparent_decide(&dummy_ent, NULL, &dummy_ent, 1u) == -1,
+        "setparent self-cycle bails out");
+  CHECK(sj_srv_setparent_decide(&dummy_ent, NULL, &dummy_parent, 1u) == 1,
+        "setparent pre-flush attach allowed");
+  CHECK(sj_srv_setparent_decide(&dummy_ent, &dummy_parent, &dummy_other_p, 1u) == 1,
+        "setparent pre-flush reparent allowed");
+
+  /* Sim:CreateEntity zero-throw precheck */
+  CHECK(sj_srv_createent_precheck(1, 0, 42u, 1, 1, 1) == 1, "createent precheck pass");
+  CHECK(sj_srv_createent_precheck(1, 1, 42u, 1, 1, 1) == 0, "createent rejects Ents metatable");
+  CHECK(sj_srv_createent_precheck(1, 0, 42u, 0, 1, 1) == 0, "createent rejects rehash required");
+  CHECK(sj_srv_createent_precheck(1, 0, 0x80000001u, 1, 1, 1) == 0, "createent rejects >INT32_MAX guid");
+}
+
+/* =========================================================================
+** [20] Opt 14 v4: RM3 Full Pipeline (PostSer Clean Skip, SerializeTags, BS Copy)
+** ========================================================================= */
+static void test_rm3_v4_full_pipeline_kernels(void)
+{
+  uint8_t buf[128], src[32], dst[32];
+  uint32_t bp, d_used, d_roff, s_roff;
+  const uint32_t cur_tags[3]  = { 0x11223344u, 0x55667788u, 0x99aabbccu };
+  const uint32_t prev_tags[2] = { 0x11223344u, 0x99aabbccu };
+
+  printf("[20] Testing Opt 14 v4 RM3 Full Pipeline (PostSer skip, SerializeTags, BS copy)...\n");
+
+  /* 14D: PostSerialize clean-skip */
+  CHECK(sj_srv_rm3_postser_can_skip_clean(2u, 0u, 0u, 0u) == 1, "RM3 v4 clean PostSer skip");
+  CHECK(sj_srv_rm3_postser_can_skip_clean(1u, 0u, 0u, 0u) == 0, "RM3 v4 initial mode no skip");
+  CHECK(sj_srv_rm3_postser_can_skip_clean(2u, 16u, 0u, 0u) == 0, "RM3 v4 non-zero bits no skip");
+  CHECK(sj_srv_rm3_postser_can_skip_clean(2u, 0u, 1u, 0u) == 0, "RM3 v4 dirty tags no skip");
+  CHECK(sj_srv_rm3_postser_can_skip_clean(2u, 0u, 0u, 1u) == 0, "RM3 v4 dirty netvars no skip");
+
+  /* 14F: Zero-alloc bit-exact cEntity::SerializeTags encoder */
+  memset(buf, 0xff, sizeof(buf));
+  bp = 0u;
+  CHECK(sj_srv_ent_serialize_tags_encode(cur_tags, 3, prev_tags, 2, 1,
+                                         0u, 0u, 0u, 0, buf, sizeof(buf)*8u, &bp) == 0 &&
+        bp == 3u && (buf[0] & 0xe0u) == 0u,
+        "RM3 v4 SerializeTags clean -> 3 zero bits");
+
+  /* Full dump (byte-aligned, host LE -> BE wire) */
+  memset(buf, 0, sizeof(buf));
+  bp = 0u;
+  CHECK(sj_srv_ent_serialize_tags_encode(cur_tags, 3, NULL, 0, 0,
+                                         1u, 1u, 1u, 0, buf, sizeof(buf)*8u, &bp) == 1 &&
+        bp == 8u + 3u * 32u &&
+        buf[0] == (uint8_t)(0xc0u | 3u) &&
+        buf[1] == 0x11u && buf[2] == 0x22u && buf[3] == 0x33u && buf[4] == 0x44u &&
+        buf[9] == 0x99u && buf[12] == 0xccu,
+        "RM3 v4 SerializeTags full dump BE wire exact");
+
+  /* Incremental diff: cur={1,2,3}, prev={1,3} -> emits added {2} first, then common {1,3}! */
+  memset(buf, 0, sizeof(buf));
+  bp = 3u; /* test unaligned bit offset! */
+  CHECK(sj_srv_ent_serialize_tags_encode(cur_tags, 3, prev_tags, 2, 1,
+                                         1u, 1u, 0u, 1, buf, sizeof(buf)*8u, &bp) == 1 &&
+        bp == 3u + 8u + 3u * 32u,
+        "RM3 v4 SerializeTags unaligned incremental diff ok");
+
+  /* Empty cur with non-empty prev -> (0, 1) */
+  memset(buf, 0, sizeof(buf));
+  bp = 0u;
+  CHECK(sj_srv_ent_serialize_tags_encode(NULL, 0, prev_tags, 2, 1,
+                                         1u, 1u, 0u, 0, buf, sizeof(buf)*8u, &bp) == 1 &&
+        bp == 2u && (buf[0] & 0xc0u) == 0x40u,
+        "RM3 v4 SerializeTags cleared -> bits 01");
+
+  /* >63 tags -> -1 fallback */
+  bp = 0u;
+  CHECK(sj_srv_ent_serialize_tags_encode(cur_tags, 64, NULL, 0, 0,
+                                         1u, 1u, 1u, 0, buf, sizeof(buf)*8u, &bp) == -1,
+        "RM3 v4 SerializeTags >63 bails out");
+
+  /* 14G: Fast BitStream::Write(BitStream*) byte-aligned copy + tail mask */
+  memset(src, 0, sizeof(src));
+  memset(dst, 0xaa, sizeof(dst));
+  src[0] = 0x12u; src[1] = 0x34u; src[2] = 0xffu; /* 19 bits -> last byte masked to 0xe0! */
+  d_used = 0u; d_roff = 0u; s_roff = 0u;
+  CHECK(sj_srv_bs_fast_copy_reset(dst, sizeof(dst)*8u, &d_used, &d_roff,
+                                  src, 19u, &s_roff) == 1 &&
+        d_used == 19u && s_roff == 19u &&
+        dst[0] == 0x12u && dst[1] == 0x34u && dst[2] == 0xe0u,
+        "RM3 v4 BitStream fast copy + unaligned tail mask exact");
+  /* Non-empty dst -> reject (fallback to stock) */
+  CHECK(sj_srv_bs_fast_copy_reset(dst, sizeof(dst)*8u, &d_used, &d_roff,
+                                  src, 19u, &s_roff) == 0,
+        "RM3 v4 BitStream fast copy rejects non-zero dst/src offsets");
+}
+
+/* =========================================================================
+** [21] Opt 20: Bullet Physics Wave 5 (bt-phys-w5) Kernels
+** ========================================================================= */
+static void test_bt_phys_w5_kernels(void)
+{
+  SjSrvBtDampCache dc;
+  uint8_t body[0x240];
+  uint8_t ent[0x240];
+  uint32_t tags_ok[2] = { 0x11111111u, 0x22222222u };
+  uint32_t tags_pw[2] = { 0x11111111u, 0x383225a1u }; /* PLATFORM_WALK */
+  const float a_min[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+  const float a_max[4] = { 2.0f, 2.0f, 2.0f, 0.0f };
+  const float b_min[4] = { 1.5f, 1.5f, 1.5f, 0.0f };
+  const float b_max[4] = { 3.0f, 3.0f, 3.0f, 0.0f };
+  const float c_min[4] = { 2.1f, 0.0f, 0.0f, 0.0f };
+  const float c_max[4] = { 4.0f, 2.0f, 2.0f, 0.0f };
+  float nan_box[4];
+
+  printf("[21] Testing Opt 20 bt-phys-w5 (predictUncon, UpdateEntityPos, btDbvt SSE2)...\n");
+
+  /* 20A: predictUnconstrainedMotion */
+  memset(&dc, 0, sizeof(dc));
+  memset(body, 0, sizeof(body));
+  *(float *)(body + 0x10) = 1.0f;
+  *(float *)(body + 0x24) = 1.0f;
+  *(float *)(body + 0x38) = 1.0f;
+  *(float *)(body + 0x40) = 1.0f;
+  *(float *)(body + 0x44) = 2.0f;
+  *(float *)(body + 0x48) = 3.0f;
+  *(float *)(body + 0x160) = 10.0f;
+  *(float *)(body + 0x164) = 0.0f;
+  *(float *)(body + 0x168) = -4.0f;
+  *(float *)(body + 0x1f0) = 0.0f; /* lin_damp = 0 -> skip powf */
+  *(float *)(body + 0x1f4) = 0.2f; /* ang_damp */
+  CHECK(sj_srv_bt_predict_unconstrained_body(body, 0.5f, &dc) == 1,
+        "bt-phys-w5 predictUncon zero-damp fast path");
+  CHECK(fabsf(*(float *)(body + 0x80) - 6.0f) < 1e-6f &&
+        fabsf(*(float *)(body + 0x84) - 2.0f) < 1e-6f &&
+        fabsf(*(float *)(body + 0x88) - 1.0f) < 1e-6f,
+        "bt-phys-w5 predictUncon MSVC +0x50/+0x80 exact");
+  /* Non-zero lin_damp uses powf cache */
+  *(float *)(body + 0x1f0) = 0.5f;
+  *(float *)(body + 0x160) = 4.0f;
+  CHECK(sj_srv_bt_predict_unconstrained_body(body, 1.0f, &dc) == 1 &&
+        fabsf(*(float *)(body + 0x160) - 2.0f) < 1e-6f &&
+        fabsf(*(float *)(body + 0x80) - 3.0f) < 1e-6f,
+        "bt-phys-w5 predictUncon cached damping exact");
+  /* additionalDamping (+0x1f8) -> bailout */
+  body[0x1f8] = 1u;
+  CHECK(sj_srv_bt_predict_unconstrained_body(body, 0.5f, &dc) == 0,
+        "bt-phys-w5 additionalDamping bails out");
+
+  /* 20B: UpdateEntityPosition guard */
+  memset(ent, 0, sizeof(ent));
+  *(const uint32_t **)(ent + 0x180) = tags_ok;
+  *(uint32_t *)(ent + 0x190) = 2u;
+  CHECK(sj_srv_em_update_pos_can_fast(ent, 1u, 0.5f, 0.0f, 0.5f) == 1,
+        "UpdateEntPos clean root entity fast");
+  CHECK(sj_srv_em_update_pos_can_fast(ent, 1u, 2.0f, 0.0f, 0.0f) == 0,
+        "UpdateEntPos >1.0 dist with wake-blast bails out");
+  CHECK(sj_srv_em_update_pos_can_fast(ent, 0u, 2.0f, 0.0f, 0.0f) == 1,
+        "UpdateEntPos >1.0 dist without wake-blast allowed");
+  *(const uint32_t **)(ent + 0x180) = tags_pw;
+  CHECK(sj_srv_em_update_pos_can_fast(ent, 0u, 0.1f, 0.0f, 0.0f) == 0,
+        "UpdateEntPos PLATFORM_WALK tag bails out");
+  *(const uint32_t **)(ent + 0x180) = tags_ok;
+  *(void **)(ent + 0x90) = (void *)(uintptr_t)0x1000; /* non-empty children */
+  CHECK(sj_srv_em_update_pos_can_fast(ent, 0u, 0.1f, 0.0f, 0.0f) == 0,
+        "UpdateEntPos with children bails out");
+
+  /* 20C: btDbvt SSE2 AABB overlap + NaN + branchless next_idx */
+  CHECK(sj_srv_bt_dbvt_aabb_overlap_sse2(a_min, a_max, b_min, b_max) == 1,
+        "btDbvt SSE2 overlapping AABBs -> 1");
+  CHECK(sj_srv_bt_dbvt_aabb_overlap_sse2(a_min, a_max, c_min, c_max) == 0,
+        "btDbvt SSE2 separated AABBs -> 0");
+  nan_box[0] = 0.0f / 0.0f; nan_box[1] = 0.0f; nan_box[2] = 0.0f; nan_box[3] = 0.0f;
+  CHECK(sj_srv_bt_dbvt_aabb_overlap_sse2(a_min, a_max, nan_box, b_max) == 0,
+        "btDbvt SSE2 NaN AABB -> 0 (matches comiss; jb)");
+  CHECK(sj_srv_bt_dbvt_next_idx(0, 5) == 1 &&
+        sj_srv_bt_dbvt_next_idx(4, 5) == 0 &&
+        sj_srv_bt_dbvt_next_idx(0, 0) == 0,
+        "btDbvt branchless next_idx exact");
+}
+
 int main(void)
 {
-  printf("=== StarveJIT Win64 Dedicated Server Opt Wave 1–4 Unit Tests ===\n");
+  printf("=== StarveJIT Win64 Dedicated Server Opt Wave 1–5 Unit Tests ===\n");
   test_msvc_layouts();
   test_bullet_adj();
   test_bullet_substeps_and_slab();
@@ -1379,6 +1604,9 @@ int main(void)
   test_bt_integ_fast_kernels();
   test_phys_setshape_fast_kernels();
   test_find_ent_sse2_tag_matcher();
+  test_wave5_luna_and_db_guards();
+  test_rm3_v4_full_pipeline_kernels();
+  test_bt_phys_w5_kernels();
 
   printf("\n=== Summary: %d/%d assertions passed (%d failed) ===\n",
          g_tests_run - g_tests_failed, g_tests_run, g_tests_failed);

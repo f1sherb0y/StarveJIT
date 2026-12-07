@@ -8,7 +8,7 @@
 **   AddressOfEntryPoint = 0x0043a0ac
 **   ImageBase           = 0x140000000
 **
-** Wave 1–4 Optimizations (full Linux-Server parity through R25B/R26B; zero
+** Wave 1–5 Optimizations (full Linux-Server parity through R27B/R28B; zero
 ** network protocol changes, zero Lua edits):
 **   Opt 1:  Bullet Physics 5-layer fix
 **             - O(degree) per-proxy adjacency index (btHashedOverlappingPairCache)
@@ -25,23 +25,28 @@
 **   Opt 8:  SimProxy::FindEntities fast path (eliminates Klei's dead 2nd query
 **           + batched starvejit_table_gather_ints + single-pass SSE2 XMM
 **           register-resident tag matcher inside SpatialHash::QueryCircle)
-**   Opt 9:  Zero-Lua-API Luna<T>::thunk cached-metatable dispatch (33 server
-**           proxy & net_* classes, coroutine-safe global_State* cache)
-**   Opt 10: Win64 Direct-Bridge (229 verified zero-Lua-reentry C++ leaves
-**           across 27 classes, incl. PlayAnimation 2..3-arg & HasAnyTag/HasAllTags
-**           1..3-tag native leaves, with mandatory Opt 64A wake/sleep leaf guards)
+**   Opt 9:  Zero-Lua-API Luna<T>::thunk cached-metatable Node* dispatch (33 server
+**           proxy & net_* classes, coroutine/ABA-safe + zero-stack-shift Entity &
+**           net_entity inline fast paths)
+**   Opt 10: Win64 Direct-Bridge (236 verified zero-Lua-reentry C++ leaves
+**           across 28 classes, incl. PlayAnimation/PlaySound 2..3-arg,
+**           HasAnyTag/HasAllTags 1..3-tag, guarded Entity:Retire, full
+**           Entity:SetParent(ent|nil), net_entity:set/set_local(nil), and
+**           zero-throw Sim:CreateEntity SJ_DRET_UDATA, Opt 64A guarded)
 **   Opt 11: Win32 mmap ZIP EOCD/CD O(1) index + reusable LLP64 zlib z_stream
 **           engine (verified against DST's statically linked zlib 1.2.3)
 **   Opt 12: cAnimManager::FindBuild & FindAnim self-verifying O(1) index caches
 **   Opt 13: Fast C++ proxy paths: EntityProxy::HasAnyTag/HasAllTags/SetParent,
 **           PhysicsProxy::SetCollisionMask, PathfinderProxy::IsClear,
 **           SimProxy::FindEntities_Registered (reusable buffer + gather_ints)
-**   Opt 14: RM3 v3 Serialization Pipeline:
+**   Opt 14: RM3 v4 Full Serialization Pipeline:
 **             - Connection_RM3::SendSerializeIfChanged 11-class clean-entity skip
-**             - cNetworkComponent::Serialize incremental clean-component & deferred
-**               trailing-zero-header elimination
-**             - cNetworkComponent::PostSerialize zero-virtual-call inlined bit-clears
-**               for 10/11 networked component classes
+**               + fast byte-aligned BitStream::Write(BitStream*) copy (4 sites)
+**             - cNetworkComponent::Serialize incremental & initial full-sync
+**               clean-component skip & deferred trailing-zero-header elimination
+**             - cNetworkComponent::PostSerialize O(1) clean-replica skip +
+**               zero-virtual-call inlined bit-clears for 10/11 component classes
+**             - Zero-alloc bit-exact cEntity::SerializeTags encoder
 **   Opt 15: cEntityManager::Update & WallUpdate O(1) noop pool skip
 **   Opt 16: NetVar scalar + net_string fast set/set_local (nv-lua-set-fast)
 **   Opt 17: Bullet Step Pipeline Fast (bullet-step-fast):
@@ -59,6 +64,11 @@
 **             - cPhysicsComponent::SetShape duplicate calculateLocalInertia /
 **               setMassProps / updateInertiaTensor elimination (inline CF_STATIC_OBJECT)
 **             - btCompoundShape::calculateLocalInertia cached AABB/margin fast path
+**   Opt 20: Bullet Physics Wave 5 (bt-phys-w5):
+**             - btDiscreteDynamicsWorld::predictUnconstrainedMotion powf skip+memo
+**             - cEntityManager::UpdateEntityPosition root fast path + O(1) same-cell
+**               SpatialHash::UpdateEntityPosition short-circuit
+**             - btDbvtBroadphase SSE2 AABB cleanup loop (eliminates idiv)
 **
 ** Every target RVA, prologue byte sequence, vtable slot, and .data function
 ** pointer is verified before patching a single byte. Any mismatch cleanly
@@ -90,8 +100,12 @@ void sj_dst_opt_win64_server_init(uintptr_t exe_base, uint32_t timestamp,
 
 /* Register verified Win64 Direct-Bridge C++ leaf intrinsics on a newly created
    Lua state (no-op if disabled or server binary was not verified).
-   Returns the number of registered intrinsics. */
+   Also purges stale Lua/GC caches for ABA safety. Returns registered count. */
 int sj_dst_opt_win64_server_register_direct(struct lua_State *L);
+
+/* Purge all cached Lua/GC pointers associated with a closing lua_State
+   (ABA safety across lua_close / lua_newstate heap reuse). */
+void sj_dst_opt_win64_server_on_lua_close(struct lua_State *L);
 
 /* =========================================================================
 ** Unit-Testable Pure Kernels (exposed under STARVEJIT_WIN64_SRV_UNIT_TEST)
@@ -356,6 +370,47 @@ void sj_srv_bt_compound_calc_inertia(const float local_aabb_min[3],
                                      const float local_aabb_max[3],
                                      float margin, float mass,
                                      float out_inertia[3]);
+
+/* Opt 9 v3 & Opt 10 v5: Wave 5 Luna/Direct-Bridge pure kernels */
+int sj_srv_luna_cached_mt_valid(const void *reg_tab, const void *cached_reg_tab,
+                                uint32_t reg_hmask, uint32_t cached_reg_hmask,
+                                const void *cached_node, const void *node_key_str,
+                                const void *cn_str, int node_val_istab,
+                                const void *node_val_tab, const void *mt);
+int sj_srv_ent_retire_is_nonreentrant(const void *netcomp,
+                                      const void *ch_beg, const void *ch_end,
+                                      const void *fl_beg, const void *fl_end);
+int sj_srv_setparent_decide(const void *ent, const void *cur_parent,
+                            const void *new_parent, uint8_t pre_flush_flag);
+int sj_srv_createent_precheck(int has_ents_tab, int ents_has_mt,
+                              uint32_t next_guid, int can_setint,
+                              int has_mt_ref, int has_str_entity);
+
+/* Opt 14 v4: RM3 Full Pipeline pure kernels */
+int sj_srv_rm3_postser_can_skip_clean(uint32_t last_mode, uint32_t bs_bits,
+                                      uint8_t tag_dirty, uint8_t nv_ever_dirty);
+int sj_srv_ent_serialize_tags_encode(const uint32_t *cur, uint32_t n_cur,
+                                     const uint32_t *prev, uint32_t n_prev,
+                                     int has_prev_vec, uint8_t dirty_flag,
+                                     uint8_t ever_tags_bit, uint8_t full_sync,
+                                     int is_net_order, uint8_t *out_buf,
+                                     uint32_t out_cap_bits, uint32_t *io_bit_pos);
+int sj_srv_bs_fast_copy_reset(uint8_t *dst_data, uint32_t dst_alloc_bits,
+                              uint32_t *dst_bits_used, uint32_t *dst_read_off,
+                              const uint8_t *src_data, uint32_t src_bits_used,
+                              uint32_t *src_read_off);
+
+/* Opt 20: Bullet Physics Wave 5 (bt-phys-w5) pure kernels */
+int     sj_srv_bt_predict_unconstrained_body(uint8_t *body, float dt,
+                                             SjSrvBtDampCache *dc);
+int     sj_srv_em_update_pos_can_fast(const uint8_t *ent,
+                                      uint8_t em_wake_enabled,
+                                      float dx, float dy, float dz);
+int     sj_srv_bt_dbvt_aabb_overlap_sse2(const float a_min[4],
+                                         const float a_max[4],
+                                         const float b_min[4],
+                                         const float b_max[4]);
+int32_t sj_srv_bt_dbvt_next_idx(int32_t idx, int32_t cnt);
 
 #endif /* STARVEJIT_WIN64_SRV_UNIT_TEST */
 
