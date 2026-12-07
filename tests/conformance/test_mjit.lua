@@ -712,4 +712,175 @@ do
   end
 end
 
+-- 17. V3 Generic Property-Proxy Metatable Fast-Path (SJ_TAB_PROP_PROXY) Exhaustive Parity!
+do
+  local function pp_index(t, k)
+    local p = rawget(t, "_")[k]
+    if p ~= nil then
+      return p[1]
+    end
+    return getmetatable(t)[k]
+  end
+  local function pp_newindex(t, k, v)
+    local p = rawget(t, "_")[k]
+    if p == nil then
+      rawset(t, k, v)
+    else
+      local old = p[1]
+      p[1] = v
+      p[2](t, v, old)
+    end
+  end
+  local function pp_onreadonly(t, v, old)
+    assert(v == old, "Cannot change read only property")
+  end
+
+  local setter_log = {}
+  local cls = { __index = pp_index, __newindex = pp_newindex }
+  function cls:Sum()
+    return self.a + self.b + self.temp
+  end
+
+  local function exercise_pp(i)
+    local o = { _ = {
+      temp = { 0, function(self, v, old) setter_log[#setter_log + 1] = old .. "->" .. v end },
+      ro   = { 42, pp_onreadonly },
+    } }
+    setmetatable(o, cls)
+    o.a = i
+    o.b = i * 2
+    o.temp = i + 5
+    assert(o.a == i and o.b == i * 2 and o.temp == i + 5 and o.ro == 42)
+    assert(o:Sum() == i + i * 2 + (i + 5))
+    -- Read-only setter must still throw via exact Lua __newindex!
+    o.ro = 42
+    local ok_ro, err_ro = pcall(function() o.ro = 99 end)
+    assert(not ok_ro and tostring(err_ro):find("Cannot change read only property", 1, true))
+    -- Runtime addsetter / removesetter mutation on t._ (Insight-style dynamic props!)
+    local dyn_hit = 0
+    o._.dyn = { 10, function(_, v) dyn_hit = v end }
+    o.dyn = 77
+    assert(o.dyn == 77 and dyn_hit == 77)
+    rawset(o, "dyn", o._.dyn[1])
+    o._.dyn = nil
+    o.dyn = 88
+    assert(o.dyn == 88 and dyn_hit == 77)
+    return o
+  end
+
+  -- Test across Interpreter, Tier-1, Tier-2, AND GC write barriers (old/black object + white fields)
+  local keep = {}
+  for i = 1, 80 do
+    setter_log = {}
+    local o = exercise_pp(i)
+    assert(#setter_log == 1 and setter_log[1] == ("0->" .. tostring(i + 5)))
+    if i == 10 then
+      keep[1] = o
+      collectgarbage("collect")  -- promote keep[1] to black/old
+    end
+  end
+  -- Write young/white string key & table value onto old/black prop-proxy object -> verify GC barrier!
+  local wkey = "white_key_" .. tostring(12345)
+  local wval = { payload = "alive_after_gc" }
+  keep[1][wkey] = wval
+  wval = nil
+  collectgarbage("collect")
+  collectgarbage("collect")
+  assert(keep[1][wkey].payload == "alive_after_gc")
+
+  -- Monkey-patching _G.rawset must immediately bypass fast-path and invoke custom rawset!
+  local custom_rawset_hits = 0
+  local orig_rawset = rawset
+  _G.rawset = function(t, k, v)
+    custom_rawset_hits = custom_rawset_hits + 1
+    return orig_rawset(t, k, v)
+  end
+  local o_mp = setmetatable({ _ = {} }, cls)
+  o_mp.mp_field = 555
+  _G.rawset = orig_rawset
+  assert(custom_rawset_hits >= 1 and o_mp.mp_field == 555)
+
+  -- Debug call hook must still observe __index / __newindex calls!
+  local hook_calls = 0
+  local o_hk = setmetatable({ _ = {} }, cls)
+  debug.sethook(function() hook_calls = hook_calls + 1 end, "c")
+  o_hk.hk_x = 12
+  local hk_m = o_hk.Sum
+  debug.sethook()
+  assert(hook_calls >= 2 and hk_m == cls.Sum and o_hk.hk_x == 12)
+
+  -- Custom __index / __newindex that looks similar MUST NOT falsely match!
+  local custom_hits = 0
+  local custom_cls = {
+    __index = function(t, k) custom_hits = custom_hits + 1; return "custom:" .. k end,
+    __newindex = function(t, k, v) custom_hits = custom_hits + 1; rawset(t, k, v + 1) end,
+  }
+  local o_c = setmetatable({ _ = {} }, custom_cls)
+  o_c.z = 10
+  assert(o_c.z == 11 and o_c.miss == "custom:miss" and custom_hits == 2)
+end
+
+-- 18. V3 Tier-2 -> Tier-1 Native Call Bridge (BC_FNEW / PROTO_NOJIT / Recursive Callees!)
+do
+  -- 18a. floater._ctor pattern: mutable captured upvalue BC_FNEW called from hot Tier-2 loop
+  local function floater_ctor(obj, x)
+    local acc = x
+    obj.inc = function(d) acc = acc + d; return acc end
+    acc = acc + 10
+    return acc, acc * 2
+  end
+  local sum1, sum2 = 0, 0
+  for i = 1, 500 do
+    local o = {}
+    local a, b = floater_ctor(o, i)
+    sum1 = sum1 + a + o.inc(3)
+    sum2 = sum2 + b
+  end
+  local e1, e2 = 0, 0
+  for i = 1, 500 do
+    e1 = e1 + (i + 10) + (i + 13)
+    e2 = e2 + (i + 10) * 2
+  end
+  assert(sum1 == e1 and sum2 == e2)
+
+  -- 18b. Error thrown inside bridged BC_FNEW callee unwinds cleanly through Tier-2 trace!
+  local function fnew_maybe_err(x)
+    local c = x
+    local f = function() c = c + 1; return c end
+    if x == 250 then error("BRIDGE_BOOM") end
+    c = c + 5
+    return f()
+  end
+  local ok_b, err_b = pcall(function()
+    local s = 0
+    for i = 1, 400 do
+      s = s + fnew_maybe_err(i)
+    end
+    return s
+  end)
+  assert(not ok_b and tostring(err_b):find("BRIDGE_BOOM", 1, true))
+
+  -- 18c. Recursive tree traversal called from hot Tier-2 loop!
+  local function tree_sum(node)
+    local s = node.v
+    if node.ch then
+      for i = 1, #node.ch do
+        s = s + tree_sum(node.ch[i])
+      end
+    end
+    return s
+  end
+  local function make_tree(d)
+    if d == 0 then return { v = 1 } end
+    return { v = d, ch = { make_tree(d - 1), make_tree(d - 1) } }
+  end
+  local root = make_tree(4)
+  local expected_one = tree_sum(root)
+  local total = 0
+  for i = 1, 400 do
+    total = total + tree_sum(root)
+  end
+  assert(total == expected_one * 400)
+end
+
 print("CONFORMANCE_MJIT_OK")

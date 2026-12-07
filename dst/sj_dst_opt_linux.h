@@ -687,6 +687,77 @@ int sj_bt_color_constraints(int32_t n_bodies, const uint8_t *body_is_dyn,
                             int32_t *out_fric_overflow,
                             SjBtColorPlan *out_plan);
 
+/* Round 16 (Opts 59A, 59B, 59C, 59D): Precision C++ Engine Surgery kernels */
+
+/* Opt 59A + 59D-4: Batch event-name string cache (64-slot O(1) open-addressed, zero interning) */
+#define SJ_EMWU_EV_CACHE_SIZE 64u
+#define SJ_EMWU_EV_HT_SIZE    128u
+#define SJ_EMWU_EV_HT_MASK    (SJ_EMWU_EV_HT_SIZE - 1u)
+
+typedef struct SjEmwuEvCache {
+  const char *cstr[SJ_EMWU_EV_CACHE_SIZE];
+  uint32_t    len[SJ_EMWU_EV_CACHE_SIZE];
+  const void *gstr[SJ_EMWU_EV_CACHE_SIZE];
+  uint8_t     ht[SJ_EMWU_EV_HT_SIZE]; /* 0 = empty, else index + 1 */
+  uint32_t    cnt;
+} SjEmwuEvCache;
+
+const void *sj_emwu_ev_cache_lookup(const SjEmwuEvCache *cache,
+                                    const char *s, uint32_t len);
+int         sj_emwu_ev_cache_insert(SjEmwuEvCache *cache,
+                                    const char *s, uint32_t len,
+                                    const void *gstr);
+uint64_t    sj_fastmod_u32_compute_inv(uint32_t d);
+uint32_t    sj_fastmod_u32(uint32_t n, uint64_t inv, uint32_t d);
+
+/* Opt 59B-2: OnEntityWake/Sleep sleepstatepending-clearing skip decision */
+int sj_wake_skip_clear_pending_decide(int stock_ok, int mt_no_newindex,
+                                      int has_any_field, int has_ev,
+                                      int comps_no_wake);
+
+/* Opt 59B-3: 16-slot direct-mapped (mgr, comp_vtbl) -> (awake_vec, ai) cache */
+#define SJ_COMP_VTBL_CACHE_SIZE 16u
+
+typedef struct SjCompVtblAwakeSlot {
+  const void *mgr;
+  const void *vtbl;
+  void       *vec;
+  SjAwakeIndex *ai;
+} SjCompVtblAwakeSlot;
+
+const SjCompVtblAwakeSlot *sj_comp_vtbl_awake_lookup(
+    const SjCompVtblAwakeSlot *slots, const void *mgr, const void *vtbl);
+void sj_comp_vtbl_awake_insert(SjCompVtblAwakeSlot *slots,
+                               const void *mgr, const void *vtbl,
+                               void *vec, SjAwakeIndex *ai);
+
+/* Opt 59C-1: Continuous rigid-body AABB SSE2 merge (m_worldTransform + m_interp) */
+void sj_bt_merge_aabb_sse2(float mn[4], float mx[4],
+                           const float mn2[4], const float mx2[4]);
+
+/* Opt 59C-2: O(M) stable counting sort of Bullet manifolds by islandId */
+int sj_bt_counting_sort_manifolds(void **mans, int n, const int32_t *ids,
+                                  void **tmp, uint32_t *counts,
+                                  size_t counts_cap);
+
+/* Opt 59C-3: Dominant-island-only giant solver gate (lets LPT parallelize medium islands) */
+int sj_bt_should_parallel_giant_island_v2(int man_cnt, int has_kinematic,
+                                          int num_threads, int total_par_mans);
+
+/* Opt 59D-1: Bit-exact stationary motion-state SetPosition skip decision */
+int sj_bt_sync_motion_can_skip_pos(float nx, float ny, float nz,
+                                   const float tr_lpos[3],
+                                   const float tr_wpos[3],
+                                   uint16_t dirty_flags,
+                                   const void *parent,
+                                   const void *foll_beg,
+                                   const void *foll_end);
+
+/* Opt 59D-2: Read-only stackless btQuantizedBvh leaf-overlap query (for parallel narrowphase) */
+int sj_bt_quantized_bvh_has_overlap(const uint8_t *bvh,
+                                    const float aabb_min[3],
+                                    const float aabb_max[3]);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */
