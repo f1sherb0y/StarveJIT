@@ -313,6 +313,13 @@ def main():
     print("  [PASS] test_r3_tnew.lua (Win64 STARVEJIT_TNEW_PRESIZE=1 JIT/interp)")
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_r8_trace_gc_safety.lua"),
                   "CONFORMANCE_R8_TRACE_GC_SAFETY_OK")
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_r9_vm_opt.lua"),
+                  "CONFORMANCE_R9_VM_OPT_OK")
+    r10_path = os.path.join(ROOT, "tests", "conformance", "test_r10_vm_opt.lua")
+    test_lua_file(r10_path, "CONFORMANCE_R10_VM_OPT_OK")
+    assert "CONFORMANCE_R10_VM_OPT_OK" in run_sj([r10_path], extra_env={"STARVEJIT_TNEW_PRESIZE": "1"})
+    assert "CONFORMANCE_R10_VM_OPT_OK" in run_sj(["-joff", r10_path], extra_env={"STARVEJIT_TNEW_PRESIZE": "1"})
+    print("  [PASS] test_r10_vm_opt.lua (Win64 STARVEJIT_TNEW_PRESIZE=1 JIT/interp)")
     test_hostile_luac()
     test_cross_vm_dump_and_260k()
     test_jit_speedup()

@@ -615,6 +615,15 @@ def main():
     test_r8_vm_opt()
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_r8_trace_gc_safety.lua"),
                   "CONFORMANCE_R8_TRACE_GC_SAFETY_OK")
+    test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_r9_vm_opt.lua"),
+                  "CONFORMANCE_R9_VM_OPT_OK")
+    r10_path = os.path.join(ROOT, "tests", "conformance", "test_r10_vm_opt.lua")
+    test_lua_file(r10_path, "CONFORMANCE_R10_VM_OPT_OK")
+    env_r10 = os.environ.copy()
+    env_r10["STARVEJIT_TNEW_PRESIZE"] = "1"
+    assert "CONFORMANCE_R10_VM_OPT_OK" in run([SJ, r10_path], env=env_r10, timeout=60)
+    assert "CONFORMANCE_R10_VM_OPT_OK" in run([SJ, "-joff", r10_path], env=env_r10, timeout=60)
+    print("  [PASS] test_r10_vm_opt.lua (STARVEJIT_TNEW_PRESIZE=1 JIT/interp)")
     test_hostile_luac_fuzz()
     test_cross_vm_tsetm_dump()
     test_large_static_dump()

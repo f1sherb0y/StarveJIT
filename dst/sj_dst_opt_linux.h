@@ -368,6 +368,112 @@ int      sj_ushort_vec_diff(const uint16_t *old_arr, size_t old_n,
 /* Opt 35: AnimState RGBA packing kernel (for SetAddColour / SetMultColour fast-path) */
 uint32_t sj_anim_pack_rgba(double r, double g, double b, double a);
 
+/* Opt 37: SG/Brain-aware PushEvent skip decision kernel */
+int sj_push_event_skip_decide_ex(int stock_ok, int has_method_override,
+                                 int has_listener, int sg_listens,
+                                 int brain_listens);
+
+/* Opt 38: O(1) noop-pool check & headless SoundEmitter empty-check kernels */
+int sj_postupdate_pool_is_noop(void *const *begin, void *const *end,
+                               void *noop_fn);
+int sj_sound_emitter_is_empty(const uint8_t *comp);
+
+/* Opt 39: Main-thread lock-free slab allocator, SetPristine RB-tree walk &
+   NetworkComponent fast visibility reject kernels */
+#define SJ_SLAB_MAX_CHUNKS 64u
+
+typedef struct SjSlabChunk {
+  uintptr_t base;
+  uintptr_t end;
+} SjSlabChunk;
+
+typedef struct SjSlabPool {
+  size_t elem_size;
+  size_t chunk_elems;
+  void *freelist;
+  uint8_t *bump;
+  uint8_t *bump_end;
+  uintptr_t min_addr;
+  uintptr_t max_addr;
+  uint32_t nchunks;
+  SjSlabChunk chunks[SJ_SLAB_MAX_CHUNKS];
+} SjSlabPool;
+
+void  sj_slab_init(SjSlabPool *p, size_t elem_size, size_t chunk_elems);
+void  sj_slab_free_all(SjSlabPool *p);
+void *sj_slab_alloc(SjSlabPool *p);
+int   sj_slab_owns(const SjSlabPool *p, const void *ptr);
+int   sj_slab_free(SjSlabPool *p, void *ptr);
+
+uint64_t sj_set_pristine_clear_rbtree(void *header, void *leftmost,
+                                      uint64_t max_nodes);
+int      sj_netcomp_vis_fast_reject(const uint8_t *net, uint64_t unassigned_sa);
+
+/* Opt 40: TagSet sorted binary-search & early-exit remove + AnimState RGBA skip */
+int sj_tagset_contains_u32(const uint32_t *arr, uint32_t n, uint32_t target);
+int sj_tagset_try_remove_u32(uint32_t *arr, uint32_t *n_ptr, uint8_t *dirty_ptr,
+                             uint32_t target);
+int sj_anim_colour_unchanged(uint32_t current_rgba, double r, double g,
+                             double b, double a, uint32_t *out_rgba);
+
+/* Opt 41: Traceable SpawnPrefab fast-path decision kernel */
+int sj_spawn_wrapper_should_fastpath(int has_skin, int has_skin_id,
+                                     int has_creator, int name_is_str,
+                                     int can_fast_spawn);
+
+/* Opt 42: Multi-Threaded Bullet Physics worker pool, island LPT partitioner,
+   and deterministic narrowphase staged/serial index merge kernels */
+#define SJ_BT_POOL_MAX_THREADS 8
+
+typedef void (*sj_bt_job_fn)(int tid, int nthreads, void *ctx);
+
+typedef struct SjBtPool SjBtPool;
+
+SjBtPool *sj_bt_pool_create(int num_threads);
+int       sj_bt_pool_num_threads(const SjBtPool *pool);
+void      sj_bt_pool_run(SjBtPool *pool, sj_bt_job_fn fn, void *ctx);
+void      sj_bt_pool_destroy(SjBtPool *pool);
+
+void sj_bt_partition_islands_lpt(const int *man_counts, int n_islands,
+                                 int n_workers, int *out_worker_of_island);
+size_t sj_bt_merge_staged_and_serial_order(const uint32_t *staged_idxs,
+                                           size_t n_staged,
+                                           const uint32_t *serial_idxs,
+                                           size_t n_serial,
+                                           uint32_t *out_idxs,
+                                           uint8_t *out_is_serial);
+
+/* Opt 43: Class(Brain) / StateGraphInstance shallow-copy metatable verification */
+int sj_ev_verify_class_method_decide(int raw_is_nil, int raw_matches_stock,
+                                     int mt_is_table, int mt_index_is_self,
+                                     int mt_method_matches_stock,
+                                     int events_is_plain_table);
+
+/* Opt 44: Zero-copy SpatialHash::QueryTwoCircles & CheckSleepers kernels */
+const SjSpatialCell *sj_spatial_lower_bound(const SjSpatialCell *begin,
+                                            const SjSpatialCell *end,
+                                            int32_t cx, int32_t cz);
+int sj_spatial_cell_in_two_circles(int32_t cx, int32_t cz, float cell_size,
+                                   float c1x, float c1z, float c2x, float c2z,
+                                   float r1, float r2, float pad);
+int sj_sleep_unchanged_skip_decide(int num_clients, int prev_state,
+                                   int final_state, int cur_is_sleeping);
+
+/* Opt 45: AutoConstructByQuery O(N log N) bulk OrderedList merge & pacing gate */
+typedef struct SjMockLsr {
+  void *replica;
+  uint64_t f8;
+  uint64_t f10;
+} SjMockLsr;
+
+uint32_t sj_conn_ol_bulk_merge(SjMockLsr *const *old_arr, uint32_t n_old,
+                               SjMockLsr **new_arr, uint32_t n_new,
+                               SjMockLsr **out_arr,
+                               uint32_t (*get_key)(const void *replica));
+int sj_qrl_should_early_break(uint32_t n_cons, uint32_t budget,
+                              int time_guard_on, uint64_t elapsed_ns,
+                              uint64_t limit_ns);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */
