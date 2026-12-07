@@ -8,7 +8,8 @@
 **   AddressOfEntryPoint = 0x0043a0ac
 **   ImageBase           = 0x140000000
 **
-** Wave 1 + Wave 2 Optimizations (zero network protocol changes, zero Lua edits):
+** Wave 1 + Wave 2 + Wave 3 Optimizations (full Linux-Server parity; zero
+** network protocol changes, zero Lua edits):
 **   Opt 1:  Bullet Physics 5-layer fix
 **             - O(degree) per-proxy adjacency index (btHashedOverlappingPairCache)
 **             - btDbvtBroadphase::m_deferedcollide = 1 (ctor + resetPool)
@@ -23,18 +24,29 @@
 **   Opt 7:  Zero-copy SpatialHash::QueryCircle (both cached & raw visitors)
 **   Opt 8:  SimProxy::FindEntities fast path (eliminates Klei's dead 2nd query
 **           + batched starvejit_table_gather_ints)
-**   Opt 9:  Fast Luna<T>::thunk cached-metatable dispatch (14 server classes)
-**   Opt 10: Win64 Direct-Bridge (160+ verified zero-Lua-reentry C++ leaves
-**           with mandatory Opt 64A wake/sleep leaf-safety guards)
+**   Opt 9:  Zero-Lua-API Luna<T>::thunk cached-metatable dispatch (33 server
+**           proxy & net_* classes, coroutine-safe global_State* cache)
+**   Opt 10: Win64 Direct-Bridge (216 verified zero-Lua-reentry C++ leaves
+**           across 27 classes, with mandatory Opt 64A wake/sleep leaf guards)
 **   Opt 11: Win32 mmap ZIP EOCD/CD O(1) index + reusable LLP64 zlib z_stream
 **           engine (verified against DST's statically linked zlib 1.2.3)
 **   Opt 12: cAnimManager::FindBuild & FindAnim self-verifying O(1) index caches
 **   Opt 13: Fast C++ proxy paths: EntityProxy::HasAnyTag/HasAllTags/SetParent,
 **           PhysicsProxy::SetCollisionMask, PathfinderProxy::IsClear,
 **           SimProxy::FindEntities_Registered (reusable buffer + gather_ints)
-**   Opt 14: Connection_RM3::SendSerializeIfChanged 11-class clean-entity skip
+**   Opt 14: RM3 v3 Serialization Pipeline:
+**             - Connection_RM3::SendSerializeIfChanged 11-class clean-entity skip
+**             - cNetworkComponent::Serialize incremental clean-component & deferred
+**               trailing-zero-header elimination
+**             - cNetworkComponent::PostSerialize zero-virtual-call inlined bit-clears
+**               for 10/11 networked component classes
 **   Opt 15: cEntityManager::Update & WallUpdate O(1) noop pool skip
 **   Opt 16: NetVar scalar + net_string fast set/set_local (nv-lua-set-fast)
+**   Opt 17: Bullet Step Pipeline Fast (bullet-step-fast):
+**             - btRigidBody::applyDamping zero-damping skip + bit-exact powf cache
+**             - btRigidBody::predictIntegratedTransform zero-angVel fast path
+**             - btDiscreteDynamicsWorld::createPredictiveContacts CCD pre-check
+**             - btUnionFind::sortIslands O(N) counting sort + already-sorted check
 **
 ** Every target RVA, prologue byte sequence, vtable slot, and .data function
 ** pointer is verified before patching a single byte. Any mismatch cleanly
@@ -276,12 +288,43 @@ int sj_srv_rm3_send_serialize_decide(int is_netcomp_vtbl, int has_net_id,
                                      uint32_t last_mode, uint32_t bs_bits,
                                      int all_clean);
 
+/* Opt 14 v3: RM3 inlined PostSerialize, Uses32BitSize, and length-header writer */
+int  sj_srv_rm3_comp_postser_inline(uint8_t *comp, uintptr_t exe_base);
+int  sj_srv_rm3_comp_uses_u32_size(const uint8_t *comp, uintptr_t exe_base);
+void sj_srv_rm3_bs_write_len_hdr(uint8_t *buf, uint32_t bit_ofs,
+                                 uint32_t len_bits, int is32, int is_net_order);
+
 /* Opt 16: Scalar NetVar value-apply kernel (returns 1 if MarkDirty needed) */
 int sj_srv_nv_apply_f32(uint8_t *nv, float v, int is_local);
 int sj_srv_nv_apply_u8(uint8_t *nv, uint8_t v, int is_local);
 int sj_srv_nv_apply_u16(uint8_t *nv, uint16_t v, int is_local);
 int sj_srv_nv_apply_u32(uint8_t *nv, uint32_t v, int is_local);
 int32_t sj_srv_dir_anim_get_facing(void *proxy, double *out);
+
+/* Opt 17: Bullet Step Pipeline Fast (bullet-step-fast) kernels */
+#define SJ_SRV_BT_DAMP_CACHE_SIZE 8u
+
+typedef struct SjSrvBtDampCacheSlot {
+  uint32_t damp_bits;
+  uint32_t dt_bits;
+  float    factor;
+  uint32_t valid;
+} SjSrvBtDampCacheSlot;
+
+typedef struct SjSrvBtDampCache {
+  SjSrvBtDampCacheSlot slots[SJ_SRV_BT_DAMP_CACHE_SIZE];
+} SjSrvBtDampCache;
+
+typedef struct SjSrvBtUfElem {
+  int32_t m_id;
+  int32_t m_sz;
+} SjSrvBtUfElem;
+
+float sj_srv_bt_damping_factor_cached(SjSrvBtDampCache *c, float damp, float dt);
+int   sj_srv_bt_predict_integrated_zero_angvel(const uint8_t *body, float dt,
+                                               uint8_t *out_tr);
+int   sj_srv_bt_uf_sort_islands_kernel(SjSrvBtUfElem *elems, int n,
+                                       int32_t *counts, SjSrvBtUfElem *tmp);
 
 #endif /* STARVEJIT_WIN64_SRV_UNIT_TEST */
 

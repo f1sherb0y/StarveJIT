@@ -930,9 +930,226 @@ static void test_netvar_fast_kernels(void)
   CHECK(sj_srv_nv_apply_u32(nv, 0xdeadbeefu, 0) == 1 && *(uint32_t *)(nv + 0x40) == 0xdeadbeefu, "net_uint set");
 }
 
+/* =========================================================================
+** [14] Opt 14 v3: RM3 Inlined PostSerialize, Uses32BitSize, & Len Header
+** ========================================================================= */
+static void test_rm3_v3_kernels(void)
+{
+  static uint8_t fake_img[0x460000];
+  uintptr_t base = (uintptr_t)fake_img;
+  uint8_t comp[0x200];
+  uint8_t bs_buf[16];
+  static const uintptr_t all_vtbls[] = {
+    0x44d8f0UL, 0x44d9b0UL, 0x44db30UL, 0x44e7a0UL, 0x44e970UL, 0x453eb0UL,
+    0x454390UL, 0x454930UL, 0x454db0UL, 0x455780UL, 0x455c00UL, 0x457410UL
+  };
+  size_t i;
+
+  printf("[14] Testing Opt 14 v3 RM3 PostSerialize, Uses32BitSize, & length headers...\n");
+  memset(fake_img, 0, sizeof(fake_img));
+  for (i = 0; i < sizeof(all_vtbls) / sizeof(all_vtbls[0]); i++) {
+    *(void **)(fake_img + all_vtbls[i] + 0x80) = (void *)(base + 0x22b070UL);
+    *(void **)(fake_img + all_vtbls[i] + 0x90) =
+        (all_vtbls[i] == 0x457410UL) ? (void *)(base + 0x37b600UL)
+                                     : (void *)(base + 0x033b90UL);
+  }
+  /* Non-networked component vtable at 0x440000 */
+  *(void **)(fake_img + 0x440000UL + 0x80) = (void *)(base + 0x30e690UL);
+
+  /* Uses32BitSize check */
+  memset(comp, 0, sizeof(comp));
+  *(void **)comp = (void *)(base + 0x453eb0UL);
+  CHECK(sj_srv_rm3_comp_uses_u32_size(comp, base) == 0, "RM3 v3 Transform uses 16-bit len");
+  *(void **)comp = (void *)(base + 0x457410UL);
+  CHECK(sj_srv_rm3_comp_uses_u32_size(comp, base) == 1, "RM3 v3 MapExplorer uses 32-bit len");
+  *(void **)comp = (void *)(base + 0x440000UL);
+  CHECK(sj_srv_rm3_comp_uses_u32_size(comp, base) == -1, "RM3 v3 unknown uses -1");
+
+  /* Non-networked PostSerialize -> inline skip */
+  CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1, "RM3 v3 non-net PostSer inline");
+
+  /* Transform PostSerialize: p30==NULL inline, p30!=NULL fallback */
+  memset(comp, 0, sizeof(comp));
+  *(void **)comp = (void *)(base + 0x453eb0UL);
+  *(uint16_t *)(comp + 0x1b8) = 0x0001u;
+  *(uint16_t *)(comp + 0x1ba) = 0xffffu;
+  CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1, "RM3 v3 Transform PostSer inline");
+  CHECK(*(uint16_t *)(comp + 0x1b8) == 0xef9fu && *(uint16_t *)(comp + 0x1ba) == 0u,
+        "RM3 v3 Transform PostSer mask exact");
+  *(void **)(comp + 0x30) = (void *)(uintptr_t)0x1234;
+  CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 0, "RM3 v3 Transform p30!=NULL fallback");
+
+  /* AnimState PostSerialize */
+  memset(comp, 0, sizeof(comp));
+  *(void **)comp = (void *)(base + 0x454930UL);
+  *(uint32_t *)(comp + 0x90) = 1u; /* != 2 -> sets bit 4 when r&4==0 and comp[0x99]==0 */
+  *(uint32_t *)(comp + 0x9c) = 0x00000000u;
+  *(uint32_t *)(comp + 0xa0) = 0x61010021u;
+  CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1, "RM3 v3 AnimState PostSer inline");
+  CHECK(*(uint32_t *)(comp + 0x9c) == 0x61010025u && *(uint32_t *)(comp + 0xa0) == 0u,
+        "RM3 v3 AnimState PostSer exact bits");
+
+  /* Physics PostSerialize */
+  memset(comp, 0, sizeof(comp));
+  *(void **)comp = (void *)(base + 0x454db0UL);
+  *(uint16_t *)(comp + 0xb2) = 0x0401u;
+  *(uint16_t *)(comp + 0xb4) = 0x0403u;
+  CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1, "RM3 v3 Physics PostSer inline");
+  CHECK(*(uint16_t *)(comp + 0xb2) == 0x0002u && *(uint16_t *)(comp + 0xb4) == 0u,
+        "RM3 v3 Physics PostSer exact bits");
+
+  /* SoundEmitter PostSerialize (MSVC offsets 0x7b/0x7a!) */
+  memset(comp, 0, sizeof(comp));
+  *(void **)comp = (void *)(base + 0x454390UL);
+  comp[0x7a] = 0x03u;
+  comp[0x7b] = 0xffu;
+  CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1, "RM3 v3 SoundEmitter PostSer inline");
+  CHECK(comp[0x7a] == 0x01u && comp[0x7b] == 0u, "RM3 v3 SoundEmitter MSVC 0x7a/0x7b exact");
+
+  /* DynShadow / MiniMap / Light / LightWatcher / Follower / MapExplorer / ShardClient */
+  memset(comp, 0, sizeof(comp));
+  *(void **)comp = (void *)(base + 0x44d8f0UL);
+  comp[0x29] = 0x01u; comp[0x2a] = 0x05u;
+  CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1 && comp[0x29] == 0x04u && comp[0x2a] == 0u,
+        "RM3 v3 DynShadow PostSer exact");
+
+  memset(comp, 0, sizeof(comp));
+  *(void **)comp = (void *)(base + 0x44e970UL);
+  comp[0x39] = 0x02u; comp[0x3a] = 0x07u;
+  CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1 && comp[0x39] == 0x05u && comp[0x3a] == 0u,
+        "RM3 v3 MiniMap PostSer exact");
+
+  memset(comp, 0, sizeof(comp));
+  *(void **)comp = (void *)(base + 0x44e7a0UL);
+  comp[0x37] = 0x41u; comp[0x38] = 0x47u;
+  CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1 && comp[0x37] == 0x06u && comp[0x38] == 0u,
+        "RM3 v3 Light PostSer exact");
+
+  memset(comp, 0, sizeof(comp));
+  *(void **)comp = (void *)(base + 0x455c00UL);
+  comp[0x4c] = 0x01u; comp[0x4d] = 0x06u;
+  CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1 && comp[0x4c] == 0x07u && comp[0x4d] == 0u,
+        "RM3 v3 LightWatcher PostSer exact");
+
+  memset(comp, 0, sizeof(comp));
+  *(void **)comp = (void *)(base + 0x44db30UL);
+  comp[0x20] = 0x03u;
+  CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1 && comp[0x20] == 0x01u,
+        "RM3 v3 Follower PostSer exact");
+
+  memset(comp, 0, sizeof(comp));
+  *(void **)comp = (void *)(base + 0x457410UL);
+  CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 1, "RM3 v3 MapExplorer PostSer noop");
+
+  memset(comp, 0, sizeof(comp));
+  *(void **)comp = (void *)(base + 0x455780UL);
+  CHECK(sj_srv_rm3_comp_postser_inline(comp, base) == 0, "RM3 v3 ShardClient fallback");
+
+  /* BitStream length header writer (16-bit & 32-bit, BE & LE) */
+  memset(bs_buf, 0, sizeof(bs_buf));
+  sj_srv_rm3_bs_write_len_hdr(bs_buf, 0u, 0x1234u, 0, 0); /* BE 16 */
+  CHECK(bs_buf[0] == 0x12u && bs_buf[1] == 0x34u, "RM3 v3 len16 BE");
+  sj_srv_rm3_bs_write_len_hdr(bs_buf, 16u, 0x1234u, 0, 1); /* LE 16 */
+  CHECK(bs_buf[2] == 0x34u && bs_buf[3] == 0x12u, "RM3 v3 len16 LE");
+  sj_srv_rm3_bs_write_len_hdr(bs_buf, 32u, 0x12345678u, 1, 0); /* BE 32 */
+  CHECK(bs_buf[4] == 0x12u && bs_buf[5] == 0x34u && bs_buf[6] == 0x56u && bs_buf[7] == 0x78u,
+        "RM3 v3 len32 BE");
+  sj_srv_rm3_bs_write_len_hdr(bs_buf, 64u, 0x12345678u, 1, 1); /* LE 32 */
+  CHECK(bs_buf[8] == 0x78u && bs_buf[9] == 0x56u && bs_buf[10] == 0x34u && bs_buf[11] == 0x12u,
+        "RM3 v3 len32 LE");
+}
+
+/* =========================================================================
+** [15] Opt 17: Bullet Step Pipeline Fast (bullet-step-fast) Kernels
+** ========================================================================= */
+static void test_bullet_step_fast_kernels(void)
+{
+  SjSrvBtDampCache cache;
+  uint8_t body[0x200];
+  uint8_t out_tr[0x40];
+  SjSrvBtUfElem elems[64], tmp[64];
+  int32_t counts[64];
+  uint32_t seed = 0x9e3779b9u;
+  int trial, i;
+
+  printf("[15] Testing Opt 17 Bullet Step Pipeline Fast (damping, predictInt, sortIslands)...\n");
+  memset(&cache, 0, sizeof(cache));
+  CHECK(sj_srv_bt_damping_factor_cached(&cache, 0.0f, 1.0f / 30.0f) == 1.0f, "bt damp=0 -> 1.0f");
+  {
+    float dt = 1.0f / 30.0f;
+    float d1 = 0.25f;
+    float ref = powf(1.0f - d1, dt);
+    float f1 = sj_srv_bt_damping_factor_cached(&cache, d1, dt);
+    float f2 = sj_srv_bt_damping_factor_cached(&cache, d1, dt);
+    CHECK(memcmp(&f1, &ref, 4) == 0 && memcmp(&f2, &ref, 4) == 0,
+          "bt damping cache bit-exact match (miss & hit)");
+  }
+
+  /* MSVC btRigidBody::predictIntegratedTransform zero-angVel fast path */
+  memset(body, 0, sizeof(body));
+  memset(out_tr, 0xaa, sizeof(out_tr));
+  /* 3x3 identity basis at +0x10..+0x38, origin at +0x40..+0x48 */
+  *(float *)(body + 0x10) = 1.0f;
+  *(float *)(body + 0x24) = 2.0f;
+  *(float *)(body + 0x38) = 3.0f;
+  *(float *)(body + 0x40) = 10.0f;
+  *(float *)(body + 0x44) = 20.0f;
+  *(float *)(body + 0x48) = 30.0f;
+  *(float *)(body + 0x160) = 6.0f;
+  *(float *)(body + 0x164) = -3.0f;
+  *(float *)(body + 0x168) = 12.0f;
+  *(float *)(body + 0x170) = -0.0f; /* negative zero must still take fast path! */
+  CHECK(sj_srv_bt_predict_integrated_zero_angvel(body, 0.5f, out_tr) == 1,
+        "bt predictIntegrated zero-angVel fast path");
+  CHECK(*(float *)(out_tr + 0x00) == 1.0f && *(float *)(out_tr + 0x14) == 2.0f &&
+        *(float *)(out_tr + 0x28) == 3.0f &&
+        fabsf(*(float *)(out_tr + 0x30) - 13.0f) < 1e-6f &&
+        fabsf(*(float *)(out_tr + 0x34) - 18.5f) < 1e-6f &&
+        fabsf(*(float *)(out_tr + 0x38) - 36.0f) < 1e-6f,
+        "bt predictIntegrated MSVC offsets exact");
+  /* In-place aliasing safety: out_tr == body + 0x10 */
+  CHECK(sj_srv_bt_predict_integrated_zero_angvel(body, 0.5f, body + 0x10) == 1 &&
+        fabsf(*(float *)(body + 0x40) - 13.0f) < 1e-6f,
+        "bt predictIntegrated aliasing safe");
+  /* Non-zero angular velocity -> bailout to stock */
+  *(float *)(body + 0x174) = 0.01f;
+  CHECK(sj_srv_bt_predict_integrated_zero_angvel(body, 0.5f, out_tr) == 0,
+        "bt predictIntegrated nonzero angVel bails out");
+
+  /* O(N) UnionFind::sortIslands: already-sorted + 500 random graphs + OOB bailout */
+  for (i = 0; i < 16; i++) { elems[i].m_id = i; elems[i].m_sz = i; }
+  CHECK(sj_srv_bt_uf_sort_islands_kernel(elems, 16, NULL, NULL) == 1,
+        "bt UF already-sorted needs no scratch buffers");
+
+  for (trial = 0; trial < 500; trial++) {
+    int n = 2 + (int)(trial % 63);
+    int64_t sum_sz_before = 0, sum_sz_after = 0;
+    for (i = 0; i < n; i++) {
+      seed = seed * 1664525u + 1013904223u;
+      /* Valid DAG parent (parent <= i guarantees cycle-free roots) */
+      elems[i].m_id = (i == 0) ? 0 : (int32_t)(seed % (uint32_t)(i + 1));
+      elems[i].m_sz = i * 7 + 3;
+      sum_sz_before += elems[i].m_sz;
+    }
+    CHECK(sj_srv_bt_uf_sort_islands_kernel(elems, n, counts, tmp) == 1,
+          "bt UF random sort ok");
+    for (i = 0; i < n; i++) {
+      sum_sz_after += elems[i].m_sz;
+      if (i > 0)
+        CHECK(elems[i - 1].m_id <= elems[i].m_id, "bt UF sorted non-decreasing");
+    }
+    CHECK(sum_sz_before == sum_sz_after, "bt UF element payload preserved");
+  }
+
+  /* Out-of-bounds parent -> safe fallback (0) */
+  elems[0].m_id = 999;
+  CHECK(sj_srv_bt_uf_sort_islands_kernel(elems, 4, counts, tmp) == 0,
+        "bt UF OOB parent returns 0");
+}
+
 int main(void)
 {
-  printf("=== StarveJIT Win64 Dedicated Server Opt Wave 1 + Wave 2 Unit Tests ===\n");
+  printf("=== StarveJIT Win64 Dedicated Server Opt Wave 1 + Wave 2 + Wave 3 Unit Tests ===\n");
   test_msvc_layouts();
   test_bullet_adj();
   test_bullet_substeps_and_slab();
@@ -946,6 +1163,8 @@ int main(void)
   test_multitag_and_pf_flags();
   test_rm3_clean_kernels();
   test_netvar_fast_kernels();
+  test_rm3_v3_kernels();
+  test_bullet_step_fast_kernels();
 
   printf("\n=== Summary: %d/%d assertions passed (%d failed) ===\n",
          g_tests_run - g_tests_failed, g_tests_run, g_tests_failed);
