@@ -25,6 +25,11 @@ void sj_dst_opt_linux_init(uintptr_t pie_base);
 struct lua_State;
 int sj_dst_opt_linux_register_direct(struct lua_State *L);
 
+/* Must be invoked before lua_close(L) to purge all Lua-state / global_State /
+   registry-ref / raw GC object caches (prevents pointer-reuse ABA bugs when
+   a subsequent lua_newstate() returns the exact same L address). */
+void sj_dst_opt_on_lua_close(struct lua_State *L);
+
 #ifdef STARVEJIT_OPT_UNIT_TEST
 
 /* Expose pure algorithmic kernels directly for host C unit testing. */
@@ -1194,6 +1199,45 @@ void     sj_bt_compound_calc_inertia_r25(const float local_aabb_min[3],
                                          const float local_aabb_max[3],
                                          float margin, float mass,
                                          float out_inertia[3]);
+
+/* Round 26 (Opts 69A-69E): Direct-Bridge R26 (+6 new + upgraded PlayAnimation),
+   Fused Bullet integrateTransforms/updateInertiaTensor/updateActivationState,
+   EMPU v6 (Phase B Batch Awake-Add + Phase D No-Op OnRemoveEntity Skip +
+   cComponentAllocator::Free Dead-Loop Bypass), Sleep Verify O(1) Cache +
+   SetParent No-Op Skip + FindEntities SSE2 Register Tag Matcher, and
+   Spawn R26 (CreateEntity 1-slot table + EntityProxy 32B slab +
+   cTransformMotionState 80B slab + AnimState::OnAttach zero-vcall). */
+
+/* Opt 69B-1: Zero-angVel/no-CCD fused integrateTransforms + proceedToTransform
+   body kernel (skips updateInertiaTensor since basis is unchanged).
+   Returns 1 if handled inline, 0 if caller must run stock predict+proceed. */
+int sj_bt_integrate_body_zero_angvel_r26(uint8_t *body, float dt, int use_ccd);
+
+/* Opt 69B-2: Identity-basis / zero-invInertiaLocal fast path for
+   btRigidBody::updateInertiaTensor (0x36ed70).
+   Returns 1 if handled inline, 0 to fall back to stock 0x36ed70. */
+int sj_bt_update_inertia_tensor_fast_r26(uint8_t *body);
+
+/* Opt 69B-3: Bit-exact single-body btDiscreteDynamicsWorld::updateActivationState
+   kernel (0x364240..0x364420) with inlined setActivationState (0x38e530). */
+void sj_bt_update_activation_body_r26(uint8_t *body, float dt,
+                                      uint8_t disable_deact, float deact_time);
+
+/* Opt 69C-2: Decision kernel for skipping stock Lua OnRemoveEntity(guid) in
+   EMPU Phase D Pass 1e (returns 1 iff guaranteed zero-effect no-op). */
+int sj_pd_can_skip_on_remove_r26(int stock_fn_ok, int ents_plain, int pcc_plain,
+                                 int ents_has_guid, int pcc_has_guid);
+
+/* Opt 69D-3: Single-pass SSE2 register-resident tag matcher for Sim::FindEntities
+   (loads each 4-tag chunk of etags once and compares against pre-splatted
+   must/cant/oneof vectors in XMM registers). */
+int sj_find_ent_match_tags_sse2_r26(const uint32_t *etags, uint32_t ecnt,
+                                    const uint32_t *must, uint32_t n_must,
+                                    const uint32_t *cant, uint32_t n_cant,
+                                    const uint32_t *oneof, uint32_t n_oneof);
+
+/* Returns count of sj_dst_opt_on_lua_close() invalidation cycles (unit test). */
+uint32_t sj_dst_opt_lua_close_reset_count(void);
 
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 

@@ -359,6 +359,12 @@ static int sj_dst_pcall_hook(lua_State *L, int nargs, int nresults, int errfunc)
   return rc;
 }
 
+static void sj_dst_lua_close(lua_State *L)
+{
+  sj_dst_opt_on_lua_close(L);
+  lua_close(L);
+}
+
 static void sj_dst_set_gc_time_budget(float budget_sec)
 {
   g_dst_gc_budget_sec = budget_sec;
@@ -543,7 +549,7 @@ static const HookEntry g_hooks_765779[] = {
 
   /* lstate.o */
   { 0x429a50, (void *)sj_dst_newstate,       "lua_newstate" },
-  { 0x429cb0, (void *)lua_close,             "lua_close" },
+  { 0x429cb0, (void *)sj_dst_lua_close,      "lua_close" },
   { 0x429d40, (void *)sj_dst_is_io_sandboxed, "lua_is_io_sandboxed" },
 
   /* lauxlib.o (excluding Klei's VFS luaL_loadfile at 0x42f370, which calls hooked lua_load) */
