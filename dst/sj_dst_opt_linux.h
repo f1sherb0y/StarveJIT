@@ -1239,6 +1239,60 @@ int sj_find_ent_match_tags_sse2_r26(const uint32_t *etags, uint32_t ecnt,
 /* Returns count of sj_dst_opt_on_lua_close() invalidation cycles (unit test). */
 uint32_t sj_dst_opt_lua_close_reset_count(void);
 
+/* Round 27 (Opts 70A-70E): Bullet Physics Wave 5 (predictUnconstrainedMotion
+   zero-damping/cached-damping + parallel fused dispatchAllCollisionPairs +
+   root-entity fast UpdateEntityPosition + SSE2 btDbvtBroadphase cleanup loop),
+   EMPU v7 (Phase D Loop 2 dead chunk-walk bypass + SpatialHash 48B RB-node
+   slab + fast OnEntityWake/PostFlush), Pre-Flush NetVar Zero-Cache + Pristine
+   Tail-Pop + Cached MT/MRU, Luna Thunk v2 (cached registry MT Node* + zero-
+   stack-shift Entity fast paths), and Direct-Bridge R27. */
+
+/* Opt 70A-1: Single-body predictUnconstrainedMotion fast path (0x364150):
+   skips powf when linDamp==0, memoizes non-zero linDamp in SjBtDampCache,
+   and inlines zero-angVel predictIntegratedTransform.
+   Returns 1 if handled inline, 0 if caller must run stock applyDamping+predict. */
+int sj_bt_predict_unconstrained_body_r27(uint8_t *body, float dt,
+                                         SjBtDampCache *dc);
+
+/* Opt 70A-3: Guard kernel for cEntityManager::UpdateEntityPosition (0x1bb060)
+   root-entity fast path (same-cell SpatialHash O(1) + inline tag check +
+   dist_sq <= 1.0f check). Returns 1 if safe to fast-path, 0 for stock. */
+int sj_em_update_pos_can_fast_r27(const uint8_t *ent, uint8_t em_wake_enabled,
+                                  float dx, float dy, float dz);
+
+/* Opt 70A-4: SSE2 AABB overlap test matching btDbvtBroadphase cleanup loop
+   (0x3949ff..0x394a3d `comiss; jb`) bit-for-bit including NaN semantics.
+   Returns 1 iff overlapping on X,Y,Z (keep pair); 0 if separated/NaN (remove). */
+int sj_bt_dbvt_aabb_overlap_sse2_r27(const float a_min[4], const float a_max[4],
+                                     const float b_min[4], const float b_max[4]);
+
+/* Opt 70A-4: Branchless modular increment replacing `idiv` in dbvt cleanup. */
+int32_t sj_bt_dbvt_next_idx_r27(int32_t idx, int32_t cnt);
+
+/* Opt 70C: Pre-flush NetVar zero-cache guard (skip SjEntNetCache alloc while
+   owner[0x1aa] == 0 and no existing cache) & O(1) pristine tail-pop from
+   dirty_nv_vec. */
+int sj_nv_preflush_should_skip_cache_r27(uint8_t post_flushed,
+                                         int has_existing_cache);
+int sj_nv_pristine_tail_pop_r27(void **q_beg, void ***q_end_ptr,
+                                const void *ent);
+
+/* Opt 70D: Mutation-safe validation kernel for cached Luna registry MT Node*.
+   Returns 1 iff cached Node* still matches (reg_tab, hmask, cn_str, mt). */
+int sj_luna_cached_mt_valid_r27(const void *reg_tab, const void *cached_reg_tab,
+                                uint32_t reg_hmask, uint32_t cached_reg_hmask,
+                                const void *cached_node,
+                                const void *node_key_str, const void *cn_str,
+                                int node_val_istab, const void *node_val_tab,
+                                const void *mt);
+
+/* Opt 70E: Direct-Bridge Entity:Retire Lua-reentry safety guard:
+   returns 1 iff entity has no cNetworkComponent, no children, and no followers
+   (mathematically proven zero Lua re-entry inside 0x1acac0). */
+int sj_dir_ent_retire_is_nonreentrant_r27(const void *netcomp,
+                                          const void *ch_beg, const void *ch_end,
+                                          const void *fl_beg, const void *fl_end);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */
