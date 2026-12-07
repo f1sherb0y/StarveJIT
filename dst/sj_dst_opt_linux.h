@@ -474,6 +474,105 @@ int sj_qrl_should_early_break(uint32_t n_cons, uint32_t budget,
                               int time_guard_on, uint64_t elapsed_ns,
                               uint64_t limit_ns);
 
+/* Opt 46: Fast FlushPendingEntities (batch wake cache, fast PostFlush,
+   O(1) RemoveFromAwakeList, batched Phase D compaction) */
+#define SJ_PW_MT_CACHE_SIZE 256u
+
+typedef struct SjPwMtSlot {
+  const void *mt;
+  uint32_t epoch;
+  uint8_t status; /* 0 = empty, 1 = safe no-prop, 2 = safe class_idx, 3 = has wake/unknown */
+  uint8_t pad[3];
+} SjPwMtSlot;
+
+typedef struct SjPwMtCache {
+  uint32_t epoch;
+  SjPwMtSlot slots[SJ_PW_MT_CACHE_SIZE];
+} SjPwMtCache;
+
+void sj_pw_mt_cache_invalidate(SjPwMtCache *c);
+uint8_t sj_pw_mt_cache_lookup(const SjPwMtCache *c, const void *mt);
+void sj_pw_mt_cache_store(SjPwMtCache *c, const void *mt, uint8_t status);
+
+int sj_wake_should_predefer_heavy(int fifo_active, int sim_playing,
+                                  int is_exempt, uint64_t frame_elapsed_ns,
+                                  uint64_t heavy_defer_ns);
+
+void sj_ent_post_flush_fast(void *ent, void *noop_fn);
+
+size_t sj_phase_d_compact_sorted_ptrs(void **arr, size_t n,
+                                      void *const *rem_sorted, size_t k,
+                                      const void *(*get_ent)(const void *elem),
+                                      void **out_removed, size_t *io_rem_cnt);
+
+/* Opt 47: Zero-churn EMWU (eventless netvar skip & O(1) pending-event check) */
+int sj_nv_has_event_name(const uint8_t *nv);
+int sj_ent_cache_has_pending_events(const SjEntNetCache *c, uint64_t node_count,
+                                    int evfast_on);
+
+/* Opt 48: Bullet MT v2 (1-child cache recovery, lowered thresholds, substep cap) */
+int sj_bt_cc_cache_can_recover(int cache_size, int rem_children_ok,
+                               int sh0_single, int sh1_single);
+int sj_bt_should_parallel_islands(int n_par, int total_par_mans);
+void sj_bt_compute_substep_params(float dt, int is_30hz, int cap_substeps,
+                                  float dt_30hz, float dt_60hz,
+                                  int *out_max_substeps, float *out_fixed_dt);
+
+/* Opt 49: Fast AddTag (2048-slot intern cache + inline 12-tag SBO/heap insert) */
+#define SJ_HS_INTERN_CACHE_SIZE 2048u
+#define SJ_HS_INTERN_CACHE_MASK (SJ_HS_INTERN_CACHE_SIZE - 1u)
+
+typedef struct SjHsInternSlot {
+  uint32_t hash;
+  uint32_t pad;
+  const char *interned;
+} SjHsInternSlot;
+
+const char *sj_hs_intern_cache_lookup(const SjHsInternSlot *cache, uint32_t hash);
+void sj_hs_intern_cache_store(SjHsInternSlot *cache, uint32_t hash,
+                              const char *interned);
+int sj_tagset_try_insert_inline_u32(uint8_t *tagset, uint32_t hash);
+
+/* Opt 50: Direct-Bridge DynamicShadow / AnimState:SetRayTestOnBB / Hide / Show
+   + 8-slot RM3 client cmask cache */
+void sj_dynshadow_set_size_raw(uint8_t *comp, float w, float h);
+void sj_dynshadow_enable_raw(uint8_t *comp, int32_t en);
+void sj_anim_set_ray_test_on_bb_raw(uint8_t *comp, int32_t en);
+int  sj_anim_hide_inline(uint8_t *comp, uint32_t hash, const char *interned_str);
+void sj_anim_show_inline(uint8_t *comp, uint32_t hash);
+
+#define SJ_CLI_CMASK_CACHE_SLOTS 8u
+
+typedef struct SjCliCmaskEntry {
+  uint64_t sa_q0;
+  uint16_t sa_w4;
+  uint8_t  valid;
+  uint8_t  found;
+  uint32_t pad;
+  uint64_t cmask;
+} SjCliCmaskEntry;
+
+typedef struct SjCliCmaskCache {
+  const void *nm;
+  const void *session;
+  const void *rb_root;
+  uint64_t    rb_count;
+  uint32_t    next_evict;
+  uint32_t    pad;
+  SjCliCmaskEntry slots[SJ_CLI_CMASK_CACHE_SLOTS];
+} SjCliCmaskCache;
+
+void sj_cli_cmask_cache_reset(SjCliCmaskCache *cc);
+int  sj_cli_cmask_cache_sync(SjCliCmaskCache *cc, const void *nm,
+                             const void *session, const void *rb_root,
+                             uint64_t rb_count);
+int  sj_cli_cmask_cache_lookup(const SjCliCmaskCache *cc,
+                               uint64_t sa_q0, uint16_t sa_w4,
+                               uint64_t *out_cmask);
+void sj_cli_cmask_cache_store(SjCliCmaskCache *cc,
+                              uint64_t sa_q0, uint16_t sa_w4,
+                              int found, uint64_t cmask);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */
