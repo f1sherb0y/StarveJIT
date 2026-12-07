@@ -49,6 +49,7 @@
 #include "luajit.h"
 #include "sj_dst_bindings.h"
 #include "sj_dst_opt_win64.h"
+#include "sj_dst_opt_win64_server.h"
 #include "dbghelp_proxy.h"
 
 /* --- Lazy-forwarding proxy for real system32\dbghelp.dll ----------------- */
@@ -272,6 +273,10 @@ static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
 #ifdef STARVEJIT_HAS_RODATA_RANGE
   if (L && g_exe_base && g_profile)
     starvejit_set_rodata_range(L, g_exe_base + g_profile->off_rdata, g_profile->sz_rdata);
+#endif
+#ifdef STARVEJIT_HAS_DIRECT_CFUNC
+  if (L && g_exe_base && g_profile && !g_profile->is_client)
+    sj_dst_opt_win64_server_register_direct(L);
 #endif
 
   if (L && !sj_env_is_true("STARVEJIT_DST_AUTO_GC")) {
@@ -921,9 +926,11 @@ static void starvejit_dst_inject_init(void)
            prof->name, nhooks, jit_on ? "ON" : "OFF");
   }
 
-  /* 5. Install Win64 DST Client native C++ engine optimizations. */
+  /* 5. Install Win64 DST Client or Dedicated Server native C++ engine optimizations. */
   if (prof->is_client)
     sj_dst_opt_win64_install(g_exe_base, prof->is_client, sj_log);
+  else
+    sj_dst_opt_win64_server_init(g_exe_base, prof->timestamp, NULL, sj_log);
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)

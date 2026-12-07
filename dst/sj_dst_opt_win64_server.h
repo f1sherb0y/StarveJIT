@@ -1,0 +1,205 @@
+/*
+** StarveJIT Win64 DST Dedicated Server C++ Engine Optimizations
+** (dontstarve_dedicated_server_nullrenderer_x64.exe — Build 765779, PE64/MSVC)
+**
+** Verified against Build 765779:
+**   TimeDateStamp       = 0x6b0f53a4
+**   SizeOfImage         = 0x006d4000
+**   AddressOfEntryPoint = 0x0043a0ac
+**   ImageBase           = 0x140000000
+**
+** Wave 1 Optimizations (zero network protocol changes, zero Lua script edits):
+**   Opt 1:  Bullet Physics 5-layer fix
+**             - O(degree) per-proxy adjacency index (btHashedOverlappingPairCache)
+**             - btDbvtBroadphase::m_deferedcollide = 1 (ctor + resetPool)
+**             - PhysicsComponent::Deserialize 0xac -> 0xb0 typo fix
+**             - btDiscreteDynamicsWorld::stepSimulation substep cap
+**             - 16B-aligned multi-class lock-free slab allocator (.data swap)
+**   Opt 2:  Per-frame JIT compile budget reset at cSimulation::UpdateGC
+**   Opt 3:  SSE2 Matrix4x4::Multiply & Matrix4x4::Transpose
+**   Opt 4:  Branchless inline ASCII Klei StringHash (replaces IAT tolower loop)
+**   Opt 5:  cEntityManager::PostUpdateComponents O(1) filter + noop skip
+**   Opt 6:  cEntityManager::GetEntityByGUID fast binary search (no ScopedProfile)
+**   Opt 7:  Zero-copy SpatialHash::QueryCircle (both cached & raw visitors)
+**   Opt 8:  SimProxy::FindEntities fast path (eliminates Klei's dead 2nd query
+**           + batched starvejit_table_gather_ints)
+**   Opt 9:  Fast Luna<T>::thunk cached-metatable dispatch (7 hottest classes)
+**   Opt 10: Win64 Direct-Bridge (35 verified zero-Lua-reentry C++ leaf intrinsics)
+**   Opt 11: Win32 mmap ZIP EOCD/CD O(1) index + reusable LLP64 zlib z_stream
+**           engine (verified against DST's statically linked zlib 1.2.3)
+**
+** Every target RVA, prologue byte sequence, vtable slot, and .data function
+** pointer is verified before patching a single byte. Any mismatch cleanly
+** skips that optimization without crashing.
+*/
+
+#ifndef SJ_DST_OPT_WIN64_SERVER_H
+#define SJ_DST_OPT_WIN64_SERVER_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+struct lua_State;
+
+typedef void (*sj_dst_opt_srv_log_fn)(const char *fmt, ...);
+
+/* Expected PE TimeDateStamp of dontstarve_dedicated_server_nullrenderer_x64.exe
+   (DST Build 765779). */
+#define SJ_DST_WIN64_SRV_TIMESTAMP_765779 0x6b0f53a4U
+
+/* Install verified Win64 DST Dedicated Server C++ engine optimizations.
+   If L_or_null is non-NULL, also registers Win64 Direct-Bridge C++ leaf
+   intrinsics on that Lua state. Safe to call with L_or_null == NULL during
+   DllMain and call sj_dst_opt_win64_server_register_direct(L) later inside
+   sj_dst_newstate(). */
+void sj_dst_opt_win64_server_init(uintptr_t exe_base, uint32_t timestamp,
+                                  struct lua_State *L_or_null,
+                                  sj_dst_opt_srv_log_fn log_fn);
+
+/* Register verified Win64 Direct-Bridge C++ leaf intrinsics on a newly created
+   Lua state (no-op if disabled or server binary was not verified).
+   Returns the number of registered intrinsics. */
+int sj_dst_opt_win64_server_register_direct(struct lua_State *L);
+
+/* =========================================================================
+** Unit-Testable Pure Kernels (exposed under STARVEJIT_WIN64_SRV_UNIT_TEST)
+** ========================================================================= */
+#ifdef STARVEJIT_WIN64_SRV_UNIT_TEST
+
+/* MSVC 32-byte std::vector<T*, KleiAllocator> layout */
+typedef struct SjMsvcPtrVec {
+  void  *alloc_proxy; /* +0x00 */
+  void **begin;       /* +0x08 */
+  void **end;         /* +0x10 */
+  void **cap;         /* +0x18 */
+} SjMsvcPtrVec;
+
+/* MSVC 40-byte SpatialHash cell layout */
+typedef struct SjMsvcSpatialCell {
+  int32_t      cx;    /* +0x00 */
+  int32_t      cz;    /* +0x04 */
+  SjMsvcPtrVec ents;  /* +0x08..+0x27 */
+} SjMsvcSpatialCell;
+
+/* Win64 LLP64 zlib 1.2.3 z_stream (88 bytes = 0x58; uLong is 4 bytes!) */
+typedef struct SjZStreamWin64 {
+  const uint8_t *next_in;   /* +0x00 */
+  uint32_t       avail_in;  /* +0x08 */
+  uint32_t       total_in;  /* +0x0c */
+  uint8_t       *next_out;  /* +0x10 */
+  uint32_t       avail_out; /* +0x18 */
+  uint32_t       total_out; /* +0x1c */
+  char          *msg;       /* +0x20 */
+  void          *state;     /* +0x28 */
+  void          *zalloc;    /* +0x30 */
+  void          *zfree;     /* +0x38 */
+  void          *opaque;    /* +0x40 */
+  int32_t        data_type; /* +0x48 */
+  uint32_t       adler;     /* +0x4c */
+  uint32_t       reserved;  /* +0x50 */
+  uint32_t       pad54;     /* +0x54 */
+} SjZStreamWin64;
+
+/* Opt 1A: Bullet O(degree) adjacency index */
+typedef struct SjSrvAdjLink {
+  int32_t prev;
+  int32_t next;
+} SjSrvAdjLink;
+
+typedef struct SjSrvUidSlot {
+  int32_t uid;
+  int32_t head;
+  uint8_t used;
+} SjSrvUidSlot;
+
+typedef struct SjSrvBtAdj {
+  SjSrvAdjLink *links;
+  int32_t       links_cap;
+  SjSrvUidSlot *map;
+  uint32_t      map_cap;
+  uint32_t      map_mask;
+  uint32_t      map_count;
+  int32_t       tracked_size;
+  int           valid;
+} SjSrvBtAdj;
+
+void    sj_srv_adj_init(SjSrvBtAdj *adj);
+void    sj_srv_adj_free(SjSrvBtAdj *adj);
+void    sj_srv_adj_clear(SjSrvBtAdj *adj);
+int     sj_srv_adj_insert_pair(SjSrvBtAdj *adj, int32_t pair_idx,
+                               int32_t uid0, int32_t uid1);
+void    sj_srv_adj_remove_swap(SjSrvBtAdj *adj, int32_t idx, int32_t last,
+                               int32_t rem_u0, int32_t rem_u1,
+                               int32_t last_u0, int32_t last_u1);
+int32_t sj_srv_adj_head(const SjSrvBtAdj *adj, int32_t uid);
+
+/* Opt 1D: Bullet substep clamp */
+int sj_srv_bt_clamp_step_params(int max_substeps, float fixed_dt,
+                                int cap_substeps, float *local_time);
+
+/* Opt 1E: Bullet 16B-aligned multi-class slab */
+int   sj_srv_bt_slab_class(size_t size, int alignment);
+void *sj_srv_bt_slab_alloc(size_t size, int alignment);
+void  sj_srv_bt_slab_free(void *ptr);
+
+/* Opt 3: SSE2 Matrix4x4 */
+float *sj_srv_mat4_mul(float *out, const float *a, const float *b);
+float *sj_srv_mat4_transpose(float *out, const float *in);
+
+/* Opt 4: Inline ASCII StringHash */
+uint32_t sj_srv_string_hash(const char *s);
+uint32_t sj_srv_string_hash_len(const char *s, size_t len);
+
+/* Opt 6: Entity vector binary search */
+void *sj_srv_search_entity_vec(uint8_t *const *begin, uint8_t *const *end,
+                               uint32_t guid);
+
+/* Opt 7: SpatialHash 40B cell binary search & cTagSet binary search */
+const SjMsvcSpatialCell *sj_srv_spatial_find_cell(const SjMsvcSpatialCell *begin,
+                                                  const SjMsvcSpatialCell *end,
+                                                  int32_t cx, int32_t cz);
+int sj_srv_tagset_has_tag(const uint32_t *tags, uint32_t count, uint32_t hash);
+
+/* Opt 11: Win32 mmap ZIP EOCD/CD parser & O(1) index */
+typedef struct SjWinZipEntry {
+  uint32_t hash;
+  uint32_t local_hdr_off;
+  uint32_t comp_size;
+  uint32_t uncomp_size;
+  uint16_t method;
+  uint16_t name_len;
+  uint32_t name_off; /* offset in mapped buffer (CD filename) */
+} SjWinZipEntry;
+
+typedef struct SjWinZipIndex {
+  const uint8_t *base;
+  size_t         size;
+  SjWinZipEntry *slots;
+  uint32_t       cap;
+  uint32_t       mask;
+  uint32_t       count;
+} SjWinZipIndex;
+
+int  sj_srv_zip_parse(SjWinZipIndex *idx, const uint8_t *buf, size_t sz);
+void sj_srv_zip_free(SjWinZipIndex *idx);
+const SjWinZipEntry *sj_srv_zip_find(const SjWinZipIndex *idx, const char *path);
+int  sj_srv_zip_get_data_slice(const SjWinZipIndex *idx,
+                               const SjWinZipEntry *ent,
+                               const uint8_t **out_ptr,
+                               uint32_t *out_comp_size);
+
+/* Opt 10: Direct-Bridge leaf helpers exposed for live Wine StarveJIT testing */
+int32_t sj_srv_dir_ent_is_valid(void *proxy);
+int32_t sj_srv_dir_ent_is_awake(void *proxy);
+int32_t sj_srv_dir_ent_get_guid(void *proxy, double *out);
+int32_t sj_srv_dir_ent_has_tag(void *proxy, uint32_t hash);
+int32_t sj_srv_dir_ent_set_in_limbo(void *proxy, int32_t val);
+int32_t sj_srv_dir_tr_get_scale(void *proxy, double *out3);
+int32_t sj_srv_dir_phys_get_radius(void *proxy, double *out);
+int32_t sj_srv_dir_phys_get_motor_vel(void *proxy, double *out3);
+int32_t sj_srv_dir_anim_is_cur(void *proxy, uint32_t hash);
+int32_t sj_srv_dir_anim_get_facing(void *proxy, double *out);
+
+#endif /* STARVEJIT_WIN64_SRV_UNIT_TEST */
+
+#endif /* SJ_DST_OPT_WIN64_SERVER_H */

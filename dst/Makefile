@@ -39,19 +39,23 @@ $(WIN64_DIR):
 $(WIN64_DIR)/sj_dst_bindings_win64.o: sj_dst_bindings.c sj_dst_bindings.h | $(WIN64_DIR)
 	$(WIN64_CC) $(WIN64_CFLAGS) -c -o $@ $<
 
-$(WIN64_DIR)/sj_dst_inject_win64.o: sj_dst_inject_win64.c sj_dst_bindings.h sj_dst_opt_win64.h dbghelp_proxy.h | $(WIN64_DIR)
+$(WIN64_DIR)/sj_dst_inject_win64.o: sj_dst_inject_win64.c sj_dst_bindings.h sj_dst_opt_win64.h sj_dst_opt_win64_server.h dbghelp_proxy.h | $(WIN64_DIR)
 	$(WIN64_CC) $(WIN64_CFLAGS) -c -o $@ $<
 
 $(WIN64_DIR)/sj_dst_opt_win64.o: sj_dst_opt_win64.c sj_dst_opt_win64.h | $(WIN64_DIR)
 	$(WIN64_CC) $(WIN64_CFLAGS) -c -o $@ $<
 
+$(WIN64_DIR)/sj_dst_opt_win64_server.o: sj_dst_opt_win64_server.c sj_dst_opt_win64_server.h | $(WIN64_DIR)
+	$(WIN64_CC) $(WIN64_CFLAGS) -c -o $@ $<
+
 $(WIN64_DIR)/dbghelp_proxy_win64.o: dbghelp_proxy.S | $(WIN64_DIR)
 	$(WIN64_CC) -c -o $@ $<
 
-$(WIN64_DLL): $(WIN64_DIR)/sj_dst_inject_win64.o $(WIN64_DIR)/sj_dst_opt_win64.o $(WIN64_DIR)/sj_dst_bindings_win64.o $(WIN64_DIR)/dbghelp_proxy_win64.o dbghelp.def $(WIN64_LIB_A)
+$(WIN64_DLL): $(WIN64_DIR)/sj_dst_inject_win64.o $(WIN64_DIR)/sj_dst_opt_win64.o $(WIN64_DIR)/sj_dst_opt_win64_server.o $(WIN64_DIR)/sj_dst_bindings_win64.o $(WIN64_DIR)/dbghelp_proxy_win64.o dbghelp.def $(WIN64_LIB_A)
 	$(WIN64_CC) -shared -o $@ \
 		$(WIN64_DIR)/sj_dst_inject_win64.o \
 		$(WIN64_DIR)/sj_dst_opt_win64.o \
+		$(WIN64_DIR)/sj_dst_opt_win64_server.o \
 		$(WIN64_DIR)/sj_dst_bindings_win64.o \
 		$(WIN64_DIR)/dbghelp_proxy_win64.o \
 		dbghelp.def \
