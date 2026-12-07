@@ -1147,9 +1147,220 @@ static void test_bullet_step_fast_kernels(void)
         "bt UF OOB parent returns 0");
 }
 
+/* =========================================================================
+** [16] Opt 18: Bullet Integration & Activation Fast (bt-integ-fast) Kernels
+** ========================================================================= */
+static void test_bt_integ_fast_kernels(void)
+{
+  uint8_t body[0x240];
+
+  printf("[16] Testing Opt 18 bt-integ-fast (integrateTransforms, updateInertiaTensor, updateActivationState)...\n");
+
+  /* 18A: Fused zero-angVel/no-CCD integrateTransforms + proceedToTransform */
+  memset(body, 0, sizeof(body));
+  *(float *)(body + 0x10) = 1.0f;
+  *(float *)(body + 0x24) = 1.0f;
+  *(float *)(body + 0x38) = 1.0f;
+  *(float *)(body + 0x40) = 5.0f;
+  *(float *)(body + 0x44) = -2.0f;
+  *(float *)(body + 0x48) = 10.0f;
+  *(float *)(body + 0x160) = 4.0f;
+  *(float *)(body + 0x164) = 6.0f;
+  *(float *)(body + 0x168) = -8.0f;
+  *(float *)(body + 0x170) = -0.0f; /* negative zero -> fast path */
+  CHECK(sj_srv_bt_integrate_body_zero_angvel(body, 0.25f, 1) == 1,
+        "bt-integ zero-angVel fast path");
+  CHECK(fabsf(*(float *)(body + 0x40) - 6.0f) < 1e-6f &&
+        fabsf(*(float *)(body + 0x44) - (-0.5f)) < 1e-6f &&
+        fabsf(*(float *)(body + 0x48) - 8.0f) < 1e-6f &&
+        fabsf(*(float *)(body + 0x80) - 6.0f) < 1e-6f &&
+        fabsf(*(float *)(body + 0x84) - (-0.5f)) < 1e-6f &&
+        fabsf(*(float *)(body + 0x88) - 8.0f) < 1e-6f &&
+        *(float *)(body + 0x50) == 1.0f && *(float *)(body + 0x64) == 1.0f &&
+        *(float *)(body + 0x78) == 1.0f &&
+        *(float *)(body + 0x90) == 4.0f && *(float *)(body + 0x94) == 6.0f &&
+        *(float *)(body + 0x98) == -8.0f,
+        "bt-integ MSVC proceedToTransform offsets exact");
+  /* CCD active -> bailout */
+  *(float *)(body + 0x120) = 0.5f;
+  CHECK(sj_srv_bt_integrate_body_zero_angvel(body, 0.25f, 1) == 0,
+        "bt-integ CCD active bails out");
+  CHECK(sj_srv_bt_integrate_body_zero_angvel(body, 0.25f, 0) == 1,
+        "bt-integ CCD disabled takes fast path");
+  /* Static/kinematic flag -> bailout */
+  *(uint32_t *)(body + 0xe8) = 1u;
+  CHECK(sj_srv_bt_integrate_body_zero_angvel(body, 0.25f, 0) == 0,
+        "bt-integ static body bails out");
+  *(uint32_t *)(body + 0xe8) = 0u;
+  /* Non-zero angVel -> bailout */
+  *(float *)(body + 0x178) = 0.1f;
+  CHECK(sj_srv_bt_integrate_body_zero_angvel(body, 0.25f, 0) == 0,
+        "bt-integ nonzero angVel bails out");
+
+  /* 18B: btRigidBody::updateInertiaTensor identity-basis fast path */
+  memset(body, 0xaa, sizeof(body));
+  memset(body + 0x10, 0, 48u);
+  *(float *)(body + 0x10) = 1.0f;
+  *(float *)(body + 0x24) = 1.0f;
+  *(float *)(body + 0x38) = 1.0f;
+  *(float *)(body + 0x14) = -0.0f; /* -0.0f off-diag still identity */
+  *(float *)(body + 0x1c0) = 0.5f;
+  *(float *)(body + 0x1c4) = 1.25f;
+  *(float *)(body + 0x1c8) = 2.0f;
+  CHECK(sj_srv_bt_update_inertia_tensor_fast(body) == 1,
+        "bt updateInertiaTensor identity fast path");
+  CHECK(*(float *)(body + 0x130) == 0.5f && *(float *)(body + 0x134) == 0.0f &&
+        *(float *)(body + 0x144) == 1.25f && *(float *)(body + 0x158) == 2.0f &&
+        *(float *)(body + 0x154) == 0.0f,
+        "bt updateInertiaTensor MSVC +0x130/+0x144/+0x158 exact");
+  /* Non-identity basis -> bailout */
+  *(float *)(body + 0x14) = 0.001f;
+  CHECK(sj_srv_bt_update_inertia_tensor_fast(body) == 0,
+        "bt updateInertiaTensor non-identity bails out");
+  /* NaN invInertiaLocal -> bailout */
+  *(float *)(body + 0x14) = 0.0f;
+  *(float *)(body + 0x1c0) = 0.0f / 0.0f;
+  CHECK(sj_srv_bt_update_inertia_tensor_fast(body) == 0,
+        "bt updateInertiaTensor NaN inertia bails out");
+
+  /* 18C: btDiscreteDynamicsWorld::updateActivationState */
+  memset(body, 0, sizeof(body));
+  *(int32_t *)(body + 0xf4) = 1; /* ACTIVE_TAG */
+  *(float *)(body + 0x20c) = 0.8f; /* lin sleep thresh */
+  *(float *)(body + 0x210) = 1.0f; /* ang sleep thresh */
+  *(float *)(body + 0x160) = 0.1f; /* slow -> accumulate deactivationTime */
+  *(float *)(body + 0xf8) = 1.9f;
+  sj_srv_bt_update_activation_body(body, 0.2f, 0, 2.0f);
+  CHECK(fabsf(*(float *)(body + 0xf8) - 2.1f) < 1e-6f &&
+        *(int32_t *)(body + 0xf4) == 3, /* WANTS_DEACTIVATION */
+        "bt updateActivation slow body -> WANTS_DEACTIVATION");
+  /* Fast body resets deactivationTime -> ACTIVE_TAG (1) */
+  *(float *)(body + 0x160) = 5.0f;
+  sj_srv_bt_update_activation_body(body, 0.2f, 0, 2.0f);
+  CHECK(*(float *)(body + 0xf8) == 0.0f && *(int32_t *)(body + 0xf4) == 1,
+        "bt updateActivation fast body resets to ACTIVE_TAG");
+  /* ISLAND_SLEEPING (2) increments +0x128 by 2 and zeroes linVel+angVel (32B @ +0x160) */
+  *(int32_t *)(body + 0xf4) = 2;
+  *(int32_t *)(body + 0x128) = 10;
+  *(float *)(body + 0x160) = 3.0f;
+  *(float *)(body + 0x170) = 4.0f;
+  sj_srv_bt_update_activation_body(body, 0.2f, 0, 2.0f);
+  CHECK(*(int32_t *)(body + 0x128) == 12 &&
+        *(float *)(body + 0x160) == 0.0f && *(float *)(body + 0x170) == 0.0f,
+        "bt updateActivation sleeping zeros velocities & bumps counter");
+  /* DISABLE_DEACTIVATION (4) is never modified */
+  *(int32_t *)(body + 0xf4) = 4;
+  sj_srv_bt_update_activation_body(body, 0.2f, 0, 2.0f);
+  CHECK(*(int32_t *)(body + 0xf4) == 4, "bt updateActivation preserves state 4");
+}
+
+/* =========================================================================
+** [17] Opt 19: Physics SetShape & Compound Inertia Fast (phys-setshape-fast)
+** ========================================================================= */
+static void test_phys_setshape_fast_kernels(void)
+{
+  const float mn[3] = { -0.5f, 0.0f, -0.5f };
+  const float mx[3] = {  0.5f, 2.0f,  0.5f };
+  float out[3] = { 0.0f, 0.0f, 0.0f };
+  float nan_v = 0.0f / 0.0f;
+
+  printf("[17] Testing Opt 19 phys-setshape-fast (CF_STATIC_OBJECT & compound inertia)...\n");
+  CHECK(sj_srv_phys_setshape_fix_flags(0x10u, 0.0f) == 0x11u, "SetShape mass==0 sets bit 0");
+  CHECK(sj_srv_phys_setshape_fix_flags(0x10u, -0.0f) == 0x11u, "SetShape mass==-0 sets bit 0");
+  CHECK(sj_srv_phys_setshape_fix_flags(0x11u, 10.0f) == 0x10u, "SetShape mass>0 clears bit 0");
+  CHECK(sj_srv_phys_setshape_fix_flags(0x11u, nan_v) == 0x10u, "SetShape NaN clears bit 0");
+
+  /* Box [-0.5..0.5, 0..2, -0.5..0.5] + margin 0 -> sizes (1, 2, 1), mass 12:
+     m/12 = 1 -> Ix = 4+1 = 5, Iy = 1+1 = 2, Iz = 1+4 = 5 */
+  sj_srv_bt_compound_calc_inertia(mn, mx, 0.0f, 12.0f, out);
+  CHECK(fabsf(out[0] - 5.0f) < 1e-6f && fabsf(out[1] - 2.0f) < 1e-6f &&
+        fabsf(out[2] - 5.0f) < 1e-6f,
+        "btCompoundShape calcLocalInertia zero margin exact");
+  /* With margin 0.5 -> sizes (2, 3, 2), mass 12 -> Ix=9+4=13, Iy=4+4=8, Iz=4+9=13 */
+  sj_srv_bt_compound_calc_inertia(mn, mx, 0.5f, 12.0f, out);
+  CHECK(fabsf(out[0] - 13.0f) < 1e-5f && fabsf(out[1] - 8.0f) < 1e-5f &&
+        fabsf(out[2] - 13.0f) < 1e-5f,
+        "btCompoundShape calcLocalInertia with margin exact");
+}
+
+/* =========================================================================
+** [18] Opt 8 v4: Single-Pass SSE2 FindEntities Tag Matcher vs Scalar Ref
+** ========================================================================= */
+static int ref_match_tags_scalar(const uint32_t *etags, uint32_t ecnt,
+                                 const uint32_t *must, uint32_t n_must,
+                                 const uint32_t *cant, uint32_t n_cant,
+                                 const uint32_t *oneof, uint32_t n_oneof)
+{
+  uint32_t j;
+  for (j = 0; j < n_cant; j++)
+    if (sj_srv_tagset_has_tag(etags, ecnt, cant[j])) return 0;
+  for (j = 0; j < n_must; j++)
+    if (!sj_srv_tagset_has_tag(etags, ecnt, must[j])) return 0;
+  if (n_oneof > 0u) {
+    for (j = 0; j < n_oneof; j++)
+      if (sj_srv_tagset_has_tag(etags, ecnt, oneof[j])) return 1;
+    return 0;
+  }
+  return 1;
+}
+
+static void test_find_ent_sse2_tag_matcher(void)
+{
+  uint32_t seed = 0x12345678u;
+  int trial;
+
+  printf("[18] Testing Opt 8 v4 FindEntities single-pass SSE2 tag matcher (500 random trials)...\n");
+
+  /* Edge cases: empty etags, exact 4/8/12/15 chunks, large fallback (>8 cant) */
+  {
+    const uint32_t e0[1] = { 1u };
+    const uint32_t q1[1] = { 1u };
+    const uint32_t big_cant[10] = { 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 };
+    const uint32_t e_hit[5] = { 5, 15, 25, 90, 95 };
+    const uint32_t e_ok[5]  = { 5, 15, 25, 85, 95 };
+    CHECK(sj_srv_find_ent_match_tags_sse2(e0, 0, NULL, 0, NULL, 0, NULL, 0) == 1, "sse2 empty all");
+    CHECK(sj_srv_find_ent_match_tags_sse2(e0, 0, q1, 1, NULL, 0, NULL, 0) == 0, "sse2 empty must");
+    CHECK(sj_srv_find_ent_match_tags_sse2(e0, 0, NULL, 0, NULL, 0, q1, 1) == 0, "sse2 empty oneof");
+    CHECK(sj_srv_find_ent_match_tags_sse2(e0, 0, NULL, 0, q1, 1, NULL, 0) == 1, "sse2 empty cant");
+    CHECK(sj_srv_find_ent_match_tags_sse2(e_hit, 5, NULL, 0, big_cant, 10, NULL, 0) == 0, "sse2 large cant hit");
+    CHECK(sj_srv_find_ent_match_tags_sse2(e_ok, 5, NULL, 0, big_cant, 10, NULL, 0) == 1, "sse2 large cant miss");
+  }
+
+  for (trial = 0; trial < 500; trial++) {
+    uint32_t etags[24], must[6], cant[10], oneof[6];
+    uint32_t ecnt, n_must, n_cant, n_oneof, i, k;
+    int got, ref;
+
+    seed = seed * 1664525u + 1013904223u; ecnt = seed % 20u;
+    seed = seed * 1664525u + 1013904223u; n_must = seed % 6u;
+    seed = seed * 1664525u + 1013904223u; n_cant = seed % 10u;
+    seed = seed * 1664525u + 1013904223u; n_oneof = seed % 6u;
+
+    /* Generate strictly sorted etags from pool [1..32] */
+    {
+      uint32_t cur = 1u;
+      uint32_t actual = 0u;
+      for (i = 0; i < ecnt && cur <= 32u; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        cur += 1u + (seed % 3u);
+        if (cur <= 32u)
+          etags[actual++] = cur;
+      }
+      ecnt = actual;
+    }
+    for (k = 0; k < n_must; k++)  { seed = seed * 1664525u + 1013904223u; must[k]  = 1u + (seed % 32u); }
+    for (k = 0; k < n_cant; k++)  { seed = seed * 1664525u + 1013904223u; cant[k]  = 1u + (seed % 32u); }
+    for (k = 0; k < n_oneof; k++) { seed = seed * 1664525u + 1013904223u; oneof[k] = 1u + (seed % 32u); }
+
+    got = sj_srv_find_ent_match_tags_sse2(etags, ecnt, must, n_must, cant, n_cant, oneof, n_oneof);
+    ref = ref_match_tags_scalar(etags, ecnt, must, n_must, cant, n_cant, oneof, n_oneof);
+    CHECK(got == ref, "sse2 tag matcher matches scalar reference");
+  }
+}
+
 int main(void)
 {
-  printf("=== StarveJIT Win64 Dedicated Server Opt Wave 1 + Wave 2 + Wave 3 Unit Tests ===\n");
+  printf("=== StarveJIT Win64 Dedicated Server Opt Wave 1–4 Unit Tests ===\n");
   test_msvc_layouts();
   test_bullet_adj();
   test_bullet_substeps_and_slab();
@@ -1165,6 +1376,9 @@ int main(void)
   test_netvar_fast_kernels();
   test_rm3_v3_kernels();
   test_bullet_step_fast_kernels();
+  test_bt_integ_fast_kernels();
+  test_phys_setshape_fast_kernels();
+  test_find_ent_sse2_tag_matcher();
 
   printf("\n=== Summary: %d/%d assertions passed (%d failed) ===\n",
          g_tests_run - g_tests_failed, g_tests_run, g_tests_failed);

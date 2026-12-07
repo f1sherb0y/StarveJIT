@@ -304,4 +304,68 @@ do
   assert(inst.absent == 777)
 end
 
+-- =========================================================================
+-- 8. Regression: STUB_FNEW open-upvalue resurrection during incremental GC
+-- =========================================================================
+do
+  local function fnew_openuv_gc_stress()
+    -- Force Tier-1.5 via getfenv so STUB_FNEW runs directly!
+    local _ = getfenv(1)
+    local x = 10
+    local y = 20
+    local f1 = function(d) x = x + d; return x + y end
+    assert(f1(5) == 35)
+    f1 = nil
+    -- Drive incremental GC steps across mark -> sweep so open upvalues for x, y
+    -- become unreachable/otherwhite while STILL in L->openupval!
+    local junk = {}
+    for k = 1, 80 do
+      junk[k] = { k, k + 1, a = k }
+      collectgarbage("step", 1)
+    end
+    -- Re-capture the SAME open upvalues via STUB_FNEW (must resurrect if dead!).
+    local f2 = function(d) y = y + d; return x + y end
+    collectgarbage("collect")
+    assert(f2(7) == 42)
+    return f2
+  end
+  for iter = 1, 60 do
+    local fn = fnew_openuv_gc_stress()
+    assert(fn(1) == 43)
+  end
+end
+
+-- =========================================================================
+-- 9. Regression: Non-recursive loop via pcall (P3a SJ_PROTO_SELF_REC check)
+--    + FF_rawset on IS_MT2 metatable epoch invalidation
+-- =========================================================================
+do
+  local function nonrec_loop(arr)
+    local s = 0
+    for i, v in ipairs(arr) do
+      if v > 50 then s = s + v; break end
+      s = s + v
+    end
+    return s
+  end
+  local arr = {}
+  for i = 1, 20 do arr[i] = i end
+  for _ = 1, 150 do
+    local ok, res = pcall(nonrec_loop, arr)
+    assert(ok and res == 210)
+  end
+
+  local M2 = { foo = 1 }; M2.__index = M2
+  local M1 = setmetatable({}, M2); M1.__index = M1
+  local obj = setmetatable({}, M1)
+  local function read_miss(o) return o.bar end
+  local function patch_m2_rawset(mt, v)
+    local _ = getfenv(1) -- Tier-1.5 FF_rawset!
+    rawset(mt, "bar", v)
+  end
+  for _ = 1, 40 do assert(read_miss(obj) == nil) end
+  for _ = 1, 40 do patch_m2_rawset(M2, 999) end
+  assert(read_miss(obj) == 999)
+end
+
 print("R26_VM_OPT_OK")

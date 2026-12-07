@@ -8,7 +8,7 @@
 **   AddressOfEntryPoint = 0x0043a0ac
 **   ImageBase           = 0x140000000
 **
-** Wave 1 + Wave 2 + Wave 3 Optimizations (full Linux-Server parity; zero
+** Wave 1–4 Optimizations (full Linux-Server parity through R25B/R26B; zero
 ** network protocol changes, zero Lua edits):
 **   Opt 1:  Bullet Physics 5-layer fix
 **             - O(degree) per-proxy adjacency index (btHashedOverlappingPairCache)
@@ -23,11 +23,13 @@
 **   Opt 6:  cEntityManager::GetEntityByGUID fast binary search (no ScopedProfile)
 **   Opt 7:  Zero-copy SpatialHash::QueryCircle (both cached & raw visitors)
 **   Opt 8:  SimProxy::FindEntities fast path (eliminates Klei's dead 2nd query
-**           + batched starvejit_table_gather_ints)
+**           + batched starvejit_table_gather_ints + single-pass SSE2 XMM
+**           register-resident tag matcher inside SpatialHash::QueryCircle)
 **   Opt 9:  Zero-Lua-API Luna<T>::thunk cached-metatable dispatch (33 server
 **           proxy & net_* classes, coroutine-safe global_State* cache)
-**   Opt 10: Win64 Direct-Bridge (216 verified zero-Lua-reentry C++ leaves
-**           across 27 classes, with mandatory Opt 64A wake/sleep leaf guards)
+**   Opt 10: Win64 Direct-Bridge (229 verified zero-Lua-reentry C++ leaves
+**           across 27 classes, incl. PlayAnimation 2..3-arg & HasAnyTag/HasAllTags
+**           1..3-tag native leaves, with mandatory Opt 64A wake/sleep leaf guards)
 **   Opt 11: Win32 mmap ZIP EOCD/CD O(1) index + reusable LLP64 zlib z_stream
 **           engine (verified against DST's statically linked zlib 1.2.3)
 **   Opt 12: cAnimManager::FindBuild & FindAnim self-verifying O(1) index caches
@@ -47,6 +49,16 @@
 **             - btRigidBody::predictIntegratedTransform zero-angVel fast path
 **             - btDiscreteDynamicsWorld::createPredictiveContacts CCD pre-check
 **             - btUnionFind::sortIslands O(N) counting sort + already-sorted check
+**   Opt 18: Bullet Integration & Activation Fast (bt-integ-fast):
+**             - Fused btDiscreteDynamicsWorld::integrateTransforms (zero-angVel/
+**               no-CCD inline origin += linVel*dt + proceedToTransform + prefetch)
+**             - btRigidBody::updateInertiaTensor identity-basis fast path
+**             - btDiscreteDynamicsWorld::updateActivationState fused loop +
+**               inlined setActivationState + prefetch
+**   Opt 19: Physics SetShape & Compound Inertia Fast (phys-setshape-fast):
+**             - cPhysicsComponent::SetShape duplicate calculateLocalInertia /
+**               setMassProps / updateInertiaTensor elimination (inline CF_STATIC_OBJECT)
+**             - btCompoundShape::calculateLocalInertia cached AABB/margin fast path
 **
 ** Every target RVA, prologue byte sequence, vtable slot, and .data function
 ** pointer is verified before patching a single byte. Any mismatch cleanly
@@ -325,6 +337,25 @@ int   sj_srv_bt_predict_integrated_zero_angvel(const uint8_t *body, float dt,
                                                uint8_t *out_tr);
 int   sj_srv_bt_uf_sort_islands_kernel(SjSrvBtUfElem *elems, int n,
                                        int32_t *counts, SjSrvBtUfElem *tmp);
+
+/* Opt 8 v4: Single-pass SSE2 register-resident FindEntities tag matcher */
+int sj_srv_find_ent_match_tags_sse2(const uint32_t *etags, uint32_t ecnt,
+                                    const uint32_t *must, uint32_t n_must,
+                                    const uint32_t *cant, uint32_t n_cant,
+                                    const uint32_t *oneof, uint32_t n_oneof);
+
+/* Opt 18: Bullet Integration & Activation Fast (bt-integ-fast) kernels */
+int  sj_srv_bt_integrate_body_zero_angvel(uint8_t *body, float dt, int use_ccd);
+int  sj_srv_bt_update_inertia_tensor_fast(uint8_t *body);
+void sj_srv_bt_update_activation_body(uint8_t *body, float dt,
+                                      uint8_t disable_deact, float deact_time);
+
+/* Opt 19: Physics SetShape & Compound Inertia Fast (phys-setshape-fast) kernels */
+uint32_t sj_srv_phys_setshape_fix_flags(uint32_t cur_flags, float mass);
+void sj_srv_bt_compound_calc_inertia(const float local_aabb_min[3],
+                                     const float local_aabb_max[3],
+                                     float margin, float mass,
+                                     float out_inertia[3]);
 
 #endif /* STARVEJIT_WIN64_SRV_UNIT_TEST */
 
