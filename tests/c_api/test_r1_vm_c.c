@@ -246,9 +246,10 @@ static size_t measure_tnew_site_bytes(int enable_presize, int jit_off)
     "local b0 = collectgarbage('count') * 1024\n"
     "local keep = {}\n"
     "for i = 1, 500 do keep[i] = factory(false) end\n"
+    "_G._keep = keep\n"
+    "collectgarbage('collect')\n"
     "local b1 = collectgarbage('count') * 1024\n"
-    "_G._delta = b1 - b0\n"
-    "_G._keep = keep\n") == 0, "tnew site bytes script");
+    "_G._delta = b1 - b0\n") == 0, "tnew site bytes script");
   lua_getglobal(L, "_delta");
   size_t delta = (size_t)lua_tonumber(L, -1);
   lua_pop(L, 1);
@@ -260,45 +261,45 @@ static void test_tnew_presize_api(void)
 {
   /* 500 tables:
   ** - OFF -> 500 * 64B = ~32KB (+keep ~8KB = ~40KB)
-  ** - ON (R33A SJShape, 6 fields -> 64B + 6*8B = 112B) -> ~56KB (+keep ~8KB = ~64KB, >2x smaller than hash!)
-  ** - ON + STARVEJIT_NO_SHAPE=1 (hbits=3 -> 256B/tab) -> ~128KB (+keep ~8KB = ~136KB) */
+  ** - ON default (R34A hash presize, hbits=3 -> 256B/tab) -> ~128KB (+keep ~8KB = ~136KB)
+  ** - ON + STARVEJIT_SHAPE=1 (R34A SJShape v2, 6 fields -> 64B + 6*8B = 112B) -> ~56KB (+keep ~8KB = ~64KB) */
   size_t off_interp = measure_tnew_site_bytes(0, 1);
   size_t on_interp  = measure_tnew_site_bytes(1, 1);
   size_t off_jit    = measure_tnew_site_bytes(0, 0);
   size_t on_jit     = measure_tnew_site_bytes(1, 0);
   CHECK(off_interp < 60000, "expected presize OFF (interp) empty tables < 60KB");
-  CHECK(on_interp > off_interp + 12000 && on_interp < 90000,
-        "expected presize ON (interp, SJShape) converged site packed 52KB..90KB");
+  CHECK(on_interp > 110000,
+        "expected presize ON default (interp) converged hash site > 110KB");
   CHECK(off_jit < 60000, "expected presize OFF (JIT) empty tables < 60KB");
-  CHECK(on_jit > off_jit + 12000 && on_jit < 90000,
-        "expected presize ON (JIT, SJShape) converged site packed 52KB..90KB");
+  CHECK(on_jit > 110000,
+        "expected presize ON default (JIT) converged hash site > 110KB");
 
-  /* Verify STARVEJIT_NO_SHAPE=1 falls back cleanly to hash-table presize (>110KB). */
+  /* Verify STARVEJIT_SHAPE=1 activates SJShape v2 packed coloshape (52KB..90KB). */
   {
-    const char *prev_ns = getenv("STARVEJIT_NO_SHAPE");
-    char prev_ns_buf[32];
-    int had_ns = 0;
-    if (prev_ns) {
-      had_ns = 1;
-      strncpy(prev_ns_buf, prev_ns, sizeof(prev_ns_buf) - 1);
-      prev_ns_buf[sizeof(prev_ns_buf) - 1] = '\0';
+    const char *prev_sh = getenv("STARVEJIT_SHAPE");
+    char prev_sh_buf[32];
+    int had_sh = 0;
+    if (prev_sh) {
+      had_sh = 1;
+      strncpy(prev_sh_buf, prev_sh, sizeof(prev_sh_buf) - 1);
+      prev_sh_buf[sizeof(prev_sh_buf) - 1] = '\0';
     }
 #ifdef _WIN32
-    _putenv_s("STARVEJIT_NO_SHAPE", "1");
+    _putenv_s("STARVEJIT_SHAPE", "1");
 #else
-    setenv("STARVEJIT_NO_SHAPE", "1", 1);
+    setenv("STARVEJIT_SHAPE", "1", 1);
 #endif
-    size_t on_interp_ns = measure_tnew_site_bytes(1, 1);
-    size_t on_jit_ns    = measure_tnew_site_bytes(1, 0);
-    CHECK(on_interp_ns > 110000,
-          "expected presize ON + NO_SHAPE (interp) converged hash site > 110KB");
-    CHECK(on_jit_ns > 110000,
-          "expected presize ON + NO_SHAPE (JIT) converged hash site > 110KB");
+    size_t on_interp_sh = measure_tnew_site_bytes(1, 1);
+    size_t on_jit_sh    = measure_tnew_site_bytes(1, 0);
+    CHECK(on_interp_sh > off_interp + 12000 && on_interp_sh < 90000,
+          "expected presize ON + SHAPE=1 (interp) converged SJShape site packed 52KB..90KB");
+    CHECK(on_jit_sh > off_jit + 12000 && on_jit_sh < 90000,
+          "expected presize ON + SHAPE=1 (JIT) converged SJShape site packed 52KB..90KB");
 #ifdef _WIN32
-    _putenv_s("STARVEJIT_NO_SHAPE", had_ns ? prev_ns_buf : "");
+    _putenv_s("STARVEJIT_SHAPE", had_sh ? prev_sh_buf : "");
 #else
-    if (had_ns) setenv("STARVEJIT_NO_SHAPE", prev_ns_buf, 1);
-    else unsetenv("STARVEJIT_NO_SHAPE");
+    if (had_sh) setenv("STARVEJIT_SHAPE", prev_sh_buf, 1);
+    else unsetenv("STARVEJIT_SHAPE");
 #endif
   }
 

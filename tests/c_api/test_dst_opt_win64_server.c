@@ -2382,9 +2382,434 @@ static void test_opt28_rehash_and_idle_prefault(void)
 #endif
 }
 
+/* =========================================================================
+** [31] Opt 29 (Opt 75B-1): FindEntities v5.5 Monotonic Bloom & Per-Cell Epoch
+** ========================================================================= */
+static void test_opt29_findents_v55_monotonic_and_pos_epoch(void)
+{
+  static uint8_t c0_storage[10][0x240];
+  static uint8_t c1_storage[10][0x240];
+  void *c0_ptrs[10], *c1_ptrs[10];
+  uint32_t t_base[2] = { 100u, 200u };
+  uint32_t t_mut[3]  = { 100u, 200u, 300u };
+  uint32_t t_cant[2] = { 100u, 400u };
+  SjMsvcSpatialCell cells[2];
+  SjSrvFindEntItem out[16];
+  uint32_t must_100[1] = { 100u };
+  uint32_t must_300[1] = { 300u };
+  uint32_t cant_400[1] = { 400u };
+  uint64_t ep0, ep1;
+  uint32_t pe_c0_0, pe_c1_0;
+  size_t n;
+  int i;
+
+  printf("[31] Opt 29 (Opt 75B-1): FindEntities v5.5 monotonic bloom & per-cell pos epoch\n");
+  memset(c0_storage, 0, sizeof(c0_storage));
+  memset(c1_storage, 0, sizeof(c1_storage));
+  for (i = 0; i < 10; i++) {
+    *(uint32_t *)(c0_storage[i] + 0x08) = (uint32_t)(1000 + i);
+    *(uint32_t **)(c0_storage[i] + 0x180) = t_base;
+    *(uint32_t *)(c0_storage[i] + 0x190) = 2u;
+    *(float *)(c0_storage[i] + 0x200) = 2.0f + (float)i * 0.1f;
+    *(float *)(c0_storage[i] + 0x204) = 0.0f;
+    *(float *)(c0_storage[i] + 0x208) = 2.0f;
+    c0_ptrs[i] = c0_storage[i];
+
+    *(uint32_t *)(c1_storage[i] + 0x08) = (uint32_t)(2000 + i);
+    *(uint32_t **)(c1_storage[i] + 0x180) = t_base;
+    *(uint32_t *)(c1_storage[i] + 0x190) = 2u;
+    *(float *)(c1_storage[i] + 0x200) = 50.0f + (float)i * 0.1f;
+    *(float *)(c1_storage[i] + 0x204) = 0.0f;
+    *(float *)(c1_storage[i] + 0x208) = 2.0f;
+    c1_ptrs[i] = c1_storage[i];
+  }
+  memset(cells, 0, sizeof(cells));
+  cells[0].cx = 0; cells[0].cz = 0; cells[0].ents.begin = c0_ptrs; cells[0].ents.end = c0_ptrs + 10;
+  cells[1].cx = 6; cells[1].cz = 0; cells[1].ents.begin = c1_ptrs; cells[1].ents.end = c1_ptrs + 10;
+
+  sj_srv_fe_cell_snap_invalidate();
+  /* Populate cold snapshot for cell 0 */
+  n = sj_srv_fe_scan_cells_raw(cells, cells + 2, 8.0f, 2.0f, 0.0f, 2.0f, 4.0f,
+                               must_100, 1, NULL, 0, NULL, 0, out, 16);
+  CHECK(n == 10u, "v5.5 cold scan finds all 10 ents in cell (0,0)");
+  ep0 = sj_srv_fe_get_cell_epoch();
+
+  /* 1. RemoveTag NEVER bumps cell_epoch, yet exact etags filter immediately reflects removal! */
+  *(uint32_t *)(c0_storage[0] + 0x190) = 0u; /* remove tag 100 from ent 1000 */
+  sj_srv_fe_on_remove_tag();
+  CHECK(sj_srv_fe_get_cell_epoch() == ep0 && sj_srv_fe_get_added_bloom() == 0ULL,
+        "v5.5 RemoveTag does NOT bump cell_epoch or added_bloom");
+  n = sj_srv_fe_scan_cells_raw(cells, cells + 2, 8.0f, 2.0f, 0.0f, 2.0f, 4.0f,
+                               must_100, 1, NULL, 0, NULL, 0, out, 16);
+  CHECK(n == 9u, "v5.5 warm snapshot hit immediately excludes tag-removed ent (0 FP)");
+  *(uint32_t *)(c0_storage[0] + 0x190) = 2u; /* restore */
+
+  /* 2. AddTag ORs into added_bloom without bumping cell_epoch, warm hit finds new tag! */
+  *(uint32_t **)(c0_storage[1] + 0x180) = t_mut;
+  *(uint32_t *)(c0_storage[1] + 0x190)  = 3u;
+  sj_srv_fe_on_add_tag(300u);
+  CHECK(sj_srv_fe_get_cell_epoch() == ep0 && sj_srv_fe_get_added_bloom() != 0ULL,
+        "v5.5 single AddTag updates added_bloom without bumping cell_epoch");
+  n = sj_srv_fe_scan_cells_raw(cells, cells + 2, 8.0f, 2.0f, 0.0f, 2.0f, 4.0f,
+                               must_300, 1, NULL, 0, NULL, 0, out, 16);
+  CHECK(n == 1u && out[0].guid == 1001u,
+        "v5.5 warm snapshot hit finds newly added tag via eff_bloom (0 FN)");
+
+  /* 3. cant tag in added_bloom MUST NOT reject unrelated entities lacking cant tag! */
+  *(uint32_t **)(c0_storage[2] + 0x180) = t_cant;
+  *(uint32_t *)(c0_storage[2] + 0x190)  = 2u;
+  sj_srv_fe_on_add_tag(400u);
+  n = sj_srv_fe_scan_cells_raw(cells, cells + 2, 8.0f, 2.0f, 0.0f, 2.0f, 4.0f,
+                               must_100, 1, cant_400, 1, NULL, 0, out, 16);
+  CHECK(n == 9u, "v5.5 cant tag in added_bloom excludes ONLY ent 1002, never unrelated ents");
+
+  /* 4. Adding tags until popcount(added_bloom) >= 8 bumps cell_epoch & clears added_bloom */
+  ep1 = sj_srv_fe_get_cell_epoch();
+  for (i = 0; i < 16 && sj_srv_fe_get_cell_epoch() == ep1; i++)
+    sj_srv_fe_on_add_tag((uint32_t)(5000u + i * 7919u));
+  CHECK(sj_srv_fe_get_cell_epoch() > ep1 && sj_srv_fe_get_added_bloom() == 0ULL,
+        "v5.5 popcount(added_bloom) >= 8 flushes cell_epoch & resets added_bloom");
+
+  /* 5. Per-cell position epoch: moving inside cell (0,0) bumps ONLY cell (0,0), not (6,0) or global epoch */
+  sj_srv_fe_cell_snap_invalidate();
+  (void)sj_srv_fe_scan_cells_raw(cells, cells + 2, 8.0f, 2.0f, 0.0f, 2.0f, 4.0f,
+                                 must_100, 1, NULL, 0, NULL, 0, out, 16);
+  ep0 = sj_srv_fe_get_cell_epoch();
+  pe_c0_0 = sj_srv_fe_get_pos_epoch(0, 0);
+  pe_c1_0 = sj_srv_fe_get_pos_epoch(6, 0);
+  *(float *)(c0_storage[0] + 0x200) = 100.0f; /* move ent 1000 out of query radius */
+  sj_srv_fe_on_pos_change(2.0f, 2.0f, 3.0f, 2.5f, 8.0f);
+  CHECK(sj_srv_fe_get_cell_epoch() == ep0, "v5.5 pos_change does NOT bump global cell_epoch");
+  CHECK(sj_srv_fe_get_pos_epoch(0, 0) == pe_c0_0 + 1u, "v5.5 pos_change bumps moved cell (0,0) pos_epoch");
+  CHECK(sj_srv_fe_get_pos_epoch(6, 0) == pe_c1_0, "v5.5 pos_change leaves distant cell (6,0) pos_epoch untouched");
+  n = sj_srv_fe_scan_cells_raw(cells, cells + 2, 8.0f, 2.0f, 0.0f, 2.0f, 4.0f,
+                               must_100, 1, NULL, 0, NULL, 0, out, 16);
+  CHECK(n == 9u, "v5.5 per-cell pos_epoch invalidates moved cell snapshot immediately");
+}
+
+/* =========================================================================
+** [32] Opt 30 (Opt 75B-2): PostUpdateComponents O(K) Entity-Driven Gate
+** ========================================================================= */
+static void w8_dummy_noop_pu(void *c)  { (void)c; }
+static void w8_dummy_se_pu(void *c)    { (void)c; }
+static void w8_dummy_fol_pu(void *c)   { (void)c; }
+static void w8_dummy_other_pu(void *c) { (void)c; }
+
+static void test_opt30_postupdate_entity_driven(void)
+{
+  void *noop_vtbl[6]  = { NULL, NULL, NULL, NULL, (void *)w8_dummy_noop_pu,  NULL };
+  void *se_vtbl[6]    = { NULL, NULL, NULL, NULL, (void *)w8_dummy_se_pu,    NULL };
+  void *fol_vtbl[6]   = { NULL, NULL, NULL, NULL, (void *)w8_dummy_fol_pu,   NULL };
+  void *other_vtbl[6] = { NULL, NULL, NULL, NULL, (void *)w8_dummy_other_pu, NULL };
+  void *noop_comp  = (void *)noop_vtbl;
+  void *se_comp    = (void *)se_vtbl;
+  void *fol_comp   = (void *)fol_vtbl;
+  void *other_comp = (void *)other_vtbl;
+  void *se_arr[100], *fol_arr[50], *noop_arr[200], *other_arr[10];
+  uint8_t pool_se[0x60], pool_fol[0x60], pool_noop[0x60], pool_other[0x60];
+  const uint8_t *pools[4];
+  const void *targets[2] = { NULL, NULL };
+  int nt = 0, i;
+
+  printf("[32] Opt 30 (Opt 75B-2): PostUpdateComponents O(K) entity-driven gate\n");
+  for (i = 0; i < 100; i++) se_arr[i]    = &se_comp;
+  for (i = 0; i < 50;  i++) fol_arr[i]   = &fol_comp;
+  for (i = 0; i < 200; i++) noop_arr[i]  = &noop_comp;
+  for (i = 0; i < 10;  i++) other_arr[i] = &other_comp;
+
+  memset(pool_se, 0, sizeof(pool_se));
+  *(void ***)(pool_se + 0x10) = se_arr;     *(void ***)(pool_se + 0x18) = se_arr + 100;
+  memset(pool_fol, 0, sizeof(pool_fol));
+  *(void ***)(pool_fol + 0x10) = fol_arr;   *(void ***)(pool_fol + 0x18) = fol_arr + 50;
+  memset(pool_noop, 0, sizeof(pool_noop));
+  *(void ***)(pool_noop + 0x10) = noop_arr; *(void ***)(pool_noop + 0x18) = noop_arr + 200;
+  memset(pool_other, 0, sizeof(pool_other));
+  *(void ***)(pool_other + 0x10) = other_arr; *(void ***)(pool_other + 0x18) = other_arr + 10;
+
+  /* 1. SoundEmitter + Noop + Follower, small fcnt=4 (4*8=32 < 150) -> allowed in exact order */
+  pools[0] = pool_se; pools[1] = pool_noop; pools[2] = pool_fol;
+  CHECK(sj_srv_pu_can_use_entity_driven(pools, pools + 3, 4u, (void *)w8_dummy_noop_pu,
+                                        se_vtbl, fol_vtbl, targets, &nt) == 1 &&
+        nt == 2 && targets[0] == se_vtbl && targets[1] == fol_vtbl,
+        "pu_entity_driven accepts SE+Noop+Follower for small filter in exact order");
+
+  /* 2. Reversed pool order preserves Follower-before-SE order */
+  pools[0] = pool_fol; pools[1] = pool_se;
+  CHECK(sj_srv_pu_can_use_entity_driven(pools, pools + 2, 4u, (void *)w8_dummy_noop_pu,
+                                        se_vtbl, fol_vtbl, targets, &nt) == 1 &&
+        nt == 2 && targets[0] == fol_vtbl && targets[1] == se_vtbl,
+        "pu_entity_driven preserves reversed Follower-then-SE pool order");
+
+  /* 3. Large filter (20*8=160 >= 150) -> clean fallback */
+  CHECK(sj_srv_pu_can_use_entity_driven(pools, pools + 2, 20u, (void *)w8_dummy_noop_pu,
+                                        se_vtbl, fol_vtbl, targets, &nt) == 0,
+        "pu_entity_driven rejects large filter (>= total/8)");
+
+  /* 4. Split active-list pool (pool[0x50] == 1) -> clean fallback */
+  pool_se[0x50] = 1u;
+  *(void ***)(pool_se + 0x30) = se_arr; *(void ***)(pool_se + 0x38) = se_arr + 100;
+  CHECK(sj_srv_pu_can_use_entity_driven(pools, pools + 2, 4u, (void *)w8_dummy_noop_pu,
+                                        se_vtbl, fol_vtbl, targets, &nt) == 0,
+        "pu_entity_driven falls back cleanly on active-list-filtered pool");
+  pool_se[0x50] = 0u;
+
+  /* 5. Unexpected non-noop component pool -> clean fallback */
+  pools[0] = pool_se; pools[1] = pool_other; pools[2] = pool_fol;
+  CHECK(sj_srv_pu_can_use_entity_driven(pools, pools + 3, 4u, (void *)w8_dummy_noop_pu,
+                                        se_vtbl, fol_vtbl, targets, &nt) == 0,
+        "pu_entity_driven falls back cleanly on unexpected non-noop component");
+
+  /* 6. Only noop pools -> 0 */
+  pools[0] = pool_noop;
+  CHECK(sj_srv_pu_can_use_entity_driven(pools, pools + 1, 1u, (void *)w8_dummy_noop_pu,
+                                        se_vtbl, fol_vtbl, targets, &nt) == 0,
+        "pu_entity_driven returns 0 when all pools are noop");
+}
+
+/* =========================================================================
+** [33] Opt 31 (Opt 75C): RM3::Update Dirty-Only alreadyPreSerialized Reset
+** ========================================================================= */
+static void test_opt31_rm3_preser_dirty_reset(void)
+{
+  static SjSrvRm3PreSerState st;
+  static uint8_t reps[4][0x180];
+  void *all_ptrs[4] = { reps[0], reps[1], reps[2], reps[3] };
+  int rc, i;
+
+  printf("[33] Opt 31 (Opt 75C): RM3::Update dirty-only alreadyPreSerialized reset\n");
+  memset(&st, 0, sizeof(st));
+  memset(reps, 0, sizeof(reps));
+
+  /* 1. Idle tick -> O(1) instant skip (rc==0) */
+  reps[3][0x178] = 1u;
+  rc = sj_srv_rm3_preser_reset_tick(&st, all_ptrs, 4u);
+  CHECK(rc == 0 && reps[3][0x178] == 1u, "preser_reset idle tick skips in O(1)");
+  reps[3][0x178] = 0u;
+
+  /* 2. Dirty-only clear + Dereference UAF safety */
+  reps[0][0x178] = 1u; reps[1][0x178] = 1u; reps[2][0x178] = 1u;
+  sj_srv_rm3_preser_mark_dirty(&st, reps[0]);
+  sj_srv_rm3_preser_mark_dirty(&st, reps[1]);
+  sj_srv_rm3_preser_mark_dirty(&st, reps[2]);
+  sj_srv_rm3_preser_on_deref(&st, reps[1]); /* Dereference reps[1] before Update! */
+  rc = sj_srv_rm3_preser_reset_tick(&st, all_ptrs, 4u);
+  CHECK(rc == 1, "preser_reset takes O(D) dirty-only fast path");
+  CHECK(reps[0][0x178] == 0u && reps[2][0x178] == 0u,
+        "preser_reset cleared live dirty replicas [0x178]");
+  CHECK(reps[1][0x178] == 1u,
+        "preser_reset did NOT touch dereferenced replica (zero UAF!)");
+  CHECK(sj_srv_rm3_preser_reset_tick(&st, all_ptrs, 4u) == 0,
+        "preser_reset next idle tick skips in O(1)");
+
+  /* 3. Overflow (>4096) triggers stock fallback clear & clean state reset */
+  reps[0][0x178] = 1u; reps[1][0x178] = 1u; reps[2][0x178] = 1u; reps[3][0x178] = 1u;
+  for (i = 0; i < (int)SJ_SRV_RM3_PRESER_MAX + 5; i++)
+    sj_srv_rm3_preser_mark_dirty(&st, reps[i & 3]);
+  CHECK(st.overflow == 1u, "preser_mark_dirty sets overflow beyond 4096");
+  rc = sj_srv_rm3_preser_reset_tick(&st, all_ptrs, 4u);
+  CHECK(rc == 2 && st.overflow == 0u && st.any_serialized == 0u && st.count == 0u,
+        "preser_reset falls back to stock clear on overflow & resets state");
+  CHECK(reps[0][0x178] == 0u && reps[1][0x178] == 0u &&
+        reps[2][0x178] == 0u && reps[3][0x178] == 0u,
+        "preser_reset stock fallback cleared all replicas");
+}
+
+/* =========================================================================
+** [34] Opt 32 (Wave 12): GCstr Flat Hash Cache, RGBA Pack, & Live JIT Leaves
+** ========================================================================= */
+static int g_w8_db_fallbacks = 0;
+static uint16_t g_w8_local_cmask = 0u;
+
+static int32_t w8_mock_map_get_size_leaf(void *proxy, double *out)
+{
+  uint8_t *map = *(uint8_t **)((uint8_t *)proxy + 0x08);
+  uint8_t *grid = map ? *(uint8_t **)(map + 0x1a0) : NULL;
+  if (!grid) return -1;
+  sj_srv_map_size_pack(*(const int32_t *)(grid + 0x10),
+                       *(const int32_t *)(grid + 0x14), out);
+  return 0;
+}
+
+static double w8_mock_sim_realtime_leaf(void *proxy)
+{
+  (void)proxy;
+  return 42000.0;
+}
+
+static int32_t w8_mock_phys_clr_lcmask_leaf(void *proxy)
+{
+  (void)proxy;
+  g_w8_local_cmask = 0xffffu;
+  return 0;
+}
+
+static int w8_mock_thunk(lua_State *L)
+{
+  uintptr_t id = (uintptr_t)lua_touserdata(L, lua_upvalueindex(1));
+  g_w8_db_fallbacks++;
+  if (id == 0x8001u) {
+    lua_pushnumber(L, 425.0);
+    lua_pushnumber(L, 425.0);
+    return 2;
+  } else if (id == 0x8002u) {
+    lua_pushnumber(L, 42000.0);
+    return 1;
+  } else {
+    g_w8_local_cmask = 0xffffu;
+    return 0;
+  }
+}
+
+static void test_opt32_wave12_hash_rgba_and_jit(void)
+{
+  double out[2];
+  int hit = 0, i, all_ok = 1;
+  uint32_t h1, h2, h3;
+
+  printf("[34] Opt 32 (Wave 12): GCstr flat hash cache, RGBA pack, & live JIT leaves\n");
+
+  /* 1. GCstr-aware 1024-slot flat Klei hash cache (hit, miss, ABA/collision safety, >48B bypass) */
+  sj_srv_gcstr_hcache_reset();
+  h1 = sj_srv_gcstr_klei_hash_raw(0x12345678u, "FX_Monster_Tag", 14u, &hit);
+  CHECK(hit == 0 && h1 == sj_srv_string_hash_len("FX_Monster_Tag", 14u),
+        "gcstr_hcache cold miss returns exact Klei hash");
+  h2 = sj_srv_gcstr_klei_hash_raw(0x12345678u, "FX_Monster_Tag", 14u, &hit);
+  CHECK(hit == 1 && h2 == h1, "gcstr_hcache warm hit returns identical Klei hash");
+  /* Exact slot collision (same lj_hash & 1023, different content) must NOT return stale hash! */
+  h3 = sj_srv_gcstr_klei_hash_raw(0x12345678u, "Other_Tag_Same", 14u, &hit);
+  CHECK(hit == 0 && h3 == sj_srv_string_hash_len("Other_Tag_Same", 14u) && h3 != h1,
+        "gcstr_hcache memcmp rejects same-hash/same-len collision (GC-ABA safe)");
+  /* >48B string bypasses cache cleanly */
+  {
+    const char *long_s = "a_very_long_string_exceeding_forty_eight_characters_in_length_12345";
+    uint32_t hl = sj_srv_gcstr_klei_hash_raw(0x99u, long_s, (uint32_t)strlen(long_s), &hit);
+    CHECK(hit == 0 && hl == sj_srv_string_hash(long_s),
+          "gcstr_hcache >48B bypasses cache with exact Klei hash");
+  }
+  /* 200 strings roundtrip */
+  for (i = 0; i < 200; i++) {
+    char buf[32];
+    uint32_t ljh = (uint32_t)(i * 2654435761u);
+    int h_c = 0, h_w = 0;
+    uint32_t a, b, ref;
+    snprintf(buf, sizeof(buf), "Tag_%03d_Upper", i);
+    ref = sj_srv_string_hash(buf);
+    a = sj_srv_gcstr_klei_hash_raw(ljh, buf, (uint32_t)strlen(buf), &h_c);
+    b = sj_srv_gcstr_klei_hash_raw(ljh, buf, (uint32_t)strlen(buf), &h_w);
+    if (a != ref || b != ref || h_w != 1) { all_ok = 0; break; }
+  }
+  CHECK(all_ok, "gcstr_hcache 200-string cold+warm roundtrip matches Klei StringHash");
+
+  /* 2. Bit-exact cColour::cColour (0x01bf80) RGBA float->uint32 packing */
+  CHECK(sj_srv_pack_rgba_f4(0.0f, 0.0f, 0.0f, 0.0f) == 0x00000000u, "pack_rgba (0,0,0,0)");
+  CHECK(sj_srv_pack_rgba_f4(1.0f, 1.0f, 1.0f, 1.0f) == 0xffffffffu, "pack_rgba (1,1,1,1)");
+  /* 0.5*255+0.5 = 128 -> 0x80; 0.25*255+0.5 = 64.25 -> 0x40; 0.75*255+0.5 = 191.75 -> 0xbf */
+  CHECK(sj_srv_pack_rgba_f4(0.5f, 0.25f, 0.75f, 1.0f) == 0xffbf4080u, "pack_rgba (0.5,0.25,0.75,1.0)");
+  CHECK(sj_srv_pack_rgba_f4(-0.5f, 2.5f, -0.0f, 0.0f / 0.0f) == 0xff00ff00u,
+        "pack_rgba clamps negative->0, >1->255, NaN->255 (exact comiss match)");
+
+  /* 3. Map size pack */
+  sj_srv_map_size_pack(425, 425, out);
+  CHECK(out[0] == 425.0 && out[1] == 425.0, "map_size_pack exact");
+
+#ifdef STARVEJIT_HAS_R32_BRIDGE_HELPERS
+  /* 4. Live Win64 StarveJIT Tier-2 JIT test for 1-arg SJ_DRET_NUM2 + SJ_DRET_NUM + SJ_DRET_VOID */
+  {
+    lua_State *L = luaL_newstate();
+    static uint8_t fake_grid[32];
+    static uint8_t fake_map[0x1c0];
+    static uint8_t fake_proxy[32];
+    static uint8_t fake_tag[8];
+    uint8_t *ud;
+    SJDirectCFuncDesc d;
+    int rc;
+
+    CHECK(L != NULL, "luaL_newstate for Wave 8 live JIT test");
+    luaL_openlibs(L);
+    memset(fake_grid, 0, sizeof(fake_grid));
+    memset(fake_map, 0, sizeof(fake_map));
+    memset(fake_proxy, 0, sizeof(fake_proxy));
+    *(int32_t *)(fake_grid + 0x10) = 425;
+    *(int32_t *)(fake_grid + 0x14) = 425;
+    *(void **)(fake_map + 0x1a0)   = fake_grid;
+    *(void **)(fake_proxy + 0x08)  = fake_map;
+
+    luaL_newmetatable(L, "ObjW8");
+    lua_pushvalue(L, -1); lua_setfield(L, -2, "__index");
+    lua_pushlightuserdata(L, (void *)(uintptr_t)0x8001u); lua_pushcclosure(L, w8_mock_thunk, 1);
+    lua_setfield(L, -2, "GetSize");
+    lua_pushlightuserdata(L, (void *)(uintptr_t)0x8002u); lua_pushcclosure(L, w8_mock_thunk, 1);
+    lua_setfield(L, -2, "GetRealTime");
+    lua_pushlightuserdata(L, (void *)(uintptr_t)0x8003u); lua_pushcclosure(L, w8_mock_thunk, 1);
+    lua_setfield(L, -2, "ClearLocalCollisionMask");
+    lua_pop(L, 1);
+
+    memset(&d, 0, sizeof(d));
+    d.lua_cfunc        = w8_mock_thunk;
+    d.match_uv0_lud    = 1;
+    d.expected_uv0_lud = (void *)(uintptr_t)0x8001u;
+    d.native_fn        = (void *)w8_mock_map_get_size_leaf;
+    d.nlua_args        = 1;
+    d.nnative_args     = 2;
+    d.arg_kinds[0]     = SJ_DARG_SELF_THIS;
+    d.arg_kinds[1]     = SJ_DARG_OUT3_PTR;
+    d.ret_kind         = SJ_DRET_NUM2;
+    d.flags            = SJ_DCALL_PURE_READ | SJ_DCALL_NO_TAB_MUT;
+    d.ud_mt_name       = "ObjW8";
+    d.min_ud_len       = 0x18;
+    d.tag_ofs          = 0x08;
+    d.this_ofs         = 0x00;
+    d.expected_tag     = fake_tag;
+    CHECK(starvejit_register_direct_cfunc(L, &d) == 0, "register 1-arg SJ_DRET_NUM2 Map:GetSize");
+
+    d.expected_uv0_lud = (void *)(uintptr_t)0x8002u;
+    d.native_fn        = (void *)w8_mock_sim_realtime_leaf;
+    d.nnative_args     = 1;
+    d.arg_kinds[1]     = 0;
+    d.ret_kind         = SJ_DRET_NUM;
+    CHECK(starvejit_register_direct_cfunc(L, &d) == 0, "register SJ_DRET_NUM Sim:GetRealTime");
+
+    d.expected_uv0_lud = (void *)(uintptr_t)0x8003u;
+    d.native_fn        = (void *)w8_mock_phys_clr_lcmask_leaf;
+    d.ret_kind         = SJ_DRET_VOID;
+    d.flags            = SJ_DCALL_NO_TAB_MUT;
+    CHECK(starvejit_register_direct_cfunc(L, &d) == 0, "register SJ_DRET_VOID ClearLocalCollisionMask");
+
+    ud = (uint8_t *)lua_newuserdata(L, 0x18);
+    memset(ud, 0, 0x18);
+    *(void **)(ud + 0x00) = fake_proxy;
+    *(void **)(ud + 0x08) = fake_tag;
+    luaL_getmetatable(L, "ObjW8");
+    lua_setmetatable(L, -2);
+    lua_setglobal(L, "O8");
+
+    g_w8_db_fallbacks = 0;
+    g_w8_local_cmask = 0u;
+    rc = luaL_dostring(L,
+      "local s = 0\n"
+      "for i = 1, 1000 do\n"
+      "  local w, h = O8:GetSize()\n"
+      "  local rt = O8:GetRealTime()\n"
+      "  O8:ClearLocalCollisionMask()\n"
+      "  s = s + w + h + rt\n"
+      "end\n"
+      "W8_SUM = s\n");
+    CHECK(rc == 0, "Wave 8 Direct-Bridge JIT loop ran cleanly");
+    lua_getglobal(L, "W8_SUM");
+    CHECK(fabs(lua_tonumber(L, -1) - 42850000.0) < 1e-3 && g_w8_local_cmask == 0xffffu,
+          "Wave 8 Direct-Bridge exact results (GetSize + GetRealTime + ClearLocalCollisionMask)");
+    lua_pop(L, 1);
+    printf("    (Wave 8 Direct-Bridge 3000 calls: only %d interpreter fallback calls -> %.1f%% JIT-bypassed!)\n",
+           g_w8_db_fallbacks, 100.0 * (3000.0 - (double)g_w8_db_fallbacks) / 3000.0);
+    CHECK(g_w8_db_fallbacks < 400, "Win64 Tier-2 JIT compiled Wave 8 Direct-Bridge trace!");
+    lua_close(L);
+  }
+#endif
+}
+
 int main(void)
 {
-  printf("=== StarveJIT Win64 Dedicated Server Opt Wave 1–7 Unit Tests ===\n");
+  printf("=== StarveJIT Win64 Dedicated Server Opt Wave 1–8 Unit Tests ===\n");
   test_msvc_layouts();
   test_bullet_adj();
   test_bullet_substeps_and_slab();
@@ -2415,6 +2840,10 @@ int main(void)
   test_opt25_classified_child_passthrough();
   test_opt26_findents_v5_bloom_and_cell_snap();
   test_opt28_rehash_and_idle_prefault();
+  test_opt29_findents_v55_monotonic_and_pos_epoch();
+  test_opt30_postupdate_entity_driven();
+  test_opt31_rm3_preser_dirty_reset();
+  test_opt32_wave12_hash_rgba_and_jit();
 
   printf("\n=== Summary: %d/%d assertions passed (%d failed) ===\n",
          g_tests_run - g_tests_failed, g_tests_run, g_tests_failed);

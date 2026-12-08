@@ -1622,6 +1622,53 @@ int sj_idle_prefault_should_run_r33(int enabled, uint64_t frame_elapsed_ns,
                                     uint64_t max_frame_ns,
                                     uint32_t cadence_frames);
 
+/* Round 34B (Opts 75A..D) */
+#define SJ_GCSTR_HASH_CACHE_SIZE_R34 1024u
+#define SJ_GCSTR_HASH_CACHE_MASK_R34 (SJ_GCSTR_HASH_CACHE_SIZE_R34 - 1u)
+#define SJ_GCSTR_HASH_KEY_MAX_R34    44u
+
+typedef struct SjGcstrHashSlotR34 {
+  const void *gs;
+  uint32_t    lj_hash;
+  uint32_t    len;
+  uint32_t    klei_hash;
+  char        key[SJ_GCSTR_HASH_KEY_MAX_R34];
+} SjGcstrHashSlotR34;
+
+void *sj_ent_dense_pad_get_r34(const uint8_t *ent, void *const *dense,
+                               uint32_t dense_used);
+int sj_set_pristine_can_skip_nv_r34(uint64_t node_count, uint8_t ever_dirty,
+                                    uint8_t cur_dirty);
+int sj_rm_gen_stamp_is_present_r34(const uint8_t *replica, uint32_t cur_gen);
+uint32_t sj_gcstr_hash_cache_lookup_r34(SjGcstrHashSlotR34 *cache,
+                                        const void *gs_ptr, uint32_t lj_hash,
+                                        uint32_t len, const char *s);
+
+uint32_t sj_fe_pos_epoch_idx_r34(int32_t cx, int32_t cz);
+int sj_fe_bloom_add_tag_r34(uint64_t *added_bloom, uint64_t *global_epoch,
+                            uint32_t tag_hash);
+uint64_t sj_fe_bloom_eff_r34(uint64_t ent_bloom, uint64_t added_bloom);
+int sj_postupdate_should_use_ent_driven_r34(size_t fcnt, size_t total_pool_ents,
+                                            int only_sound_follower,
+                                            int n_active_pools);
+
+typedef struct SjRm3PreSerDirtyR34 {
+  void   **items;
+  uint32_t cnt;
+  uint32_t cap;
+  int      any_set;
+  int      overflow;
+} SjRm3PreSerDirtyR34;
+
+void sj_rm3_preser_record_r34(SjRm3PreSerDirtyR34 *st, void *rep);
+void sj_rm3_preser_remove_r34(SjRm3PreSerDirtyR34 *st, void *rep);
+uint32_t sj_rm3_preser_drain_r34(SjRm3PreSerDirtyR34 *st,
+                                 void *const *all_reps, uint32_t all_cnt);
+
+double sj_sim_realtime_ms_r34(int64_t ticks);
+void sj_pf_tile_index_pack_r34(int32_t tx, int32_t tz, double out[2]);
+int sj_klei_malloc_can_fast_r34(uint8_t track_flag);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */

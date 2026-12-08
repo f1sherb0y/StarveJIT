@@ -8,7 +8,7 @@
 **   AddressOfEntryPoint = 0x0043a0ac
 **   ImageBase           = 0x140000000
 **
-** Wave 1–7 Optimizations (full Linux-Server parity through R31B/R33B; zero
+** Wave 1–8 Optimizations (full Linux-Server parity through R34B; zero
 ** network protocol changes, zero Lua edits):
 **   Opt 1:  Bullet Physics 5-layer fix
 **             - O(degree) per-proxy adjacency index (btHashedOverlappingPairCache)
@@ -32,13 +32,16 @@
 **           proxy & net_* classes, coroutine/ABA-safe + zero-stack-shift Entity,
 **           net_entity, Sim:SpawnPrefab, Sim:FindEntities, and
 **           Physics:SetCollisionMask inline fast paths)
-**   Opt 10: Win64 Direct-Bridge (245 verified zero-Lua-reentry C++ leaves
+**   Opt 10: Win64 Direct-Bridge (251 verified zero-Lua-reentry C++ leaves
 **           across 28 classes, incl. PlayAnimation/PlaySound 2..3-arg,
 **           HasAnyTag/HasAllTags 1..3-tag, guarded Entity:Retire, post-flush
 **           Entity:SetParent(ent|nil), net_entity:set/set_local(nil),
-**           SJ_DRET_NUM2 Map:GetTileCoordsAtPoint/GetTileXYAtPoint,
+**           SJ_DRET_NUM2 Map:GetTileCoordsAtPoint/GetTileXYAtPoint/GetSize/
+**           GetWorldSize & Pathfinder:GetPathTileIndexFromPoint,
+**           Sim:GetRealTime, Physics:ClearLocalCollisionMask/SetLocalCollisionMask,
 **           Map:GetTileCenterPoint/TileVisited, Pathfinder:HasStaticHoppable/
-**           AddWall/RemoveWall, Entity:SetSelected/CanPredictMovement, and
+**           AddWall/RemoveWall, Entity:SetSelected/CanPredictMovement,
+**           GCstr-aware 1024-slot flat string hash cache, and
 **           zero-throw Sim:CreateEntity SJ_DRET_UDATA, Opt 64A guarded)
 **   Opt 11: Win32 mmap ZIP EOCD/CD O(1) index + reusable LLP64 zlib z_stream
 **           engine (verified against DST's statically linked zlib 1.2.3)
@@ -546,6 +549,48 @@ int sj_srv_addcomp_precheck_v2(int ents_tab_ok, int ents_has_mt,
 int sj_srv_idle_prefault_should_run(int enabled, uint64_t frame_elapsed_ns,
                                     uint32_t frames_since_refill, int init_done,
                                     uint64_t max_frame_ns, uint32_t cadence_frames);
+
+/* Opt 29 (Opt 75B-1): FindEntities v5.5 monotonic tag-bloom & per-cell pos epochs */
+uint32_t sj_srv_fe_pos_bucket(int32_t cx, int32_t cz);
+void     sj_srv_fe_on_add_tag(uint32_t tag_hash);
+void     sj_srv_fe_on_remove_tag(void);
+void     sj_srv_fe_on_pos_change(float old_x, float old_z,
+                                 float new_x, float new_z, float cell_sz);
+uint64_t sj_srv_fe_get_added_bloom(void);
+uint64_t sj_srv_fe_get_cell_epoch(void);
+uint32_t sj_srv_fe_get_pos_epoch(int32_t cx, int32_t cz);
+
+/* Opt 30 (Opt 75B-2): PostUpdateComponents O(K) entity-driven filtered path */
+int sj_srv_pu_can_use_entity_driven(const uint8_t *const *pools_beg,
+                                    const uint8_t *const *pools_end,
+                                    size_t fcnt,
+                                    const void *noop_fn,
+                                    const void *se_vtbl,
+                                    const void *fol_vtbl,
+                                    const void *out_target_vtbls[2],
+                                    int *out_n_targets);
+
+/* Opt 31 (Opt 75C): RM3::Update dirty-only alreadyPreSerialized reset */
+#define SJ_SRV_RM3_PRESER_MAX 4096u
+typedef struct SjSrvRm3PreSerState {
+  uint8_t *dirty[SJ_SRV_RM3_PRESER_MAX];
+  uint32_t count;
+  uint8_t  any_serialized;
+  uint8_t  overflow;
+} SjSrvRm3PreSerState;
+
+void sj_srv_rm3_preser_mark_dirty(SjSrvRm3PreSerState *st, uint8_t *replica);
+void sj_srv_rm3_preser_on_deref(SjSrvRm3PreSerState *st, const void *replica);
+int  sj_srv_rm3_preser_reset_tick(SjSrvRm3PreSerState *st,
+                                  void *const *all_replicas,
+                                  uint32_t all_count);
+
+/* Opt 32 (Wave 12): GCstr flat hash cache, RGBA packing, Map size pack */
+uint32_t sj_srv_pack_rgba_f4(float r, float g, float b, float a);
+void     sj_srv_gcstr_hcache_reset(void);
+uint32_t sj_srv_gcstr_klei_hash_raw(uint32_t lj_hash, const char *s,
+                                    uint32_t len, int *out_hit);
+void     sj_srv_map_size_pack(int32_t w, int32_t h, double out[2]);
 
 #endif /* STARVEJIT_WIN64_SRV_UNIT_TEST */
 
