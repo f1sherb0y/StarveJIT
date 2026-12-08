@@ -38053,15 +38053,16 @@ static int install_opt_netvar_slab_db(int ok_netvar)
 **         No-Op PushEvent Skip + No-Op OnEntityWake Skip
 ** ========================================================================= */
 
-typedef void (*sim_update_fn)(void *sim, float dt, int force);
+typedef uint8_t (*sim_update_fn)(void *sim, float dt, int force);
 static sim_update_fn g_orig_sim_update = NULL;
 
 #if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_JIT_FRAME_BUDGET) && defined(STARVEJIT_HAS_DST_CORE_FAST)
 static lua_State *g_core_fast_installed_L = NULL;
 #endif
 
-static void sj_sim_update_hook(void *sim, float dt, int force)
+static uint8_t sj_sim_update_hook(void *sim, float dt, int force)
 {
+  uint8_t ret;
   sj_cli_cmask_cache_reset_global();
 #if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_JIT_FRAME_BUDGET)
   if (sim != NULL) {
@@ -38080,12 +38081,13 @@ static void sj_sim_update_hook(void *sim, float dt, int force)
     }
   }
 #endif
-  g_orig_sim_update(sim, dt, force);
+  ret = g_orig_sim_update(sim, dt, force);
 #if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_JIT_FRAME_BUDGET) && defined(STARVEJIT_HAS_R32_BRIDGE_HELPERS)
   /* Opt 74E-3: Refill VM 64 KB slab pre-fault reserve during light/idle frames
      (< 8 ms, rate-limited every 30 frames + first idle warmup) so burst spawns
-     never pay minor page-fault kernel cycles. */
-  if (g_opt_prefault_idle_r33 && sim != NULL) {
+     never pay minor page-fault kernel cycles. Preserve cSimulation::Update's
+     bool return value (caller at 0x59be4 tests %al; 0 shuts down the server). */
+  if (ret && g_opt_prefault_idle_r33 && sim != NULL) {
     lua_State *L = *(lua_State **)((uint8_t *)sim + 0xd8);
     if (L != NULL) {
       g_prefault_frame_ctr_r33++;
@@ -38103,6 +38105,7 @@ static void sj_sim_update_hook(void *sim, float dt, int force)
     }
   }
 #endif
+  return ret;
 }
 
 static int ensure_sim_update_clock_hooked(void)
