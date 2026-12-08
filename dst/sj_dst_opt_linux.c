@@ -21323,8 +21323,10 @@ static SjAwakeIndex *sj_comp_awake_get_index(void *vec)
   return NULL;
 }
 
-__attribute__((used, noinline))
-static void sj_comp_remove_from_awake_hook(void *mgr, void *comp_ptr)
+__attribute__((visibility("hidden"), used, noinline))
+void sj_comp_remove_from_awake_hook(void *mgr, void *comp_ptr);
+__attribute__((visibility("hidden"), used, noinline))
+void sj_comp_remove_from_awake_hook(void *mgr, void *comp_ptr)
 {
   uint8_t *comp = (uint8_t *)comp_ptr;
   uint8_t *vec;

@@ -375,6 +375,13 @@ PYEOF
     "-shared $COMMON_LD $PART_FLAG $PGO_USE -L$SRC_WORK/lib -lstarvejit -ldl -Wl,-rpath,'\$\$ORIGIN'"
 fi
 
+UNDEF_SJ="$(nm -u "$SRC_WORK/lib/libstarvejit_dst.so" | grep -E ' U sj_' || true)"
+if [[ -n "$UNDEF_SJ" ]]; then
+  echo "[build_pgo] ERROR: LTO left undefined sj_* symbol(s) in libstarvejit_dst.so:" >&2
+  echo "$UNDEF_SJ" >&2
+  exit 1
+fi
+
 if [[ "$SKIP_TESTS" -eq 0 ]]; then
   echo "[build_pgo] Verifying built binaries with tests/run_tests.py..."
   python3 "$SRC_WORK/tests/run_tests.py"
