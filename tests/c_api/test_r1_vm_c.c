@@ -258,16 +258,49 @@ static size_t measure_tnew_site_bytes(int enable_presize, int jit_off)
 
 static void test_tnew_presize_api(void)
 {
-  /* 500 tables: OFF -> 500 * 64B = ~32KB (+keep array ~8KB = ~40KB);
-  ** ON (converged to hbits=3 = 192B hash + 64B tab = 256B) -> ~128KB (+keep ~8KB = ~136KB)! */
+  /* 500 tables:
+  ** - OFF -> 500 * 64B = ~32KB (+keep ~8KB = ~40KB)
+  ** - ON (R33A SJShape, 6 fields -> 64B + 6*8B = 112B) -> ~56KB (+keep ~8KB = ~64KB, >2x smaller than hash!)
+  ** - ON + STARVEJIT_NO_SHAPE=1 (hbits=3 -> 256B/tab) -> ~128KB (+keep ~8KB = ~136KB) */
   size_t off_interp = measure_tnew_site_bytes(0, 1);
   size_t on_interp  = measure_tnew_site_bytes(1, 1);
   size_t off_jit    = measure_tnew_site_bytes(0, 0);
   size_t on_jit     = measure_tnew_site_bytes(1, 0);
   CHECK(off_interp < 60000, "expected presize OFF (interp) empty tables < 60KB");
-  CHECK(on_interp > 110000, "expected presize ON (interp) converged site > 110KB");
+  CHECK(on_interp > off_interp + 12000 && on_interp < 90000,
+        "expected presize ON (interp, SJShape) converged site packed 52KB..90KB");
   CHECK(off_jit < 60000, "expected presize OFF (JIT) empty tables < 60KB");
-  CHECK(on_jit > 110000, "expected presize ON (JIT) converged site > 110KB");
+  CHECK(on_jit > off_jit + 12000 && on_jit < 90000,
+        "expected presize ON (JIT, SJShape) converged site packed 52KB..90KB");
+
+  /* Verify STARVEJIT_NO_SHAPE=1 falls back cleanly to hash-table presize (>110KB). */
+  {
+    const char *prev_ns = getenv("STARVEJIT_NO_SHAPE");
+    char prev_ns_buf[32];
+    int had_ns = 0;
+    if (prev_ns) {
+      had_ns = 1;
+      strncpy(prev_ns_buf, prev_ns, sizeof(prev_ns_buf) - 1);
+      prev_ns_buf[sizeof(prev_ns_buf) - 1] = '\0';
+    }
+#ifdef _WIN32
+    _putenv_s("STARVEJIT_NO_SHAPE", "1");
+#else
+    setenv("STARVEJIT_NO_SHAPE", "1", 1);
+#endif
+    size_t on_interp_ns = measure_tnew_site_bytes(1, 1);
+    size_t on_jit_ns    = measure_tnew_site_bytes(1, 0);
+    CHECK(on_interp_ns > 110000,
+          "expected presize ON + NO_SHAPE (interp) converged hash site > 110KB");
+    CHECK(on_jit_ns > 110000,
+          "expected presize ON + NO_SHAPE (JIT) converged hash site > 110KB");
+#ifdef _WIN32
+    _putenv_s("STARVEJIT_NO_SHAPE", had_ns ? prev_ns_buf : "");
+#else
+    if (had_ns) setenv("STARVEJIT_NO_SHAPE", prev_ns_buf, 1);
+    else unsetenv("STARVEJIT_NO_SHAPE");
+#endif
+  }
 
   /* Verify STARVEJIT_TNEW_PRESIZE=0 overrides starvejit_set_tnew_presize(L, 1) */
   {

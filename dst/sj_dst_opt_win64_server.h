@@ -8,7 +8,7 @@
 **   AddressOfEntryPoint = 0x0043a0ac
 **   ImageBase           = 0x140000000
 **
-** Wave 1–6 Optimizations (full Linux-Server parity through R29B/R30B; zero
+** Wave 1–7 Optimizations (full Linux-Server parity through R31B/R33B; zero
 ** network protocol changes, zero Lua edits):
 **   Opt 1:  Bullet Physics 5-layer fix
 **             - O(degree) per-proxy adjacency index (btHashedOverlappingPairCache)
@@ -23,17 +23,20 @@
 **   Opt 6:  cEntityManager::GetEntityByGUID fast binary search (no ScopedProfile)
 **   Opt 7:  Zero-copy SpatialHash::QueryCircle (both cached & raw visitors)
 **           + 64-slot direct-mapped (cx, cz) cell hash cache (SjSrvShCellHt64)
-**   Opt 8:  SimProxy::FindEntities fast path (eliminates Klei's dead 2nd query
-**           + batched starvejit_table_gather_ints + single-pass SSE2 XMM
-**           register-resident tag matcher + 4-pass 8-bit LSD radix sort +
-**           64-slot tag-table cache + 8-ahead prefetched direct Ents gather)
+**   Opt 8:  SimProxy::FindEntities v5 fast path (column-wise SpatialHash scan,
+**           64-bit 2-bit/tag Bloom filter + 64-slot 32B packed cell snapshot
+**           cache with mutation-safe epoch, SSE2 XMM register-resident tag
+**           matcher, 4-pass 8-bit LSD radix sort, 8-ahead prefetched direct
+**           Ents gather, and dead 2nd query elimination)
 **   Opt 9:  Zero-Lua-API Luna<T>::thunk cached-metatable Node* dispatch (33 server
 **           proxy & net_* classes, coroutine/ABA-safe + zero-stack-shift Entity,
-**           net_entity, and Sim:SpawnPrefab inline fast paths)
-**   Opt 10: Win64 Direct-Bridge (243 verified zero-Lua-reentry C++ leaves
+**           net_entity, Sim:SpawnPrefab, Sim:FindEntities, and
+**           Physics:SetCollisionMask inline fast paths)
+**   Opt 10: Win64 Direct-Bridge (245 verified zero-Lua-reentry C++ leaves
 **           across 28 classes, incl. PlayAnimation/PlaySound 2..3-arg,
 **           HasAnyTag/HasAllTags 1..3-tag, guarded Entity:Retire, post-flush
 **           Entity:SetParent(ent|nil), net_entity:set/set_local(nil),
+**           SJ_DRET_NUM2 Map:GetTileCoordsAtPoint/GetTileXYAtPoint,
 **           Map:GetTileCenterPoint/TileVisited, Pathfinder:HasStaticHoppable/
 **           AddWall/RemoveWall, Entity:SetSelected/CanPredictMovement, and
 **           zero-throw Sim:CreateEntity SJ_DRET_UDATA, Opt 64A guarded)
@@ -83,6 +86,21 @@
 **               + inline translation-only 4x4 affine local/world/inverse matrix update
 **   Opt 23: ReplicaManager3::SetVisibilityMask Fast (rm3-vismask-fast):
 **             - ctzll bit iteration + empty OrderedList (slot+0x08 == 0) remove elision
+**   Opt 24: Direct-Bridge SJ_DRET_NUM2 Promotion (Opt 74E-1):
+**             - Map:GetTileCoordsAtPoint & Map:GetTileXYAtPoint promoted to
+**               SJ_DRET_NUM2 pure read-only leaves (243 -> 245 Direct-Bridge leaves)
+**   Opt 25: Classified-Child Passthrough (Opt 74B-1):
+**             - Transformless/lightless classified children pass through inline
+**               bt-sync-motion-fast (Opt 22) & UpdateEntityPosition (Opt 20)
+**   Opt 26: FindEntities v5 Tag Bloom + Packed Cell Snapshot Cache (Opt 74D-2):
+**             - 64-bit 2-bit/tag bloom filter + 64-slot 32B packed cell snapshot
+**               cache with mutation-safe epoch hooks (AddTag, RemoveTag,
+**               UpdateCachedPos, FlushPending, UpdateEntityPos, SpatialHash)
+**   Opt 27: Zero-Stack-Shift Luna Dispatch Expansion (Opt 74D-1):
+**             - SimProxy:FindEntities & Physics:SetCollisionMask inline in LunaThunk
+**   Opt 28: No-Bailout Rehash & Idle-Frame Pre-Fault Reserve (Opt 74E-2/3):
+**             - Pre-rehash decision kernel for starvejit_tab_setstr_udata_nothrow
+**             - Idle-frame VM 64 KB slab pre-fault reserve refill at UpdateGC
 **
 ** Every target RVA, prologue byte sequence, vtable slot, and .data function
 ** pointer is verified before patching a single byte. Any mismatch cleanly
@@ -497,6 +515,37 @@ int sj_srv_setparent_decide_v2(const void *ent, const void *cur_parent,
 int sj_srv_sim_spawnprefab_args_ok(int nargs, int arg0_is_str,
                                    int tail_all_nil, int sim_state);
 int sj_srv_toarrayornil_trim_len(const uint8_t *is_nil_flags, int top);
+
+/* Opt 24 (Opt 74E-1): SJ_DRET_NUM2 Map tile pack helpers */
+void sj_srv_map_tile_coords_pack(float rx, float rz, double out[2]);
+void sj_srv_map_tile_xy_pack(int32_t tx, int32_t ty, double out[2]);
+
+/* Opt 25 (Opt 74B-1): Classified-child passthrough kernel */
+int sj_srv_ent_children_all_classified(const uint8_t *ent);
+
+/* Opt 26 (Opt 74D-2): 64-bit Tag Bloom Filter + 64-slot Packed Cell Snapshot Cache */
+uint64_t sj_srv_fe_tag_bloom_hash(uint32_t tag);
+uint64_t sj_srv_fe_tags_bloom_mask(const uint32_t *tags, uint32_t n);
+int      sj_srv_fe_bloom_may_match(uint64_t ent_bloom, uint64_t must_mask,
+                                   uint64_t oneof_mask, uint32_t n_oneof);
+size_t   sj_srv_fe_scan_cells_raw(const SjMsvcSpatialCell *cells_beg,
+                                  const SjMsvcSpatialCell *cells_end,
+                                  float cell_sz,
+                                  float qx, float qy, float qz, float r,
+                                  const uint32_t *must, uint32_t n_must,
+                                  const uint32_t *cant, uint32_t n_cant,
+                                  const uint32_t *oneof, uint32_t n_oneof,
+                                  SjSrvFindEntItem *out_items, size_t max_items);
+void     sj_srv_fe_cell_snap_invalidate(void);
+
+/* Opt 28 (Opt 74E-2/3): No-bailout rehash precheck & idle-frame pre-fault gate */
+int sj_srv_addcomp_precheck_v2(int ents_tab_ok, int ents_has_mt,
+                               int inst_tab_ok, int can_norehash,
+                               int allow_nothrow_rehash, int mt_ref_ok,
+                               int mgr_cache_ok, int *out_need_rehash);
+int sj_srv_idle_prefault_should_run(int enabled, uint64_t frame_elapsed_ns,
+                                    uint32_t frames_since_refill, int init_done,
+                                    uint64_t max_frame_ns, uint32_t cadence_frames);
 
 #endif /* STARVEJIT_WIN64_SRV_UNIT_TEST */
 

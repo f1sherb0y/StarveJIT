@@ -20,6 +20,7 @@
 #include "lauxlib.h"
 #include "lualib.h"
 #include "luajit.h"
+#include "lj_obj.h"
 #include "sj_dst_opt_win64_server.h"
 
 static int g_tests_run = 0;
@@ -1930,9 +1931,460 @@ static void test_wave6_direct_and_tvalue_kernels(void)
   }
 }
 
+/* =========================================================================
+** [27] Opt 24 (Opt 74E-1): Map Tile Pack + Live Win64 JIT SJ_DRET_NUM2
+** ========================================================================= */
+static int g_w7_num2_fallbacks = 0;
+
+static int32_t w7_mock_tile_coords_leaf(void *proxy, double x, double z, double *out)
+{
+  uint8_t *map = *(uint8_t **)((uint8_t *)proxy + 0x08);
+  if (!map) return -1;
+  sj_srv_map_tile_coords_pack((float)(x * 0.25 + 1.5), (float)(z * 0.25 - 2.0), out);
+  return 0;
+}
+
+static int32_t w7_mock_tile_xy_leaf(void *proxy, double x, double z, double *out)
+{
+  uint8_t *map = *(uint8_t **)((uint8_t *)proxy + 0x08);
+  int32_t tx, ty;
+  if (!map) return -1;
+  tx = (int32_t)floor(x * 0.25);
+  ty = (int32_t)floor(z * 0.25);
+  sj_srv_map_tile_xy_pack(tx, ty, out);
+  return 0;
+}
+
+static int w7_mock_map_thunk(lua_State *L)
+{
+  void *reg = lua_touserdata(L, lua_upvalueindex(1));
+  uint8_t *ud = (uint8_t *)lua_touserdata(L, 1);
+  double x = luaL_checknumber(L, 2);
+  double z = luaL_checknumber(L, 4);
+  double out[2];
+  void *proxy = ud ? *(void **)ud : NULL;
+  g_w7_num2_fallbacks++;
+  if (!proxy || !*(void **)((uint8_t *)proxy + 0x08)) {
+    lua_pushnumber(L, -999.0);
+    lua_pushnumber(L, -999.0);
+    return 2;
+  }
+  if ((uintptr_t)reg == 0x7401u) {
+    sj_srv_map_tile_coords_pack((float)(x * 0.25 + 1.5), (float)(z * 0.25 - 2.0), out);
+  } else {
+    sj_srv_map_tile_xy_pack((int32_t)floor(x * 0.25), (int32_t)floor(z * 0.25), out);
+  }
+  lua_pushnumber(L, out[0]);
+  lua_pushnumber(L, out[1]);
+  return 2;
+}
+
+static void test_opt24_map_num2_direct_bridge(void)
+{
+  double out[2];
+  printf("[27] Opt 24 (Opt 74E-1): Map tile pack + live Win64 JIT SJ_DRET_NUM2\n");
+
+  sj_srv_map_tile_coords_pack(12.5f, -7.25f, out);
+  CHECK(out[0] == 12.5 && out[1] == -7.25, "map_tile_coords_pack exact float->double");
+  sj_srv_map_tile_coords_pack(0.0f, 0.0f, out);
+  CHECK(out[0] == 0.0 && out[1] == 0.0, "map_tile_coords_pack zero");
+  sj_srv_map_tile_xy_pack(-42, 137, out);
+  CHECK(out[0] == -42.0 && out[1] == 137.0, "map_tile_xy_pack exact int32->double");
+
+#ifdef STARVEJIT_HAS_R32_BRIDGE_HELPERS
+  {
+    lua_State *L = luaL_newstate();
+    static uint8_t fake_map[64];
+    static uint8_t fake_proxy[32];
+    static uint8_t fake_tag[8];
+    uint8_t *ud;
+    SJDirectCFuncDesc d;
+    int rc;
+
+    CHECK(L != NULL, "luaL_newstate for SJ_DRET_NUM2 test");
+    luaL_openlibs(L);
+    memset(fake_map, 0, sizeof(fake_map));
+    memset(fake_proxy, 0, sizeof(fake_proxy));
+    *(void **)(fake_proxy + 0x08) = fake_map;
+
+    /* Create Map metatable in registry with GetTileCoordsAtPoint & GetTileXYAtPoint */
+    luaL_newmetatable(L, "MapW7");
+    lua_pushvalue(L, -1);
+    lua_setfield(L, -2, "__index");
+    lua_pushlightuserdata(L, (void *)(uintptr_t)0x7401u);
+    lua_pushcclosure(L, w7_mock_map_thunk, 1);
+    lua_setfield(L, -2, "GetTileCoordsAtPoint");
+    lua_pushlightuserdata(L, (void *)(uintptr_t)0x7402u);
+    lua_pushcclosure(L, w7_mock_map_thunk, 1);
+    lua_setfield(L, -2, "GetTileXYAtPoint");
+    lua_pop(L, 1);
+
+    /* Register both SJ_DRET_NUM2 leaves with arg_lua_pos = {1, 2, 4, 0} */
+    memset(&d, 0, sizeof(d));
+    d.lua_cfunc        = w7_mock_map_thunk;
+    d.match_uv0_lud    = 1;
+    d.expected_uv0_lud = (void *)(uintptr_t)0x7401u;
+    d.native_fn        = (void *)w7_mock_tile_coords_leaf;
+    d.nlua_args        = 4;
+    d.nnative_args     = 4;
+    d.arg_kinds[0]     = SJ_DARG_SELF_THIS;
+    d.arg_kinds[1]     = SJ_DARG_NUM;
+    d.arg_kinds[2]     = SJ_DARG_NUM;
+    d.arg_kinds[3]     = SJ_DARG_OUT3_PTR;
+    d.arg_lua_pos[0]   = 1;
+    d.arg_lua_pos[1]   = 2;
+    d.arg_lua_pos[2]   = 4;
+    d.arg_lua_pos[3]   = 0;
+    d.ret_kind         = SJ_DRET_NUM2;
+    d.flags            = SJ_DCALL_PURE_READ | SJ_DCALL_NO_TAB_MUT;
+    d.ud_mt_name       = "MapW7";
+    d.min_ud_len       = 0x18;
+    d.tag_ofs          = 0x08;
+    d.this_ofs         = 0x00;
+    d.expected_tag     = fake_tag;
+    CHECK(starvejit_register_direct_cfunc(L, &d) == 0,
+          "register SJ_DRET_NUM2 GetTileCoordsAtPoint");
+
+    d.expected_uv0_lud = (void *)(uintptr_t)0x7402u;
+    d.native_fn        = (void *)w7_mock_tile_xy_leaf;
+    CHECK(starvejit_register_direct_cfunc(L, &d) == 0,
+          "register SJ_DRET_NUM2 GetTileXYAtPoint");
+
+    /* Create MapW7 userdata global M */
+    ud = (uint8_t *)lua_newuserdata(L, 0x18);
+    memset(ud, 0, 0x18);
+    *(void **)(ud + 0x00) = fake_proxy;
+    *(void **)(ud + 0x08) = fake_tag;
+    luaL_getmetatable(L, "MapW7");
+    lua_setmetatable(L, -2);
+    lua_setglobal(L, "M");
+
+    g_w7_num2_fallbacks = 0;
+    rc = luaL_dostring(L,
+      "local s = 0\n"
+      "for i = 1, 1000 do\n"
+      "  local cx, cz = M:GetTileCoordsAtPoint(i * 4, 99999, i * -8)\n"
+      "  local tx, ty = M:GetTileXYAtPoint(i * 4, -77777, i * -8)\n"
+      "  s = s + cx + cz + tx + ty\n"
+      "end\n"
+      "W7_SUM = s\n");
+    CHECK(rc == 0, "SJ_DRET_NUM2 JIT loop ran cleanly");
+    if (rc != 0) fprintf(stderr, "    Lua err: %s\n", lua_tostring(L, -1));
+    lua_getglobal(L, "W7_SUM");
+    /* Per iter i:
+       cx = i + 1.5, cz = -2*i - 2.0 -> cx+cz = -i - 0.5
+       tx = i, ty = -2*i             -> tx+ty = -i
+       total per iter = -2*i - 0.5; sum_{i=1..1000} = -2*(500500) - 500 = -1001500.0 */
+    CHECK(fabs(lua_tonumber(L, -1) - (-1001500.0)) < 1e-3,
+          "SJ_DRET_NUM2 returned exact 2-number results (arg_lua_pos skips y)");
+    lua_pop(L, 1);
+    printf("    (SJ_DRET_NUM2 2000 calls: only %d interpreter fallback calls -> %.1f%% JIT-bypassed!)\n",
+           g_w7_num2_fallbacks, 100.0 * (2000.0 - (double)g_w7_num2_fallbacks) / 2000.0);
+    CHECK(g_w7_num2_fallbacks < 300, "Win64 Tier-2 JIT compiled SJ_DRET_NUM2 trace!");
+
+    /* Test clean deopt when map == NULL (leaf returns -1 -> falls back to C thunk) */
+    *(void **)(fake_proxy + 0x08) = NULL;
+    rc = luaL_dostring(L,
+      "local a, b = M:GetTileCoordsAtPoint(4, 0, 8)\n"
+      "local c, d = M:GetTileXYAtPoint(4, 0, 8)\n"
+      "W7_DEOPT_OK = (a == -999 and b == -999 and c == -999 and d == -999)\n");
+    CHECK(rc == 0, "SJ_DRET_NUM2 deopt ran cleanly");
+    lua_getglobal(L, "W7_DEOPT_OK");
+    CHECK(lua_toboolean(L, -1) == 1, "SJ_DRET_NUM2 deopt fell back cleanly on NULL map");
+    lua_pop(L, 1);
+
+    lua_close(L);
+  }
+#endif
+}
+
+/* =========================================================================
+** [28] Opt 25 (Opt 74B-1): Classified-Child Passthrough
+** ========================================================================= */
+static void test_opt25_classified_child_passthrough(void)
+{
+  static uint8_t parent[0x240];
+  static uint8_t ch1[0x240], ch2[0x240], ch3[0x240];
+  static uint8_t dummy_obj[16];
+  uint8_t *kids[3];
+  uint32_t ok_tags[2] = { 0x11111111u, 0x22222222u };
+  uint32_t bad_tags[2] = { 0x11111111u, 0x383225a1u }; /* platform_walk */
+
+  printf("[28] Opt 25 (Opt 74B-1): Classified-child passthrough kernel\n");
+  memset(parent, 0, sizeof(parent));
+  memset(ch1, 0, sizeof(ch1));
+  memset(ch2, 0, sizeof(ch2));
+  memset(ch3, 0, sizeof(ch3));
+
+  /* NULL ent -> 0 */
+  CHECK(sj_srv_ent_children_all_classified(NULL) == 0, "NULL ent rejected");
+
+  /* Empty children -> 1 */
+  CHECK(sj_srv_ent_children_all_classified(parent) == 1, "childless ent passes");
+
+  /* 3 pure classified children (no transform, no light, no grandchildren, no platform_walk) -> 1 */
+  *(uint32_t **)(ch1 + 0x180) = ok_tags;
+  *(uint32_t *)(ch1 + 0x190)  = 2u;
+  kids[0] = ch1; kids[1] = ch2; kids[2] = ch3;
+  *(uint8_t ***)(parent + 0x88) = &kids[0];
+  *(uint8_t ***)(parent + 0x90) = &kids[3];
+  CHECK(sj_srv_ent_children_all_classified(parent) == 1,
+        "3 classified children (with benign tags) pass");
+
+  /* Child inlimbo / pending (+0x20c != 0) -> 0 */
+  ch2[0x20c] = 1;
+  CHECK(sj_srv_ent_children_all_classified(parent) == 0, "child inlimbo (+0x20c) rejected");
+  ch2[0x20c] = 0;
+
+  /* Child has mTransform (+0x1d8 != NULL) -> 0 */
+  *(void **)(ch2 + 0x1d8) = dummy_obj;
+  CHECK(sj_srv_ent_children_all_classified(parent) == 0, "child with mTransform (+0x1d8) rejected");
+  *(void **)(ch2 + 0x1d8) = NULL;
+
+  /* Child has mLight/mSceneNode (+0x1e8 != NULL) -> 0 */
+  *(void **)(ch2 + 0x1e8) = dummy_obj;
+  CHECK(sj_srv_ent_children_all_classified(parent) == 0, "child with mLight (+0x1e8) rejected");
+  *(void **)(ch2 + 0x1e8) = NULL;
+
+  /* Child has grandchildren (+0x88 != +0x90) -> 0 */
+  *(void **)(ch3 + 0x88) = &kids[0];
+  *(void **)(ch3 + 0x90) = &kids[1];
+  CHECK(sj_srv_ent_children_all_classified(parent) == 0, "child with grandchildren rejected");
+  *(void **)(ch3 + 0x88) = NULL;
+  *(void **)(ch3 + 0x90) = NULL;
+
+  /* Child has platform children (+0xb0 != +0xb8) -> 0 */
+  *(void **)(ch3 + 0xb0) = &kids[0];
+  *(void **)(ch3 + 0xb8) = &kids[1];
+  CHECK(sj_srv_ent_children_all_classified(parent) == 0, "child with platform children rejected");
+  *(void **)(ch3 + 0xb0) = NULL;
+  *(void **)(ch3 + 0xb8) = NULL;
+
+  /* Child has platform_walk tag (0x383225a1) -> 0 */
+  *(uint32_t **)(ch1 + 0x180) = bad_tags;
+  *(uint32_t *)(ch1 + 0x190)  = 2u;
+  CHECK(sj_srv_ent_children_all_classified(parent) == 0, "child with platform_walk tag rejected");
+  *(uint32_t **)(ch1 + 0x180) = ok_tags;
+
+  /* NULL child pointer in vector -> 0 */
+  kids[1] = NULL;
+  CHECK(sj_srv_ent_children_all_classified(parent) == 0, "NULL child pointer rejected");
+}
+
+/* =========================================================================
+** [29] Opt 26 (Opt 74D-2): 64-bit Tag Bloom + 32B Packed Cell Snapshot Cache
+** ========================================================================= */
+static void test_opt26_findents_v5_bloom_and_cell_snap(void)
+{
+  uint32_t rng = 0x74d2beefu;
+  int trial, fn_cnt = 0;
+
+  printf("[29] Opt 26 (Opt 74D-2): 64-bit tag Bloom + 32B SoA cell snapshot cache\n");
+
+  /* 1. Bloom hash non-zero & ZERO false negatives across 500 randomized tag sets */
+  for (trial = 0; trial < 500; trial++) {
+    uint32_t etags[16], qmust[4], qoneof[4];
+    uint32_t ne = (xorshift32(&rng) % 12u) + 1u;
+    uint32_t nm = xorshift32(&rng) % 3u;
+    uint32_t no = xorshift32(&rng) % 3u;
+    uint32_t i, j;
+    uint64_t ebloom, mmask, omask;
+    int exact_ok = 1;
+
+    for (i = 0; i < ne; i++) etags[i] = (xorshift32(&rng) % 40u) + 100u;
+    /* Sort & deduplicate etags to match cTagSet invariant */
+    for (i = 0; i < ne; i++) {
+      for (j = i + 1; j < ne; j++) {
+        if (etags[j] < etags[i]) {
+          uint32_t tmp = etags[i]; etags[i] = etags[j]; etags[j] = tmp;
+        }
+      }
+    }
+    for (i = 0; i < nm; i++) qmust[i]  = (xorshift32(&rng) % 40u) + 100u;
+    for (i = 0; i < no; i++) qoneof[i] = (xorshift32(&rng) % 40u) + 100u;
+
+    for (i = 0; i < nm; i++) {
+      if (!sj_srv_tagset_has_tag(etags, ne, qmust[i])) { exact_ok = 0; break; }
+    }
+    if (exact_ok && no > 0u) {
+      int any = 0;
+      for (i = 0; i < no; i++) {
+        if (sj_srv_tagset_has_tag(etags, ne, qoneof[i])) { any = 1; break; }
+      }
+      if (!any) exact_ok = 0;
+    }
+
+    ebloom = sj_srv_fe_tags_bloom_mask(etags, ne);
+    mmask  = sj_srv_fe_tags_bloom_mask(qmust, nm);
+    omask  = sj_srv_fe_tags_bloom_mask(qoneof, no);
+    if (exact_ok && !sj_srv_fe_bloom_may_match(ebloom, mmask, omask, no))
+      fn_cnt++;
+  }
+  CHECK(sj_srv_fe_tag_bloom_hash(0u) != 0ULL && sj_srv_fe_tag_bloom_hash(0xdeadbeefu) != 0ULL,
+        "tag_bloom_hash always sets >= 1 bit");
+  CHECK(fn_cnt == 0, "Bloom filter has ZERO false negatives across 500 random trials");
+
+  /* 2. End-to-end 32B SoA cell snapshot cache (>= 8 ents/cell): cold populate, warm hit, epoch invalidate */
+  {
+    static uint8_t ents[10][0x240];
+    uint32_t t1[2] = { 10u, 20u };       /* matches must={10}, oneof={20,99} */
+    uint32_t t2[2] = { 10u, 30u };       /* fails cant={30} */
+    uint32_t t3[1] = { 10u };            /* fails oneof={20,99} */
+    uint32_t t4[2] = { 10u, 99u };       /* initially inlimbo=1 -> skipped */
+    uint32_t t_far[2] = { 10u, 20u };    /* out of radius */
+    void *c0_ents[10];
+    SjMsvcSpatialCell cells[1];
+    SjSrvFindEntItem out[16];
+    uint32_t must[1]  = { 10u };
+    uint32_t cant[1]  = { 30u };
+    uint32_t oneof[2] = { 20u, 99u };
+    size_t n_cold, n_warm, n_after;
+    int i;
+
+    memset(ents, 0, sizeof(ents));
+    for (i = 0; i < 10; i++) {
+      *(uint32_t *)(ents[i] + 0x08) = (uint32_t)(101 + i);
+      c0_ents[i] = ents[i];
+    }
+    /* ents[0] (guid 101): matches all */
+    *(uint32_t **)(ents[0] + 0x180) = t1; *(uint32_t *)(ents[0] + 0x190) = 2u;
+    *(float *)(ents[0] + 0x200) = 1.0f; *(float *)(ents[0] + 0x204) = 0.0f; *(float *)(ents[0] + 0x208) = 2.0f;
+    /* ents[1] (guid 102): fails cant={30} */
+    *(uint32_t **)(ents[1] + 0x180) = t2; *(uint32_t *)(ents[1] + 0x190) = 2u;
+    *(float *)(ents[1] + 0x200) = 1.5f; *(float *)(ents[1] + 0x204) = 0.0f; *(float *)(ents[1] + 0x208) = 1.5f;
+    /* ents[2] (guid 103): fails oneof={20,99} */
+    *(uint32_t **)(ents[2] + 0x180) = t3; *(uint32_t *)(ents[2] + 0x190) = 1u;
+    *(float *)(ents[2] + 0x200) = 2.0f; *(float *)(ents[2] + 0x204) = 0.0f; *(float *)(ents[2] + 0x208) = 1.0f;
+    /* ents[3] (guid 104): inlimbo=1 initially */
+    *(uint32_t **)(ents[3] + 0x180) = t4; *(uint32_t *)(ents[3] + 0x190) = 2u;
+    *(float *)(ents[3] + 0x200) = 3.0f; *(float *)(ents[3] + 0x204) = 0.0f; *(float *)(ents[3] + 0x208) = 1.0f;
+    ents[3][0x20c] = 1;
+    /* ents[4..9]: out of radius (x=40.0f) so cell has 10 >= 8 ents -> triggers 32B SoA snapshot cache */
+    for (i = 4; i < 10; i++) {
+      *(uint32_t **)(ents[i] + 0x180) = t_far; *(uint32_t *)(ents[i] + 0x190) = 2u;
+      *(float *)(ents[i] + 0x200) = 40.0f + (float)i;
+      *(float *)(ents[i] + 0x204) = 0.0f;
+      *(float *)(ents[i] + 0x208) = 1.0f;
+    }
+
+    memset(cells, 0, sizeof(cells));
+    cells[0].cx = 0; cells[0].cz = 0;
+    cells[0].ents.begin = &c0_ents[0];
+    cells[0].ents.end   = &c0_ents[10];
+
+    sj_srv_fe_cell_snap_invalidate();
+    n_cold = sj_srv_fe_scan_cells_raw(cells, cells + 1, 8.0f, 2.0f, 0.0f, 2.0f, 6.0f,
+                                      must, 1, cant, 1, oneof, 2, out, 16);
+    CHECK(n_cold == 1u && out[0].guid == 101u,
+          "fe_scan_cells_raw cold scan populates 32B SoA snap & returns exact guid=101");
+
+    n_warm = sj_srv_fe_scan_cells_raw(cells, cells + 1, 8.0f, 2.0f, 0.0f, 2.0f, 6.0f,
+                                      must, 1, cant, 1, oneof, 2, out, 16);
+    CHECK(n_warm == 1u && out[0].guid == 101u,
+          "fe_scan_cells_raw warm 32B SoA snapshot cache hit matches cold scan");
+
+    /* Mutate ents[3] out of limbo and ents[0] out of radius (+0x200), then bump epoch via invalidate */
+    ents[3][0x20c] = 0;
+    *(float *)(ents[0] + 0x200) = 500.0f;
+    sj_srv_fe_cell_snap_invalidate();
+    n_after = sj_srv_fe_scan_cells_raw(cells, cells + 1, 8.0f, 2.0f, 0.0f, 2.0f, 6.0f,
+                                       must, 1, cant, 1, oneof, 2, out, 16);
+    CHECK(n_after == 1u && out[0].guid == 104u,
+          "fe_cell_snap_invalidate refreshes mutated pos/inlimbo immediately");
+  }
+}
+
+/* =========================================================================
+** [30] Opt 28 (Opt 74E-2/3): No-Bailout Rehash Precheck + Live VM Refill
+** ========================================================================= */
+static void test_opt28_rehash_and_idle_prefault(void)
+{
+  int need_rehash = -1;
+  printf("[30] Opt 28 (Opt 74E-2/3): No-bailout rehash precheck + idle pre-fault reserve\n");
+
+  /* Pure precheck kernel tests */
+  CHECK(sj_srv_addcomp_precheck_v2(1, 0, 1, 1, 1, 1, 1, &need_rehash) == 1 && need_rehash == 0,
+        "addcomp_v2 norehash hit -> ok, need_rehash=0");
+  CHECK(sj_srv_addcomp_precheck_v2(1, 0, 1, 0, 1, 1, 1, &need_rehash) == 1 && need_rehash == 1,
+        "addcomp_v2 nothrow rehash allowed -> ok, need_rehash=1");
+  CHECK(sj_srv_addcomp_precheck_v2(1, 0, 1, 0, 0, 1, 1, &need_rehash) == 0,
+        "addcomp_v2 rehash disallowed -> bail");
+  CHECK(sj_srv_addcomp_precheck_v2(0, 0, 1, 1, 1, 1, 1, &need_rehash) == 0,
+        "addcomp_v2 bad ents -> bail");
+  CHECK(sj_srv_addcomp_precheck_v2(1, 1, 1, 1, 1, 1, 1, &need_rehash) == 0,
+        "addcomp_v2 ents has metatable -> bail");
+  CHECK(sj_srv_addcomp_precheck_v2(1, 0, 0, 1, 1, 1, 1, &need_rehash) == 0,
+        "addcomp_v2 bad inst -> bail");
+  CHECK(sj_srv_addcomp_precheck_v2(1, 0, 1, 1, 1, 0, 1, &need_rehash) == 0,
+        "addcomp_v2 bad mt_ref -> bail");
+  CHECK(sj_srv_addcomp_precheck_v2(1, 0, 1, 1, 1, 1, 0, &need_rehash) == 0,
+        "addcomp_v2 bad mgr_cache -> bail");
+
+  /* Idle-frame pre-fault gate tests */
+  CHECK(sj_srv_idle_prefault_should_run(0, 1000000ULL, 100u, 1, 12000000ULL, 8u) == 0,
+        "idle_prefault disabled -> 0");
+  CHECK(sj_srv_idle_prefault_should_run(1, 1000000ULL, 0u, 0, 12000000ULL, 8u) == 1,
+        "idle_prefault first idle frame (!init_done) runs immediately -> 1");
+  CHECK(sj_srv_idle_prefault_should_run(1, 15000000ULL, 0u, 0, 12000000ULL, 8u) == 0,
+        "idle_prefault hot frame even when !init_done -> 0");
+  CHECK(sj_srv_idle_prefault_should_run(1, 15000000ULL, 100u, 1, 12000000ULL, 8u) == 0,
+        "idle_prefault hot frame (>= 12ms) -> 0");
+  CHECK(sj_srv_idle_prefault_should_run(1, 3000000ULL, 7u, 1, 12000000ULL, 8u) == 0,
+        "idle_prefault below cadence -> 0");
+  CHECK(sj_srv_idle_prefault_should_run(1, 3000000ULL, 8u, 1, 12000000ULL, 8u) == 1,
+        "idle_prefault idle frame & cadence met -> 1");
+
+#ifdef STARVEJIT_HAS_R32_BRIDGE_HELPERS
+  /* Live Win64 StarveJIT VM verification of starvejit_tab_setstr_udata_nothrow & starvejit_prefault_reserve */
+  {
+    lua_State *L = luaL_newstate();
+    int i, all_ok = 1;
+    size_t prefaulted;
+    CHECK(L != NULL, "luaL_newstate for live R32 VM helpers");
+    luaL_openlibs(L);
+
+    lua_newtable(L); /* stack[1] = fresh empty table (forces multiple hash rehashes!) */
+    void *tab_ptr = (void *)tabV(L->top - 1);
+    for (i = 0; i < 64; i++) {
+      char kbuf[32];
+      uint32_t *ud;
+      int rc_set;
+      snprintf(kbuf, sizeof(kbuf), "Comp_%02d", i);
+      lua_pushstring(L, kbuf);
+      ud = (uint32_t *)lua_newuserdata(L, sizeof(uint32_t));
+      *ud = (uint32_t)(0x5500u + (uint32_t)i);
+      rc_set = starvejit_tab_setstr_udata_nothrow(
+          L, tab_ptr, (void *)strV(L->top - 2), (void *)udataV(L->top - 1));
+      lua_pop(L, 2);
+      if (rc_set != 1) { all_ok = 0; break; }
+    }
+    CHECK(all_ok, "live starvejit_tab_setstr_udata_nothrow inserted 64 keys across rehashes");
+    /* Verify every single key reads back the exact userdata value via Lua API */
+    for (i = 0; i < 64 && all_ok; i++) {
+      char kbuf[32];
+      uint32_t *ud;
+      snprintf(kbuf, sizeof(kbuf), "Comp_%02d", i);
+      lua_getfield(L, -1, kbuf);
+      ud = (uint32_t *)lua_touserdata(L, -1);
+      if (!ud || *ud != (uint32_t)(0x5500u + (uint32_t)i)) all_ok = 0;
+      lua_pop(L, 1);
+    }
+    CHECK(all_ok, "all 64 rehashed keys read back exact userdata values");
+    lua_pop(L, 1);
+
+    /* Verify live starvejit_prefault_reserve(L, 256 KB) on Win64 */
+    prefaulted = starvejit_prefault_reserve(L, 256u * 1024u);
+    CHECK(prefaulted <= 256u * 1024u + 65536u,
+          "live starvejit_prefault_reserve(L, 256KB) completed cleanly on Win64");
+
+    lua_close(L);
+  }
+#endif
+}
+
 int main(void)
 {
-  printf("=== StarveJIT Win64 Dedicated Server Opt Wave 1–6 Unit Tests ===\n");
+  printf("=== StarveJIT Win64 Dedicated Server Opt Wave 1–7 Unit Tests ===\n");
   test_msvc_layouts();
   test_bullet_adj();
   test_bullet_substeps_and_slab();
@@ -1959,6 +2411,10 @@ int main(void)
   test_opt23_rm3_vismask_fast();
   test_opt7_v2_and_opt8_v5_spatial_radix();
   test_wave6_direct_and_tvalue_kernels();
+  test_opt24_map_num2_direct_bridge();
+  test_opt25_classified_child_passthrough();
+  test_opt26_findents_v5_bloom_and_cell_snap();
+  test_opt28_rehash_and_idle_prefault();
 
   printf("\n=== Summary: %d/%d assertions passed (%d failed) ===\n",
          g_tests_run - g_tests_failed, g_tests_run, g_tests_failed);

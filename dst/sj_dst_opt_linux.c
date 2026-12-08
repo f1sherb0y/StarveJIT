@@ -1628,6 +1628,10 @@
 #define DST_OFF_EM_SETSLEEPING_COMP_CONT 0x1bb447UL
 #define DST_OFF_EM_SETSLEEPING_COMP_DONE 0x1bb48fUL
 
+/* Round 33 (Opt 74E-1: SJ_DRET_NUM2 Map Direct-Bridge LunaReg RVAs, Build 765779) */
+#define DST_OFF_DB_MAP_GETTILECOORDS     0x528640UL
+#define DST_OFF_DB_MAP_GETTILEXY         0x528980UL
+
 #ifndef STARVEJIT_OPT_UNIT_TEST
 #define SJ_WAKE_BUDGET_DEFAULT           40
 #define SJ_WAKE_HEAVY_MS_DEFAULT         12
@@ -2351,6 +2355,10 @@ static int g_opt_bt_sync_slab_r31      = 1;
 static int g_opt_empu_pd_rm3_r31       = 1;
 static int g_opt_findents_v5_r31       = 1;
 static int g_opt_empu_rm3_r31          = 1;
+static int g_opt_opt74e_r33            = 1;
+static int g_opt_prefault_idle_r33     = 1;
+static uint32_t g_prefault_frame_ctr_r33 = 0u;
+static int g_prefault_init_done_r33    = 0;
 static uint64_t g_fe_cell_epoch        = 1ULL;
 static int g_fe_inval_hooks_ok         = 0;
 static int g_em_update_ent_pos_hooked_r31 = 0;
@@ -2359,6 +2367,7 @@ static void sj_fe_cell_snap_clear_r31(int free_mem);
 static int g_direct_bridge_r28_ok   = 0;
 static int g_direct_bridge_r28_71a_ok = 0;
 static int g_direct_bridge_r30_ok   = 0;
+static int g_direct_bridge_r33_ok   = 0;
 static int g_opt_empu_v6_phase_b_ok = 0;
 static int g_opt_empu_v7_pd_loop2_patched = 0;
 static int g_bt_solver_convert_ok   = 0;
@@ -2371,6 +2380,59 @@ static int g_bt_integ_hooked        = 0;
 static int g_bt_pred_contacts_hooked = 0;
 static int g_phys_suppress_wake_lua = 0;
 static int g_phys_update_active_hooked = 0;
+
+/* =========================================================================
+** Round 33B (Opt 74E + Idle-Frame Pre-Fault Reserve) Pure Unit-Testable Helpers
+** ========================================================================= */
+SJ_OPT_API void sj_map_tile_coords_pack_r33(float rx, float rz, double out[2])
+{
+  out[0] = (double)rx;
+  out[1] = (double)rz;
+}
+
+SJ_OPT_API void sj_map_tile_xy_pack_r33(int32_t tx, int32_t ty, double out[2])
+{
+  out[0] = (double)tx;
+  out[1] = (double)ty;
+}
+
+SJ_OPT_API int sj_dir_addcomp_precheck_r28(int has_ents_tab, int ents_has_mt,
+                                           int has_inst_tab, int can_set_norehash,
+                                           int has_mt_ref, int has_mgr_cache);
+
+SJ_OPT_API int sj_dir_addcomp_precheck_r33(int ents_tab_ok, int ents_has_mt,
+                                           int inst_tab_ok, int can_norehash,
+                                           int allow_nothrow_rehash, int mt_ref_ok,
+                                           int mgr_cache_ok, int *out_need_rehash)
+{
+  if (out_need_rehash) *out_need_rehash = 0;
+  if (sj_dir_addcomp_precheck_r28(ents_tab_ok, ents_has_mt, inst_tab_ok,
+                                  can_norehash, mt_ref_ok, mgr_cache_ok))
+    return 1;
+  if (allow_nothrow_rehash &&
+      sj_dir_addcomp_precheck_r28(ents_tab_ok, ents_has_mt, inst_tab_ok,
+                                  1, mt_ref_ok, mgr_cache_ok)) {
+    if (out_need_rehash) *out_need_rehash = 1;
+    return 1;
+  }
+  return 0;
+}
+
+SJ_OPT_API int sj_idle_prefault_should_run_r33(int enabled,
+                                               uint64_t frame_elapsed_ns,
+                                               uint32_t frames_since_refill,
+                                               int init_done,
+                                               uint64_t max_frame_ns,
+                                               uint32_t cadence_frames)
+{
+  if (!enabled)
+    return 0;
+  if (frame_elapsed_ns >= max_frame_ns)
+    return 0;
+  if (!init_done)
+    return 1;
+  return (frames_since_refill >= cadence_frames) ? 1 : 0;
+}
 
 /* =========================================================================
 ** Round 22 (Opt 64A-Fix + Opts 65A-65D) Pure Unit-Testable Kernels
@@ -6788,6 +6850,8 @@ static void sj_em_dtor_hook(void *mgr)
   sj_guid_mru_clear();
   g_sh_rb_hint_sh_r31 = NULL;
   g_sh_rb_hint_node_r31 = NULL;
+  g_prefault_frame_ctr_r33 = 0u;
+  g_prefault_init_done_r33 = 0;
   sj_fe_cell_snap_clear_r31(1);
   sj_preflush_buf_reset_global_r31();
   if (g_sh_cache)
@@ -6807,6 +6871,8 @@ static void sj_em_del_dtor_hook(void *mgr)
   sj_guid_mru_clear();
   g_sh_rb_hint_sh_r31 = NULL;
   g_sh_rb_hint_node_r31 = NULL;
+  g_prefault_frame_ctr_r33 = 0u;
+  g_prefault_init_done_r33 = 0;
   sj_fe_cell_snap_clear_r31(1);
   sj_preflush_buf_reset_global_r31();
   if (g_sh_cache)
@@ -6861,6 +6927,8 @@ static void sj_em_clear_hook(void *mgr)
   sj_guid_mru_clear();
   g_sh_rb_hint_sh_r31 = NULL;
   g_sh_rb_hint_node_r31 = NULL;
+  g_prefault_frame_ctr_r33 = 0u;
+  g_prefault_init_done_r33 = 0;
   sj_fe_cell_snap_clear_r31(1);
   sj_preflush_buf_reset_global_r31();
   memset(&g_sh_cell_mru, 0, sizeof(g_sh_cell_mru));
@@ -19159,6 +19227,53 @@ static const SjDirectSpec g_dst_direct_specs_r30[] = {
     SJ_DRET_VOID, 0, NULL },
 };
 
+#ifdef STARVEJIT_HAS_R32_BRIDGE_HELPERS
+/* Opt 74E-1: Direct-Bridge SJ_DRET_NUM2 pure read-only leaves for
+   Map:GetTileCoordsAtPoint (0x528640 -> 0x0e6d20) and
+   Map:GetTileXYAtPoint (0x528980 -> 0x0e6b60), eliminating locomotor.lua:1440
+   trace breaks! Both C++ functions ignore pos[1] (y), matching GetTileCenterPoint. */
+static int32_t sj_dir_map_get_tile_coords_r33(void *proxy, double x,
+                                              double z, double *out)
+{
+  typedef float *(*map_tcoords_fn)(float out2[2], void *map, const float pos[3]);
+  uint8_t *map = *(uint8_t **)((uint8_t *)proxy + 0x08);
+  float pos[3], res[2];
+  if (!map) return -1;
+  pos[0] = (float)x; pos[1] = 0.0f; pos[2] = (float)z;
+  res[0] = 0.0f; res[1] = 0.0f;
+  ((map_tcoords_fn)(g_opt_pie + DST_OFF_MAP_GETTILECOORDS_FN))(res, map, pos);
+  sj_map_tile_coords_pack_r33(res[0], res[1], out);
+  return 0;
+}
+
+static int32_t sj_dir_map_get_tile_xy_r33(void *proxy, double x,
+                                          double z, double *out)
+{
+  typedef void (*map_txy_fn)(void *map, const float pos[3], int32_t *out_x, int32_t *out_y);
+  uint8_t *map = *(uint8_t **)((uint8_t *)proxy + 0x08);
+  float pos[3];
+  int32_t tx = 0, ty = 0;
+  if (!map) return -1;
+  pos[0] = (float)x; pos[1] = 0.0f; pos[2] = (float)z;
+  ((map_txy_fn)(g_opt_pie + DST_OFF_MAP_GETTILEXY_FN))(map, pos, &tx, &ty);
+  sj_map_tile_xy_pack_r33(tx, ty, out);
+  return 0;
+}
+
+static const SjDirectSpec g_dst_direct_specs_r33[] = {
+  { "Map", "GetTileCoordsAtPoint", DST_OFF_DB_MAP_THUNK, DST_OFF_DB_MAP_CN,
+    DST_OFF_DB_MAP_GETTILECOORDS, DST_OFF_MAP_GETTILECOORDS_M, 1,
+    (void *)sj_dir_map_get_tile_coords_r33, 4, 4,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM, SJ_DARG_NUM, SJ_DARG_OUT3_PTR },
+    SJ_DRET_NUM2, SJ_DCALL_PURE_READ | SJ_DCALL_NO_TAB_MUT, NULL },
+  { "Map", "GetTileXYAtPoint", DST_OFF_DB_MAP_THUNK, DST_OFF_DB_MAP_CN,
+    DST_OFF_DB_MAP_GETTILEXY, DST_OFF_MAP_GETTILEXY_M, 1,
+    (void *)sj_dir_map_get_tile_xy_r33, 4, 4,
+    { SJ_DARG_SELF_THIS, SJ_DARG_NUM, SJ_DARG_NUM, SJ_DARG_OUT3_PTR },
+    SJ_DRET_NUM2, SJ_DCALL_PURE_READ | SJ_DCALL_NO_TAB_MUT, NULL },
+};
+#endif
+
 /* Opt 73E fast zero-Lua-API TValue hooks:
    MapProxy::GetTileCoordsAtPoint (0x10e900), MapProxy::GetTileXYAtPoint (0x10e2f0),
    and toarrayornil (0x1c5460). */
@@ -19944,6 +20059,46 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
       }
     }
   }
+
+  /* Opt 74E-1: Independently verify Round 33 (+2 SJ_DRET_NUM2 pure leaves: 265 -> 267). */
+  g_direct_bridge_r33_ok = 0;
+#ifdef STARVEJIT_HAS_R32_BRIDGE_HELPERS
+  if (g_opt_opt74e_r33) {
+    static const uintptr_t r33_helpers[] = {
+      DST_OFF_MAP_GETTILECOORDS_FN,
+      DST_OFF_MAP_GETTILEXY_FN
+    };
+    int r33_ok = 1;
+    for (i = 0; i < sizeof(r33_helpers) / sizeof(r33_helpers[0]); i++) {
+      if (!opt_verify_bytes(r33_helpers[i], endbr64, 4, "r33_helper_fn")) {
+        r33_ok = 0;
+        break;
+      }
+    }
+    if (r33_ok) {
+      size_t nr33 = sizeof(g_dst_direct_specs_r33) / sizeof(g_dst_direct_specs_r33[0]);
+      for (i = 0; i < nr33; i++) {
+        const SjDirectSpec *s = &g_dst_direct_specs_r33[i];
+        const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
+        const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
+        uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
+        uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+        uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
+        if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name) ||
+            !cn_str || strcmp(cn_str, s->class_name) != 0 ||
+            !reg_name || strcmp(reg_name, s->method_name) != 0 ||
+            reg_mfunc != exp_mfunc || reg_adj != 0) {
+          r33_ok = 0;
+          break;
+        }
+      }
+      if (r33_ok) {
+        g_direct_bridge_r33_ok = 1;
+        extra += (int)nr33;
+      }
+    }
+  }
+#endif
   return (int)nspec + extra;
 }
 
@@ -20454,6 +20609,40 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
         reg_ok++;
     }
   }
+
+  /* Opt 74E-1: Register Round 33 (+2 SJ_DRET_NUM2 pure leaves: 265 -> 267). */
+#ifdef STARVEJIT_HAS_R32_BRIDGE_HELPERS
+  if (g_opt_opt74e_r33 && g_direct_bridge_r33_ok) {
+    size_t nr33 = sizeof(g_dst_direct_specs_r33) / sizeof(g_dst_direct_specs_r33[0]);
+    for (i = 0; i < nr33; i++) {
+      const SjDirectSpec *s = &g_dst_direct_specs_r33[i];
+      SJDirectCFuncDesc d;
+      memset(&d, 0, sizeof(d));
+      d.lua_cfunc = (lua_CFunction)(g_opt_pie + s->thunk_rva);
+      d.match_uv0_lud = 1;
+      d.expected_uv0_lud = (void *)(g_opt_pie + s->reg_rva);
+      d.native_fn = s->native_fn;
+      d.nlua_args = s->nlua_args;
+      d.nnative_args = s->nnative_args;
+      memcpy(d.arg_kinds, s->arg_kinds, sizeof(d.arg_kinds));
+      /* Both 0x0e6d20 and 0x0e6b60 ignore pos[1] (y): pass (self=1, x=2, z=4, out). */
+      d.arg_lua_pos[0] = 1;
+      d.arg_lua_pos[1] = 2;
+      d.arg_lua_pos[2] = 4;
+      d.arg_lua_pos[3] = 0;
+      d.ret_kind = s->ret_kind;
+      d.flags = s->flags;
+      d.ud_mt_name = s->class_name;
+      d.min_ud_len = 24u;
+      d.tag_ofs = 8u;
+      d.this_ofs = 0u;
+      d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
+      d.str_hash_fn = s->str_hash_fn;
+      if (starvejit_register_direct_cfunc(L, &d) == 0)
+        reg_ok++;
+    }
+  }
+#endif
 
   return reg_ok;
 }
@@ -37892,6 +38081,28 @@ static void sj_sim_update_hook(void *sim, float dt, int force)
   }
 #endif
   g_orig_sim_update(sim, dt, force);
+#if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_JIT_FRAME_BUDGET) && defined(STARVEJIT_HAS_R32_BRIDGE_HELPERS)
+  /* Opt 74E-3: Refill VM 64 KB slab pre-fault reserve during light/idle frames
+     (< 8 ms, rate-limited every 30 frames + first idle warmup) so burst spawns
+     never pay minor page-fault kernel cycles. */
+  if (g_opt_prefault_idle_r33 && sim != NULL) {
+    lua_State *L = *(lua_State **)((uint8_t *)sim + 0xd8);
+    if (L != NULL) {
+      g_prefault_frame_ctr_r33++;
+      if (sj_idle_prefault_should_run_r33(
+              g_opt_prefault_idle_r33,
+              starvejit_frame_elapsed_ns(L),
+              g_prefault_frame_ctr_r33,
+              g_prefault_init_done_r33,
+              8000000ULL,
+              30u)) {
+        (void)starvejit_prefault_reserve(L, 16u * 1024u * 1024u);
+        g_prefault_frame_ctr_r33 = 0u;
+        g_prefault_init_done_r33 = 1;
+      }
+    }
+  }
+#endif
 }
 
 static int ensure_sim_update_clock_hooked(void)
@@ -39715,6 +39926,8 @@ static void *sj_dir_ent_add_comp_r28_common(void *proxy_ptr, lua_State *L, int s
   GCtab *inst_tab;
   GCstr *comp_gstr;
   int use_slab;
+  int need_rehash = 0;
+  int need_rehash_committed = 0;
 
   if (!g_opt_r28_71a || !proxy_ptr || !L)
     return NULL;
@@ -39741,15 +39954,26 @@ static void *sj_dir_ent_add_comp_r28_common(void *proxy_ptr, lua_State *L, int s
   inst_tab = (inst_tv && tvistab(inst_tv)) ? tabV(inst_tv) : NULL;
   comp_gstr = strV(&g_addcomp_name_tv[slot_idx]);
 
-  /* Pre-mutation check: ALL caches warm, Ents[guid] table exists, no rehash needed! */
-  if (!sj_dir_addcomp_precheck_r28(
-          g_addcomp_ents_tab != NULL,
-          g_addcomp_ents_tab != NULL && tabref(g_addcomp_ents_tab->metatable) != NULL,
-          inst_tab != NULL,
-          inst_tab ? starvejit_tab_can_setstr_norehash(inst_tab, comp_gstr) : 0,
-          g_addcomp_mt_refs[slot_idx] != LUA_NOREF,
-          (mgr == sl->cached_mgr && sl->cached_factory != NULL && sl->cached_complist != NULL))) {
-    return NULL;
+  /* Pre-mutation check: ALL caches warm, Ents[guid] table exists.
+     Opt 74E-2: When STARVEJIT_HAS_R32_BRIDGE_HELPERS is available, allow full
+     inst_tab hash rehash via starvejit_tab_setstr_udata_nothrow BEFORE creating
+     the C++ component (eliminating Entity:Add* hash-full trace exits with 0 leak!). */
+  {
+    int allow_rehash = 0;
+#ifdef STARVEJIT_HAS_R32_BRIDGE_HELPERS
+    allow_rehash = g_opt_opt74e_r33;
+#endif
+    if (!sj_dir_addcomp_precheck_r33(
+            g_addcomp_ents_tab != NULL,
+            g_addcomp_ents_tab != NULL && tabref(g_addcomp_ents_tab->metatable) != NULL,
+            inst_tab != NULL,
+            inst_tab ? starvejit_tab_can_setstr_norehash(inst_tab, comp_gstr) : 0,
+            allow_rehash,
+            g_addcomp_mt_refs[slot_idx] != LUA_NOREF,
+            (mgr == sl->cached_mgr && sl->cached_factory != NULL && sl->cached_complist != NULL),
+            &need_rehash)) {
+      return NULL;
+    }
   }
 
   /* Check if entity already has this component (O(1) cached ptrs or vtable scan). */
@@ -39800,6 +40024,21 @@ static void *sj_dir_ent_add_comp_r28_common(void *proxy_ptr, lua_State *L, int s
   ud_pay[0x10] = 0u;
   *(uint32_t *)(ud_pay + 0x14) = 0u;
 
+#ifdef STARVEJIT_HAS_R32_BRIDGE_HELPERS
+  /* Opt 74E-2: Pre-rehash & insert into inst_tab BEFORE C++ component creation
+     so OOM cleanly bails with zero C++ leak and zero table mutation. */
+  if (need_rehash) {
+    if (!starvejit_tab_setstr_udata_nothrow(L, inst_tab, comp_gstr, ud_gc)) {
+      if (!use_slab || !sj_slab_free(&g_slab_cproxy32, cproxy))
+        ((op_del_fn)(g_opt_pie + DST_OFF_OP_DELETE))(cproxy);
+      return NULL;
+    }
+    need_rehash_committed = 1;
+  }
+#else
+  (void)need_rehash;
+#endif
+
   if (!comp) {
     void *factory = sl->cached_factory;
     uint8_t *cl = (uint8_t *)sl->cached_complist;
@@ -39811,6 +40050,10 @@ static void *sj_dir_ent_add_comp_r28_common(void *proxy_ptr, lua_State *L, int s
       ((mutex_fn)(g_opt_pie + DST_OFF_MUTEX_UNLOCK))(mgr + 0x130);
     }
     if (!comp) {
+      if (need_rehash_committed) {
+        cTValue *slot_tv = sj_lj_tab_getstr_fast(inst_tab, comp_gstr);
+        if (slot_tv) setnilV((TValue *)slot_tv);
+      }
       if (!use_slab || !sj_slab_free(&g_slab_cproxy32, cproxy))
         ((op_del_fn)(g_opt_pie + DST_OFF_OP_DELETE))(cproxy);
       return NULL;
@@ -39891,7 +40134,8 @@ static void *sj_dir_ent_add_comp_r28_common(void *proxy_ptr, lua_State *L, int s
   *(uint32_t *)(ud_pay + 0x14) = cnt;
   *(uint32_t *)(g_opt_pie + sl->cnt_rva) = cnt;
 
-  (void)starvejit_tab_setstr_udata_norehash(L, inst_tab, comp_gstr, ud_gc);
+  if (!need_rehash_committed)
+    (void)starvejit_tab_setstr_udata_norehash(L, inst_tab, comp_gstr, ud_gc);
   return ud_gc;
 }
 
@@ -41865,6 +42109,8 @@ void sj_dst_opt_on_lua_close(struct lua_State *L)
   sj_preflush_buf_reset_global_r31();
   g_sh_rb_hint_sh_r31 = NULL;
   g_sh_rb_hint_node_r31 = NULL;
+  g_prefault_frame_ctr_r33 = 0u;
+  g_prefault_init_done_r33 = 0;
 
   /* 6. PhysicsWake / FlushEnts caches */
 #ifdef STARVEJIT_HAS_TABLE_HELPERS
@@ -41984,6 +42230,7 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   int en_bt_phys_r29, en_empu_flush_r29, en_spawnprefab_r29, en_setparent_defer_r29;
   int en_phys_mask_inplace_r30, en_findents_v4_r30, en_empu_emwu_r30, en_bt_barrier_r30, en_direct_r30;
   int en_emwu_preflush_r31, en_bt_sync_slab_r31, en_empu_pd_rm3_r31, en_findents_v5_r31, en_empu_rm3_r31;
+  int en_opt74e_r33, en_prefault_idle_r33;
   int budget, wake_budget, bt_iters, wake_heavy_ms, wake_drain_cap_ms;
   int bt_mt_threads, bt_mt_min_pairs, bt_max_substeps;
   int ok_qt = 0, ok_mat4 = 0, ok_contact = 0, ok_pu = 0;
@@ -42013,6 +42260,7 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   int ok_empu_flush_r29 = 0;
   int ok_phys_mask_inplace_r30 = 0, ok_direct_hooks_r30 = 0;
   int ok_empu_pd_rm3_r31 = 0, ok_findents_v5_r31 = 0, ok_empu_rm3_r31 = 0;
+  int ok_prefault_idle_r33 = 0;
   char summary[3072];
   size_t pos = 0;
 
@@ -42182,6 +42430,9 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   en_empu_pd_rm3_r31       = env_opt_enabled("STARVEJIT_DST_OPT_EMPU_PD_RM3_R31",       "STARVEJIT_NO_OPT74C");
   en_findents_v5_r31       = env_opt_enabled("STARVEJIT_DST_OPT_FINDENTS_V5_R31",       "STARVEJIT_NO_OPT74D");
   en_empu_rm3_r31          = env_opt_enabled("STARVEJIT_DST_OPT_EMPU_RM3_R31",          "STARVEJIT_NO_OPT74F");
+  /* Round 33 (Opt 74E + Idle-Frame Pre-Fault Reserve Refill) */
+  en_opt74e_r33            = env_opt_enabled("STARVEJIT_DST_OPT_OPT74E_R33",            "STARVEJIT_NO_OPT74E");
+  en_prefault_idle_r33     = env_opt_enabled("STARVEJIT_DST_OPT_PREFAULT_IDLE_R33",     "STARVEJIT_NO_PREFAULT_IDLE");
   /* Opt 45C: smart default replica pacing budget = 256 when Opt 45 enabled. */
   budget              = env_int_default("STARVEJIT_DST_SERVER_REPLICA_BUDGET",
                                         en_autoconstruct ? 256 : 0);
@@ -42279,6 +42530,8 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   g_opt_empu_pd_rm3_r31 = en_empu_pd_rm3_r31;
   g_opt_findents_v5_r31 = en_findents_v5_r31;
   g_opt_empu_rm3_r31 = en_empu_rm3_r31;
+  g_opt_opt74e_r33 = en_opt74e_r33;
+  g_opt_prefault_idle_r33 = en_prefault_idle_r33;
   g_opt_profile_cpp = (env_int_default("STARVEJIT_DST_OPT_PROFILE_CPP", 0) != 0) ? 1 : 0;
   g_direct_bridge_r8_on = en_direct_r8;
 #if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_DIRECT_CFUNC)
@@ -42357,6 +42610,7 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   if (en_empu_pd_rm3_r31)    ok_empu_pd_rm3_r31  = install_opt_empu_pd_rm3_r31();
   if (en_findents_v5_r31)    ok_findents_v5_r31  = install_opt_findents_v5_r31();
   if (en_empu_rm3_r31)       ok_empu_rm3_r31     = install_opt_empu_rm3_r31();
+  if (en_prefault_idle_r33)  ok_prefault_idle_r33 = ensure_sim_update_clock_hooked();
   if (en_sleep_findents_r26) ok_setparent_noop  = install_opt_setparent_noop_skip();
   if (en_spawn_r26)          ok_spawn_r26       = install_opt_spawn_r26();
   if (en_luna_thunk_fast)    ok_luna_thunk      = install_opt_luna_thunk_fast();
@@ -42485,6 +42739,8 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   APPEND_OPT(ok_empu_pd_rm3_r31 != 0 && (ok_flush_fast || ok_empu_v7), "empu-pd-rm3-r31");
   APPEND_OPT(ok_findents_v5_r31 != 0 && (ok_find_ent_v2 || ok_luna_thunk > 0), "findents-v5-r31");
   APPEND_OPT(en_empu_rm3_r31 && (ok_empu_rm3_r31 != 0 || ok_sh), "empu-rm3-r31");
+  APPEND_OPT(en_opt74e_r33 && (g_direct_bridge_r33_ok != 0 || g_direct_bridge_r28_71a_ok != 0), "opt74e-r33");
+  APPEND_OPT(en_prefault_idle_r33 && ok_prefault_idle_r33 != 0, "prefault-idle-r33");
   APPEND_OPT(g_opt_profile_cpp, "profile-cpp");
   APPEND_OPT(ok_find_ent, "findent-gather");
   APPEND_OPT(ok_checksleepers, "checksleepers-fast");

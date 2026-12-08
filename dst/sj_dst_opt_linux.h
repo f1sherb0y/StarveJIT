@@ -1610,6 +1610,18 @@ void *sj_sh_rbtree_find_hinted_r31(void *header, const void *key,
                                    void *hint_node, int *out_ins_left,
                                    int *out_found);
 
+/* Round 33 (Opt 74E + Idle-Frame Pre-Fault Reserve Refill) */
+void sj_map_tile_coords_pack_r33(float rx, float rz, double out[2]);
+void sj_map_tile_xy_pack_r33(int32_t tx, int32_t ty, double out[2]);
+int sj_dir_addcomp_precheck_r33(int ents_tab_ok, int ents_has_mt,
+                                int inst_tab_ok, int can_norehash,
+                                int allow_nothrow_rehash, int mt_ref_ok,
+                                int mgr_cache_ok, int *out_need_rehash);
+int sj_idle_prefault_should_run_r33(int enabled, uint64_t frame_elapsed_ns,
+                                    uint32_t frames_since_refill, int init_done,
+                                    uint64_t max_frame_ns,
+                                    uint32_t cadence_frames);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */
