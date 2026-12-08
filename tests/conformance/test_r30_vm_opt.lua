@@ -2,11 +2,10 @@
 -- Covers:
 --  1. R30A-P1: Revived merge==0 R28A-P4B (pairs->HREF Node* forwarding) & R29A-P2.1 (bloom skip on HLOAD)
 --  2. R30A-P3: 1-bit SJ_TAB_UNMARKED_OOP + ptpl->fb_slot skeleton marking across Tier-0/1.5/2
---  3. R30A-P2: Per-table watched constant-table folding + BC_GGET (Tier-2 & Tier-1.5 inline) +
---              all invalidation vectors (Tier-0/1.5/2, C/stdlib, weak GC, setfenv, metatable)
+--  3. General table/env/metatable/weak-table/setfenv mutation & isolation invariants
 --  4. R30A-P4: Tier-1.5 inline BC_TGETS/BC_TSETS IC, STUB_TSETV GC-key collision + black barrier,
 --              FF_table_insert asize<=32 + black barrier
---  5. R30A-P5: Tier-0 pure-ASM __call (0..8 args, multret, tailcall, chained, error, stack grow),
+--  5. R30A-P5: Tier-0 pure-ASM __call (0..8 args, multret, tailcall, error, stack grow),
 --              BC_TGETS_Z absent-mt2 fast-nil + late mt2.__index, BC_TGETV/TSETV GC-object keys
 --  6. R30A-P6: Direct no-cpcall lj_trace_exit (normal, sunk alloc, stack grow, error/traceback) +
 --              redundant FSTORE(IRFL_TAB_NOMM, 0) trim with dynamic "__index"/"__newindex"
