@@ -1496,6 +1496,65 @@ int sj_dir_setparent_decide_r29(const void *ent, const void *cur_parent,
                                 uint8_t is_sleeping,
                                 int has_children);
 
+/* Round 30 (Opts 73A-73E): Physics Mask In-Place R30, FindEntities v4 R30,
+   EMPU/EMWU R30, Bullet Barrier/Coloring/Fused Giant R30, Direct-Bridge R30 */
+
+/* Opt 73A: Bullet broadphase filter equivalence & in-place bit-diff planner. */
+int sj_phys_mask_pair_matches_r30(int16_t g0, int16_t m0, int16_t g1, int16_t m1);
+int sj_phys_mask_inplace_plan_r30(int16_t old_grp, int16_t old_msk,
+                                  int16_t new_grp, int16_t new_msk,
+                                  int *out_bits_cleared, int *out_bits_added);
+
+/* Opt 73B: 3-pass IEEE-754 non-negative float dist2 radix sort + 64-slot
+   direct-mapped tag-table cache for SimProxy::FindEntities. */
+void sj_find_ent_radix_sort_r30(SjFindEntItem *items, size_t n);
+
+#define SJ_FE_TAG_TAB_HT64_SIZE 64u
+#define SJ_FE_TAG_TAB_HT64_MASK (SJ_FE_TAG_TAB_HT64_SIZE - 1u)
+
+typedef struct SjFeTagTabHt64 {
+  SjFeTagTabSlot slots[SJ_FE_TAG_TAB_HT64_SIZE];
+} SjFeTagTabHt64;
+
+int sj_fe_tag_tab_ht64_lookup_r30(const SjFeTagTabHt64 *cache,
+                                  const void *tab,
+                                  uint32_t asize, uint32_t n_elems,
+                                  const void *const *str_ptrs,
+                                  const uint32_t *str_hashes,
+                                  const uint32_t *str_lens,
+                                  uint32_t *out_tags, uint32_t *out_cnt,
+                                  uint32_t max_tags);
+void sj_fe_tag_tab_ht64_insert_r30(SjFeTagTabHt64 *cache,
+                                   const void *tab,
+                                   uint32_t asize, uint32_t n_elems,
+                                   const void *const *str_ptrs,
+                                   const uint32_t *str_hashes,
+                                   const uint32_t *str_lens,
+                                   const uint32_t *tags, uint32_t n_tags);
+
+/* Opt 73C-2: Phase A -> Phase B deferred AddToAwakeList gate. */
+int sj_empu_should_defer_add_awake_r30(int in_flush_phase_a,
+                                       int phase_b_batch_ok,
+                                       uint8_t ent_flushed_1aa);
+
+/* Opt 73D: 128-color constraint colorer with small-color coalescing into overflow. */
+int sj_bt_color_constraints_128_min_r30(int32_t n_bodies,
+                                        const uint8_t *body_is_dyn,
+                                        int32_t n_contacts,
+                                        const int32_t *c_body_a,
+                                        const int32_t *c_body_b,
+                                        int32_t n_frics,
+                                        const int32_t *f_contact_idx,
+                                        int32_t min_color_cnt,
+                                        int32_t *out_contact_order,
+                                        int32_t *out_c_fric0,
+                                        int32_t *out_c_fric1,
+                                        int32_t *out_fric_overflow,
+                                        SjBtColorPlan128 *out_plan);
+
+/* Opt 73E: toarrayornil trailing-nil trim length helper. */
+int sj_toarrayornil_trim_len_r30(const uint8_t *is_nil_flags, int top);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */
