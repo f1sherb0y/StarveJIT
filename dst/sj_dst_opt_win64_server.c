@@ -4380,7 +4380,8 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
             if (idx == 0) {
               if (reg_rva == SRV_RVA_REG_ENT_IS_VALID) {
                 uint8_t *ent = sj_srv_ent_resolve(obj);
-                setboolV(base, ent != NULL ? 1 : 0);
+                /* Match Win64 cEntityProxy::IsValid: must also check mRetired (ent[0x20c] == 0). */
+                setboolV(base, (ent != NULL && ent[0x20c] == 0u) ? 1 : 0);
                 L->top = base + 1;
                 return 1;
               } else if (reg_rva == SRV_RVA_REG_ENT_HAS_TAG &&

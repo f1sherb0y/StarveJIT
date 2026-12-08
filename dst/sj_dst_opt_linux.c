@@ -27678,7 +27678,8 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
     if (reg_off == DST_OFF_DB_ENTITY_ISVALID) {
       uint8_t *ent;
       SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
-      setboolV(base, ent != NULL ? 1 : 0);
+      /* Match cEntityProxy::IsValid (0x1af2d7): must also check mRetired (ent[0x1f4] == 0). */
+      setboolV(base, (ent != NULL && ent[0x1f4] == 0u) ? 1 : 0);
       L->top = base + 1;
       return 1;
     } else if (reg_off == DST_OFF_DB_ENTITY_HASTAG &&
@@ -27760,10 +27761,15 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
     } else if (reg_off == DST_OFF_DB_ENTITY_RETIRE && top == base + 1) {
       typedef void (*ent_retire_fn)(void *ent);
       uint8_t *ent;
+      uint8_t *sim = *(uint8_t **)((uint8_t *)proxy + 0x08);
       SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
       L->top = base;
-      if (ent)
-        ((ent_retire_fn)(g_opt_pie + DST_OFF_DB_ENTITY_RETIRE_FN))(ent);
+      if (ent) {
+        /* Match Entity::Retire (0x1af115): skip if sim->mGameState (sim+0xe0)->+0x38 == 2. */
+        uint8_t *st = sim ? *(uint8_t **)(sim + 0xe0) : NULL;
+        if (!st || *(const uint32_t *)(st + 0x38) != 2u)
+          ((ent_retire_fn)(g_opt_pie + DST_OFF_DB_ENTITY_RETIRE_FN))(ent);
+      }
       return 0;
     } else if (g_opt_opt75d_r34 && top == base + 1 &&
                (reg_off == DST_OFF_DB_ENTITY_GETPARENT ||
@@ -41407,14 +41413,19 @@ static int sj_sim_proxy_spawn_prefab_hook(void *sim_proxy, lua_State *L)
 
   uint8_t *sim = *(uint8_t **)sim_proxy;
   uint8_t *sim_state;
+  lua_State *mainL;
+
+  if (!sim)
+    return g_orig_sim_proxy_spawn_prefab(sim_proxy, L);
+  mainL = *(lua_State *const *)(sim + 0xd8);
+  if (L != mainL)
+    return g_orig_sim_proxy_spawn_prefab(sim_proxy, L);
 
 #ifdef STARVEJIT_HAS_DIRECT_CFUNC
   if (g_opt_spawn_traceable && L != g_spawn_wrap_L)
     sj_sim_install_traceable_spawn_wrapper(L);
 #endif
 
-  if (!sim)
-    return g_orig_sim_proxy_spawn_prefab(sim_proxy, L);
   sim_state = *(uint8_t **)(sim + 0xe0);
   if (sim_state && *(const int *)(sim_state + 0x38) == 2) {
     lua_pushnil(L);
