@@ -8,7 +8,7 @@
 **   AddressOfEntryPoint = 0x0043a0ac
 **   ImageBase           = 0x140000000
 **
-** Wave 1–5 Optimizations (full Linux-Server parity through R27B/R28B; zero
+** Wave 1–6 Optimizations (full Linux-Server parity through R29B/R30B; zero
 ** network protocol changes, zero Lua edits):
 **   Opt 1:  Bullet Physics 5-layer fix
 **             - O(degree) per-proxy adjacency index (btHashedOverlappingPairCache)
@@ -22,23 +22,28 @@
 **   Opt 5:  cEntityManager::PostUpdateComponents O(1) filter + noop skip
 **   Opt 6:  cEntityManager::GetEntityByGUID fast binary search (no ScopedProfile)
 **   Opt 7:  Zero-copy SpatialHash::QueryCircle (both cached & raw visitors)
+**           + 64-slot direct-mapped (cx, cz) cell hash cache (SjSrvShCellHt64)
 **   Opt 8:  SimProxy::FindEntities fast path (eliminates Klei's dead 2nd query
 **           + batched starvejit_table_gather_ints + single-pass SSE2 XMM
-**           register-resident tag matcher inside SpatialHash::QueryCircle)
+**           register-resident tag matcher + 4-pass 8-bit LSD radix sort +
+**           64-slot tag-table cache + 8-ahead prefetched direct Ents gather)
 **   Opt 9:  Zero-Lua-API Luna<T>::thunk cached-metatable Node* dispatch (33 server
-**           proxy & net_* classes, coroutine/ABA-safe + zero-stack-shift Entity &
-**           net_entity inline fast paths)
-**   Opt 10: Win64 Direct-Bridge (236 verified zero-Lua-reentry C++ leaves
+**           proxy & net_* classes, coroutine/ABA-safe + zero-stack-shift Entity,
+**           net_entity, and Sim:SpawnPrefab inline fast paths)
+**   Opt 10: Win64 Direct-Bridge (243 verified zero-Lua-reentry C++ leaves
 **           across 28 classes, incl. PlayAnimation/PlaySound 2..3-arg,
-**           HasAnyTag/HasAllTags 1..3-tag, guarded Entity:Retire, full
-**           Entity:SetParent(ent|nil), net_entity:set/set_local(nil), and
+**           HasAnyTag/HasAllTags 1..3-tag, guarded Entity:Retire, post-flush
+**           Entity:SetParent(ent|nil), net_entity:set/set_local(nil),
+**           Map:GetTileCenterPoint/TileVisited, Pathfinder:HasStaticHoppable/
+**           AddWall/RemoveWall, Entity:SetSelected/CanPredictMovement, and
 **           zero-throw Sim:CreateEntity SJ_DRET_UDATA, Opt 64A guarded)
 **   Opt 11: Win32 mmap ZIP EOCD/CD O(1) index + reusable LLP64 zlib z_stream
 **           engine (verified against DST's statically linked zlib 1.2.3)
 **   Opt 12: cAnimManager::FindBuild & FindAnim self-verifying O(1) index caches
-**   Opt 13: Fast C++ proxy paths: EntityProxy::HasAnyTag/HasAllTags/SetParent,
-**           PhysicsProxy::SetCollisionMask, PathfinderProxy::IsClear,
-**           SimProxy::FindEntities_Registered (reusable buffer + gather_ints)
+**   Opt 13: Fast C++ proxy & Lua C paths (9 hooks): EntityProxy::HasAnyTag/
+**           HasAllTags/SetParent, PhysicsProxy::SetCollisionMask,
+**           PathfinderProxy::IsClear, SimProxy::FindEntities_Registered,
+**           MapProxy::GetTileCoordsAtPoint/GetTileXYAtPoint, and toarrayornil
 **   Opt 14: RM3 v4 Full Serialization Pipeline:
 **             - Connection_RM3::SendSerializeIfChanged 11-class clean-entity skip
 **               + fast byte-aligned BitStream::Write(BitStream*) copy (4 sites)
@@ -69,6 +74,15 @@
 **             - cEntityManager::UpdateEntityPosition root fast path + O(1) same-cell
 **               SpatialHash::UpdateEntityPosition short-circuit
 **             - btDbvtBroadphase SSE2 AABB cleanup loop (eliminates idiv)
+**   Opt 21: Physics In-Place Collision Mask/Group Update (phys-mask-inplace):
+**             - cPhysicsComponent::SetCollisionMask/SetCollidesMask/SetCollisionGroup
+**               in-place btBroadphaseProxy filter update + O(degree) adjacency removal
+**               + stack-based SSE2 btDbvt::collideTV incremental pair insertion
+**   Opt 22: Bullet SynchronizeMotionStates Fast (bt-sync-motion-fast):
+**             - btDiscreteDynamicsWorld::synchronizeMotionStates stationary-body skip
+**               + inline translation-only 4x4 affine local/world/inverse matrix update
+**   Opt 23: ReplicaManager3::SetVisibilityMask Fast (rm3-vismask-fast):
+**             - ctzll bit iteration + empty OrderedList (slot+0x08 == 0) remove elision
 **
 ** Every target RVA, prologue byte sequence, vtable slot, and .data function
 ** pointer is verified before patching a single byte. Any mismatch cleanly
@@ -411,6 +425,78 @@ int     sj_srv_bt_dbvt_aabb_overlap_sse2(const float a_min[4],
                                          const float b_min[4],
                                          const float b_max[4]);
 int32_t sj_srv_bt_dbvt_next_idx(int32_t idx, int32_t cnt);
+
+/* Opt 7 v2 & Opt 8 v5: SpatialHash 64-slot cell cache & FindEntities LSD radix sort */
+#define SJ_SRV_SH_CELL_HT64_SIZE 64u
+
+typedef struct SjSrvShCellHt64Slot {
+  const void              *sh;
+  const SjMsvcSpatialCell *beg;
+  const SjMsvcSpatialCell *end;
+  const SjMsvcSpatialCell *cell;
+  int32_t                  cx;
+  int32_t                  cz;
+} SjSrvShCellHt64Slot;
+
+typedef struct SjSrvShCellHt64 {
+  SjSrvShCellHt64Slot slots[SJ_SRV_SH_CELL_HT64_SIZE];
+} SjSrvShCellHt64;
+
+typedef struct SjSrvFindEntItem {
+  float    dist2;
+  uint32_t guid;
+} SjSrvFindEntItem;
+
+const SjMsvcSpatialCell *sj_srv_sh_cell_ht64_find(SjSrvShCellHt64 *ht,
+                                                  const void *sh,
+                                                  const SjMsvcSpatialCell *beg,
+                                                  const SjMsvcSpatialCell *end,
+                                                  int32_t cx, int32_t cz);
+void sj_srv_find_ent_radix_sort(SjSrvFindEntItem *items, size_t n);
+
+/* Opt 21: Physics in-place collision filter update (phys-mask-inplace) */
+int sj_srv_phys_mask_pair_matches(int16_t g0, int16_t m0, int16_t g1, int16_t m1);
+int sj_srv_phys_mask_inplace_plan(int16_t old_grp, int16_t old_msk,
+                                  int16_t new_grp, int16_t new_msk,
+                                  int *out_bits_cleared, int *out_bits_added);
+int sj_srv_bt_dbvt_collide_tv_sse2(const uint8_t *root,
+                                   const uint8_t *self_proxy,
+                                   const uint8_t *self_leaf,
+                                   const float q_min[4],
+                                   const float q_max[4],
+                                   int32_t prev_gid,
+                                   int check_filter,
+                                   void **out_other_proxies,
+                                   int max_out);
+
+/* Opt 22: Bullet synchronizeMotionStates fast (bt-sync-motion-fast) */
+int sj_srv_bt_sync_motion_can_skip_pos(float px, float py, float pz,
+                                       const float tr_lpos[3],
+                                       const float tr_wpos[3],
+                                       uint16_t dirty_flags,
+                                       const void *parent,
+                                       const void *plat_beg,
+                                       const void *plat_end);
+int sj_srv_bt_transform_translate_only(uint8_t *tr, const float pos[3],
+                                       float out_old_wpos[3]);
+
+/* Opt 23: ReplicaManager3::SetVisibilityMask fast (rm3-vismask-fast) */
+int sj_srv_rm3_vismask_plan(uint64_t new_mask, uint64_t changed_bits,
+                            const uint32_t slot_sizes[64],
+                            int *out_removes, int *out_inserts,
+                            int *out_skipped_empty);
+
+/* Opt 9 v4 & Opt 10 v6: Wave 6 Direct-Bridge & TValue pure kernels */
+int sj_srv_setparent_decide_v2(const void *ent, const void *cur_parent,
+                               const void *new_parent,
+                               uint8_t in_pending_add,
+                               uint8_t in_spatial_hash,
+                               uint8_t can_sleep,
+                               uint8_t is_sleeping,
+                               int has_children);
+int sj_srv_sim_spawnprefab_args_ok(int nargs, int arg0_is_str,
+                                   int tail_all_nil, int sim_state);
+int sj_srv_toarrayornil_trim_len(const uint8_t *is_nil_flags, int top);
 
 #endif /* STARVEJIT_WIN64_SRV_UNIT_TEST */
 

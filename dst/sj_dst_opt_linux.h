@@ -1555,6 +1555,61 @@ int sj_bt_color_constraints_128_min_r30(int32_t n_bodies,
 /* Opt 73E: toarrayornil trailing-nil trim length helper. */
 int sj_toarrayornil_trim_len_r30(const uint8_t *is_nil_flags, int top);
 
+/* Round 31 (Opts 74A, 74B, 74C, 74D, 74F): EMWU Pre-Flush Side-Buffer,
+   Bullet Classified-Child Sync & Lock-Free Slab, EMPU Phase D RM3 Batch
+   Compaction, FindEntities Packed Cell Cache + 64-Bit Tag Bloom, EMPU Phase A
+   Hinted RB-Tree Insert & SetSleeping Awake-Loop Skip */
+
+/* Opt 74A: Per-tick O(1)-reset pre-flush dirty event side-buffer. */
+#define SJ_PREFLUSH_EV_MAX_R31  32768u
+#define SJ_PREFLUSH_HT_SIZE_R31 8192u
+#define SJ_PREFLUSH_HT_MASK_R31 (SJ_PREFLUSH_HT_SIZE_R31 - 1u)
+
+typedef struct SjPreflushEvNodeR31 {
+  uint8_t *nv;
+  int32_t  next; /* -1 = end */
+} SjPreflushEvNodeR31;
+
+typedef struct SjPreflushEntSlotR31 {
+  uint8_t *ent;
+  int32_t  head;
+  uint32_t gen;
+} SjPreflushEntSlotR31;
+
+typedef struct SjPreflushDirtyBufR31 {
+  SjPreflushEntSlotR31 ht[SJ_PREFLUSH_HT_SIZE_R31];
+  SjPreflushEvNodeR31  nodes[SJ_PREFLUSH_EV_MAX_R31];
+  uint32_t             node_cnt;
+  uint32_t             ent_cnt;
+  uint32_t             gen;
+  int                  overflowed;
+} SjPreflushDirtyBufR31;
+
+void sj_preflush_buf_reset_r31(SjPreflushDirtyBufR31 *buf);
+int sj_preflush_buf_record_r31(SjPreflushDirtyBufR31 *buf, uint8_t *ent,
+                               uint8_t *nv, int *out_already_queued);
+int32_t sj_preflush_buf_find_head_r31(const SjPreflushDirtyBufR31 *buf,
+                                      const uint8_t *ent);
+
+/* Opt 74B: Classified-child passthrough validator & lock-free slab toggle. */
+int sj_ent_children_all_classified_r31(const uint8_t *ent);
+void sj_bt_slab_set_workers_active_r31(int active);
+
+/* Opt 74C: O(N) two-pointer sorted OrderedList compaction removing sorted_reps. */
+size_t sj_rm3_ol_compact_sorted_r31(SjOrderedPair *arr, size_t n,
+                                    void *const *sorted_reps, size_t n_reps);
+
+/* Opt 74D: 64-bit 2-bit-per-tag bloom filter for packed FindEntities cell cache. */
+uint64_t sj_fe_tag_bloom_hash_r31(uint32_t tag_hash);
+uint64_t sj_fe_tags_bloom_mask_r31(const uint32_t *tags, uint32_t n);
+int sj_fe_bloom_may_match_r31(uint64_t ent_bloom, uint64_t must_bloom,
+                              uint64_t oneof_bloom, uint32_t n_oneof);
+
+/* Opt 74F-1: O(1) hinted RB-tree lookup for monotonically ascending keys. */
+void *sj_sh_rbtree_find_hinted_r31(void *header, const void *key,
+                                   void *hint_node, int *out_ins_left,
+                                   int *out_found);
+
 #endif /* STARVEJIT_OPT_UNIT_TEST */
 
 #endif /* SJ_DST_OPT_LINUX_H */

@@ -1583,9 +1583,356 @@ static void test_bt_phys_w5_kernels(void)
         "btDbvt branchless next_idx exact");
 }
 
+/* =========================================================================
+** [22] Opt 21: Physics In-Place Collision Mask/Group Update (phys-mask-inplace)
+** ========================================================================= */
+static void test_opt21_phys_mask_inplace(void)
+{
+  int clr = -1, add = -1;
+  uint8_t proxies[5][0x60];
+  uint8_t leaves[5][0x40];
+  uint8_t inodes[3][0x40];
+  void *out[8];
+  int i, r;
+
+  printf("[22] Opt 21: phys-mask-inplace (pair match, plan, SSE2 collideTV)\n");
+  CHECK(sj_srv_phys_mask_pair_matches(0x0001, 0x0002, 0x0002, 0x0001) == 1,
+        "pair_matches symmetric hit");
+  CHECK(sj_srv_phys_mask_pair_matches(0x0001, 0x0002, 0x0002, 0x0004) == 0,
+        "pair_matches one-way miss");
+  CHECK(sj_srv_phys_mask_pair_matches((int16_t)0x8000u, (int16_t)0x8000u,
+                                      (int16_t)0x8000u, (int16_t)0x8000u) == 1,
+        "pair_matches high-bit unsigned mask");
+  CHECK(sj_srv_phys_mask_pair_matches(0, (int16_t)0xffffu, (int16_t)0xffffu, (int16_t)0xffffu) == 0,
+        "pair_matches zero group");
+
+  CHECK(sj_srv_phys_mask_inplace_plan(0x0003, 0x00ff, 0x0003, 0x00ff, &clr, &add) == 0 &&
+        clr == 0 && add == 0, "inplace_plan unchanged no-op");
+  CHECK(sj_srv_phys_mask_inplace_plan(0x0003, 0x00ff, 0x0003, 0x000f, &clr, &add) == 1 &&
+        clr == 1 && add == 0, "inplace_plan mask clear only");
+  CHECK(sj_srv_phys_mask_inplace_plan(0x0003, 0x000f, 0x0003, 0x00ff, &clr, &add) == 1 &&
+        clr == 0 && add == 1, "inplace_plan mask add only");
+  CHECK(sj_srv_phys_mask_inplace_plan(0x0001, 0x0003, 0x0002, 0x0005, &clr, &add) == 1 &&
+        clr == 1 && add == 1, "inplace_plan mixed clear+add");
+
+  /* Synthetic btDbvt tree: 5 proxies, root = inodes[0] -> (inodes[1], inodes[2]) */
+  memset(proxies, 0, sizeof(proxies));
+  memset(leaves, 0, sizeof(leaves));
+  memset(inodes, 0, sizeof(inodes));
+  for (i = 0; i < 5; i++) {
+    *(uint16_t *)(proxies[i] + 0x08) = (uint16_t)(1u << (i < 4 ? 0 : 1)); /* p0..p3 grp=1, p4 grp=2 */
+    *(uint16_t *)(proxies[i] + 0x0a) = (uint16_t)(i == 3 ? 0x0004u : 0x0003u); /* p3 mask=4 (no match) */
+    *(int32_t *)(proxies[i] + 0x18) = 100 + i;
+    *(void **)(leaves[i] + 0x28) = proxies[i];
+    *(void **)(leaves[i] + 0x30) = NULL;
+  }
+  /* p0: [0,0,0]..[2,2,2] (self), p1: [1,1,1]..[3,3,3] (overlap+match),
+     p2: [2,2,2]..[4,4,4] (touching+match), p3: [0,0,0]..[2,2,2] (overlap+filter-miss),
+     p4: [10,10,10]..[12,12,12] (disjoint). */
+  {
+    const float mins[5][4] = {
+      {0,0,0,0}, {1,1,1,0}, {2,2,2,0}, {0,0,0,0}, {10,10,10,0}
+    };
+    const float maxs[5][4] = {
+      {2,2,2,0}, {3,3,3,0}, {4,4,4,0}, {2,2,2,0}, {12,12,12,0}
+    };
+    for (i = 0; i < 5; i++) {
+      memcpy(leaves[i] + 0x00, mins[i], 16);
+      memcpy(leaves[i] + 0x10, maxs[i], 16);
+    }
+    /* inodes[1] wraps leaves[0], leaves[1]; inodes[2] wraps leaves[2], inodes[3] -> wait 2 children each */
+    {
+      const float rmin[4] = {0,0,0,0}, rmax[4] = {12,12,12,0};
+      const float lmin[4] = {0,0,0,0}, lmax[4] = {4,4,4,0};
+      const float mmin[4] = {0,0,0,0}, mmax[4] = {12,12,12,0};
+      memcpy(inodes[0] + 0x00, rmin, 16); memcpy(inodes[0] + 0x10, rmax, 16);
+      *(void **)(inodes[0] + 0x28) = inodes[1]; *(void **)(inodes[0] + 0x30) = inodes[2];
+      memcpy(inodes[1] + 0x00, lmin, 16); memcpy(inodes[1] + 0x10, lmax, 16);
+      *(void **)(inodes[1] + 0x28) = leaves[0]; *(void **)(inodes[1] + 0x30) = leaves[1];
+      memcpy(inodes[2] + 0x00, mmin, 16); memcpy(inodes[2] + 0x10, mmax, 16);
+      *(void **)(inodes[2] + 0x28) = leaves[2]; *(void **)(inodes[2] + 0x30) = leaves[3];
+    }
+  }
+  r = sj_srv_bt_dbvt_collide_tv_sse2(inodes[0], proxies[0], leaves[0],
+                                     (const float *)(leaves[0] + 0x00),
+                                     (const float *)(leaves[0] + 0x10),
+                                     INT32_MAX, 1, out, 8);
+  CHECK(r == 2, "collide_tv_sse2 finds p1 + touching p2 (skips self p0 and filtered p3)");
+  CHECK((out[0] == proxies[2] && out[1] == proxies[1]) ||
+        (out[0] == proxies[1] && out[1] == proxies[2]),
+        "collide_tv_sse2 returns exact matching proxies");
+
+  /* Without filter check, p3 is also included */
+  r = sj_srv_bt_dbvt_collide_tv_sse2(inodes[0], proxies[0], leaves[0],
+                                     (const float *)(leaves[0] + 0x00),
+                                     (const float *)(leaves[0] + 0x10),
+                                     INT32_MAX, 0, out, 8);
+  CHECK(r == 3, "collide_tv_sse2 check_filter=0 returns p1,p2,p3");
+
+  /* prev_gid dedup: if prev_gid == 100 and self_uid == 100, skip uid > 100 (since self <= other) */
+  r = sj_srv_bt_dbvt_collide_tv_sse2(inodes[0], proxies[0], leaves[0],
+                                     (const float *)(leaves[0] + 0x00),
+                                     (const float *)(leaves[0] + 0x10),
+                                     100, 1, out, 8);
+  CHECK(r == 0, "collide_tv_sse2 prev_gid dedup suppresses new-vs-new duplicates");
+
+  /* max_out overflow returns -1 */
+  r = sj_srv_bt_dbvt_collide_tv_sse2(inodes[0], proxies[0], leaves[0],
+                                     (const float *)(leaves[0] + 0x00),
+                                     (const float *)(leaves[0] + 0x10),
+                                     INT32_MAX, 1, out, 1);
+  CHECK(r == -1, "collide_tv_sse2 max_out overflow returns -1");
+}
+
+/* =========================================================================
+** [23] Opt 22: Bullet SynchronizeMotionStates Fast (bt-sync-motion-fast)
+** ========================================================================= */
+static void test_opt22_bt_sync_motion_fast(void)
+{
+  const float p0[3] = { 1.5f, 0.0f, -3.25f };
+  const float p_negz[3] = { 1.5f, -0.0f, -3.25f };
+  uint8_t tr[0x200];
+  float old_w[3] = { 0, 0, 0 };
+  float new_pos[3] = { 10.0f, 2.0f, -5.0f };
+  int dummy = 0;
+
+  printf("[23] Opt 22: bt-sync-motion-fast (stationary skip + affine translate-only)\n");
+  CHECK(sj_srv_bt_sync_motion_can_skip_pos(1.5f, 0.0f, -3.25f, p0, p0, 0u, NULL, NULL, NULL) == 1,
+        "sync_motion_can_skip bit-exact match");
+  CHECK(sj_srv_bt_sync_motion_can_skip_pos(1.5f, -0.0f, -3.25f, p0, p0, 0u, NULL, NULL, NULL) == 0,
+        "sync_motion_can_skip distinguishes -0.0f from +0.0f");
+  CHECK(sj_srv_bt_sync_motion_can_skip_pos(1.5f, 0.0f, -3.25f, p_negz, p0, 0u, NULL, NULL, NULL) == 0,
+        "sync_motion_can_skip detects local!=world");
+  CHECK(sj_srv_bt_sync_motion_can_skip_pos(1.5f, 0.0f, -3.25f, p0, p0, 1u, NULL, NULL, NULL) == 0,
+        "sync_motion_can_skip rejects dirty_flags != 0");
+  CHECK(sj_srv_bt_sync_motion_can_skip_pos(1.5f, 0.0f, -3.25f, p0, p0, 0u, &dummy, NULL, NULL) == 0,
+        "sync_motion_can_skip rejects non-NULL parent");
+  CHECK(sj_srv_bt_sync_motion_can_skip_pos(1.5f, 0.0f, -3.25f, p0, p0, 0u, NULL, &dummy, &dummy + 1) == 0,
+        "sync_motion_can_skip rejects non-empty platform children");
+
+  /* Initialize rotated+scaled affine M_local (+0x90) and M_inv_local (+0xd0):
+     A = diag(2, 4, 0.5) * RotY(90deg) = [[0, 0, 2], [0, 4, 0], [-0.5, 0, 0]],
+     A^-1 = [[0, 0, -2], [0, 0.25, 0], [0.5, 0, 0]]. */
+  memset(tr, 0, sizeof(tr));
+  *(float *)(tr + 0x38) = 1.0f; *(float *)(tr + 0x3c) = 2.0f; *(float *)(tr + 0x40) = 3.0f;
+  *(float *)(tr + 0x50) = 1.0f; *(float *)(tr + 0x54) = 2.0f; *(float *)(tr + 0x58) = 3.0f;
+  {
+    float lmat[16] = {
+      0.0f, 0.0f, 2.0f, 1.0f,
+      0.0f, 4.0f, 0.0f, 2.0f,
+     -0.5f, 0.0f, 0.0f, 3.0f,
+      0.0f, 0.0f, 0.0f, 1.0f
+    };
+    float imat[16] = {
+      0.0f, 0.0f, -2.0f,  6.0f,
+      0.0f, 0.25f, 0.0f, -0.5f,
+      0.5f, 0.0f,  0.0f, -0.5f,
+      0.0f, 0.0f,  0.0f,  1.0f
+    };
+    memcpy(tr + 0x90, lmat, 64);
+    memcpy(tr + 0xd0, imat, 64);
+  }
+  CHECK(sj_srv_bt_transform_translate_only(tr, new_pos, old_w) == 1,
+        "transform_translate_only succeeds on valid affine matrix");
+  CHECK(old_w[0] == 1.0f && old_w[1] == 2.0f && old_w[2] == 3.0f,
+        "transform_translate_only returns exact old_wpos");
+  /* x changed (1->10 -> bit 2), y unchanged (2->2 -> no bit 4), z changed (3->-5 -> bit 8), plus bit 1 */
+  CHECK(*(uint16_t *)(tr + 0x1ba) == (0x02u | 0x08u | 0x01u),
+        "transform_translate_only exact dirty flags");
+  CHECK(memcmp(tr + 0x90, tr + 0x110, 64) == 0 && memcmp(tr + 0xd0, tr + 0x150, 64) == 0,
+        "transform_translate_only copies local->world and inv_local->inv_world");
+  /* Verify M_local * M_inv_local == Identity (to 1e-5) */
+  {
+    float prod[16];
+    int r, c, ok_id = 1;
+    sj_srv_mat4_mul(prod, (const float *)(tr + 0x90), (const float *)(tr + 0xd0));
+    for (r = 0; r < 4; r++) {
+      for (c = 0; c < 4; c++) {
+        float want = (r == c) ? 1.0f : 0.0f;
+        if (fabsf(prod[r * 4 + c] - want) > 1e-5f) ok_id = 0;
+      }
+    }
+    CHECK(ok_id, "transform_translate_only M * M^-1 == Identity after translation");
+  }
+  /* Reject NaN & non-affine bottom row */
+  {
+    float nan_pos[3] = { 0.0f / 0.0f, 0.0f, 0.0f };
+    CHECK(sj_srv_bt_transform_translate_only(tr, nan_pos, old_w) == 0,
+          "transform_translate_only rejects NaN");
+    ((float *)(tr + 0x90))[15] = 0.0f;
+    CHECK(sj_srv_bt_transform_translate_only(tr, new_pos, old_w) == 0,
+          "transform_translate_only rejects non-affine bottom row");
+  }
+}
+
+/* =========================================================================
+** [24] Opt 23: ReplicaManager3::SetVisibilityMask Fast (rm3-vismask-fast)
+** ========================================================================= */
+static void test_opt23_rm3_vismask_fast(void)
+{
+  uint32_t sizes[64];
+  int rem = 0, ins = 0, sk = 0, tot;
+
+  printf("[24] Opt 23: rm3-vismask-fast (ctzll plan + empty-list elision)\n");
+  memset(sizes, 0, sizeof(sizes));
+
+  /* Zero changed bits */
+  tot = sj_srv_rm3_vismask_plan(0xffffffffffffffffULL, 0ULL, sizes, &rem, &ins, &sk);
+  CHECK(tot == 0 && rem == 0 && ins == 0 && sk == 0, "vismask_plan zero changed bits");
+
+  /* 1-client spawn: new_mask = ~0ULL, changed = ~1ULL, all 63 other slots empty -> 0 calls, 63 skipped! */
+  sizes[0] = 5u;
+  tot = sj_srv_rm3_vismask_plan(~0ULL, ~1ULL, sizes, &rem, &ins, &sk);
+  CHECK(tot == 0 && rem == 0 && ins == 0 && sk == 63,
+        "vismask_plan 1-client spawn skips all 63 empty slots");
+
+  /* Mixed: bits 0, 5, 63 changed.
+     bit 0: new=1, size=5 -> remove
+     bit 5: new=1, size=0 -> skipped empty
+     bit 63: new=0, size=0 -> insert */
+  {
+    uint64_t chg = (1ULL << 0) | (1ULL << 5) | (1ULL << 63);
+    uint64_t nm  = (1ULL << 0) | (1ULL << 5);
+    tot = sj_srv_rm3_vismask_plan(nm, chg, sizes, &rem, &ins, &sk);
+    CHECK(tot == 2 && rem == 1 && ins == 1 && sk == 1,
+          "vismask_plan mixed remove + skip + high-bit-63 insert");
+  }
+}
+
+/* =========================================================================
+** [25] Opt 7 v2 & Opt 8 v5: SpatialHash 64-slot Cell Cache & LSD Radix Sort
+** ========================================================================= */
+static int cmp_find_ent_qsort(const void *a, const void *b)
+{
+  const SjSrvFindEntItem *x = (const SjSrvFindEntItem *)a;
+  const SjSrvFindEntItem *y = (const SjSrvFindEntItem *)b;
+  if (x->dist2 < y->dist2) return -1;
+  if (x->dist2 > y->dist2) return 1;
+  return 0;
+}
+
+static void test_opt7_v2_and_opt8_v5_spatial_radix(void)
+{
+  SjSrvShCellHt64 ht;
+  SjMsvcSpatialCell cells[16];
+  int dummy_sh = 0;
+  int i, t;
+  uint32_t rng = 0x12345678u;
+
+  printf("[25] Opt 7 v2 & Opt 8 v5: SpatialHash 64-slot cache + LSD radix sort\n");
+  memset(&ht, 0, sizeof(ht));
+  memset(cells, 0, sizeof(cells));
+  for (i = 0; i < 16; i++) {
+    cells[i].cx = (i / 4) - 2;
+    cells[i].cz = (i % 4) - 2;
+  }
+  /* Cold miss -> populates cache, second lookup hits cache, missing cell returns NULL */
+  for (i = 0; i < 16; i++) {
+    const SjMsvcSpatialCell *c1 = sj_srv_sh_cell_ht64_find(&ht, &dummy_sh, cells, cells + 16,
+                                                           cells[i].cx, cells[i].cz);
+    const SjMsvcSpatialCell *c2 = sj_srv_sh_cell_ht64_find(&ht, &dummy_sh, cells, cells + 16,
+                                                           cells[i].cx, cells[i].cz);
+    CHECK(c1 == &cells[i] && c2 == &cells[i], "sh_cell_ht64 exact lookup (cold+warm)");
+  }
+  CHECK(sj_srv_sh_cell_ht64_find(&ht, &dummy_sh, cells, cells + 16, 99, 99) == NULL,
+        "sh_cell_ht64 missing cell returns NULL");
+  CHECK(sj_srv_sh_cell_ht64_find(&ht, &dummy_sh, cells, cells, 0, 0) == NULL,
+        "sh_cell_ht64 empty range returns NULL");
+  /* Reallocation / sh pointer change invalidates stale slot cleanly */
+  {
+    SjMsvcSpatialCell cells2[4];
+    memset(cells2, 0, sizeof(cells2));
+    cells2[0].cx = -2; cells2[0].cz = -2;
+    cells2[1].cx = 0;  cells2[1].cz = 0;
+    CHECK(sj_srv_sh_cell_ht64_find(&ht, &dummy_sh, cells2, cells2 + 2, -2, -2) == &cells2[0],
+          "sh_cell_ht64 handles vector reallocation cleanly");
+  }
+
+  /* 100 randomized LSD radix sort trials across sizes including >1024 heap path & -0.0f */
+  {
+    const size_t sizes_tbl[] = { 0, 1, 2, 17, 24, 48, 128, 513, 1100 };
+    int all_ok = 1;
+    for (t = 0; t < 100 && all_ok; t++) {
+      size_t n = sizes_tbl[t % (sizeof(sizes_tbl) / sizeof(sizes_tbl[0]))];
+      SjSrvFindEntItem *a = n ? (SjSrvFindEntItem *)malloc(n * sizeof(*a)) : NULL;
+      SjSrvFindEntItem *b = n ? (SjSrvFindEntItem *)malloc(n * sizeof(*b)) : NULL;
+      size_t k;
+      for (k = 0; k < n; k++) {
+        rng = rng * 1664525u + 1013904223u;
+        float d;
+        if ((rng & 31u) == 0u) d = -0.0f;
+        else if ((rng & 31u) == 1u) d = 0.0f;
+        else if ((rng & 31u) == 2u) d = 16.0f; /* duplicates */
+        else d = (float)(rng & 0xffffu) * 0.0625f;
+        a[k].dist2 = d;
+        a[k].guid = (uint32_t)(k + 1u);
+        b[k] = a[k];
+      }
+      sj_srv_find_ent_radix_sort(a, n);
+      if (n > 1u) qsort(b, n, sizeof(*b), cmp_find_ent_qsort);
+      for (k = 0; k < n; k++) {
+        if (a[k].dist2 != b[k].dist2) { all_ok = 0; break; }
+      }
+      free(a);
+      free(b);
+    }
+    CHECK(all_ok, "find_ent_radix_sort matches qsort across 100 trials (0..1100, -0.0f, dups)");
+  }
+}
+
+/* =========================================================================
+** [26] Opt 9 v4 & Opt 10 v6: Wave 6 Direct-Bridge & TValue Pure Kernels
+** ========================================================================= */
+static void test_wave6_direct_and_tvalue_kernels(void)
+{
+  int e1 = 1, e2 = 2;
+  printf("[26] Opt 9 v4 & Opt 10 v6: SetParent v2, SpawnPrefab args, toarrayornil\n");
+
+  /* SetParent v2 post-flush decision kernel */
+  CHECK(sj_srv_setparent_decide_v2(NULL, NULL, &e2, 0, 0, 0, 0, 0) == 0,
+        "setparent_v2 NULL ent no-op");
+  CHECK(sj_srv_setparent_decide_v2(&e1, &e2, &e2, 0, 1, 1, 1, 1) == 0,
+        "setparent_v2 same parent no-op");
+  CHECK(sj_srv_setparent_decide_v2(&e1, NULL, &e1, 1, 0, 0, 0, 0) == -1,
+        "setparent_v2 self-parent bails");
+  CHECK(sj_srv_setparent_decide_v2(&e1, NULL, &e2, 1, 1, 1, 1, 1) == 1,
+        "setparent_v2 pre-flush allowed");
+  CHECK(sj_srv_setparent_decide_v2(&e1, NULL, &e2, 0, 0, 1, 1, 1) == 1,
+        "setparent_v2 post-flush outside SpatialHash allowed");
+  CHECK(sj_srv_setparent_decide_v2(&e1, NULL, &e2, 0, 1, 0, 0, 0) == 1,
+        "setparent_v2 post-flush in SH non-sleepable/awake/childless allowed");
+  CHECK(sj_srv_setparent_decide_v2(&e1, NULL, &e2, 0, 1, 1, 0, 0) == -1,
+        "setparent_v2 post-flush can_sleep=1 bails");
+  CHECK(sj_srv_setparent_decide_v2(&e1, NULL, &e2, 0, 1, 0, 1, 0) == -1,
+        "setparent_v2 post-flush is_sleeping=1 bails");
+  CHECK(sj_srv_setparent_decide_v2(&e1, NULL, &e2, 0, 1, 0, 0, 1) == -1,
+        "setparent_v2 post-flush has_children=1 bails");
+
+  /* SimProxy::SpawnPrefab nil-tail arg validator */
+  CHECK(sj_srv_sim_spawnprefab_args_ok(1, 1, 1, 0) == 1, "spawnprefab 1-arg str ok");
+  CHECK(sj_srv_sim_spawnprefab_args_ok(5, 1, 1, 0) == 1, "spawnprefab 5-arg nil-tail ok");
+  CHECK(sj_srv_sim_spawnprefab_args_ok(2, 1, 0, 0) == 0, "spawnprefab non-nil tail rejected");
+  CHECK(sj_srv_sim_spawnprefab_args_ok(1, 0, 1, 0) == 0, "spawnprefab non-str arg0 rejected");
+  CHECK(sj_srv_sim_spawnprefab_args_ok(1, 1, 1, 2) == 0, "spawnprefab shutdown state=2 rejected");
+  CHECK(sj_srv_sim_spawnprefab_args_ok(0, 1, 1, 0) == 0 &&
+        sj_srv_sim_spawnprefab_args_ok(6, 1, 1, 0) == 0, "spawnprefab out-of-range nargs rejected");
+
+  /* toarrayornil trailing-nil trim length */
+  {
+    const uint8_t all_nil[4] = { 1, 1, 1, 1 };
+    const uint8_t trail_nil[5] = { 0, 1, 0, 1, 1 };
+    const uint8_t no_nil[3] = { 0, 0, 0 };
+    CHECK(sj_srv_toarrayornil_trim_len(NULL, 3) == 0, "toarrayornil NULL -> 0");
+    CHECK(sj_srv_toarrayornil_trim_len(all_nil, 4) == 0, "toarrayornil all nil -> 0");
+    CHECK(sj_srv_toarrayornil_trim_len(trail_nil, 5) == 3,
+          "toarrayornil trims trailing nils, preserves interior nil");
+    CHECK(sj_srv_toarrayornil_trim_len(no_nil, 3) == 3, "toarrayornil no nils -> 3");
+  }
+}
+
 int main(void)
 {
-  printf("=== StarveJIT Win64 Dedicated Server Opt Wave 1–5 Unit Tests ===\n");
+  printf("=== StarveJIT Win64 Dedicated Server Opt Wave 1–6 Unit Tests ===\n");
   test_msvc_layouts();
   test_bullet_adj();
   test_bullet_substeps_and_slab();
@@ -1607,6 +1954,11 @@ int main(void)
   test_wave5_luna_and_db_guards();
   test_rm3_v4_full_pipeline_kernels();
   test_bt_phys_w5_kernels();
+  test_opt21_phys_mask_inplace();
+  test_opt22_bt_sync_motion_fast();
+  test_opt23_rm3_vismask_fast();
+  test_opt7_v2_and_opt8_v5_spatial_radix();
+  test_wave6_direct_and_tvalue_kernels();
 
   printf("\n=== Summary: %d/%d assertions passed (%d failed) ===\n",
          g_tests_run - g_tests_failed, g_tests_run, g_tests_failed);
