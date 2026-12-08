@@ -68,6 +68,8 @@ return {
     {
         id = "04_caves_ecosystem",
         name = "Caves flora/fauna, Rock Lobster loyalty, Depths Worm ambush & nightmare loot",
+        shard = "caves",
+        location = { label = "Bunnyman Village & Mushroom Caves", prefabs = { "rabbithouse", "slurtlehole", "mushtree_tall" }, task_prefixes = { "BlueForest", "MudWorld" }, offset = 10, clearance = 2 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             local p = ctx.player()
@@ -192,6 +194,8 @@ return {
     {
         id = "04_ancient_ruins_minotaur",
         name = "Ancient Altar repair, Ruins gear/forcefield/staves, nightmare clockworks & Ancient Guardian",
+        shard = "caves",
+        location = { label = "Ancient Ruins (Sacred Altar)", prefabs = { "ancient_altar_broken", "ruins_statue_head" }, task_prefixes = { "Sacred", "SacredAltar" }, offset = 10, clearance = 2 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             local p = ctx.player()
@@ -319,6 +323,16 @@ return {
             ctx.kill(knight, p)
             ctx.step(8)
 
+            -- Travel from Ancient Ruins into The Labyrinth for the Ancient Guardian duel!
+            ax, az = ctx.goto_location({
+                label = "The Labyrinth — Ancient Guardian",
+                prefabs = { "minotaur" },
+                task_prefixes = { "TheLabyrinth" },
+                offset = 14,
+                clearance = 2,
+            })
+            ctx.step(3)
+
             -- 5) Ancient Guardian (minotaur): combat, Phase 2 shadow shift, kill -> minotaurhorn + minotaurchest.
             local guardian = ctx.spawn("minotaur", 10, 0)
             ctx.assert(guardian.components.health ~= nil and guardian.components.groundpounder ~= nil,
@@ -363,6 +377,8 @@ return {
     {
         id = "04_toadstool_and_misery",
         name = "Toadstool cap awakening, mushroomsprouts/sporecloud, Toadstool & Misery Toadstool kills",
+        shard = "caves",
+        location = { label = "Toadstool Mushroom Arena", prefabs = { "toadstool_cap" }, task_prefixes = { "ToadStoolTask1", "ToadStoolTask2" }, offset = 10, clearance = 2 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             local p = ctx.player()
@@ -462,6 +478,8 @@ return {
     {
         id = "04_shadow_pieces_l1_to_l3",
         name = "Shadow Pieces (Rook/Knight/Bishop) L1->L2->L3 escalation & Shadow Heart drop",
+        shard = "master",
+        location = { label = "Marble Chess Sculptures Setpiece", prefabs = { "sculpture_rookbody", "sculpture_knightbody", "sculpture_bishopbody" }, task_prefixes = { "Badlands" }, offset = 12 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             local p = ctx.player()
@@ -548,6 +566,8 @@ return {
     {
         id = "04_atrium_ancient_fuelweaver",
         name = "Atrium Gate key, Fossil Stalker repair, Ancient Fuelweaver boss, Bone Armor & Stalker variants",
+        shard = "caves",
+        location = { label = "The Atrium — Ancient Gateway", prefabs = { "atrium_gate", "atrium_statue" }, task_prefixes = { "AtriumMaze" }, offset = 10, clearance = 0 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             local p = ctx.player()
@@ -684,6 +704,8 @@ return {
     {
         id = "04_nightmare_and_scrappy_werepig",
         name = "Nightmare Werepig pillar unchaining/exhaustion/defeat, Dreadstone regen & Scrappy Werepig",
+        shard = "caves",
+        location = { label = "Cave Swamp — Nightmare Werepig Prison", prefabs = { "daywalker_pillar", "daywalker" }, task_prefixes = { "CaveSwamp", "MudPit" }, offset = 14, clearance = 2 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             local p = ctx.player()

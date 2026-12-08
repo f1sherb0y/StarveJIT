@@ -161,6 +161,8 @@ end
 local scene_seasons_weather = {
     id = "02_seasons_weather_cycle",
     name = "Seasons, Weather, Temp/Heatrock, Rain/Umbrella, Darkness/Grue & Lightning",
+    shard = "master",
+    location = { label = "Moon Stone Glade", prefabs = { "moonbase" }, task_prefixes = { "Forest hunters" }, offset = 10 },
     run = function(ctx)
         local TheWorld = G("TheWorld")
         local Vector3 = G("Vector3")
@@ -375,6 +377,8 @@ local scene_seasons_weather = {
 local scene_hound_waves_varg = {
     id = "02_hound_waves_varg",
     name = "Hound Pack (Normal, Fire, Ice) & Varg Summon/Death",
+    shard = "master",
+    location = { label = "Badlands Hound Territory", prefabs = { "houndmound" }, task_prefixes = { "Badlands" }, offset = 18 },
     run = function(ctx)
         local ax, az = ctx.arena_origin()
         ctx.clear_area(ax, az, 40)
@@ -487,6 +491,8 @@ local scene_hound_waves_varg = {
 local scene_autumn_bearger = {
     id = "02_autumn_bearger",
     name = "Autumn Giant: Bearger Combat, Groundpound, Tree Knockdown & Fur Loot",
+    shard = "master",
+    location = { label = "Deciduous Forest (Glommer's Glade)", prefabs = { "statueglommer", "pigking" }, task_prefixes = { "Speak to the king" }, offset = 12 },
     run = function(ctx)
         local ax, az = ctx.arena_origin()
         ctx.clear_area(ax, az, 40)
@@ -558,6 +564,8 @@ local scene_autumn_bearger = {
 local scene_winter_deerclops_klaus = {
     id = "02_winter_deerclops_klaus",
     name = "Winter Giants: Deerclops Sanity/Freeze & Klaus 2-Phase Unchain",
+    shard = "master",
+    location = { label = "MacTusk Winter Plains", prefabs = { "walrus_camp" }, task_prefixes = { "Forest hunters" }, offset = 12 },
     run = function(ctx)
         local TheWorld = G("TheWorld")
         local ax, az = ctx.arena_origin()
@@ -690,6 +698,8 @@ local scene_winter_deerclops_klaus = {
 local scene_spring_moose_moslings = {
     id = "02_spring_moose_moslings",
     name = "Spring Giants: Moose/Goose Honk/Disarm, Egg Hatch & Mosling Spin",
+    shard = "master",
+    location = { label = "Moose/Goose Nesting Ground", prefabs = { "moose_nesting_ground" }, task_prefixes = { "Beeeees!" }, offset = 8 },
     run = function(ctx)
         local TheWorld = G("TheWorld")
         local EQUIPSLOTS = G("EQUIPSLOTS")
@@ -771,6 +781,8 @@ local scene_spring_moose_moslings = {
 local scene_summer_dragonfly_antlion = {
     id = "02_summer_dragonfly_antlion",
     name = "Summer Bosses: Dragonfly Rage/Stun/Lavae & Antlion Tribute/Angry Combat",
+    shard = "master",
+    location = { label = "Dragonfly Lava Desert", prefabs = { "dragonfly_spawner", "lava_pond" }, task_prefixes = { "Badlands" }, offset = 14 },
     run = function(ctx)
         local TheWorld = G("TheWorld")
         local TUNING = G("TUNING")
@@ -847,6 +859,16 @@ local scene_summer_dragonfly_antlion = {
         ctx.clear_area(ax, az, 35)
         ctx.step(2)
 
+        -- Travel from Dragonfly Lava Desert to the real Oasis Desert for Antlion!
+        ax, az = ctx.goto_location({
+            label = "Oasis Lake Desert — Antlion",
+            prefabs = { "oasislake", "antlion_spawner" },
+            task_prefixes = { "Lightning Bluff" },
+            offset = 14,
+        })
+        set_pos(p, ax, az)
+        ctx.step(3)
+
         -- Part B: Antlion (peaceful trader -> tribute -> angry combat -> sandspikes -> death)
         if TheWorld.components ~= nil and TheWorld.components.sandstorms ~= nil then
             ctx.wait_until(function()
@@ -913,6 +935,8 @@ local scene_summer_dragonfly_antlion = {
 local scene_surface_raid_bosses = {
     id = "02_surface_raid_bosses",
     name = "Surface Raid Bosses: Bee Queen, Spider Queen, Treeguard, Eye/Twins & Lord Fruit Fly",
+    shard = "master",
+    location = { label = "Gigantic Beehive Meadow", prefabs = { "beequeenhivegrown", "beequeenhive" }, task_prefixes = { "Beeeees!" }, offset = 12 },
     run = function(ctx)
         local TheWorld = G("TheWorld")
         local ax, az = ctx.arena_origin()
@@ -1003,6 +1027,13 @@ local scene_surface_raid_bosses = {
 
         -- 4. Eye of Terror + Twins of Terror (night combat, minieyes, death & loot)
         do
+            ax, az = ctx.goto_location({
+                label = "Terrarium Forest — Eye & Twins of Terror",
+                prefabs = { "terrariumchest" },
+                task_prefixes = { "Forest hunters" },
+                offset = 10,
+            })
+            set_pos(p, ax, az)
             TheWorld:PushEvent("ms_setphase", "night")
             ctx.step(3)
 

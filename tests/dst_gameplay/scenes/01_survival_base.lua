@@ -97,6 +97,8 @@ return {
     {
         id = "01_gathering_tools",
         name = "Gathering, Tools, Stacking & Durability",
+        shard = "master",
+        location = { label = "Florid Postern Woods", prefabs = { "multiplayer_portal", "multiplayer_portal_moonrock" }, task_prefixes = { "START", "Forest hunters" }, offset = 10 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             ctx.clear_area(ax, az, 20)
@@ -242,6 +244,8 @@ return {
     {
         id = "02_tech_tree_crafting",
         name = "Tech Tree Prototypers & Nested Crafting",
+        shard = "master",
+        location = { label = "Grassland Base Camp", task_prefixes = { "Make a pick", "START" }, offset = 6 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             ctx.clear_area(ax, az, 25)
@@ -362,6 +366,8 @@ return {
     {
         id = "03_cooking_preservation",
         name = "Cooking, Seasoning, Drying, Preservation & Eating",
+        shard = "master",
+        location = { label = "Woodland Kitchen Camp", task_prefixes = { "For a nice walk", "Forest hunters" }, offset = 6 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             ctx.clear_area(ax, az, 20)
@@ -519,6 +525,8 @@ return {
     {
         id = "04_farming_reap_what_you_sow",
         name = "Reap What You Sow Farming & Birdcage",
+        shard = "master",
+        location = { label = "Fertile Meadow Farm", task_prefixes = { "Magic meadow", "Befriend the pigs" }, offset = 6 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             ctx.clear_area(ax, az, 20)
@@ -696,6 +704,8 @@ return {
     {
         id = "05_base_defense_automation",
         name = "Base Defense, Fire Suppression & Storage",
+        shard = "master",
+        location = { label = "Pig Village Outskirts", task_prefixes = { "Befriend the pigs" }, offset = 6 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             ctx.clear_area(ax, az, 25)
@@ -858,6 +868,8 @@ return {
     {
         id = "06_taming_riding_followers",
         name = "Beefalo Taming/Riding, Pigman & Pig King",
+        shard = "master",
+        location = { label = "Pig King Village", prefabs = { "pigking" }, task_prefixes = { "Speak to the king" }, offset = 12 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             ctx.clear_area(ax, az, 25)
@@ -964,6 +976,8 @@ return {
     {
         id = "07_save_load_persistence",
         name = "Save/Load Round-Trip Persistence",
+        shard = "master",
+        location = { label = "Rock Den & Critter Lab", prefabs = { "critterlab", "multiplayer_portal" }, task_prefixes = { "Dig that rock" }, offset = 10 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             ctx.clear_area(ax, az, 25)
@@ -1111,6 +1125,8 @@ return {
     {
         id = "08_entity_isvalid_retire_regression",
         name = "Entity:IsValid() Same-Tick Retire Regression",
+        shard = "master",
+        location = { label = "Savanna Beefalo Plains", prefabs = { "beefalo", "beefaloherd" }, task_prefixes = { "Great Plains" }, offset = 10 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             local dummy_cmp = { OnUpdate = function() end }
@@ -1229,6 +1245,8 @@ return {
     {
         id = "09_shelters_clothing_healing",
         name = "Shelters, Clothing, Sewing & Healing",
+        shard = "master",
+        location = { label = "MacTusk Camp Clearing", prefabs = { "walrus_camp" }, task_prefixes = { "Forest hunters" }, offset = 12 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             ctx.clear_area(ax, az, 20)

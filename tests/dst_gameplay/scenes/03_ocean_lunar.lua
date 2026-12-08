@@ -62,6 +62,8 @@ return {
     {
         id = "03_boat_sailing_leaks",
         name = "Boat sailing, mast/anchor/steering/trawler, leak patching & ocean sinking",
+        shard = "master",
+        location = { label = "Open Sea Coastline", prefabs = { "hermitcrab", "hermithouse_construction1", "hermithouse" }, offset = 8, clearance = 2 },
         run = function(ctx)
             local ox, oz = ctx.find_ocean(20)
             local lx, lz = ctx.find_land(12)
@@ -215,6 +217,8 @@ return {
     {
         id = "03_ocean_fishing_creatures",
         name = "Ocean fishing rod, pocket scale, underwater salvage winch & sea creatures",
+        shard = "master",
+        location = { label = "Deep Sea Fishing Grounds", prefabs = { "monkeyisland_portal", "hermitcrab" }, offset = 8, clearance = 2 },
         run = function(ctx)
             local ox, oz = ctx.find_ocean(24)
             local lx, lz = ctx.find_land(12)
@@ -356,6 +360,8 @@ return {
     {
         id = "03_lunar_island_altar_story",
         name = "Lunar Island rocks, Celestial Altar assembly, Lunacy enlightenment & fauna",
+        shard = "master",
+        location = { label = "Lunar Island Shores", prefabs = { "moon_altar_rock_glass", "moon_fissure" }, task_prefixes = { "MoonIsland_Beach", "MoonIsland_Forest" }, offset = 10, clearance = 2 },
         run = function(ctx)
             local lx, lz = ctx.find_land(18)
             ctx.assert(lx ~= nil and lz ~= nil, "find_land(18) must return land coords")
@@ -457,9 +463,19 @@ return {
             end
 
             -- Restore sanity & clean up any moon_altar_link or lunar entities.
+            -- Note: when running on the real Lunar Island, `lunacyarea` naturally keeps
+            -- Enlightenment active even after our explicit `"test"` source is cleared!
             p.components.sanity:EnableLunacy(false, "test")
             p.components.sanity:SetPercent(1.0)
-            ctx.assert(not p.components.sanity:IsLunacyMode(), "sanity:EnableLunacy(false) should restore normal sanity mode")
+            local src_list = p.components.sanity._lunacy_sources
+            if src_list ~= nil and type(src_list.CalculateModifierFromKey) == "function" then
+                ctx.assert(not src_list:CalculateModifierFromKey("test"),
+                    "sanity:EnableLunacy(false, 'test') should clear the 'test' lunacy source")
+            elseif not (TheWorld.Map ~= nil and TheWorld.Map:IsVisualGroundAtPoint(lx, 0, lz)
+                        and p.components.areaaware ~= nil and p.components.areaaware:CurrentlyInTag("lunacyarea")) then
+                ctx.assert(not p.components.sanity:IsLunacyMode(),
+                    "sanity:EnableLunacy(false) should restore normal sanity mode outside Lunar Island")
+            end
             p.components.health:SetInvincible(false)
 
             local link = find_nearby_prefab(lx, lz, 25, "moon_altar_link")
@@ -483,10 +499,11 @@ return {
     {
         id = "03_hermit_pearl_crabking",
         name = "Pearl (Hermit Crab) friendlevels, Crab King gem socketing, fight & loot",
+        shard = "master",
+        location = { label = "Hermit Island (Pearl's Home)", prefabs = { "hermitcrab", "hermithouse_construction1", "hermithouse" }, offset = 6, clearance = 2 },
         run = function(ctx)
             local lx, lz = ctx.find_land(16)
-            local ox, oz = ctx.find_ocean(24)
-            ctx.assert(lx ~= nil and ox ~= nil, "need both land and ocean positions")
+            ctx.assert(lx ~= nil, "need land position on Hermit Island")
 
             local p = ctx.player("wilson")
             p.Transform:SetPosition(lx, 0, lz)
@@ -520,7 +537,17 @@ return {
                 safe_remove(gift)
             end
 
-            -- Part B: Crab King on open ocean, gem + hermit_pearl socketing, awakening & boss combat.
+            -- Part B: Sail to the real Crab King Ocean Arena!
+            local ox, oz = ctx.goto_location({
+                label = "Crab King Ocean Arena",
+                prefabs = { "crabking", "crabking_spawner" },
+                ocean = true,
+                offset = 16,
+            })
+            if ox == nil or not TheWorld.Map:IsOceanTileAtPoint(ox, 0, oz) then
+                ox, oz = ctx.find_ocean(24)
+            end
+            ctx.assert(ox ~= nil, "need open ocean position near Crab King")
             local boat = ctx.spawn_at("boat", ox, 0, oz)
             ctx.step(2)
             p.Transform:SetPosition(ox, 0, oz)
@@ -611,6 +638,8 @@ return {
     {
         id = "03_moon_quay_monkeys",
         name = "Moon Quay pirates, boat cannonball firing, cursed token & Monkey Queen tribute",
+        shard = "master",
+        location = { label = "Moon Quay Pirate Island", prefabs = { "monkeyqueen", "monkeyisland_portal" }, offset = 8, clearance = 2 },
         run = function(ctx)
             local lx, lz = ctx.find_land(16)
             local ox, oz = ctx.find_ocean(20)
@@ -712,6 +741,8 @@ return {
     {
         id = "03_celestial_champion_3phase",
         name = "Wagstaff static capture & 3-Phase Celestial Champion boss to Enlightened Crown",
+        shard = "master",
+        location = { label = "Lunar Island Altar Plateau", prefabs = { "moon_altar_rock_idol", "moon_altar_rock_seed", "moon_fissure" }, task_prefixes = { "MoonIsland_Baths", "MoonIsland_Mine" }, offset = 10, clearance = 2 },
         run = function(ctx)
             local lx, lz = ctx.find_land(20)
             ctx.assert(lx ~= nil and lz ~= nil, "find_land(20) must return land coords")

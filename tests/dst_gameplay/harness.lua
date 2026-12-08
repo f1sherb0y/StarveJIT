@@ -375,7 +375,7 @@ local function find_arena_origin()
     error("harness: could not locate passable arena origin", 0)
 end
 
-local function clear_area_at(x, z, r, live_player)
+local function clear_area_at(x, z, r, live_player, preexisting)
     local TheSim = g("TheSim")
     local TheWorld = g("TheWorld")
     if TheSim == nil then return 0 end
@@ -390,12 +390,212 @@ local function clear_area_at(x, z, r, live_player)
             and ent:IsValid()
             and ent.prefab ~= nil
             and not KEEP_PREFABS[ent.prefab]
+            and (preexisting == nil or not preexisting[ent])
         then
             pcall(function() ent:Remove() end)
             removed = removed + 1
         end
     end
     return removed
+end
+
+--------------------------------------------------------------------------
+-- Real-world landmark, biome & ocean stage resolution
+--------------------------------------------------------------------------
+local function find_passable_near(map, cx, cz, min_r, max_r, clearance)
+    if map == nil then return nil, nil end
+    min_r = min_r or 0
+    max_r = max_r or 44
+    clearance = clearance or 4
+    local clearances = clearance > 0 and { clearance, 2, 0 } or { 0 }
+    for _, clr in ipairs(clearances) do
+        for radius = min_r, max_r, 4 do
+            local steps = radius == 0 and 1 or 16
+            for step = 0, steps - 1 do
+                local a = step * (2 * math.pi / steps)
+                local x = math.floor(cx + radius * math.cos(a))
+                local z = math.floor(cz + radius * math.sin(a))
+                if clr == 0 then
+                    if map:IsPassableAtPoint(x, 0, z) and map:IsAboveGroundAtPoint(x, 0, z) then
+                        return x, z
+                    end
+                elseif is_land_clear(map, x, z, clr) then
+                    return x, z
+                end
+            end
+        end
+    end
+    return nil, nil
+end
+
+local function find_ocean_near(map, cx, cz, min_r, max_r)
+    if map == nil then return nil, nil end
+    min_r = min_r or 6
+    max_r = max_r or 240
+    for radius = min_r, max_r, 8 do
+        local steps = radius == 0 and 1 or 24
+        for step = 0, steps - 1 do
+            local a = step * (2 * math.pi / steps)
+            local x = math.floor(cx + radius * math.cos(a))
+            local z = math.floor(cz + radius * math.sin(a))
+            if is_ocean_clear(map, x, z) then
+                return x, z
+            end
+        end
+    end
+    return nil, nil
+end
+
+local function find_landmark_entity(prefabs)
+    if type(prefabs) ~= "table" or #prefabs == 0 then
+        return nil
+    end
+    local Ents = g("Ents")
+    if Ents == nil then return nil end
+    local wanted = {}
+    for i = 1, #prefabs do
+        wanted[prefabs[i]] = i
+    end
+    local best_ent = nil
+    local best_prio = 9999
+    for _, ent in pairs(Ents) do
+        if ent ~= nil and ent.prefab ~= nil and wanted[ent.prefab] ~= nil then
+            local prio = wanted[ent.prefab]
+            if prio < best_prio and ent:IsValid() and ent.Transform ~= nil and not ent:HasTag("INLIMBO") then
+                best_ent = ent
+                best_prio = prio
+                if prio == 1 then
+                    break
+                end
+            end
+        end
+    end
+    return best_ent
+end
+
+local function find_topology_center(task_prefixes)
+    if type(task_prefixes) ~= "table" or #task_prefixes == 0 then
+        return nil, nil
+    end
+    local TheWorld = g("TheWorld")
+    local topo = TheWorld ~= nil and TheWorld.topology or nil
+    if topo == nil or topo.ids == nil or topo.nodes == nil then
+        return nil, nil
+    end
+    local map = TheWorld.Map
+    for _, prefix in ipairs(task_prefixes) do
+        for i, id in ipairs(topo.ids) do
+            local sid = tostring(id or "")
+            if sid:sub(1, #prefix) == prefix or sid:find(prefix, 1, true) then
+                local node = topo.nodes[i]
+                if node ~= nil and node.cent ~= nil then
+                    local nx, nz = node.cent[1], node.cent[2]
+                    if type(nx) == "number" and type(nz) == "number" then
+                        local sx, sz = find_passable_near(map, nx, nz, 0, 36, 4)
+                        if sx ~= nil then
+                            return sx, sz
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil, nil
+end
+
+local function resolve_location(loc)
+    local TheWorld = g("TheWorld")
+    local map = TheWorld ~= nil and TheWorld.Map or nil
+    if type(loc) ~= "table" then
+        local ax, az = find_arena_origin()
+        return ax, az, "Home Arena", nil
+    end
+    local label = tostring(loc.label or "World Stage")
+    local offset = tonumber(loc.offset) or 6
+    local clearance = tonumber(loc.clearance) or 4
+
+    -- 1. Prefer real world landmark entity (pigking, dragonfly_spawner, oasislake,
+    --    beequeenhive, moon_altar_rock_*, hermithouse, crabking, monkeyqueen,
+    --    ancient_altar, minotaur, atrium_gate, toadstool_cap, daywalker_pillar, archive_orchestrina_main).
+    local landmark = find_landmark_entity(loc.prefabs)
+    if landmark ~= nil and map ~= nil then
+        local lx, _, lz = landmark.Transform:GetWorldPosition()
+        if loc.ocean == true then
+            local ox, oz = find_ocean_near(map, lx, lz, math.max(0, offset), 120)
+            if ox ~= nil then
+                return ox, oz, label, landmark
+            end
+        else
+            local sx, sz = find_passable_near(map, lx, lz, offset, offset + 40, clearance)
+            if sx ~= nil then
+                return sx, sz, label, landmark
+            end
+        end
+    end
+
+    -- 2. Fallback to real biome node in TheWorld.topology (Badlands, Great Plains,
+    --    Squeltch, MoonIsland_*, Sacred, TheLabyrinth, AtriumMaze, ArchiveMaze, etc.).
+    local tx, tz = find_topology_center(loc.task_prefixes)
+    if tx ~= nil then
+        if loc.ocean == true and map ~= nil then
+            local ox, oz = find_ocean_near(map, tx, tz, 8, 220)
+            if ox ~= nil then
+                return ox, oz, label, nil
+            end
+        end
+        return tx, tz, label, nil
+    end
+
+    -- 3. Final fallback to default clear arena (works on any custom/minimal map).
+    local ax, az = find_arena_origin()
+    if loc.ocean == true and map ~= nil then
+        local ox, oz = find_ocean_near(map, ax, az, 12, 900)
+        if ox ~= nil then
+            return ox, oz, label, nil
+        end
+    end
+    return ax, az, label, nil
+end
+
+local function snapshot_preexisting(rec, x, z, r)
+    local TheSim = g("TheSim")
+    local TheWorld = g("TheWorld")
+    if TheSim == nil or rec == nil then return end
+    rec.preexisting = rec.preexisting or {}
+    rec.visited_stages = rec.visited_stages or {}
+    rec.visited_stages[#rec.visited_stages + 1] = { x = x, z = z }
+    local ents = TheSim:FindEntities(x, 0, z, r or 56, nil, CLEAR_EXCLUDE_TAGS)
+    for i = 1, #ents do
+        local ent = ents[i]
+        if ent ~= nil and ent ~= rec.live_player and ent ~= TheWorld and ent:IsValid() then
+            -- Never treat our own already-tracked scene entities as preexisting.
+            if not rec.tracked_set[ent] then
+                rec.preexisting[ent] = true
+            end
+        end
+    end
+end
+
+local function announce_stage(live, label, scene_name)
+    local msg = label
+    if scene_name ~= nil and scene_name ~= "" then
+        msg = string.format("[%s] %s", tostring(label), tostring(scene_name))
+    end
+    if live ~= nil and live:IsValid() and live.components ~= nil and live.components.talker ~= nil then
+        pcall(function() live.components.talker:Say(msg, 4.0) end)
+    end
+    local TheNet = g("TheNet")
+    if TheNet ~= nil and type(TheNet.Announce) == "function" then
+        pcall(function() TheNet:Announce(msg) end)
+    end
+end
+
+local function ensure_cave_light(x, z)
+    local TheWorld = g("TheWorld")
+    local dbg = g("dbg")
+    if TheWorld ~= nil and TheWorld:HasTag("cave") and dbg ~= nil and type(dbg.light) == "function" then
+        pcall(dbg.light, x, z, 42)
+    end
 end
 
 --------------------------------------------------------------------------
@@ -425,6 +625,8 @@ local function normalize_loaded_module(mod, filename)
                 id = tostring(id),
                 name = tostring(name),
                 file = filename,
+                shard = tostring(entry.shard or "master"),
+                location = entry.location,
                 run = run_fn,
             }
         end
@@ -505,6 +707,8 @@ function M.list_scenes(filter)
                 id = s.id,
                 name = s.name,
                 file = s.file,
+                shard = s.shard or "master",
+                location_label = (type(s.location) == "table" and s.location.label) or "Home Arena",
             }
         end
     end
@@ -521,7 +725,48 @@ local function build_context(scene_rec)
     local dbg = g("dbg")
 
     function ctx.arena_origin()
+        if scene_rec.stage_x ~= nil and scene_rec.stage_z ~= nil then
+            return scene_rec.stage_x, scene_rec.stage_z
+        end
         return find_arena_origin()
+    end
+
+    function ctx.landmark()
+        return scene_rec.landmark
+    end
+
+    function ctx.goto_location(loc)
+        local sx, sz, lbl, lm = resolve_location(loc)
+        scene_rec.stage_x = sx
+        scene_rec.stage_z = sz
+        scene_rec.vantage_x = nil
+        scene_rec.vantage_z = nil
+        scene_rec.location_label = lbl
+        scene_rec.landmark = lm
+        snapshot_preexisting(scene_rec, sx, sz, 56)
+
+        local live = scene_rec.live_player
+        if live == nil or not live:IsValid() then
+            live = get_live_player()
+            scene_rec.live_player = live
+        end
+        local map = TheWorld ~= nil and TheWorld.Map or nil
+        if live ~= nil and live:IsValid() then
+            if map ~= nil and map:IsPassableAtPoint(sx, 0, sz) and map:IsAboveGroundAtPoint(sx, 0, sz) then
+                teleport_entity(live, sx, 0, sz)
+            elseif loc ~= nil and loc.ocean == true then
+                -- For ocean stops, spawn a temporary boat or move near shore while scene mounts boat.
+                local lx, lz = find_passable_near(map, sx, sz, 4, 40, 0)
+                if lx ~= nil then
+                    teleport_entity(live, lx, 0, lz)
+                    scene_rec.vantage_x = lx
+                    scene_rec.vantage_z = lz
+                end
+            end
+        end
+        ensure_cave_light(sx, sz)
+        announce_stage(live, lbl, nil)
+        return sx, sz, lm
     end
 
     function ctx.move_player(x, z)
@@ -537,9 +782,18 @@ local function build_context(scene_rec)
     end
 
     function ctx.find_land(min_r)
-        min_r = min_r or 20
-        local ax, az = find_arena_origin()
+        local ax, az = ctx.arena_origin()
         local map = TheWorld.Map
+        -- If our current stage is already on clear passable land (e.g. Lunar Island,
+        -- Hermit Island, Moon Quay, Ancient Ruins), stay right there instead of
+        -- jumping off small islands!
+        if map ~= nil then
+            local sx, sz = find_passable_near(map, ax, az, 0, 36, 4)
+            if sx ~= nil then
+                return sx, sz
+            end
+        end
+        min_r = min_r or 20
         for radius = math.max(8, min_r), math.max(600, min_r + 600), 8 do
             local steps = 24
             for step = 0, steps - 1 do
@@ -556,27 +810,34 @@ local function build_context(scene_rec)
 
     function ctx.find_ocean(min_r)
         min_r = min_r or 12
-        local ax, az = find_arena_origin()
+        local ax, az = ctx.arena_origin()
         local map = TheWorld.Map
         local ox, oz = nil, nil
-        for radius = math.max(8, min_r), math.max(900, min_r + 900), 8 do
-            local steps = 32
-            for step = 0, steps - 1 do
-                local a = step * (2 * math.pi / steps)
-                local x = math.floor(ax + radius * math.cos(a))
-                local z = math.floor(az + radius * math.sin(a))
-                if is_ocean_clear(map, x, z) then
-                    ox, oz = x, z
-                    break
+        -- Check current stage itself first (e.g. Crab King ocean arena!).
+        if map ~= nil and is_ocean_clear(map, ax, az) then
+            ox, oz = ax, az
+        end
+        if ox == nil then
+            for radius = math.max(8, min_r), math.max(900, min_r + 900), 8 do
+                local steps = 32
+                for step = 0, steps - 1 do
+                    local a = step * (2 * math.pi / steps)
+                    local x = math.floor(ax + radius * math.cos(a))
+                    local z = math.floor(az + radius * math.sin(a))
+                    if is_ocean_clear(map, x, z) then
+                        ox, oz = x, z
+                        break
+                    end
                 end
+                if ox ~= nil then break end
             end
-            if ox ~= nil then break end
         end
         if ox == nil then
             error("ctx.find_ocean: no open ocean found at min_r=" .. tostring(min_r), 2)
         end
 
         scene_rec.ocean_points[#scene_rec.ocean_points + 1] = { x = ox, z = oz }
+        snapshot_preexisting(scene_rec, ox, oz, 48)
 
         -- Keep the live Win64 Client camera on the ocean action!
         -- Locate a nearby passable land vantage point (8..28u) and move the
@@ -644,12 +905,12 @@ local function build_context(scene_rec)
     end
 
     function ctx.spawn(prefab, dx, dz)
-        local ax, az = find_arena_origin()
+        local ax, az = ctx.arena_origin()
         return ctx.spawn_at(prefab, ax + (dx or 0), 0, az + (dz or 0))
     end
 
     function ctx.player(prefab)
-        local ax, az = find_arena_origin()
+        local ax, az = ctx.arena_origin()
         local live = scene_rec.live_player
         if live == nil or not live:IsValid() then
             live = get_live_player()
@@ -764,8 +1025,8 @@ local function build_context(scene_rec)
     end
 
     function ctx.clear_area(x, z, r)
-        local ax, az = find_arena_origin()
-        return clear_area_at(x or ax, z or az, r or 32, scene_rec.live_player)
+        local ax, az = ctx.arena_origin()
+        return clear_area_at(x or ax, z or az, r or 32, scene_rec.live_player, scene_rec.preexisting)
     end
 
     function ctx.step(n)
@@ -844,19 +1105,21 @@ function M.cleanup_scene()
             end
         end
 
-        -- 3. Sweep arena + any ocean sites used by the scene for leftover
-        --    loot, ash, corpses, minions, or projectiles.
+        -- 3. Sweep all visited stages + ocean sites for leftover loot, ash,
+        --    corpses, minions, or projectiles while preserving real world
+        --    landmarks and natural biome scenery via `rec.preexisting`.
         local live = rec.live_player
         if live == nil or not live:IsValid() then
             live = get_live_player()
         end
-        local ax, az = state.arena_x, state.arena_z
-        if ax ~= nil and az ~= nil then
-            clear_area_at(ax, az, 42, live)
+        local visited = rec.visited_stages or {}
+        for i = 1, #visited do
+            local pt = visited[i]
+            clear_area_at(pt.x, pt.z, 46, live, rec.preexisting)
         end
         for i = 1, #rec.ocean_points do
             local pt = rec.ocean_points[i]
-            clear_area_at(pt.x, pt.z, 42, live)
+            clear_area_at(pt.x, pt.z, 46, live, rec.preexisting)
         end
 
         -- 4. Restore dbg.guard_spare & dbg.keep.
@@ -874,18 +1137,14 @@ function M.cleanup_scene()
         state.active = nil
     end
 
-    -- 5. Reset live player cleanly and return camera to home arena.
+    -- 5. Reset live player cleanly in place (stay at the biome we just toured
+    --    instead of snapping back to the starting clearing!).
     local live = get_live_player()
     if live ~= nil and live:IsValid() then
         if dbg ~= nil and type(dbg.reset_player) == "function" then
             pcall(dbg.reset_player)
         else
             pcall(reset_player_entity, live)
-        end
-        if dbg ~= nil and type(dbg.go_home) == "function" then
-            pcall(dbg.go_home)
-        elseif state.arena_x ~= nil and state.arena_z ~= nil then
-            teleport_entity(live, state.arena_x, 0, state.arena_z)
         end
     end
 
@@ -927,20 +1186,33 @@ local function start_scene_async(scene, opts, on_done)
         M.cleanup_scene()
     end
 
-    local ax, az = find_arena_origin()
+    local ax, az, loc_label, landmark = resolve_location(scene.location)
     local live = get_live_player()
+    local map = TheWorld ~= nil and TheWorld.Map or nil
 
-    -- Pre-scene arena prep: bring live player home & clear clutter so the
-    -- visible Win64 Client window starts every scene on a clean stage.
+    -- Pre-scene stage prep: reset live player and travel to this scene's real
+    -- biome/landmark (leaving real world scenery intact!).
+    local vantage_x, vantage_z = nil, nil
     if live ~= nil and live:IsValid() then
         if dbg ~= nil and type(dbg.reset_player) == "function" then
             pcall(dbg.reset_player)
         else
             pcall(reset_player_entity, live)
         end
-        teleport_entity(live, ax, 0, az)
+        if map ~= nil and map:IsPassableAtPoint(ax, 0, az) and map:IsAboveGroundAtPoint(ax, 0, az) then
+            teleport_entity(live, ax, 0, az)
+        elseif type(scene.location) == "table" and scene.location.ocean == true then
+            local lx, lz = find_passable_near(map, ax, az, 4, 48, 0)
+            if lx ~= nil then
+                teleport_entity(live, lx, 0, lz)
+                vantage_x, vantage_z = lx, lz
+            end
+        else
+            teleport_entity(live, ax, 0, az)
+        end
     end
-    clear_area_at(ax, az, 36, live)
+    ensure_cave_light(ax, az)
+    announce_stage(live, loc_label, scene.name)
 
     local prev_keep = dbg ~= nil and dbg.keep or nil
     if dbg ~= nil then
@@ -956,9 +1228,18 @@ local function start_scene_async(scene, opts, on_done)
         id = scene.id,
         name = scene.name,
         file = scene.file,
+        shard = scene.shard or "master",
+        stage_x = ax,
+        stage_z = az,
+        vantage_x = vantage_x,
+        vantage_z = vantage_z,
+        location_label = loc_label,
+        landmark = landmark,
         live_player = live,
         tracked = {},
         tracked_set = {},
+        preexisting = {},
+        visited_stages = {},
         temp_players = {},
         ocean_points = {},
         added_spares = {},
@@ -970,6 +1251,7 @@ local function start_scene_async(scene, opts, on_done)
         capturing = true,
         prev_dbg_keep = prev_keep,
     }
+    snapshot_preexisting(rec, ax, az, 56)
     state.active = rec
 
     local ctx = build_context(rec)
@@ -1019,8 +1301,10 @@ local function start_scene_async(scene, opts, on_done)
             error_lines = rec.error_lines,
             info_lines = rec.info_lines,
             spawned_count = rec.spawned_count,
-            arena_x = ax,
-            arena_z = az,
+            arena_x = rec.stage_x or ax,
+            arena_z = rec.stage_z or az,
+            location_label = rec.location_label or loc_label,
+            shard = (TheWorld ~= nil and TheWorld:HasTag("cave")) and "caves" or "master",
             ocean_x = last_ocean and last_ocean.x or nil,
             ocean_z = last_ocean and last_ocean.z or nil,
         }

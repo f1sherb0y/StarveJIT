@@ -138,6 +138,8 @@ local scenes = {
     {
         id = "05_lunar_rifts_planar_combat",
         name = "Lunar Rifts & Planar Combat (Brightshade gear, planardamage/entity/defense)",
+        shard = "master",
+        location = { label = "Lunar Island — Lunar Rift Frontier", prefabs = { "moon_fissure", "moon_altar_rock_seed" }, task_prefixes = { "MoonIsland_Mine", "MoonIsland_Forest" }, offset = 10, clearance = 2 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             local p = ctx.player("wilson")
@@ -243,6 +245,8 @@ local scenes = {
     {
         id = "05_shadow_rifts_voidcraft",
         name = "Shadow Rifts & Voidcraft (all 3 Ink Blights + Fused Shadeling)",
+        shard = "caves",
+        location = { label = "Ancient Ruins — Shadow Rift Zone", prefabs = { "ruins_statue_head", "chessjunk1", "ancient_altar_broken" }, task_prefixes = { "Sacred", "Military" }, offset = 10, clearance = 2 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             local p = ctx.player("wilson")
@@ -341,6 +345,8 @@ local scenes = {
     {
         id = "05_mutated_rift_bosses",
         name = "Wagstaff Lunar-Mutated Rift Bosses (Mutated Deerclops, Bearger, Warg)",
+        shard = "master",
+        location = { label = "Badlands — Lunar Rift Outbreak", prefabs = { "dragonfly_spawner", "houndmound" }, task_prefixes = { "Badlands" }, offset = 18 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             local p = ctx.player("wilson")
@@ -410,11 +416,100 @@ local scenes = {
     },
 
     ---------------------------------------------------------------------------
-    -- Scene 4: Frostjaw, Great Depths Worm & Ancient Archive
+    -- Scene 4A (Caves): Ancient Archive & Great Depths Worm
     ---------------------------------------------------------------------------
     {
-        id = "05_frostjaw_and_worm_boss",
-        name = "Frostjaw (combat + fish trade), Great Depths Worm & Ancient Archive",
+        id = "05_archive_and_worm_boss",
+        name = "Ancient Archive (Centipede + Orchestrina) & Great Depths Worm",
+        shard = "caves",
+        location = { label = "Ancient Archive — Orchestrina Hall", prefabs = { "archive_orchestrina_main", "archive_switch", "archive_lockbox_dispencer" }, task_prefixes = { "ArchiveMaze" }, offset = 10, clearance = 2 },
+        run = function(ctx)
+            local ax, az = ctx.arena_origin()
+            local p = ctx.player("wilson")
+            set_pos_offset(p, ax, az, 0, 0)
+            p.components.health:SetInvincible(true)
+
+            -- Part A: Ancient Archive (archive_centipede & archive_orchestrina_main)
+            local centipede = ctx.spawn("archive_centipede", 4, 2)
+            ctx.assert(centipede ~= nil and centipede.components.health ~= nil and centipede.components.combat ~= nil,
+                "archive_centipede missing health/combat")
+            centipede.components.combat:SetTarget(p)
+            ctx.step(15)
+            ctx.kill(centipede, p)
+            ctx.step(5)
+
+            -- In the real Caves shard, the Ancient Archive starts unpowered until
+            -- archivemanager:SwitchPowerOn(true) energizes it (just like slotting
+            -- an Iridescent Gem into archive_switch). Energize it so the entire
+            -- Archive lights up and archive_orchestrina_main activates!
+            local archive_mgr = TheWorld.components ~= nil and TheWorld.components.archivemanager or nil
+            local prev_archive_power = archive_mgr ~= nil and archive_mgr:GetPowerSetting() or nil
+            if archive_mgr ~= nil and not prev_archive_power then
+                archive_mgr:SwitchPowerOn(true)
+                ctx.step(3)
+                ctx.assert(archive_mgr:GetPowerSetting() == true, "archivemanager should be powered on")
+            end
+
+            local orch = ctx.spawn("archive_orchestrina_main", -5, -4)
+            ctx.assert(orch ~= nil and orch.status == "off", "archive_orchestrina_main should start status == 'off'")
+            local lockbox = ctx.spawn("archive_lockbox", -5, -4)
+            ctx.assert(lockbox ~= nil and lockbox:HasTag("archive_lockbox"), "archive_lockbox invalid")
+
+            -- Orchestrina checks for lockbox every 0.10s (3 ticks)
+            ctx.wait_until(function()
+                return orch:IsValid() and orch.status == "on"
+            end, 25, "archive_orchestrina_main activation by archive_lockbox")
+            ctx.info("Ancient Archive OK: archive energized, centipede defeated & orchestrina activated")
+
+            safe_remove(lockbox)
+            safe_remove(orch)
+            if archive_mgr ~= nil and prev_archive_power == false then
+                archive_mgr:SwitchPowerOn(false)
+            end
+            ctx.clear_area(ax, az, 30)
+
+            -- Travel to real Depths Worm caverns for Great Depths Worm!
+            ax, az = ctx.goto_location({
+                label = "Depths Worm Caverns — Great Depths Worm",
+                prefabs = { "worm", "flower_cave" },
+                task_prefixes = { "MudLights", "MudCave", "MudWorld" },
+                offset = 10,
+                clearance = 2,
+            })
+            set_pos_offset(p, ax, az, 0, 0)
+
+            -- Part B: Great Depths Worm (worm_boss) multi-segment emergence, combat & defeat
+            local worm = ctx.spawn("worm_boss", 5, 0)
+            ctx.assert(worm ~= nil and worm.components.health ~= nil and worm.components.updatelooper ~= nil,
+                "worm_boss missing health/updatelooper")
+            worm.components.combat:SetTarget(p)
+
+            -- Tick 35 ticks so updatelooper creates chunks, dirt mounds & worm_boss_segment/head
+            ctx.step(35)
+            ctx.assert(worm:IsValid() and worm.chunks ~= nil and #worm.chunks >= 1,
+                "worm_boss did not create any chunks on update")
+
+            local worm_hp0 = worm.components.health.currenthealth
+            worm.components.health:DoDelta(-500, false, "test", true, p, true)
+            ctx.assert(worm.components.health.currenthealth < worm_hp0, "worm_boss did not take damage")
+
+            ctx.kill(worm, p)
+            ctx.assert(not worm:IsValid() or worm.components.health:IsDead(), "worm_boss should be dead after kill")
+            ctx.step(20)
+            ctx.info(string.format("Great Depths Worm OK: chunks=%d", worm:IsValid() and #worm.chunks or 0))
+            safe_remove(worm)
+            ctx.clear_area(ax, az, 30)
+        end,
+    },
+
+    ---------------------------------------------------------------------------
+    -- Scene 4B (Master Surface): Frostjaw Ocean Ice Combat & Fish Trade
+    ---------------------------------------------------------------------------
+    {
+        id = "05_frostjaw_ocean_ice",
+        name = "Frostjaw (Sharkboi) Ocean Ice Combat & Oceanfish Trade",
+        shard = "master",
+        location = { label = "Northern Ocean Ice Coast", prefabs = { "walrus_camp", "hermitcrab" }, task_prefixes = { "MoonIsland_Beach", "Great Plains" }, offset = 10, clearance = 2 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             local p = ctx.player("wilson")
@@ -423,7 +518,7 @@ local scenes = {
 
             local sword = equip_new(ctx, p, "sword_lunarplant")
 
-            -- Part A: Frostjaw (sharkboi) combat, defeat-to-trader transition & oceanfish trade
+            -- Frostjaw (sharkboi) combat, defeat-to-trader transition & oceanfish trade
             local sharkboi = ctx.spawn("sharkboi", 4, 0)
             ctx.assert(sharkboi ~= nil and sharkboi.components.health ~= nil, "sharkboi failed to spawn")
             ctx.assert_eq(sharkboi.components.health.minhealth, 1, "sharkboi should have minhealth == 1")
@@ -443,7 +538,6 @@ local scenes = {
             ctx.assert_eq(sharkboi.components.health.currenthealth, 1, "sharkboi should stop at minhealth 1")
 
             -- Wait until defeat_pst calls MakeTrader() AND exits its "busy" state into idle
-            -- (Trader:AbleToAccept refuses gifts while sg:HasStateTag("busy"))
             ctx.wait_until(function()
                 return sharkboi:IsValid()
                     and sharkboi.components.trader ~= nil
@@ -465,53 +559,6 @@ local scenes = {
             ctx.info(string.format("Frostjaw OK: stock %d -> %d", stock_before or -1, sharkboi.stock or -1))
             safe_remove(sharkboi)
             ctx.clear_area(ax, az, 20)
-
-            -- Part B: Great Depths Worm (worm_boss) multi-segment emergence, combat & defeat
-            set_pos_offset(p, ax, az, 0, 0)
-            local worm = ctx.spawn("worm_boss", 5, 0)
-            ctx.assert(worm ~= nil and worm.components.health ~= nil and worm.components.updatelooper ~= nil,
-                "worm_boss missing health/updatelooper")
-            worm.components.combat:SetTarget(p)
-
-            -- Tick 35 ticks so updatelooper creates chunks, dirt mounds & worm_boss_segment/head
-            ctx.step(35)
-            ctx.assert(worm:IsValid() and worm.chunks ~= nil and #worm.chunks >= 1,
-                "worm_boss did not create any chunks on update")
-
-            local worm_hp0 = worm.components.health.currenthealth
-            worm.components.health:DoDelta(-500, false, "test", true, p, true)
-            ctx.assert(worm.components.health.currenthealth < worm_hp0, "worm_boss did not take damage")
-
-            ctx.kill(worm, p)
-            ctx.assert(not worm:IsValid() or worm.components.health:IsDead(), "worm_boss should be dead after kill")
-            ctx.step(20)
-            ctx.info(string.format("Great Depths Worm OK: chunks=%d", worm:IsValid() and #worm.chunks or 0))
-            safe_remove(worm)
-            ctx.clear_area(ax, az, 30)
-
-            -- Part C: Ancient Archive (archive_centipede & archive_orchestrina_main)
-            local centipede = ctx.spawn("archive_centipede", 4, 2)
-            ctx.assert(centipede ~= nil and centipede.components.health ~= nil and centipede.components.combat ~= nil,
-                "archive_centipede missing health/combat")
-            centipede.components.combat:SetTarget(p)
-            ctx.step(15)
-            ctx.kill(centipede, p)
-            ctx.step(5)
-
-            local orch = ctx.spawn("archive_orchestrina_main", -5, -4)
-            ctx.assert(orch ~= nil and orch.status == "off", "archive_orchestrina_main should start status == 'off'")
-            local lockbox = ctx.spawn("archive_lockbox", -5, -4)
-            ctx.assert(lockbox ~= nil and lockbox:HasTag("archive_lockbox"), "archive_lockbox invalid")
-
-            -- Orchestrina checks for lockbox every 0.10s (3 ticks)
-            ctx.wait_until(function()
-                return orch:IsValid() and orch.status == "on"
-            end, 20, "archive_orchestrina_main activation by archive_lockbox")
-            ctx.info("Ancient Archive OK: centipede defeated & orchestrina activated")
-
-            safe_remove(lockbox)
-            safe_remove(orch)
-            ctx.clear_area(ax, az, 30)
         end,
     },
 
@@ -521,6 +568,8 @@ local scenes = {
     {
         id = "05_all_19_characters_perks",
         name = "All 19 Playable DST Characters, Unique Perks & Skill Trees",
+        shard = "master",
+        location = { label = "Florid Postern — All 19 Survivors", prefabs = { "multiplayer_portal", "multiplayer_portal_moonrock" }, offset = 10 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             local verified = 0
@@ -750,6 +799,8 @@ local scenes = {
     {
         id = "05_stage_play_terrarium_events",
         name = "Stage Play, Terrarium, Kitcoons & Carnival Minigames",
+        shard = "master",
+        location = { label = "Charlie's Stage & Terrarium", prefabs = { "charlie_stage_post", "terrariumchest" }, offset = 8 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             local p = ctx.player("wilson")
@@ -854,6 +905,8 @@ local scenes = {
     {
         id = "05_combat_gc_stress_500",
         name = "400-Entity Mixed Ecosystem Combat, Fire/Freeze & Full GC Stress",
+        shard = "master",
+        location = { label = "Marsh / Swamp Battleground", prefabs = { "mermhouse", "pond_mos" }, task_prefixes = { "Squeltch" }, offset = 12 },
         run = function(ctx)
             local ax, az = ctx.arena_origin()
             local STRESS_TAG = "starvejit_stress_tag"

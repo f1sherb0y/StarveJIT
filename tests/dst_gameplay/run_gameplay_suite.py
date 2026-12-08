@@ -133,7 +133,7 @@ return {
     return res[0] if res and isinstance(res[0], dict) else {}
 
 
-def probe_server_crashes(debugger) -> tuple[int, str | None, int]:
+def probe_server_crashes(debugger, role: str = "master") -> tuple[int, str | None, int]:
     lua = """
 local dbg_t = rawget(_G, "dbg")
 local sim = rawget(_G, "TheSim")
@@ -143,9 +143,115 @@ return {
     tick = (sim ~= nil and sim.GetTick ~= nil) and sim:GetTick() or 0,
 }
 """
-    res = debugger.call("server", lua, timeout=10.0)
+    res = debugger.call(role, lua, timeout=10.0)
     d = res[0] if res and isinstance(res[0], dict) else {}
     return int(d.get("crashes") or 0), d.get("last_crash"), int(d.get("tick") or 0)
+
+
+def set_client_cave_light(debugger, enable: bool) -> None:
+    """Attach or remove a smooth player-following client light in Caves so
+    underground biomes (Ruins, Atrium, Archive, Toadstool, Labyrinth) are
+    clearly visible on screen."""
+    if enable:
+        lua = """
+local p = rawget(_G, "ThePlayer")
+local old = rawget(_G, "_SJ_CAVE_LIGHT")
+if old ~= nil and old:IsValid() then old:Remove() end
+if p ~= nil and p:IsValid() then
+    local l = CreateEntity()
+    l.entity:AddTransform()
+    l.entity:AddLight()
+    l:AddTag("FX")
+    l:AddTag("NOCLICK")
+    l:AddTag("NOBLOCK")
+    l.persists = false
+    l.Light:SetRadius(38)
+    l.Light:SetIntensity(0.9)
+    l.Light:SetFalloff(0.32)
+    l.Light:SetColour(1, 0.96, 0.88)
+    l.Light:Enable(true)
+    l.entity:SetParent(p.entity)
+    rawset(_G, "_SJ_CAVE_LIGHT", l)
+end
+return true
+"""
+    else:
+        lua = """
+local old = rawget(_G, "_SJ_CAVE_LIGHT")
+if old ~= nil and old:IsValid() then old:Remove() end
+rawset(_G, "_SJ_CAVE_LIGHT", nil)
+local dbg_t = rawget(_G, "dbg")
+if type(dbg_t) == "table" and type(dbg_t.light) == "function" then
+    pcall(dbg_t.light)
+end
+return true
+"""
+    try:
+        debugger.call("client", lua, timeout=8.0)
+    except Exception:
+        pass
+
+
+def snap_client_camera(debugger) -> None:
+    try:
+        debugger.call(
+            "client",
+            "local c = rawget(_G, 'TheCamera'); if c ~= nil and type(c.Snap) == 'function' then c:Snap() end; return true",
+            timeout=5.0,
+        )
+    except Exception:
+        pass
+
+
+def migrate_to_shard(debugger, target_shard: str, timeout: float = 45.0) -> bool:
+    """Migrate the live connected player between 'master' and 'caves' via
+    dst-debugger's built-in shard migration automation and wait for HUD ready."""
+    want_val = "caves" if target_shard == "caves" else None
+    sess_key = "caves" if target_shard == "caves" else "server"
+    print(f"\n>>> Migrating live player to shard: {target_shard.upper()} ...", flush=True)
+    debugger.want(shard=want_val)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        st = debugger.status()
+        sessions = st.get("sessions") or {}
+        s_state = (sessions.get(sess_key) or {}).get("state") or {}
+        c_state = (sessions.get("client") or {}).get("state") or {}
+        players = int(s_state.get("players") or 0)
+        cli_screen = c_state.get("screen")
+        want_ok = (st.get("shard") == ("caves" if target_shard == "caves" else "server"))
+        if want_ok and bool(st.get("joined")) and players >= 1 and cli_screen == "HUD":
+            # Give client a beat to finish initial replication & snap camera.
+            time.sleep(0.8)
+            set_client_cave_light(debugger, target_shard == "caves")
+            snap_client_camera(debugger)
+            print(f">>> Arrived in {target_shard.upper()} (HUD ready, players={players})!\n", flush=True)
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def order_scenes_by_story_shard(queue: list[dict[str, Any]], has_caves: bool) -> list[dict[str, Any]]:
+    """Keep canonical story order while minimizing shard migrations when Caves
+    is active: Surface Acts 1-3 + Shadow Pieces -> Caves Act 4 + Ruins/Archive
+    -> Surface Act 5 Endgame (1 descent, 1 ascent)."""
+    if not has_caves:
+        return queue
+    pre_caves: list[dict[str, Any]] = []
+    in_caves: list[dict[str, Any]] = []
+    post_caves: list[dict[str, Any]] = []
+    seen_caves = False
+    for item in queue:
+        sh = str(item.get("shard") or "master")
+        sid = str(item.get("id") or "")
+        if sh == "caves":
+            seen_caves = True
+            in_caves.append(item)
+        elif not seen_caves or sid == "04_shadow_pieces_l1_to_l3":
+            # Shadow Pieces earn the Shadow Heart on Surface right before Caves!
+            pre_caves.append(item)
+        else:
+            post_caves.append(item)
+    return pre_caves + in_caves + post_caves
 
 
 def collect_error_logs(debugger, since_seq: int) -> list[str]:
@@ -268,19 +374,22 @@ def main(argv: list[str] | None = None) -> int:
     status = debugger.status()
     sessions = status.get("sessions") or {}
     srv_sess = sessions.get("server")
+    caves_sess = sessions.get("caves")
     cli_sess = sessions.get("client")
     if not srv_sess or not srv_sess.get("alive"):
-        print("ERROR: dst-debugger 'server' is not alive. Run `dstd up` first.", file=sys.stderr)
+        print("ERROR: dst-debugger 'server' (Master) is not alive. Run `dstd up` first.", file=sys.stderr)
         return 2
     if not cli_sess or not cli_sess.get("alive"):
         print("ERROR: dst-debugger 'client' (Win64 Client) is not alive. Run `dstd up` first.", file=sys.stderr)
         return 2
 
-    srv_info = probe_engine_info(debugger, "server")
+    has_caves = bool(caves_sess and caves_sess.get("alive") and (caves_sess.get("state") or {}).get("phase") == "world")
+    srv_info = probe_engine_info(debugger, "master")
+    caves_info = probe_engine_info(debugger, "caves") if has_caves else {}
     cli_info = probe_engine_info(debugger, "client")
 
     if not srv_info.get("has_world"):
-        print("ERROR: server is not in a loaded world yet.", file=sys.stderr)
+        print("ERROR: master server is not in a loaded world yet.", file=sys.stderr)
         return 2
     if not cli_info.get("has_player") or cli_info.get("screen") != "HUD":
         print(
@@ -291,22 +400,28 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     srv_sj = srv_info.get("starvejit_version")
+    caves_sj = caves_info.get("starvejit_version") if has_caves else None
     cli_sj = cli_info.get("starvejit_version")
-    print("=" * 98)
-    print("StarveJIT DST Live Full-Gameplay & Story-Progression Test Suite (dst-debugger)")
-    print("=" * 98)
-    print(f"  Server : {srv_sj or 'Official ' + str(srv_info.get('lua_version'))}  (mjit={srv_info.get('starvejit_mjit')}, crashes={srv_info.get('crashes')})")
+    print("=" * 114)
+    print("StarveJIT DST Live Full-Gameplay & Story-Progression Test Suite (dst-debugger, Multi-Biome & Multi-Shard)")
+    print("=" * 114)
+    print(f"  Master : {srv_sj or 'Official ' + str(srv_info.get('lua_version'))}  (mjit={srv_info.get('starvejit_mjit')}, crashes={srv_info.get('crashes')})")
+    if has_caves:
+        print(f"  Caves  : {caves_sj or 'Official ' + str(caves_info.get('lua_version'))}  (mjit={caves_info.get('starvejit_mjit')}, crashes={caves_info.get('crashes')})  [ACTIVE - REAL SHARD MIGRATION]")
+    else:
+        print("  Caves  : not running (cave scenes will fall back to Master shard)")
     print(f"  Client : {cli_sj or 'Official ' + str(cli_info.get('lua_version'))}  (mjit={cli_info.get('starvejit_mjit')}, screen={cli_info.get('screen')}, prefab={cli_info.get('player_prefab')}, crashes={cli_info.get('crashes')})")
     print(f"  Scenes : {args.scenes_dir} ({len(scene_files)} file(s), filter={args.filter!r})")
     if args.screenshots:
         args.screenshots.mkdir(parents=True, exist_ok=True)
         print(f"  Shots  : {args.screenshots}")
-    print("=" * 98)
+    print("=" * 114)
 
-    if not args.allow_official and (not srv_sj or not cli_sj):
+    if not args.allow_official and (not srv_sj or not cli_sj or (has_caves and not caves_sj)):
         print(
-            "ERROR: StarveJIT is not active on both server and client!\n"
-            f"  server starvejit.version = {srv_sj!r}\n"
+            "ERROR: StarveJIT is not active on all running shards and client!\n"
+            f"  master starvejit.version = {srv_sj!r}\n"
+            f"  caves  starvejit.version = {caves_sj!r}\n"
             f"  client starvejit.version = {cli_sj!r}\n"
             "Pass --allow-official if you intentionally want to run against Official Lua 5.1.",
             file=sys.stderr,
@@ -318,25 +433,27 @@ def main(argv: list[str] | None = None) -> int:
         if dstd_bin.exists():
             subprocess.run([str(dstd_bin), "layout"], check=False)
 
-    # 2. Push harness.lua and every scene file into the live server via eval
-    #    (works identically on Linux dedicated server and Win64 --host mode).
+    # 2. Push harness.lua and every scene file into Master (and Caves when running).
     harness_src = args.harness.read_text(encoding="utf-8")
-    debugger.call("server", harness_src, timeout=15.0)
-    debugger.call("server", "return rawget(_G, '_SJ_GAMEPLAY').reset()", timeout=10.0)
-
+    target_roles = ["master", "caves"] if has_caves else ["master"]
     loaded_total = 0
-    for sf in scene_files:
-        src = sf.read_text(encoding="utf-8")
-        lua_call = (
-            f"return rawget(_G, '_SJ_GAMEPLAY').load_source("
-            f"{lua_quote(sf.name)}, {lua_quote(src)})"
-        )
-        res = debugger.call("server", lua_call, timeout=15.0)
-        count = int(res[0]) if res and res[0] is not None else 0
-        loaded_total += count
+    for role in target_roles:
+        debugger.call(role, harness_src, timeout=15.0)
+        debugger.call(role, "return rawget(_G, '_SJ_GAMEPLAY').reset()", timeout=10.0)
+        role_total = 0
+        for sf in scene_files:
+            src = sf.read_text(encoding="utf-8")
+            lua_call = (
+                f"return rawget(_G, '_SJ_GAMEPLAY').load_source("
+                f"{lua_quote(sf.name)}, {lua_quote(src)})"
+            )
+            res = debugger.call(role, lua_call, timeout=15.0)
+            role_total += int(res[0]) if res and res[0] is not None else 0
+        if role == "master":
+            loaded_total = role_total
 
     queue_res = debugger.call(
-        "server",
+        "master",
         f"return rawget(_G, '_SJ_GAMEPLAY').list_scenes({lua_quote(args.filter)})",
         timeout=10.0,
     )
@@ -345,9 +462,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: 0 scenes matched filter {args.filter!r} (loaded {loaded_total} scenes total).", file=sys.stderr)
         return 2
 
-    print(f"Running {len(queue)} scene(s) live on Server + Win64 Client...\n")
-    print(f"{'#':>6} {'Result':<6} {'Scene ID':<34} {'Wall':>6} {'Ticks':>6} {'CliEnt':>6} {'CliTPS':>7} {'Crash(S/C)':>10}")
-    print("-" * 98)
+    queue = order_scenes_by_story_shard(queue, has_caves)
+    current_shard = "caves" if status.get("shard") == "caves" else "master"
+
+    print(f"Running {len(queue)} scene(s) live on {'Master + Caves' if has_caves else 'Master'} + Win64 Client...\n")
+    print(f"{'#':>6} {'Result':<6} {'Shard':<6} {'Scene ID':<34} {'Wall':>6} {'Ticks':>6} {'CliEnt':>6} {'CliTPS':>7} {'Crash':>7}  {'Location'}")
+    print("-" * 114)
 
     suite_t0 = time.monotonic()
     results: list[dict[str, Any]] = []
@@ -362,8 +482,21 @@ def main(argv: list[str] | None = None) -> int:
             sid = str(item["id"])
             sname = str(item.get("name") or sid)
             sfile = str(item.get("file") or "")
+            want_shard = str(item.get("shard") or "master")
+            exec_shard = "caves" if (want_shard == "caves" and has_caves) else "master"
 
-            srv_c0, _, _ = probe_server_crashes(debugger)
+            if exec_shard != current_shard:
+                if not migrate_to_shard(debugger, exec_shard, timeout=45.0):
+                    print(f"ERROR: failed to migrate live player to shard '{exec_shard}' before {sid}!", file=sys.stderr)
+                    failed += 1
+                    if args.stop_on_fail:
+                        break
+                    continue
+                current_shard = exec_shard
+            elif current_shard == "caves":
+                set_client_cave_light(debugger, True)
+
+            srv_c0, _, _ = probe_server_crashes(debugger, exec_shard)
             cli_pre = probe_client_live(debugger)
             cli_c0 = int(cli_pre.get("crashes") or 0)
             cli_tick0 = int(cli_pre.get("tick") or 0)
@@ -374,7 +507,7 @@ def main(argv: list[str] | None = None) -> int:
             srv_res: dict[str, Any] = {}
             try:
                 call_out = debugger.call(
-                    "server",
+                    exec_shard,
                     (
                         f"return rawget(_G, '_SJ_GAMEPLAY').run_scene({idx}, "
                         f"{{ defer_cleanup = true, settle_ticks = {int(args.settle_ticks)} }})"
@@ -389,6 +522,7 @@ def main(argv: list[str] | None = None) -> int:
                 lua_err = str(exc)
 
             wall_s = time.monotonic() - t0
+            snap_client_camera(debugger)
 
             # Live Win64 Client probe while scene entities are still visible on screen!
             cli_live: dict[str, Any] = {}
@@ -408,15 +542,15 @@ def main(argv: list[str] | None = None) -> int:
                 except (SystemExit, Exception) as exc:
                     print(f"       [WARN] screenshot failed for {sid}: {exc}")
 
-            # Clean up arena, restore live player home & world state.
+            # Clean up arena, preserve real world landmarks, reset player in place.
             cleanup_err: str | None = None
             try:
-                debugger.call("server", "return rawget(_G, '_SJ_GAMEPLAY').cleanup_scene()", timeout=30.0)
+                debugger.call(exec_shard, "return rawget(_G, '_SJ_GAMEPLAY').cleanup_scene()", timeout=30.0)
             except Exception as exc:
                 cleanup_err = str(exc)
 
             # Post-cleanup crash & client health verification.
-            srv_c1, srv_last_crash, _ = probe_server_crashes(debugger)
+            srv_c1, srv_last_crash, _ = probe_server_crashes(debugger, exec_shard)
             cli_post: dict[str, Any] = {}
             try:
                 cli_post = probe_client_live(debugger)
@@ -472,9 +606,11 @@ def main(argv: list[str] | None = None) -> int:
             rate_str = f"{cli_fps:.0f}fps" if isinstance(cli_fps, (int, float)) and cli_fps > 0 else f"{cli_tps:5.1f}"
             status_lbl = "PASS" if ok else "FAIL"
             idx_lbl = f"[{pos}/{len(queue)}]"
+            loc_lbl = str(srv_res.get("location_label") or item.get("location_label") or "")
+            shard_lbl = exec_shard.upper()
             print(
-                f"{idx_lbl:>6} {status_lbl:<6} {sid:<34} {wall_s:5.2f}s {ticks:6d} "
-                f"{cli_ents:6d} {rate_str:>7} {srv_crash_delta:>4}/{cli_crash_delta:<4}",
+                f"{idx_lbl:>6} {status_lbl:<6} {shard_lbl:<6} {sid:<34} {wall_s:5.2f}s {ticks:6d} "
+                f"{cli_ents:6d} {rate_str:>7} {srv_crash_delta:>3}/{cli_crash_delta:<3}  {loc_lbl}",
                 flush=True,
             )
 
@@ -496,6 +632,10 @@ def main(argv: list[str] | None = None) -> int:
                 "id": sid,
                 "name": sname,
                 "file": sfile,
+                "shard": exec_shard,
+                "location": loc_lbl,
+                "arena_x": srv_res.get("arena_x"),
+                "arena_z": srv_res.get("arena_z"),
                 "ok": ok,
                 "reasons": reasons,
                 "wall_s": round(wall_s, 3),
@@ -521,23 +661,30 @@ def main(argv: list[str] | None = None) -> int:
                 print("\nStopping early (--stop-on-fail).")
                 break
     finally:
-        # Always leave the live dst-debugger world clean and dbg.keep restored.
-        try:
-            debugger.call(
-                "server",
-                "local g = rawget(_G, '_SJ_GAMEPLAY'); if g ~= nil then g.cleanup_scene() end; return true",
-                timeout=15.0,
-            )
-        except Exception:
-            pass
+        # Always leave every shard clean, remove client cave light, and restore dbg.keep.
+        set_client_cave_light(debugger, False)
+        for role in target_roles:
+            try:
+                debugger.call(
+                    role,
+                    "local g = rawget(_G, '_SJ_GAMEPLAY'); if g ~= nil then g.cleanup_scene() end; return true",
+                    timeout=15.0,
+                )
+            except Exception:
+                pass
+        if current_shard == "caves":
+            try:
+                migrate_to_shard(debugger, "master", timeout=35.0)
+            except Exception:
+                pass
 
     total_wall = time.monotonic() - suite_t0
-    print("-" * 98)
+    print("-" * 114)
     print(
         f"SUMMARY: passed={passed}  failed={failed}  total={len(results)}  "
         f"wall={total_wall:.2f}s  crashes(S/C)={total_srv_crashes}/{total_cli_crashes}"
     )
-    print("=" * 98)
+    print("=" * 114)
 
     report = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
