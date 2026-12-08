@@ -375,6 +375,18 @@ local function find_arena_origin()
     error("harness: could not locate passable arena origin", 0)
 end
 
+local function is_attached_to(ent, target)
+    if ent == nil or target == nil then return false end
+    local cur = ent
+    for _ = 1, 8 do
+        if cur == target then return true end
+        local p = (cur.entity ~= nil and cur.entity.GetParent ~= nil) and cur.entity:GetParent() or nil
+        if p == nil then return false end
+        cur = p
+    end
+    return false
+end
+
 local function clear_area_at(x, z, r, live_player, preexisting)
     local TheSim = g("TheSim")
     local TheWorld = g("TheWorld")
@@ -390,6 +402,7 @@ local function clear_area_at(x, z, r, live_player, preexisting)
             and ent:IsValid()
             and ent.prefab ~= nil
             and not KEEP_PREFABS[ent.prefab]
+            and not is_attached_to(ent, live_player)
             and (preexisting == nil or not preexisting[ent])
         then
             pcall(function() ent:Remove() end)
@@ -1088,7 +1101,22 @@ function M.cleanup_scene()
     if rec ~= nil then
         rec.capturing = false
 
-        -- 1. Empty inventories of temporary spawned players first so removing
+        -- 1. Reset & unequip live player first so equippable onunequip hooks
+        --    properly restore Hide("HEAD")/Show("HEAD") and remove follow-FX
+        --    (lunarplanthat_fx, voidclothhat_fx, thuriblebody) cleanly.
+        local live = rec.live_player
+        if live == nil or not live:IsValid() then
+            live = get_live_player()
+        end
+        if live ~= nil and live:IsValid() then
+            if dbg ~= nil and type(dbg.reset_player) == "function" then
+                pcall(dbg.reset_player)
+            else
+                pcall(reset_player_entity, live)
+            end
+        end
+
+        -- 2. Empty inventories of temporary spawned players so removing
         --    them does not scatter items onto the ground.
         for i = #rec.temp_players, 1, -1 do
             local tp = rec.temp_players[i]
@@ -1097,7 +1125,7 @@ function M.cleanup_scene()
             end
         end
 
-        -- 2. Remove all tracked entities in reverse spawn order.
+        -- 3. Remove all tracked entities in reverse spawn order.
         for i = #rec.tracked, 1, -1 do
             local ent = rec.tracked[i]
             if ent ~= nil and ent ~= rec.live_player and ent ~= TheWorld and ent:IsValid() then
@@ -1105,13 +1133,9 @@ function M.cleanup_scene()
             end
         end
 
-        -- 3. Sweep all visited stages + ocean sites for leftover loot, ash,
+        -- 4. Sweep all visited stages + ocean sites for leftover loot, ash,
         --    corpses, minions, or projectiles while preserving real world
         --    landmarks and natural biome scenery via `rec.preexisting`.
-        local live = rec.live_player
-        if live == nil or not live:IsValid() then
-            live = get_live_player()
-        end
         local visited = rec.visited_stages or {}
         for i = 1, #visited do
             local pt = visited[i]
@@ -1122,7 +1146,7 @@ function M.cleanup_scene()
             clear_area_at(pt.x, pt.z, 46, live, rec.preexisting)
         end
 
-        -- 4. Restore dbg.guard_spare & dbg.keep.
+        -- 5. Restore dbg.guard_spare & dbg.keep.
         if dbg ~= nil then
             if type(dbg.guard_spare) == "table" then
                 for i = 1, #rec.added_spares do
@@ -1135,16 +1159,15 @@ function M.cleanup_scene()
         end
 
         state.active = nil
-    end
-
-    -- 5. Reset live player cleanly in place (stay at the biome we just toured
-    --    instead of snapping back to the starting clearing!).
-    local live = get_live_player()
-    if live ~= nil and live:IsValid() then
-        if dbg ~= nil and type(dbg.reset_player) == "function" then
-            pcall(dbg.reset_player)
-        else
-            pcall(reset_player_entity, live)
+    else
+        -- No active scene record: still ensure live player is cleanly reset.
+        local live = get_live_player()
+        if live ~= nil and live:IsValid() then
+            if dbg ~= nil and type(dbg.reset_player) == "function" then
+                pcall(dbg.reset_player)
+            else
+                pcall(reset_player_entity, live)
+            end
         end
     end
 
