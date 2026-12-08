@@ -36419,11 +36419,7 @@ static int sj_register_r12_nv_direct(struct lua_State *L)
       d.arg_kinds[2] = SJ_DARG_STR_PTR;     d.arg_lua_pos[2] = 3;
       d.arg_kinds[3] = SJ_DARG_OPT_STR_PTR; d.arg_lua_pos[3] = 4;
       d.ret_kind = SJ_DRET_UDATA;
-#ifdef SJ_DCALL_NO_TAB_MUT
-      d.flags = SJ_DCALL_NO_TAB_MUT;
-#else
       d.flags = 0;
-#endif
       if (starvejit_register_direct_cfunc(L, &d) == 0)
         reg_ok++;
     }
