@@ -26,6 +26,9 @@
 #include <elf.h>
 #include <execinfo.h>
 #include <link.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -686,6 +689,19 @@ static void starvejit_dst_inject_init(void)
   }
 
   g_pie_base = exe.base;
+
+#if defined(__GLIBC__)
+  {
+    const char *no_mo = getenv("STARVEJIT_NO_MALLOPT");
+    if (!(no_mo && no_mo[0] && strcmp(no_mo, "0") != 0)) {
+      /* Round 32B: Retain glibc brk arena across GC/entity cleanup bursts to
+         eliminate repetitive minor page faults & kernel cycles on spawns. */
+      (void)mallopt(M_TRIM_THRESHOLD, 128 * 1024 * 1024);
+      (void)mallopt(M_TOP_PAD, 32 * 1024 * 1024);
+      (void)mallopt(M_MMAP_THRESHOLD, 64 * 1024 * 1024);
+    }
+  }
+#endif
 
   /* Verify every target function starts with endbr64 (f3 0f 1e fa) before
      modifying any executable bytes. */
