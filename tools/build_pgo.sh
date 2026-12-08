@@ -318,6 +318,8 @@ for attempt in range(1, 4):
     env = os.environ.copy()
     env["LD_PRELOAD"] = f"{src_work}/lib/libstarvejit_dst.so"
     env["LD_LIBRARY_PATH"] = f"{src_work}/lib:" + env.get("LD_LIBRARY_PATH", "")
+    env["STARVEJIT_MJIT"] = "1"
+    env["STARVEJIT_DST_OPT_CORE_FAST"] = "0"
     cmd = [
         "taskset", "-c", cpus,
         "./dontstarve_dedicated_server_nullrenderer_x64",
@@ -333,7 +335,11 @@ for attempt in range(1, 4):
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
     booted = False
     t0 = time.time()
+    tail = []
     for line in p.stdout:
+        tail.append(line.rstrip())
+        if len(tail) > 40:
+            tail.pop(0)
         if "[StarveJIT]" in line or "TRAIN_" in line or "SOCKET_PORT_ALREADY_IN_USE" in line:
             print("  [DST]", line.rstrip(), flush=True)
         if "SOCKET_PORT_ALREADY_IN_USE" in line:
@@ -357,6 +363,8 @@ for attempt in range(1, 4):
     if done:
         break
     print(f"  [DST] Attempt {attempt} incomplete (rc={rc}, booted={booted}), retrying...", flush=True)
+    for tl in tail[-25:]:
+        print("    [DST-TAIL]", tl, flush=True)
 
 if not done:
     print("  [DST] Training failed after 3 attempts", file=sys.stderr)
