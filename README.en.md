@@ -8,6 +8,8 @@
   A JIT-accelerated Lua 5.1 engine and native C++ optimization layer tailored for <em>Don't Starve Together</em> (DST).<br/>
   Built on a custom fork of LuaJIT 2.1 with full PUC-Rio Lua 5.1 parity, encrypted/obfuscated <code>.luac</code> mod support, and Linux/Win64 DST engine integration.<br/>
   <a href="README.md">简体中文</a> ·
+  <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361">Steam Workshop</a> ·
+  <a href="https://github.com/f1sherb0y/StarveJIT/releases/latest">Releases</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="REQUIREMENTS.md">Requirements</a>
 </p>
@@ -44,7 +46,7 @@ Built and verified for **Don't Starve Together Build `765779` (64-bit)**:
 
 ### Option 1: GUI 1-Step Install (Easiest — No Folder Hunting!)
 
-1. Subscribe to the **StarveJIT** companion mod on Steam Workshop and enable it in Client Mods (or go straight to [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest)).
+1. Subscribe to the **StarveJIT** companion mod on [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) and enable it in Client Mods (or go straight to [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest)).
    - On the Main Menu, click the **"StarveJIT · Click to Install"** badge in the bottom-right → **"Download Installer"**.
 2. Extract `StarveJIT-v1.0.0-win64-dst.zip` anywhere:
    - **Windows (Client + Hosted Worlds Master/Caves)**: Double-click `install_windows.bat` (auto-detects your Steam library; uninstall with `uninstall_windows.bat`).

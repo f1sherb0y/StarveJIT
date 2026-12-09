@@ -31,7 +31,7 @@ DST's Lua sandbox cannot load native DLL/SO binaries automatically. Pick whichev
 [/list]
 
 [b]Option 3: Offline from Steam Workshop Folder[/b]
-All native files are also bundled right inside [code]<SteamLibrary>/steamapps/workshop/content/322330/<ID>/[/code] (`install_windows.bat`, `install_proton.sh`, and `linux64/starvejit-dst-launch`).
+All native files are also bundled right inside [code]<SteamLibrary>/steamapps/workshop/content/322330/3853257361/[/code] (`install_windows.bat`, `install_proton.sh`, and `linux64/starvejit-dst-launch`).
 
 [h2]Uninstall & Notes[/h2]
 [list]

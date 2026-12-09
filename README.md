@@ -8,6 +8,8 @@
   专为《饥荒联机版》（Don't Starve Together）打造的 Lua 5.1 JIT 加速引擎与 C++ 引擎级优化层。<br/>
   基于 LuaJIT 2.1 深度定制，完整兼容原版 Lua 5.1 语义、加密/混淆 <code>.luac</code> 模组与 DST 引擎特性。<br/>
   <a href="README.en.md">English</a> ·
+  <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361">Steam 创意工坊</a> ·
+  <a href="https://github.com/f1sherb0y/StarveJIT/releases/latest">下载发布版</a> ·
   <a href="CHANGELOG.md">更新日志</a> ·
   <a href="REQUIREMENTS.md">需求规格</a>
 </p>
@@ -44,7 +46,7 @@
 
 ### 方式一：图形界面一键安装（最简单，推荐 Windows 用户）
 
-1. 在 Steam 创意工坊订阅并启用 **StarveJIT** 伴生模组（或在浏览器直接打开 [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest)）。
+1. 在 [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) 订阅并启用 **StarveJIT** 伴生模组（或在浏览器直接打开 [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest)）。
    - 启用伴生模组后，游戏主菜单右下角会出现 **「StarveJIT · 点击一键安装」**，点击弹窗中的 **「下载安装包」** 即可直接打开下载页，无需自己翻找任何 Steam 文件夹。
 2. 下载 `StarveJIT-v1.0.0-win64-dst.zip` 并解压到任意位置：
    - **Windows（客户端 + 自建房地上/洞穴）**：双击运行 `install_windows.bat`（自动定位游戏目录并备份原文件；卸载双击 `uninstall_windows.bat`）。

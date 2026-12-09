@@ -31,7 +31,7 @@
 [/list]
 
 [b]方式三：直接使用创意工坊已下载文件（离线可用）[/b]
-如不方便访问 GitHub，订阅本模组后可在 Steam 创意工坊目录 [code]<SteamLibrary>/steamapps/workshop/content/322330/<本模组ID>/[/code] 中直接双击 [code]install_windows.bat[/code]（Linux 专用服使用同目录下的 [code]linux64/starvejit-dst-launch[/code]）。
+如不方便访问 GitHub，订阅本模组后可在 Steam 创意工坊目录 [code]<SteamLibrary>/steamapps/workshop/content/322330/3853257361/[/code] 中直接双击 [code]install_windows.bat[/code]（Linux 专用服使用同目录下的 [code]linux64/starvejit-dst-launch[/code]）。
 
 [h2]卸载与排查[/h2]
 [list]
