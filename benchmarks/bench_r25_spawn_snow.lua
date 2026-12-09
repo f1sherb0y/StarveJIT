@@ -849,7 +849,8 @@ local function run_iter(tag, do_prof)
 
   if do_prof and prof_ok then
     prof.stop()
-    prof.dump("/mnt/data/tmp_starvejit/r25_bench.sjprof")
+    local tmp_dir = os.getenv("TMPDIR") or "/tmp"
+    prof.dump(tmp_dir .. "/r25_bench.sjprof")
   end
 
   local nt = 0

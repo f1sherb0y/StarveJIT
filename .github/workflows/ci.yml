@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  linux-build-and-test:
+    name: Linux x86-64 Build & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential lua5.1 gcc-mingw-w64-x86-64
+
+      - name: Build Linux VM & DST injector
+        run: |
+          make -j2 vm
+          make dst
+
+      - name: Run conformance & C-API test suite
+        run: make test
+
+      - name: Run PUC-Rio Lua 5.1 differential test suite
+        run: make diff-test
+
+      - name: Cross-compile Windows x86-64 VM & dbghelp.dll proxy
+        run: |
+          make vm-win64
+          make dst-win64
+          ls -lh bin/starvejit.exe lib/win64/dbghelp.dll

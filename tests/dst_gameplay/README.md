@@ -8,7 +8,7 @@ Every scene executes on the live server with the connected Win64 Client camera f
 
 1. Start the live Server + Win64 Client rig (if not already running):
    ```bash
-   /home/fish/Code/DST-Modding/dst-debugger/dstd up
+   ../dst-debugger/dstd up
    ```
 2. Run the full gameplay suite:
    ```bash
@@ -67,7 +67,7 @@ Every scene executes on the live server with the connected Win64 Client camera f
 |---|---|---|
 | `--filter SUBSTR` | `""` | Substring filter on scene `id`, `name`, or filename |
 | `--scenes-dir PATH` | `scenes/` | Directory containing `*.lua` scene modules |
-| `--dstd-dir PATH` | `/home/fish/Code/DST-Modding/dst-debugger` | Path to `dst-debugger` checkout |
+| `--dstd-dir PATH` | `$DSTD_DIR` or `../dst-debugger` | Path to `dst-debugger` checkout |
 | `--dstd-port PORT` | daemon default | Override `dst-debugger` daemon HTTP port |
 | `--scene-timeout SEC` | `90` | Per-scene timeout in seconds |
 | `--settle-ticks N` | `5` | Extra ticks to keep entities live on screen before client check & screenshot |

@@ -226,10 +226,8 @@ static void test_opt63a_mmap_zip_parser(void)
 
   /* Real DST scripts.zip read-only verification if present on host */
   {
-    const char *real_zip =
-        "/mnt/data/SteamLibrary/steamapps/common/"
-        "Don't Starve Together Dedicated Server/data/databundles/scripts.zip";
-    int fd = open(real_zip, O_RDONLY);
+    const char *real_zip = getenv("STARVEJIT_DST_SCRIPTS_ZIP");
+    int fd = (real_zip && real_zip[0]) ? open(real_zip, O_RDONLY) : -1;
     if (fd >= 0) {
       struct stat st;
       if (fstat(fd, &st) == 0 && st.st_size > 22) {

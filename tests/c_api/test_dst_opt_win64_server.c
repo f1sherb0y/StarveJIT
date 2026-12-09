@@ -379,10 +379,11 @@ static void test_win32_zip_index(void)
 
   /* Live read-only Win32 CreateFileMappingA/MapViewOfFile on real DST scripts.zip! */
   {
-    const char *real_zip =
-      "Z:\\mnt\\data\\SteamLibrary\\steamapps\\common\\Don't Starve Together\\data\\databundles\\scripts.zip";
-    HANDLE hf = CreateFileA(real_zip, GENERIC_READ, FILE_SHARE_READ,
-                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    const char *real_zip = getenv("STARVEJIT_DST_WIN64_SCRIPTS_ZIP");
+    HANDLE hf = (real_zip && real_zip[0])
+                    ? CreateFileA(real_zip, GENERIC_READ, FILE_SHARE_READ,
+                                  NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL)
+                    : INVALID_HANDLE_VALUE;
     if (hf != INVALID_HANDLE_VALUE) {
       LARGE_INTEGER fsz;
       HANDLE hm;

@@ -29,7 +29,9 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_SCENES_DIR = SCRIPT_DIR / "scenes"
 DEFAULT_HARNESS_PATH = SCRIPT_DIR / "harness.lua"
-DEFAULT_DSTD_DIR = Path("/home/fish/Code/DST-Modding/dst-debugger")
+DEFAULT_DSTD_DIR = Path(
+    os.environ.get("DSTD_DIR", str(SCRIPT_DIR.parent.parent.parent / "dst-debugger"))
+)
 
 ERROR_LOG_PATTERN = r"LUA ERROR|Stale Component Reference|\[dst-debugger\] CRASH #"
 

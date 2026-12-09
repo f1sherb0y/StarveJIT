@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,7 +28,7 @@ def run_cmd(cmd: list[str], timeout: int = 30) -> str:
 
 
 def test_cli_end_to_end():
-    tmp_root = Path("/mnt/data/tmp_starvejit")
+    tmp_root = Path(os.environ.get("TMPDIR") or tempfile.gettempdir())
     tmp_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="sjprof_cli_test_", dir=tmp_root) as td:
         td_p = Path(td)
@@ -559,14 +560,16 @@ def test_cli_end_to_end():
             tr_out = td_p / "v2_merged.tracy"
             run_cmd([str(SJPROF_BIN), "tracy", str(v2_bin), str(diag_bin), "-o", str(tr_out)])
             assert tr_out.is_file() and tr_out.stat().st_size > 100
-            csv_bin = Path("/mnt/data/tmp_starvejit/tracy-csv-build/tracy-csvexport")
-            if csv_bin.is_file():
+            csv_env = os.environ.get("SJPROF_TRACY_CSVEXPORT") or shutil.which("tracy-csvexport")
+            csv_bin = Path(csv_env) if csv_env else None
+            if csv_bin and csv_bin.is_file():
                 csv_out = run_cmd([str(csv_bin), str(tr_out)])
                 assert "JIT:record_" in csv_out or "AllocAndGC" in csv_out
 
-        # v1 backward compatibility check on real v1 stress capture if present
-        v1_sample = Path("/mnt/data/tmp_starvejit/stress1060_3x_5khz/server_run1.sjprof")
-        if v1_sample.is_file():
+        # v1 backward compatibility check on real v1 stress capture if provided via env
+        v1_env = os.environ.get("SJPROF_V1_SAMPLE")
+        v1_sample = Path(v1_env) if v1_env else None
+        if v1_sample and v1_sample.is_file():
             v1_pd = sjprof.parse_sjprof(v1_sample)
             assert v1_pd.version == 1 and len(v1_pd.frames) > 0
             assert "STARVEJIT ADVANCED PROFILER REPORT" in sjprof.format_report(v1_pd, top_n=5)

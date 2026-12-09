@@ -400,7 +400,10 @@ def test_260k_constants():
 
 
 def test_real_dst_scripts():
-    dst_scripts = "/home/fish/Code/DST-Modding/dst_source/scripts"
+    dst_scripts = os.environ.get(
+        "STARVEJIT_DST_SCRIPTS",
+        os.path.join(os.path.dirname(ROOT), "dst_source", "scripts"),
+    )
     strict_p = os.path.join(dst_scripts, "strict.lua")
     dumper_p = os.path.join(dst_scripts, "dumper.lua")
     metaclass_p = os.path.join(dst_scripts, "metaclass.lua")

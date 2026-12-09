@@ -4,11 +4,8 @@
 **
 ** Compile & run:
 **   gcc -O2 -Wall -Wextra -Werror -DSTARVEJIT_OPT_UNIT_TEST \
-**       -I/home/fish/Code/DST-Modding/StarveJIT/dst \
-**       /home/fish/Code/DST-Modding/StarveJIT/dst/sj_dst_opt_linux.c \
-**       /home/fish/Code/DST-Modding/StarveJIT/tests/c_api/test_dst_opt_linux_r4.c \
-**       -lm -o /mnt/data/tmp_starvejit/test_dst_opt_r4 && \
-**       /mnt/data/tmp_starvejit/test_dst_opt_r4
+**       -Idst dst/sj_dst_opt_linux.c tests/c_api/test_dst_opt_linux_r4.c \
+**       -lm -o /tmp/test_dst_opt_r4 && /tmp/test_dst_opt_r4
 */
 
 #include <assert.h>

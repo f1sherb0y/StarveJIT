@@ -2173,7 +2173,6 @@ def find_tracy_import_chrome(explicit: str | None = None) -> Path:
     if which_p:
         return Path(which_p)
     candidates = [
-        Path("/mnt/data/tmp_starvejit/tracy-import-build/tracy-import-chrome"),
         ROOT_DIR / "tools" / "tracy-import-chrome",
         ROOT_DIR / "bin" / "tracy-import-chrome",
         Path.home() / ".local" / "bin" / "tracy-import-chrome",
@@ -2183,7 +2182,7 @@ def find_tracy_import_chrome(explicit: str | None = None) -> Path:
             return cand
     raise FileNotFoundError(
         "cannot locate 'tracy-import-chrome' (checked --tracy-import, $SJPROF_TRACY_IMPORT, PATH, "
-        "/mnt/data/tmp_starvejit/tracy-import-build/tracy-import-chrome, tools/, bin/)"
+        "tools/, bin/, ~/.local/bin/)"
     )
 
 
@@ -2197,7 +2196,9 @@ def export_tracy(
     imp_bin = find_tracy_import_chrome(tracy_import)
     out_p = Path(out_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
-    scratch_base = Path("/mnt/data/tmp_starvejit") if Path("/mnt/data/tmp_starvejit").is_dir() else out_p.parent
+    scratch_base = Path(os.environ.get("TMPDIR") or tempfile.gettempdir())
+    if not scratch_base.is_dir():
+        scratch_base = out_p.parent
     tmp_fd, tmp_name = tempfile.mkstemp(prefix="sjprof_tracy_", suffix=".json", dir=str(scratch_base))
     os.close(tmp_fd)
     tmp_json = Path(tmp_name)
@@ -3828,7 +3829,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     if not sj_bin.is_file():
         print(f"error: StarveJIT binary not found at {sj_bin}", file=sys.stderr)
         return 1
-    out_dir = Path(args.out) if args.out else Path("/mnt/data/tmp_starvejit") / f"sjprof_run_{int(time.time())}"
+    out_dir = Path(args.out) if args.out else Path(tempfile.gettempdir()) / f"sjprof_run_{int(time.time())}"
     out_dir.mkdir(parents=True, exist_ok=True)
     sjprof_path = out_dir / "capture.sjprof"
 
@@ -3933,7 +3934,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
     dstd = _find_dstd(args.dstd)
     target = args.target or args.side or "both"
     sides = ["server", "client"] if target == "both" else [target]
-    out_dir = Path(args.out) if args.out else Path("/mnt/data/tmp_starvejit") / f"sjprof_dst_{int(time.time())}"
+    out_dir = Path(args.out) if args.out else Path(tempfile.gettempdir()) / f"sjprof_dst_{int(time.time())}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # Verify starvejit.profiler exists and pre-detect OS on requested side(s)
@@ -4129,7 +4130,7 @@ def main(argv: list[str] | None = None) -> int:
     p_cap.add_argument("--min-zone-ns", type=int, default=0)
     p_cap.add_argument("--frame-zone", help="Override depth-0 frame boundary zone name (default: Update)")
     p_cap.add_argument("--ring", action="store_true", help="Ring buffer mode (keep most recent events)")
-    p_cap.add_argument("--out", "--out-dir", dest="out", help="Output directory (default: /mnt/data/tmp_starvejit/sjprof_dst_<ts>)")
+    p_cap.add_argument("--out", "--out-dir", dest="out", help="Output directory (default: $TMPDIR/sjprof_dst_<ts>)")
     p_cap.add_argument("--dstd", help="Path to dst-debugger/dstd")
     p_cap.add_argument("--top", type=int, default=20)
     p_cap.add_argument("--sort", choices=["self", "total", "cpu", "max", "calls"], default="self")

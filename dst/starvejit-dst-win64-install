@@ -3,25 +3,104 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-PROXY_DLL="$ROOT_DIR/lib/win64/dbghelp.dll"
 
-DEFAULT_DST_DIR="/mnt/data/SteamLibrary/steamapps/common/Don't Starve Together"
-DST_DIR="${1:-${DST_DIR:-$DEFAULT_DST_DIR}}"
-COMPAT_DIR="${2:-${COMPAT_DIR:-/mnt/data/SteamLibrary/steamapps/compatdata/322330}}"
+# Locate proxy dbghelp.dll across repo, release archive, and Workshop layouts
+PROXY_DLL=""
+for cand in \
+    "$SCRIPT_DIR/bin64/dbghelp.dll" \
+    "$SCRIPT_DIR/dbghelp.dll" \
+    "$ROOT_DIR/lib/win64/dbghelp.dll" \
+    "$ROOT_DIR/bin64/dbghelp.dll"; do
+    if [ -f "$cand" ]; then
+        PROXY_DLL="$cand"
+        break
+    fi
+done
+
+if [ -z "$PROXY_DLL" ]; then
+    echo "Error: dbghelp.dll not found. Build with 'make dst-win64' first." >&2
+    exit 1
+fi
+
+# Auto-detect DST installation and Proton compatdata (322330)
+detect_steam_paths() {
+    python3 - "$SCRIPT_DIR" <<'PY'
+import os, re, sys
+
+script_dir = sys.argv[1]
+dst_dir = ""
+compat_dir = ""
+
+# 1. If running from inside <DST>/mods/<mod>/, resolve <DST> directly
+for rel in ("../..", "../../..", ".."):
+    cand = os.path.abspath(os.path.join(script_dir, rel))
+    if os.path.isfile(os.path.join(cand, "bin64", "dontstarve_steam_x64.exe")):
+        dst_dir = cand
+        steamapps = os.path.dirname(os.path.dirname(cand))
+        c_cand = os.path.join(steamapps, "compatdata", "322330")
+        if os.path.isdir(c_cand):
+            compat_dir = c_cand
+        break
+
+# 2. Scan Steam roots + libraryfolders.vdf
+steam_roots = [
+    os.path.expanduser("~/.local/share/Steam"),
+    os.path.expanduser("~/.steam/steam"),
+    os.path.expanduser("~/.var/app/com.valvesoftware.Steam/.local/share/Steam"),
+]
+libs = []
+seen = set()
+def add_lib(p):
+    if p and p not in seen and os.path.isdir(p):
+        seen.add(p)
+        libs.append(p)
+
+for sr in steam_roots:
+    add_lib(sr)
+    vdf = os.path.join(sr, "steamapps", "libraryfolders.vdf")
+    if os.path.isfile(vdf):
+        try:
+            text = open(vdf, "r", encoding="utf-8", errors="ignore").read()
+            for m in re.finditer(r'"path"\s+"([^"]+)"', text):
+                add_lib(m.group(1).replace("\\\\", "\\"))
+        except OSError:
+            pass
+
+for lib in libs:
+    if not dst_dir:
+        cand = os.path.join(lib, "steamapps", "common", "Don't Starve Together")
+        if os.path.isfile(os.path.join(cand, "bin64", "dontstarve_steam_x64.exe")):
+            dst_dir = cand
+    if not compat_dir:
+        c_cand = os.path.join(lib, "steamapps", "compatdata", "322330")
+        if os.path.isdir(c_cand):
+            compat_dir = c_cand
+
+print(dst_dir)
+print(compat_dir)
+PY
+}
+
+AUTO_DST_DIR=""
+AUTO_COMPAT_DIR=""
+if command -v python3 >/dev/null 2>&1; then
+    mapfile -t _DETECTED < <(detect_steam_paths)
+    AUTO_DST_DIR="${_DETECTED[0]:-}"
+    AUTO_COMPAT_DIR="${_DETECTED[1]:-}"
+fi
+
+DST_DIR="${1:-${DST_DIR:-$AUTO_DST_DIR}}"
+COMPAT_DIR="${2:-${COMPAT_DIR:-$AUTO_COMPAT_DIR}}"
+
+if [ -z "$DST_DIR" ] || [ ! -f "$DST_DIR/bin64/dontstarve_steam_x64.exe" ]; then
+    echo "Error: DST Win64 client not found (checked: ${DST_DIR:-<auto-detect failed>})." >&2
+    echo "Usage: $0 <DST_GAME_DIR> [PROTON_COMPATDATA_DIR]" >&2
+    exit 1
+fi
+
 BIN64_DIR="$DST_DIR/bin64"
 TARGET_DLL="$BIN64_DIR/dbghelp.dll"
-USER_REG="$COMPAT_DIR/pfx/user.reg"
-
-if [ ! -f "$PROXY_DLL" ]; then
-    echo "Error: $PROXY_DLL not found. Run 'make dst-win64' in $ROOT_DIR first." >&2
-    exit 1
-fi
-
-if [ ! -f "$BIN64_DIR/dontstarve_steam_x64.exe" ]; then
-    echo "Error: DST client not found at $BIN64_DIR/dontstarve_steam_x64.exe" >&2
-    echo "Usage: $0 [DST_GAME_DIR] [PROTON_COMPATDATA_DIR]" >&2
-    exit 1
-fi
+USER_REG="${COMPAT_DIR:+$COMPAT_DIR/pfx/user.reg}"
 
 # Non-destructive check: back up any pre-existing non-StarveJIT dbghelp.dll
 if [ -f "$TARGET_DLL" ] && ! grep -qa "StarveJIT" "$TARGET_DLL" 2>/dev/null; then
@@ -34,7 +113,7 @@ fi
 cp -f "$PROXY_DLL" "$TARGET_DLL"
 echo "Installed StarveJIT Win64 proxy DLL -> $TARGET_DLL"
 
-if [ -f "$USER_REG" ]; then
+if [ -n "$USER_REG" ] && [ -f "$USER_REG" ]; then
     COMPAT_ABS="$(cd "$COMPAT_DIR" 2>/dev/null && pwd || echo "$COMPAT_DIR")"
     if pgrep -f "${COMPAT_ABS}.*wineserver" >/dev/null 2>&1; then
         echo "WARNING: A Proton/Wine wineserver for $COMPAT_ABS is currently running; close DST first so user.reg is not overwritten." >&2
@@ -63,7 +142,6 @@ for sec in sections:
         header = m.group(1)
         body = m.group(2)
         lines = body.splitlines()
-        # Strip trailing blank lines before editing, restore blank separator after
         while lines and lines[-1].strip() == "":
             lines.pop()
         replaced = False
@@ -91,8 +169,9 @@ with open(reg_path, "w", encoding="utf-8", errors="surrogateescape") as f:
 PY
     echo "Configured per-app Wine DllOverrides (dbghelp=native,builtin) in $USER_REG"
 else
-    echo "Note: Proton user.reg not found at $USER_REG."
-    echo "      If running under Proton/Wine, set WINEDLLOVERRIDES=\"dbghelp=n,b\"."
+    echo "Note: Proton user.reg not found (checked: ${USER_REG:-<none>})."
+    echo "      If running under Proton/Wine, set Steam Launch Options to:"
+    echo "      WINEDLLOVERRIDES=\"dbghelp=n,b\" %command%"
 fi
 
 echo ""
@@ -100,5 +179,5 @@ echo "StarveJIT is now installed for DST Client & Hosted/Dedicated Server (Win64
 echo "Environment toggles (optional):"
 echo "  STARVEJIT_DST_DISABLE=1    Bypass StarveJIT injection"
 echo "  STARVEJIT_DST_JIT=0        Disable JIT compiler (interpreter mode)"
-echo "  STARVEJIT_DST_OWN_ALLOC=1  Use StarveJIT's allocator instead of DST's"
+echo "  STARVEJIT_DST_OWN_ALLOC=0  Use DST's allocator instead of StarveJIT's"
 echo "  STARVEJIT_DST_DEBUG=1      Enable verbose panic/pcall/crash diagnostics"

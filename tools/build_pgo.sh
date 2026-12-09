@@ -36,7 +36,7 @@ OUT_DIR=""
 WORK_DIR="/tmp/starvejit_pgo_build_$$"
 MODE="pgo"
 JOBS="${MAKE_JOBS:-2}"
-DST_BIN_DIR="/mnt/data/SteamLibrary/steamapps/common/Don't Starve Together Dedicated Server/bin64"
+DST_BIN_DIR="${STARVEJIT_DST_BIN_DIR:-}"
 STORAGE_DIR=""
 DST_PORT="11015"
 CPU_LIST="0-3"
@@ -68,6 +68,34 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ -z "$DST_BIN_DIR" ]]; then
+  DST_BIN_DIR="$(python3 - <<'PY' 2>/dev/null || true
+import os, re
+roots = [
+    os.path.expanduser("~/.local/share/Steam"),
+    os.path.expanduser("~/.steam/steam"),
+    os.path.expanduser("~/.var/app/com.valvesoftware.Steam/.local/share/Steam"),
+]
+libs = []
+for r in roots:
+    if os.path.isdir(r):
+        libs.append(r)
+        vdf = os.path.join(r, "steamapps", "libraryfolders.vdf")
+        if os.path.isfile(vdf):
+            try:
+                for m in re.finditer(r'"path"\s+"([^"]+)"', open(vdf, encoding="utf-8", errors="ignore").read()):
+                    libs.append(m.group(1).replace("\\\\", "\\"))
+            except OSError:
+                pass
+for l in libs:
+    cand = os.path.join(l, "steamapps", "common", "Don't Starve Together Dedicated Server", "bin64")
+    if os.path.isfile(os.path.join(cand, "dontstarve_dedicated_server_nullrenderer_x64")):
+        print(cand)
+        break
+PY
+)"
+fi
 
 if [[ -z "$OUT_DIR" ]]; then
   OUT_DIR="$REPO_DIR/pgo_out"
@@ -172,8 +200,8 @@ else
     "$SRC_WORK/benchmarks/bench_gc_generational.lua"
     "$SRC_WORK/tests/conformance/test_lua51_core.lua"
   )
-  if [[ -f "/mnt/data/tmp_starvejit/test_bt_stop.lua" ]]; then
-    LUA_WORKLOADS+=("/mnt/data/tmp_starvejit/test_bt_stop.lua")
+  if [[ -n "${STARVEJIT_PGO_EXTRA_LUA:-}" && -f "${STARVEJIT_PGO_EXTRA_LUA}" ]]; then
+    LUA_WORKLOADS+=("${STARVEJIT_PGO_EXTRA_LUA}")
   fi
 
   for runner in "$DYN_RUNNER" "$SRC_WORK/bin/starvejit"; do

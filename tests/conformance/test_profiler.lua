@@ -211,7 +211,7 @@ if jit_on then
   -- Regression: trace exits inside FRAME_CONT (__add metamethod), FRAME_VARG (vararg),
   -- long kleiloadlua mod path (>120 chars without '@'), and segment-boundary my_mods/ check
   prof.start({ sample_us = 0, label = "exit_frames" })
-  local long_mod_path = "/mnt/data/SteamLibrary/steamapps/common/Don't Starve Together/mods/workshop-3743015430/scripts/components/very_long_component_name_regression.lua"
+  local long_mod_path = "/opt/SteamLibrary/steamapps/common/Don't Starve Together/mods/workshop-3743015430/scripts/components/very_long_component_name_regression.lua"
   assert(#long_mod_path > 120)
   local long_mod_fn = assert(loadstring(
     "return function(n)\n  local s = 0\n  for i = 1, n do\n    if i > 100 then s = s + 2 else s = s + 1 end\n  end\n  return s\nend\n",
@@ -294,7 +294,7 @@ local ok_l = prof.stop()
 assert(type(ok_l) == "table" and ok_l.active == false)
 
 -- Dump directly to .json and .sjprof if TMPDIR/scratch is writable
-local tmp_base = os.getenv("TMPDIR") or "/mnt/data/tmp_starvejit"
+local tmp_base = os.getenv("TMPDIR") or os.getenv("TEMP") or "/tmp"
 if tmp_base and #tmp_base > 0 then
   prof.start({ sample_us = 500, label = "io_check" })
   prof.push("Quote\"Back\\Slash\nTab\tZone")

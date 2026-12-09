@@ -1,12 +1,84 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-DEFAULT_DST_DIR="/mnt/data/SteamLibrary/steamapps/common/Don't Starve Together"
-DST_DIR="${1:-${DST_DIR:-$DEFAULT_DST_DIR}}"
-COMPAT_DIR="${2:-${COMPAT_DIR:-/mnt/data/SteamLibrary/steamapps/compatdata/322330}}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+detect_steam_paths() {
+    python3 - "$SCRIPT_DIR" <<'PY'
+import os, re, sys
+
+script_dir = sys.argv[1]
+dst_dir = ""
+compat_dir = ""
+
+for rel in ("../..", "../../..", ".."):
+    cand = os.path.abspath(os.path.join(script_dir, rel))
+    if os.path.isfile(os.path.join(cand, "bin64", "dontstarve_steam_x64.exe")):
+        dst_dir = cand
+        steamapps = os.path.dirname(os.path.dirname(cand))
+        c_cand = os.path.join(steamapps, "compatdata", "322330")
+        if os.path.isdir(c_cand):
+            compat_dir = c_cand
+        break
+
+steam_roots = [
+    os.path.expanduser("~/.local/share/Steam"),
+    os.path.expanduser("~/.steam/steam"),
+    os.path.expanduser("~/.var/app/com.valvesoftware.Steam/.local/share/Steam"),
+]
+libs = []
+seen = set()
+def add_lib(p):
+    if p and p not in seen and os.path.isdir(p):
+        seen.add(p)
+        libs.append(p)
+
+for sr in steam_roots:
+    add_lib(sr)
+    vdf = os.path.join(sr, "steamapps", "libraryfolders.vdf")
+    if os.path.isfile(vdf):
+        try:
+            text = open(vdf, "r", encoding="utf-8", errors="ignore").read()
+            for m in re.finditer(r'"path"\s+"([^"]+)"', text):
+                add_lib(m.group(1).replace("\\\\", "\\"))
+        except OSError:
+            pass
+
+for lib in libs:
+    if not dst_dir:
+        cand = os.path.join(lib, "steamapps", "common", "Don't Starve Together")
+        if os.path.isfile(os.path.join(cand, "bin64", "dontstarve_steam_x64.exe")):
+            dst_dir = cand
+    if not compat_dir:
+        c_cand = os.path.join(lib, "steamapps", "compatdata", "322330")
+        if os.path.isdir(c_cand):
+            compat_dir = c_cand
+
+print(dst_dir)
+print(compat_dir)
+PY
+}
+
+AUTO_DST_DIR=""
+AUTO_COMPAT_DIR=""
+if command -v python3 >/dev/null 2>&1; then
+    mapfile -t _DETECTED < <(detect_steam_paths)
+    AUTO_DST_DIR="${_DETECTED[0]:-}"
+    AUTO_COMPAT_DIR="${_DETECTED[1]:-}"
+fi
+
+DST_DIR="${1:-${DST_DIR:-$AUTO_DST_DIR}}"
+COMPAT_DIR="${2:-${COMPAT_DIR:-$AUTO_COMPAT_DIR}}"
+
+if [ -z "$DST_DIR" ] || [ ! -d "$DST_DIR/bin64" ]; then
+    echo "Error: DST bin64 directory not found (checked: ${DST_DIR:-<auto-detect failed>})." >&2
+    echo "Usage: $0 <DST_GAME_DIR> [PROTON_COMPATDATA_DIR]" >&2
+    exit 1
+fi
+
 BIN64_DIR="$DST_DIR/bin64"
 TARGET_DLL="$BIN64_DIR/dbghelp.dll"
-USER_REG="$COMPAT_DIR/pfx/user.reg"
+USER_REG="${COMPAT_DIR:+$COMPAT_DIR/pfx/user.reg}"
 
 if [ -f "$TARGET_DLL" ]; then
     rm -f "$TARGET_DLL"
@@ -20,7 +92,7 @@ if [ -f "$TARGET_DLL.bak" ]; then
     echo "Restored backup $TARGET_DLL.bak -> $TARGET_DLL"
 fi
 
-if [ -f "$USER_REG" ]; then
+if [ -n "$USER_REG" ] && [ -f "$USER_REG" ]; then
     COMPAT_ABS="$(cd "$COMPAT_DIR" 2>/dev/null && pwd || echo "$COMPAT_DIR")"
     if pgrep -f "${COMPAT_ABS}.*wineserver" >/dev/null 2>&1; then
         echo "WARNING: A Proton/Wine wineserver for $COMPAT_ABS is currently running; close DST first so user.reg is not overwritten." >&2

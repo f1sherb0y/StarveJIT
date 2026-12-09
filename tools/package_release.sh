@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# Package StarveJIT GitHub Release archives + SHA256SUMS.txt.
+#
+# Usage:
+#   tools/package_release.sh [VERSION] [--pgo-dir DIR] [--out DIR]
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+VERSION="v1.0.0"
+PGO_DIR=""
+OUT_DIR=""
+
+if [[ $# -gt 0 && "$1" != --* ]]; then
+    VERSION="$1"
+    shift
+fi
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --pgo-dir) PGO_DIR="$2"; shift 2 ;;
+        --out)     OUT_DIR="$2"; shift 2 ;;
+        -h|--help)
+            sed -n '2,6p' "$0"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [[ -z "$PGO_DIR" && -d "$ROOT_DIR/pgo_out" && -f "$ROOT_DIR/pgo_out/libstarvejit_dst.so" ]]; then
+    PGO_DIR="$ROOT_DIR/pgo_out"
+fi
+
+if [[ -z "$OUT_DIR" ]]; then
+    OUT_DIR="$ROOT_DIR/dist/release/$VERSION"
+fi
+
+# Resolve Linux binaries (prefer PGO+LTO artifacts when present)
+if [[ -n "$PGO_DIR" ]]; then
+    LINUX_VM_SO="$PGO_DIR/libstarvejit.so"
+    LINUX_DST_SO="$PGO_DIR/libstarvejit_dst.so"
+    LINUX_BIN="$PGO_DIR/starvejit"
+    echo "[package_release] Using Linux PGO/LTO binaries from $PGO_DIR"
+else
+    LINUX_VM_SO="$ROOT_DIR/lib/libstarvejit.so"
+    LINUX_DST_SO="$ROOT_DIR/lib/libstarvejit_dst.so"
+    LINUX_BIN="$ROOT_DIR/bin/starvejit"
+    echo "[package_release] Using standard Linux binaries from $ROOT_DIR/lib and $ROOT_DIR/bin"
+fi
+
+WIN64_DLL="$ROOT_DIR/lib/win64/dbghelp.dll"
+WIN64_EXE="$ROOT_DIR/bin/starvejit.exe"
+
+for req in "$LINUX_VM_SO" "$LINUX_DST_SO" "$LINUX_BIN" "$WIN64_DLL" "$WIN64_EXE"; do
+    if [[ ! -f "$req" ]]; then
+        echo "Error: required binary missing: $req" >&2
+        echo "Run 'make dst && make dst-win64' (or tools/build_pgo.sh) first." >&2
+        exit 1
+    fi
+done
+
+STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/starvejit_release_XXXXXX")"
+trap 'rm -rf "$STAGE_DIR"' EXIT
+
+rm -rf "$OUT_DIR"
+mkdir -p "$OUT_DIR"
+
+# 1. Windows x64 DST Client + Hosted/Dedicated Server + Proton bundle (.zip)
+W_NAME="StarveJIT-${VERSION}-win64-dst"
+W_DIR="$STAGE_DIR/$W_NAME"
+mkdir -p "$W_DIR"
+cp -f "$WIN64_DLL" "$W_DIR/dbghelp.dll"
+cp -f "$ROOT_DIR/dst/starvejit-dst-win64-install.bat" "$W_DIR/install_windows.bat"
+cp -f "$ROOT_DIR/dst/starvejit-dst-win64-uninstall.bat" "$W_DIR/uninstall_windows.bat"
+cp -f "$ROOT_DIR/dst/starvejit-dst-win64-install" "$W_DIR/install_proton.sh"
+cp -f "$ROOT_DIR/dst/starvejit-dst-win64-uninstall" "$W_DIR/uninstall_proton.sh"
+chmod +x "$W_DIR/install_proton.sh" "$W_DIR/uninstall_proton.sh"
+cp -f "$ROOT_DIR/workshop/README.txt" "$W_DIR/README.txt"
+cp -f "$ROOT_DIR/LICENSE" "$W_DIR/LICENSE"
+
+python3 - "$STAGE_DIR" "$W_NAME" "$OUT_DIR/${W_NAME}.zip" <<'PY'
+import os, sys, zipfile
+base, folder, out_zip = sys.argv[1], sys.argv[2], sys.argv[3]
+src = os.path.join(base, folder)
+with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+    for root, _, files in os.walk(src):
+        for fn in sorted(files):
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, base)
+            zf.write(full, rel)
+PY
+
+# 2. Linux x64 DST Dedicated Server bundle (.tar.gz)
+L_NAME="StarveJIT-${VERSION}-linux-x64-dst-server"
+L_DIR="$STAGE_DIR/$L_NAME"
+mkdir -p "$L_DIR"
+cp -f "$LINUX_VM_SO" "$L_DIR/libstarvejit.so"
+cp -f "$LINUX_DST_SO" "$L_DIR/libstarvejit_dst.so"
+cp -f "$ROOT_DIR/dst/starvejit-dst-launch" "$L_DIR/starvejit-dst-launch"
+chmod +x "$L_DIR/starvejit-dst-launch"
+cp -f "$ROOT_DIR/workshop/README.txt" "$L_DIR/README.txt"
+cp -f "$ROOT_DIR/LICENSE" "$L_DIR/LICENSE"
+tar -C "$STAGE_DIR" -czf "$OUT_DIR/${L_NAME}.tar.gz" "$L_NAME"
+
+# 3. Linux x64 Standalone CLI + Profiler tools (.tar.gz)
+T_NAME="StarveJIT-${VERSION}-linux-x64-tools"
+T_DIR="$STAGE_DIR/$T_NAME"
+mkdir -p "$T_DIR/bin" "$T_DIR/lib" "$T_DIR/tools"
+cp -f "$LINUX_BIN" "$T_DIR/bin/starvejit"
+cp -f "$ROOT_DIR/tools/starvejit-prof" "$T_DIR/bin/starvejit-prof"
+chmod +x "$T_DIR/bin/starvejit" "$T_DIR/bin/starvejit-prof"
+cp -f "$ROOT_DIR/tools/sjprof.py" "$T_DIR/tools/sjprof.py"
+cp -f "$LINUX_VM_SO" "$T_DIR/lib/libstarvejit.so"
+cp -f "$ROOT_DIR/LICENSE" "$T_DIR/LICENSE"
+tar -C "$STAGE_DIR" -czf "$OUT_DIR/${T_NAME}.tar.gz" "$T_NAME"
+
+# 4. Windows x64 Standalone CLI (.zip)
+WS_NAME="StarveJIT-${VERSION}-win64-standalone"
+WS_DIR="$STAGE_DIR/$WS_NAME"
+mkdir -p "$WS_DIR"
+cp -f "$WIN64_EXE" "$WS_DIR/starvejit.exe"
+cp -f "$ROOT_DIR/LICENSE" "$WS_DIR/LICENSE"
+python3 - "$STAGE_DIR" "$WS_NAME" "$OUT_DIR/${WS_NAME}.zip" <<'PY'
+import os, sys, zipfile
+base, folder, out_zip = sys.argv[1], sys.argv[2], sys.argv[3]
+src = os.path.join(base, folder)
+with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+    for root, _, files in os.walk(src):
+        for fn in sorted(files):
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, base)
+            zf.write(full, rel)
+PY
+
+# 5. SHA256SUMS.txt
+(
+    cd "$OUT_DIR"
+    sha256sum \
+        "${W_NAME}.zip" \
+        "${L_NAME}.tar.gz" \
+        "${T_NAME}.tar.gz" \
+        "${WS_NAME}.zip" > SHA256SUMS.txt
+)
+
+echo "[package_release] Release artifacts ready in $OUT_DIR:"
+ls -lh "$OUT_DIR"
+echo ""
+cat "$OUT_DIR/SHA256SUMS.txt"

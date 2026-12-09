@@ -1,0 +1,24 @@
+name: DST Build Update / 游戏版本适配请求
+description: Request offset updates after a new Don't Starve Together game patch / 饥荒联机版更新后的新版本适配请求
+labels: ["dst-update"]
+body:
+  - type: input
+    id: build
+    attributes:
+      label: New DST Build Number / 新版 DST 构建号
+      placeholder: "e.g. 770123 (visible on main menu bottom-right or server_log.txt)"
+    validations:
+      required: true
+  - type: checkboxes
+    id: targets
+    attributes:
+      label: Affected Targets / 受影响的平台
+      options:
+        - label: Windows x86-64 Client (dontstarve_steam_x64.exe)
+        - label: Windows x86-64 Server (dontstarve_dedicated_server_nullrenderer_x64.exe)
+        - label: Linux x86-64 Dedicated Server (dontstarve_dedicated_server_nullrenderer_x64)
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional Info / 补充信息
+      placeholder: Steam announcement link or starvejit_dst.log build-mismatch line (optional).

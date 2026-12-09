@@ -71,7 +71,7 @@ static int c_busy_leaf(lua_State *L)
 
 int main(int argc, char **argv)
 {
-  const char *out_path = (argc > 1) ? argv[1] : "/mnt/data/tmp_starvejit/mt_test.sjprof";
+  const char *out_path = (argc > 1) ? argv[1] : "/tmp/starvejit_mt_test.sjprof";
   char live_path[512];
   char recff_path[512];
   snprintf(live_path, sizeof(live_path), "%s.live", out_path);

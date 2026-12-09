@@ -1,0 +1,35 @@
+name: Bug Report / 问题反馈
+description: Report a crash, mod incompatibility, or behavioral difference vs stock DST / 反馈崩溃、模组不兼容或与原版行为差异
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform / 运行平台
+      options:
+        - Windows x86-64 (Client / Self-Hosted)
+        - Windows x86-64 (Dedicated Server)
+        - Linux / Steam Deck (Proton Client)
+        - Linux x86-64 (Dedicated Server)
+        - Standalone CLI (starvejit)
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: StarveJIT & DST Build Version / 版本信息
+      placeholder: "StarveJIT v1.0.0 / DST build 765779"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / 问题描述与复现步骤
+      placeholder: Describe the issue, reproduction steps, and whether it still happens with STARVEJIT_DST_JIT=0 or STARVEJIT_DST_DISABLE=1.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs & Mod List / 日志与模组列表
+      placeholder: Attach client_log.txt / server_log.txt / starvejit_dst.log snippets and relevant workshop mod IDs.

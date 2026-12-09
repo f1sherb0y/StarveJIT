@@ -2,6 +2,9 @@
 /bin/
 /lib/
 /build/
+/dist/
+/pgo_out/
+/release_out/
 *.o
 *.a
 *.so

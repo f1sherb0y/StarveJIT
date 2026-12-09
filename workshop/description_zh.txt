@@ -1,0 +1,45 @@
+[h1]StarveJIT v1.0.0 — 饥荒联机版 Lua 5.1 JIT 加速引擎与 C++ 底层优化[/h1]
+
+[b]StarveJIT[/b] 是专为《饥荒联机版》（Don't Starve Together）深度定制的 Lua 5.1 JIT 加速引擎与原生 C++ 引擎级优化层，基于 LuaJIT 2.1 构建，完整保留原版 Lua 5.1 语义与模组生态兼容性。
+
+当前适配版本：[b]DST Build 765779（64 位）[/b]（支持 Windows 客户端/自建房/专用服、Linux Proton/Steam Deck、Linux 专用服务器）。
+
+[h2]核心特性[/h2]
+[list]
+[*][b]完整 Lua 5.1 语义与加密模组兼容[/b]：原生支持 [code]\x1bLuaQ[/code] 字节码加载与 JIT 编译，兼容各类加密/混淆模组、大型内容模组与上值修改模组；隐藏 [code]jit[/code]/[code]ffi[/code] 全局以防止反 LuaJIT 误判；[code]math.random[/code] 与 [code]pairs()[/code] 顺序与原版保持一致。
+[*][b]VM/JIT + C++ 引擎协同加速[/b]：不仅加速 Lua 脚本（独立测试 6×–27×，实体模拟循环最高 20×+），还内置 250+ 项原生 C++ Direct-Bridge、空间哈希 [code]FindEntities[/code]、物理与网络复制优化，大幅降低大后期/多模组卡顿与 GC 掉帧。
+[*][b]安全校验与无侵入更新保护[/b]：不修改任何游戏本体文件。注入前严格校验可执行文件版本与函数机器码序言；游戏更新导致版本不匹配时[b]自动安全跳过[/b]回落原版，绝不损坏存档。
+[*][b]纯客户端伴生模组[/b]：订阅启用后可在主菜单右下角直观查看加速生效状态与版本号，不会强制联机队友安装。
+[*][b]内置低开销性能分析器[/b]：控制台支持 [code]starvejit.profiler[/code]，可抓取服务端/客户端火焰图与卡顿峰值诊断。
+[/list]
+
+[h2]极简安装方法（无需自己翻找任何文件夹）[/h2]
+由于 DST 模组沙盒限制，无法在游戏内自动写入原生 DLL/SO，请选择以下任意一种最顺手的方式完成一步安装：
+
+[b]方式一：图形界面一键下载安装（最推荐 Windows 玩家）[/b]
+[olist]
+[*]在 Steam 订阅本模组，进入游戏在[b]客户端模组[/b]中勾选启用。
+[*]点击主菜单右下角琥珀色 [b]StarveJIT · 点击一键安装[/b] → [b]下载安装包[/b]（或直接前往 [url=https://github.com/f1sherb0y/StarveJIT/releases/latest]GitHub Releases[/url] 下载 [code]StarveJIT-v1.0.0-win64-dst.zip[/code]）。
+[*]解压到任意位置，双击 [code]install_windows.bat[/code]（会自动检测 Steam 游戏目录并安装，Linux / Steam Deck Proton 运行 [code]./install_proton.sh[/code]）。
+[*]重启 64 位《饥荒联机版》，主菜单右下角显示绿色 [b]StarveJIT 1.0.0 · JIT ON[/b] 即安装成功！（安装一次即同时加速客户端与自建房地上+洞穴）
+[/olist]
+
+[b]方式二：一行命令自动安装（自动复用本地创意工坊缓存）[/b]
+[list]
+[*][b]Windows PowerShell[/b]：[code]irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex[/code]
+[*][b]Linux / Steam Deck / Linux 专用服[/b]：[code]curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash[/code]
+[/list]
+
+[b]方式三：直接使用创意工坊已下载文件（离线可用）[/b]
+如不方便访问 GitHub，订阅本模组后可在 Steam 创意工坊目录 [code]<SteamLibrary>/steamapps/workshop/content/322330/<本模组ID>/[/code] 中直接双击 [code]install_windows.bat[/code]（Linux 专用服使用同目录下的 [code]linux64/starvejit-dst-launch[/code]）。
+
+[h2]卸载与排查[/h2]
+[list]
+[*][b]卸载[/b]：运行模组目录中的 [code]uninstall_windows.bat[/code]（或直接删除游戏目录下的 [code]bin64/dbghelp.dll[/code]）。
+[*][b]杀毒软件提示[/b]：因 [code]dbghelp.dll[/code] 为未签名的开源代理 DLL，部分安全软件可能误报。本工具完全开源，可在 GitHub 核对 SHA-256 校验值或自行编译。
+[*][b]临时关闭[/b]：可在 Steam 启动选项中设置环境变量 [code]STARVEJIT_DST_DISABLE=1[/code] 临时跳过注入，或在模组设置中切换为“仅汇编解释器”排查问题。
+[/list]
+
+[h2]开源仓库与反馈[/h2]
+MIT 开源协议，欢迎 Star、提交 Issue 或查看详细性能报告：
+[url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]

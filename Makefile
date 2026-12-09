@@ -19,7 +19,7 @@ VM_XCFLAGS ?= -DLUAJIT_DISABLE_FFI -DSTARVEJIT=1
 WIN64_CROSS ?= x86_64-w64-mingw32-
 MAKE_JOBS ?= $(shell nproc 2>/dev/null || echo 4)
 
-.PHONY: all vm dst vm-win64 dst-win64 clean test test-win64 diff-test test-upstream bench
+.PHONY: all vm dst vm-win64 dst-win64 clean test test-win64 diff-test test-upstream bench package-release package-workshop
 
 define atomic_install
 	@cp -f $(1) $(2).tmp.$$$$ && mv -f $(2).tmp.$$$$ $(2) || { rm -f $(2).tmp.$$$$; exit 1; }
@@ -89,6 +89,12 @@ test-upstream: vm
 
 bench: vm
 	@python3 $(ROOT)/benchmarks/run_bench.py
+
+package-release:
+	@$(ROOT)/tools/package_release.sh $(VERSION)
+
+package-workshop:
+	@$(ROOT)/tools/package_workshop.sh
 
 clean:
 	$(MAKE) -C $(VM_DIR) clean

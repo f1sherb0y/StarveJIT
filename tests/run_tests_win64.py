@@ -27,15 +27,36 @@ LUA51 = "lua5.1"
 def find_wine():
     candidates = [
         os.environ.get("STARVEJIT_WINE"),
-        "/mnt/data/SteamLibrary/steamapps/common/Proton - Experimental/files/bin/wine64",
-        "/mnt/data/SteamLibrary/steamapps/common/Proton - Experimental/files/bin/wine",
         shutil.which("wine64"),
         shutil.which("wine"),
     ]
+    # Also scan common Steam Proton locations (standard + libraryfolders.vdf)
+    steam_roots = [
+        os.path.expanduser("~/.local/share/Steam"),
+        os.path.expanduser("~/.steam/steam"),
+        os.path.expanduser("~/.var/app/com.valvesoftware.Steam/.local/share/Steam"),
+    ]
+    lib_dirs = []
+    for sr in steam_roots:
+        if os.path.isdir(sr):
+            lib_dirs.append(sr)
+            vdf = os.path.join(sr, "steamapps", "libraryfolders.vdf")
+            if os.path.isfile(vdf):
+                try:
+                    import re
+                    with open(vdf, "r", encoding="utf-8", errors="ignore") as f:
+                        for m in re.finditer(r'"path"\s+"([^"]+)"', f.read()):
+                            lib_dirs.append(m.group(1).replace("\\\\", "\\"))
+                except OSError:
+                    pass
+    for ld in lib_dirs:
+        for proton in ("Proton - Experimental", "Proton 9.0 (Beta)", "Proton 9.0", "Proton 8.0"):
+            for wb in ("wine64", "wine"):
+                candidates.append(os.path.join(ld, "steamapps", "common", proton, "files", "bin", wb))
     for c in candidates:
         if c and os.path.isfile(c) and os.access(c, os.X_OK):
             return c
-    raise RuntimeError("No Wine/Proton runtime found for Win64 testing")
+    raise RuntimeError("No Wine/Proton runtime found for Win64 testing (set STARVEJIT_WINE)")
 
 
 WINE = find_wine()
