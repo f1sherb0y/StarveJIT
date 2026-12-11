@@ -33,65 +33,57 @@ icon_atlas = "modicon.xml"
 icon = "modicon.tex"
 
 description = T([[
-StarveJIT v1.0.0 — JIT-accelerated Lua 5.1 engine & native C++ optimization layer for Don't Starve Together (Build 765779, 64-bit).
+StarveJIT v1.0.0 — Performance engine for Don't Starve Together (Build 765779, 64-bit).
 
-Highlights:
-- High-speed LuaJIT 2.1-based engine with full PUC-Rio Lua 5.1 parity (compatible with vanilla scripts, heavy modpacks, and encrypted/obfuscated .luac mods)
-- Non-destructive proxy DLL (Windows / Proton) automatically accelerates BOTH the Client and Client-Hosted Worlds (Master + Caves), plus Linux Dedicated Server LD_PRELOAD support, with 250+ native C++ engine optimizations
-- Strict build verification: automatically bypasses safely when DST updates, never modifies game files or breaks saves
-- Built-in low-overhead native profiler (starvejit.profiler)
+- Reduces late-game and heavy-modpack stutters and frame drops
+- Compatible with encrypted/obfuscated mods and large content mods; full save parity with Vanilla
+- Single install accelerates both the Client and Self-Hosted worlds (Master + Caves); safely falls back to Vanilla after game updates
 
-Easy 1-Step Native Setup (No folder hunting!):
-1. Enable this mod in Client Mods and click the "StarveJIT" badge in the bottom-right of the Main Menu -> "Download Installer"
-2. Extract the zip and double-click install_windows.bat (Linux/Steam Deck: ./install_proton.sh)
-3. Restart Don't Starve Together (64-bit) — done!
+Setup:
+1. Enable this mod in Client Mods and click the "StarveJIT" badge at the bottom-right of the Main Menu -> "Download Installer"
+2. Extract the zip and run install_windows.bat (Linux / Steam Deck: ./install_proton.sh)
+3. Restart 64-bit Don't Starve Together
 
-Open-source (MIT): https://github.com/f1sherb0y/StarveJIT
+Source: https://github.com/f1sherb0y/StarveJIT
 ]], [[
-StarveJIT v1.0.0 —— 专为《饥荒联机版》（Build 765779，64位）打造的 Lua 5.1 JIT 加速引擎与 C++ 底层优化层。
+StarveJIT v1.0.0 —— 《饥荒联机版》（Build 765779，64位）性能优化引擎。
 
-核心特性：
-- 基于 LuaJIT 2.1 深度定制，完整兼容原版 Lua 5.1 语义、大型模组包及各类加密/混淆 .luac 模组
-- 无侵入式代理 DLL（Windows / Proton）安装一次即可同时加速客户端与自建房（地上+洞穴），另附 Linux 专用服 LD_PRELOAD，内置 250+ 项原生 C++ 引擎热路径优化
-- 严格版本校验：游戏更新不匹配时自动安全跳过回落原版，不修改游戏本体文件，存档完全互通
-- 内置低开销原生性能分析器（starvejit.profiler）
+- 显著降低大后期与多模组场景下的卡顿与掉帧
+- 兼容加密与混淆模组及大型内容模组，世界生成与存档和原版一致
+- 单次安装同时作用于客户端与自建房（地上 + 洞穴），游戏更新后自动回退原版
 
-极简一步安装（无需自己找 Steam 文件夹）：
-1. 在客户端模组中启用本模组，点击主菜单右下角「StarveJIT」角标 →「下载安装包」
-2. 解压下载的压缩包，双击运行 install_windows.bat（Linux / Steam Deck 运行 ./install_proton.sh）
-3. 重启 64 位《饥荒联机版》即自动生效！
+安装步骤：
+1. 在客户端模组中启用本模组，点击主菜单右下角「StarveJIT」按钮 →「下载安装包」
+2. 解压后运行 install_windows.bat（Linux / Steam Deck 运行 ./install_proton.sh）
+3. 重启 64 位游戏即可生效
 
-开源仓库（MIT）：https://github.com/f1sherb0y/StarveJIT
+开源地址：https://github.com/f1sherb0y/StarveJIT
 ]], [[
-StarveJIT v1.0.0 —— 專為《饑荒聯機版》（Build 765779，64位元）打造的 Lua 5.1 JIT 加速引擎與 C++ 底層最佳化層。
+StarveJIT v1.0.0 —— 《饑荒聯機版》（Build 765779，64位元）效能最佳化引擎。
 
-核心特性：
-- 基於 LuaJIT 2.1 深度客製，完整相容原版 Lua 5.1 語意、大型模組包與各類加密/混淆 .luac 模組
-- 無侵入式代理 DLL（Windows / Proton）安裝一次即可同時加速用戶端與自建房（地上+洞穴），另附 Linux 專用伺服器 LD_PRELOAD，內建 250+ 項原生 C++ 引擎熱路徑最佳化
-- 嚴格版本校驗：遊戲更新不符時自動安全跳過並回退原版，不修改遊戲本體檔案，存檔完全互通
-- 內建低開銷原生效能分析器（starvejit.profiler）
+- 顯著降低大後期與多模組場景下的卡頓與掉幀
+- 相容加密與混淆模組及大型內容模組，世界生成與存檔和原版一致
+- 單次安裝同時作用於用戶端與自建房（地上 + 洞穴），遊戲更新後自動回退原版
 
-極簡一步安裝（無須自己尋找 Steam 資料夾）：
-1. 於用戶端模組中啟用本模組，點擊主選單右下角「StarveJIT」角標 →「下載安裝包」
-2. 解壓縮下載的壓縮檔，雙擊執行 install_windows.bat（Linux / Steam Deck 執行 ./install_proton.sh）
-3. 重啟 64 位元《饑荒聯機版》即自動生效！
+安裝步驟：
+1. 於用戶端模組中啟用本模組，點擊主選單右下角「StarveJIT」按鈕 →「下載安裝包」
+2. 解壓縮後執行 install_windows.bat（Linux / Steam Deck 執行 ./install_proton.sh）
+3. 重啟 64 位元遊戲即可生效
 
-開源專案（MIT）：https://github.com/f1sherb0y/StarveJIT
+開源位址：https://github.com/f1sherb0y/StarveJIT
 ]], [[
-StarveJIT v1.0.0 — Don't Starve Together (Build 765779, 64-bit)용 Lua 5.1 JIT 가속 엔진 및 네이티브 C++ 최적화 레이어.
+StarveJIT v1.0.0 — Don't Starve Together (Build 765779, 64-bit) 성능 최적화 엔진.
 
-주요 특징:
-- LuaJIT 2.1 기반 커스텀 엔진과 완전한 PUC-Rio Lua 5.1 호환성 (대형 모드팩 및 암호화/난독화 .luac 모드 지원)
-- 비파괴 프록시 DLL (Windows / Proton) 한 번 설치로 클라이언트와 호스트 월드(지상+동굴) 모두 자동 가속, Linux 전용 서버 LD_PRELOAD 지원, 250+ 네이티브 C++ 최적화 내장
-- 엄격한 빌드 검증: 게임 업데이트 시 자동으로 안전하게 우회하며 게임 파일이나 세이브를 손상하지 않음
-- 저오버헤드 네이티브 프로파일러 내장 (starvejit.profiler)
+- 후반부 및 대형 모드팩 환경의 끊김과 프레임 저하를 줄여 줍니다
+- 암호화/난독화 모드 및 대형 콘텐츠 모드와 호환되며 원판과 동일한 세이브 형식을 유지합니다
+- 한 번의 설치로 클라이언트와 로컬 호스트(지상 + 동굴)에 모두 적용되며, 게임 업데이트 시 자동으로 원판으로 복귀합니다
 
-간편 1단계 설치 (폴더를 찾을 필요 없음):
-1. 클라이언트 모드에서 활성화 후 메인 메뉴 오른쪽 아래 "StarveJIT" 배지 클릭 → "다운로드"
-2. 압축 해제 후 install_windows.bat 더블클릭 (Linux / Steam Deck: ./install_proton.sh)
-3. 64비트 DST 재시작으로 완료!
+설치 방법:
+1. 클라이언트 모드에서 활성화 후 메인 메뉴 오른쪽 아래 "StarveJIT" 버튼 클릭 → "다운로드"
+2. 압축 해제 후 install_windows.bat 실행 (Linux / Steam Deck: ./install_proton.sh)
+3. 64비트 DST 재시작
 
-오픈소스 (MIT): https://github.com/f1sherb0y/StarveJIT
+소스 코드: https://github.com/f1sherb0y/StarveJIT
 ]])
 
 configuration_options = {
