@@ -24,16 +24,16 @@
 
 | 指标 | 原版 | HyperCore | LuaJIT2 | StarveJIT |
 | --- | --- | --- | --- | --- |
-| 服务端帧率 (TPS) | 3.0 FPS | 3.4 FPS | 4.2 FPS | **31.7 FPS** |
-| 服务端平均帧耗时 | 332.7 ms | 295.6 ms | 237.6 ms | **31.6 ms** |
-| 服务端 P99 耗时 | 378.8 ms | 364.0 ms | 342.0 ms | **45.8 ms** |
-| 服务端峰值耗时 | 1000.0 ms | 765.3 ms | 387.8 ms | **49.2 ms** |
-| 服务端 >100ms 帧占比 | 100% (61/61) | 100% (69/69) | 100% (86/86) | **0% (0/640)** |
-| 客户端平均帧率 | 45.9 FPS | 36.8 FPS | —* | **49.3 FPS** |
-| 客户端 P99 / 峰值耗时 | 33.7 / 46.1 ms | 42.0 / 53.1 ms | —* | **27.2 / 29.5 ms** |
+| 服务端帧率 (TPS) | 3.0 FPS | 3.4 FPS | 4.3 FPS | **31.7 FPS** |
+| 服务端平均帧耗时 | 332.7 ms | 295.6 ms | 233.8 ms | **31.6 ms** |
+| 服务端 P99 耗时 | 378.8 ms | 364.0 ms | 332.4 ms | **45.8 ms** |
+| 服务端峰值耗时 | 1000.0 ms | 765.3 ms | 365.8 ms | **49.2 ms** |
+| 服务端 >100ms 帧占比 | 100% (61/61) | 100% (69/69) | 100% (87/87) | **0% (0/640)** |
+| 客户端平均帧率 | 45.9 FPS | 36.8 FPS | 45.5 FPS | **49.3 FPS** |
+| 客户端 P99 / 峰值耗时 | 33.7 / 46.1 ms | 42.0 / 53.1 ms | 32.7 / 38.9 ms | **27.2 / 29.5 ms** |
 
-对比版本：原版 DST（Build 765779）、HyperCore Server v1.6.0-beta6 + HyperSmooth Pro v3.0.0、DontStarveLuaJIT2 v3.6.1、StarveJIT v1.0.0。
-*\* 测试环境为 Linux 专用服 + Proton 客户端，DontStarveLuaJIT2 的 Windows 客户端代理在 Proton 下因缺少 `WOWAppExit` 导出未能启动，故上表仅列出其 Linux 服务端实测数据。*
+对比版本：原版 DST（Build 765779）、HyperCore Server v1.6.0-beta6 + HyperSmooth Pro v3.0.0、DontStarveLuaJIT2 v3.6.1、StarveJIT v1.0.0（均为默认配置）。
+*\* 测试环境为 Linux 专用服 + Proton Win64 客户端；DontStarveLuaJIT2 的客户端代理 `Winmm.dll` 在 Proton 下做了 1 字节跳过缺失导出（`WOWAppExit` / `mmDrvInstall`）的兼容处理，其注入器、LuaJIT 虚拟机与全部插件均保持原版未修改。*
 
 ## 兼容性
 
