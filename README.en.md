@@ -1,151 +1,88 @@
 <p align="center">
-  <img src="docs/logo.png" width="148" alt="StarveJIT logo" />
+  <img src="docs/logo.png" width="128" alt="StarveJIT logo" />
 </p>
 
 <h1 align="center">StarveJIT</h1>
 
 <p align="center">
-  A JIT-accelerated Lua 5.1 engine and native C++ optimization layer tailored for <em>Don't Starve Together</em> (DST).<br/>
-  Built on a custom fork of LuaJIT 2.1 with full PUC-Rio Lua 5.1 parity, encrypted/obfuscated <code>.luac</code> mod support, and Linux/Win64 DST engine integration.<br/>
+  A performance engine replacement for <em>Don't Starve Together</em>, focused on high frame rates and broad mod compatibility.<br/>
   <a href="README.md">简体中文</a> ·
   <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361">Steam Workshop</a> ·
   <a href="https://github.com/f1sherb0y/StarveJIT/releases/latest">Releases</a> ·
-  <a href="CHANGELOG.md">Changelog</a> ·
-  <a href="REQUIREMENTS.md">Requirements</a>
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
----
+Supported build: **DST Build 765779 (64-bit)** — Windows (Client & Self-Hosted), Linux / Steam Deck (Proton), and Linux Dedicated Servers.
 
-## Highlights
+## Performance Comparison
 
-- **Full PUC-Rio Lua 5.1 Behavioral Parity**: Exact `setfenv`/`getfenv(level)`, implicit `arg` tables (`VARARG_NEEDSARG`), `newproxy(true)` with `__gc`/`__len`, Lua 5.1 `debug.getinfo` stack depth and virtual tail-call frames, JIT-safe `debug.sethook`, 260,000+ constants and 160 upvalues per function (matching DST's `weather.lua`), bit-for-bit `pairs()`/`next()` iteration order, and Klei's thread-local PCG32 `math.random` (identical worldgen from identical seeds).
-- **Native `\x1bLuaQ` Bytecode Frontend & Stealth Isolation**: Loads and JIT-compiles standard and obfuscated/anti-decompiler PUC-Rio Lua 5.1 bytecode across all loading APIs (`kleiloadlua`, `modimport`, `loadstring`, `load`, etc.), emits standard `\x1bLuaQ` from `string.dump()`, and exposes zero `_G.jit`/`ffi`/`package.loaded.jit` identifiers (all runtime controls live under `starvejit`).
-- **Deep VM/JIT + Native C++ Engine Optimizations**:
-  - **Linux x86-64 Dedicated Server (`LD_PRELOAD`)**: 271 Direct-Bridge zero-overhead C++ bindings, spatial-hash & `FindEntities` acceleration, Bullet physics & RM3 replication fast paths, budgeted GC + 2MB THP allocation tuning, and a 3-stage multi-scene GCC LTO+PGO build pipeline.
-  - **Windows x86-64 / Proton Client & Hosted/Dedicated Server (`dbghelp.dll` proxy)**: Single non-destructive lazy-forwarding proxy DLL supporting both `dontstarve_steam_x64.exe` (client) and `dontstarve_dedicated_server_nullrenderer_x64.exe` (hosted/dedicated server), including 251 Win64 server Direct-Bridge optimizations.
-- **Strict Verification & Safe Update Fallback**: Verifies the host binary's GNU Build-ID (Linux) or PE `TimeDateStamp` + `SizeOfImage` + `AddressOfEntryPoint` (Win64) and every hooked function's machine-code prologue before patching a single byte. When DST updates to a newer build, StarveJIT **cleanly no-ops** and falls back to stock Lua 5.1 without modifying game files or breaking saves.
-- **Built-in Native Profiler (`starvejit.profiler` & `starvejit-prof`)**: Ultra-low-overhead C profiler capturing Klei's native `cProfiler` zones, Lua/JIT stacks, trace compiles/exits, and GC pauses, exporting synchronized Server+Client Chrome Trace / Perfetto JSON, Speedscope, Tracy, and offline interactive HTML5 flamegraphs.
+<p align="center">
+  <img src="workshop/media/stress1500_compare.gif" width="540" alt="Vanilla 3.0 TPS vs StarveJIT 31.7 TPS live comparison" />
+</p>
 
----
+Sustained stress test with 1,504 persistent active entities on screen (781 invincible multi-faction fighting mobs, 50 continuously firing Houndius Shootius turrets, 38 powered Winona's Catapults, 375 active critters, and 50 Scaled Furnaces plus bushes/flowers — zero extinguishing, zero freezing, zero deaths). 10s warmup followed by 20s pure steady-state recording using the same probe script (median of 3 runs):
 
-## Supported Platforms & DST Build
+| Metric | Vanilla | HyperCore | LuaJIT2 | StarveJIT |
+| --- | --- | --- | --- | --- |
+| Server Tick Rate (TPS) | 3.0 FPS | 3.4 FPS | 4.2 FPS | **31.7 FPS** |
+| Server Avg Tick Time | 332.7 ms | 295.6 ms | 237.6 ms | **31.6 ms** |
+| Server P99 Tick Time | 378.8 ms | 364.0 ms | 342.0 ms | **45.8 ms** |
+| Server Peak Frame | 1000.0 ms | 765.3 ms | 387.8 ms | **49.2 ms** |
+| Server >100ms Frames | 100% (61/61) | 100% (69/69) | 100% (86/86) | **0% (0/640)** |
+| Client Avg FPS | 45.9 FPS | 36.8 FPS | —* | **49.3 FPS** |
+| Client P99 / Peak | 33.7 / 46.1 ms | 42.0 / 53.1 ms | —* | **27.2 / 29.5 ms** |
 
-Built and verified for **Don't Starve Together Build `765779` (64-bit)**:
+Tested builds: Vanilla DST (Build 765779), HyperCore Server v1.6.0-beta6 + HyperSmooth Pro v3.0.0, DontStarveLuaJIT2 v3.6.1, and StarveJIT v1.0.0.
+*\* Tested on Linux Dedicated Server + Proton Win64 Client; DontStarveLuaJIT2's Windows client proxy failed to start under Proton (missing `WOWAppExit` export), so only its native Linux dedicated server metrics are listed above.*
 
-| Target | Injection Mechanism | Supported Binaries | Status |
-| --- | --- | --- | --- |
-| **Windows x86-64** (Native Steam) | `bin64/dbghelp.dll` proxy | Client + Hosted / Dedicated Server | Supported |
-| **Linux / Steam Deck (Proton / Wine)** | `bin64/dbghelp.dll` + Per-App `DllOverrides` | Client + Hosted World | Supported |
-| **Linux x86-64 Dedicated Server** | `LD_PRELOAD=libstarvejit_dst.so` | `dontstarve_dedicated_server_nullrenderer_x64` | Supported |
+## Compatibility
 
-> **Safety & Antivirus Note**: StarveJIT never modifies game executables on disk — uninstalling is simply removing `bin64/dbghelp.dll` or dropping `LD_PRELOAD`. Because `dbghelp.dll` is an unsigned proxy DLL, some antivirus products (such as Windows Defender) may flag it as a false positive; verify the release SHA-256 checksums or build directly from source.
+- **Encrypted & large mods**: Supports encrypted and obfuscated mods out of the box, as well as large content mods.
+- **Saves & worldgen**: Same world generation and save format as Vanilla; safe to install or remove at any time.
+- **Client & self-hosted**: Client-only companion mod — teammates do not need to subscribe. A single install covers both the Client and Self-Hosted worlds (Master + Caves).
+- **Non-destructive & update-safe**: Does not modify game executables; automatically falls back to Vanilla after DST updates until a matching build is released.
 
----
+## Install & Uninstall
 
-## Quick Installation
+### Windows / Linux & Steam Deck (Client + Self-Hosted)
 
-### Option 1: GUI 1-Step Install (Easiest — No Folder Hunting!)
+- **Option 1 (Recommended)**: Subscribe and enable the [Steam Workshop companion mod](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361), then click the **StarveJIT** badge at the bottom-right of the Main Menu to download (or grab `StarveJIT-v1.0.0-win64-dst.zip` from [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest)). Extract and run:
+  - Windows: double-click `install_windows.bat` (uninstall: `uninstall_windows.bat` or delete `bin64/dbghelp.dll`)
+  - Linux / Steam Deck (Proton): run `./install_proton.sh` (uninstall: `./uninstall_proton.sh`)
+- **Option 2 (One-line installer)**:
+  - Windows PowerShell: `irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex`
+  - Linux / Steam Deck: `curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash`
 
-1. Subscribe to the **StarveJIT** companion mod on [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) and enable it in Client Mods (or go straight to [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest)).
-   - On the Main Menu, click the **"StarveJIT · Click to Install"** badge in the bottom-right → **"Download Installer"**.
-2. Extract `StarveJIT-v1.0.0-win64-dst.zip` anywhere:
-   - **Windows (Client + Hosted Worlds Master/Caves)**: Double-click `install_windows.bat` (auto-detects your Steam library; uninstall with `uninstall_windows.bat`).
-   - **Linux / Steam Deck (Proton)**: Run `./install_proton.sh` (auto-configures Proton `DllOverrides`; uninstall with `./uninstall_proton.sh`).
-3. Restart 64-bit Don't Starve Together — both Client and Client-Hosted Worlds are accelerated automatically!
+> Restart 64-bit Don't Starve Together after installing. Some antivirus tools may flag the unsigned `dbghelp.dll` proxy as a false positive; verify the release SHA-256 checksums or build from source.
 
-### Option 2: One-Line Terminal Installer (Auto-detects Steam Libraries + Local Workshop Cache)
+### Linux Dedicated Server
 
-- **Windows (PowerShell)**:
-  ```powershell
-  irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex
-  ```
-- **Linux / Steam Deck (Proton Client and/or Linux Dedicated Server)**:
-  ```bash
-  curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash
-  ```
-
-### Option 3: Linux x86-64 Dedicated Server (Manual)
-
-1. Download & extract `StarveJIT-v1.0.0-linux-x64-dst-server.tar.gz` from [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest) (keep `libstarvejit_dst.so` and `libstarvejit.so` in the same directory).
-2. Launch with the bundled wrapper or `LD_PRELOAD`:
-   ```bash
-   ./starvejit-dst-launch \
-     "/path/to/dontstarve_dedicated_server_nullrenderer_x64" \
-     -cluster Cluster_1 -shard Master
-   ```
-
----
-
-## Environment Toggles
-
-Supported on both Linux and Windows/Proton:
-
-| Variable | Effect |
-| --- | --- |
-| `STARVEJIT_DST_DISABLE=1` | Bypass injection without removing `dbghelp.dll` or `LD_PRELOAD` |
-| `STARVEJIT_DST_JIT=0` | Disable JIT compiler (assembly interpreter fallback) |
-| `STARVEJIT_DST_OWN_ALLOC=1` / `0` | Select StarveJIT allocator vs DST's `lua_Alloc` (default `1` on Win64) |
-| `STARVEJIT_DST_DEBUG=1` | Verbose panic / pcall / crash diagnostics |
-| `STARVEJIT_DST_LOG=<path>` | (Win64) Override diagnostic log path |
-
----
-
-## Verified Performance & Compatibility
-
-- **Standalone vs PUC-Rio `lua5.1` (Linux x86-64)**:
-  - **6× – 27×** speedup on `.lua` source, **4.5× – 24×** on `luac5.1`-compiled `.luac` bytecode, **1.5× – 2.3×** interpreter-only (`-joff`), and **~2.8×** lower max GC frame pause (`0.221 ms` vs `0.622 ms`).
-- **Live DST Integration (Build `765779`)**:
-  - Save-compatible with stock DST, loads compiled `.luac` mods via `kleiloadlua`/`modimport`, bit-for-bit `math.random` & `pairs()` parity.
-  - 16,600+ live entity world benchmarks: **3.2×** speedup on C++-boundary `Ents`/`Transform:GetWorldPosition()` loops and **20.2×** speedup on pure-Lua entity simulation loops, plus 271 (Linux) / 251 (Win64) Direct-Bridge and native C++ engine optimizations.
-  - Passes the **35-scene live DST gameplay suite** ([`tests/dst_gameplay/`](tests/dst_gameplay/README.md)) across Master & Caves shards, seasonal giants, ocean/lunar islands, ruins, rifts, character perks, and Win64 client rendering with zero `LUA ERROR`s or crashes.
-
----
-
-## Built-in Profiler (`starvejit.profiler` & `bin/starvejit-prof`)
-
-```lua
--- Inside DST (server or client console) or standalone Lua:
-starvejit.profiler.start({ sample_us = 500, mode = "z", label = "stress" })
--- ... run gameplay / workload ...
-local summary = starvejit.profiler.stop("/tmp/capture.sjprof") -- or .json directly
-print(starvejit.profiler.format_summary(summary))
-```
+Download and extract `StarveJIT-v1.0.0-linux-x64-dst-server.tar.gz` from [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest), then launch with the wrapper or `LD_PRELOAD` (remove the prefix to uninstall):
 
 ```bash
-./bin/starvejit-prof report capture.sjprof
-./bin/starvejit-prof perfetto server.sjprof client.sjprof -o merged.trace.json
-./bin/starvejit-prof speedscope capture.sjprof -o capture.speedscope.json
-./bin/starvejit-prof html server.sjprof client.sjprof -o report.html
-./bin/starvejit-prof run script.lua --html /tmp/out.html
+./starvejit-dst-launch "/path/to/dontstarve_dedicated_server_nullrenderer_x64" -cluster Cluster_1 -shard Master
+# or
+LD_PRELOAD="/path/to/libstarvejit_dst.so" ./dontstarve_dedicated_server_nullrenderer_x64 -cluster Cluster_1 -shard Master
 ```
 
----
+<details>
+<summary>Build from Source & Environment Toggles</summary>
 
-## Building from Source & Testing
-
-Requirements: `gcc`, `make`, `python3`; `x86_64-w64-mingw32-gcc` for Win64 cross-compilation; `lua5.1` / `luac5.1` for differential tests.
+Requirements: `gcc`, `make`, `python3` (`x86_64-w64-mingw32-gcc` for Win64 cross-compilation).
 
 ```bash
-make            # Linux bin/starvejit, lib/libstarvejit.a, lib/libstarvejit.so
-make dst        # Linux lib/libstarvejit_dst.so, lib/libstarvejit_dst_bindings.a, bin/starvejit-dst-launch
-./tools/build_pgo.sh --out pgo_out   # 3-stage multi-scene GCC LTO + PGO release build
-
-make vm-win64   # Win64 bin/starvejit.exe, lib/libstarvejit_win64.a
-make dst-win64  # Win64 lib/win64/dbghelp.dll + installers
-
-make test       # Full conformance, 260k constants, C-API embed, PR-7 bindings, profiler CLI
-make diff-test  # 6-mode differential verification vs system PUC-Rio lua5.1
-make test-win64 # Win64 verification suite under Wine/Proton
-make bench      # Performance + GC pacing benchmarks vs lua5.1
-
-./tools/package_release.sh v1.0.0    # Build GitHub Release archives + SHA256SUMS.txt
-./tools/package_workshop.sh          # Stage Steam Workshop companion mod folder
+make            # Build Linux VM library
+make dst        # Build Linux DST dedicated server library
+make dst-win64  # Cross-compile Win64 dbghelp.dll + install scripts
+make test       # Run automated test suite
 ```
 
----
+Useful environment variables (Windows & Linux):
+- `STARVEJIT_DST_DISABLE=1` — bypass injection and run Vanilla without uninstalling
+- `STARVEJIT_DST_JIT=0` — disable JIT compilation (interpreter mode only)
+
+</details>
 
 ## License & Acknowledgements
 
-Released under the [MIT License](LICENSE).
-
-StarveJIT is built upon [LuaJIT 2.1](https://luajit.org/) by Mike Pall and preserves all upstream LuaJIT, PUC-Rio Lua 5.1/5.2, and dlmalloc copyright notices (see [vm/COPYRIGHT](vm/COPYRIGHT)). Live DST gameplay verification is powered by [dst-debugger](https://github.com/f1sherb0y/dst-debugger).
+Released under the [MIT License](LICENSE). Built upon [LuaJIT 2.1](https://luajit.org/) with upstream copyright notices preserved (see [vm/COPYRIGHT](vm/COPYRIGHT)). Live DST verification is powered by [dst-debugger](https://github.com/f1sherb0y/dst-debugger).
