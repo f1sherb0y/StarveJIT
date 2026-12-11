@@ -22,7 +22,7 @@ Supported build: **DST Build 765779 (64-bit)** — Windows (Client & Self-Hosted
 
 Sustained stress test with 1,504 persistent active entities on screen (781 invincible multi-faction fighting mobs, 50 continuously firing Houndius Shootius turrets, 38 powered Winona's Catapults, 375 active critters, and 50 Scaled Furnaces plus bushes/flowers — zero extinguishing, zero freezing, zero deaths). 10s warmup followed by 20s pure steady-state recording using the same probe script (median of 3 runs):
 
-| Metric | Vanilla | HyperCore | LuaJIT2 | StarveJIT |
+| Metric | Vanilla | HyperCore | DontStarveLuaJIT2 | StarveJIT |
 | --- | --- | --- | --- | --- |
 | Server Tick Rate (TPS) | 3.0 FPS | 3.4 FPS | 4.3 FPS | **31.7 FPS** |
 | Server Avg Tick Time | 332.7 ms | 295.6 ms | 233.8 ms | **31.6 ms** |
@@ -33,7 +33,6 @@ Sustained stress test with 1,504 persistent active entities on screen (781 invin
 | Client P99 / Peak | 33.7 / 46.1 ms | 42.0 / 53.1 ms | 32.7 / 38.9 ms | **27.2 / 29.5 ms** |
 
 Tested builds (all default settings): Vanilla DST (Build 765779), HyperCore Server v1.6.0-beta6 + HyperSmooth Pro v3.0.0, DontStarveLuaJIT2 v3.6.1, and StarveJIT v1.0.0.
-*\* Tested on Linux Dedicated Server + Proton Win64 Client. DontStarveLuaJIT2's `Winmm.dll` proxy used a 1-byte Proton compatibility tweak to skip two missing legacy Wine exports (`WOWAppExit` / `mmDrvInstall`); its injector, LuaJIT VM, and all plugins ran unmodified.*
 
 ## Compatibility
 

@@ -12,7 +12,7 @@
     [th]指标[/th]
     [th]原版[/th]
     [th]HyperCore[/th]
-    [th]LuaJIT2[/th]
+    [th]DontStarveLuaJIT2[/th]
     [th]StarveJIT[/th]
 [/tr]
 [tr]
@@ -67,7 +67,6 @@
 [/table]
 
 对比版本：原版 DST（Build 765779）、HyperCore Server v1.6.0-beta6 + HyperSmooth Pro v3.0.0、DontStarveLuaJIT2 v3.6.1、StarveJIT v1.0.0（均为默认配置）。
-[i]* 测试环境为 Linux 专用服 + Proton Win64 客户端；DontStarveLuaJIT2 的客户端代理 Winmm.dll 在 Proton 下做了 1 字节跳过缺失导出（WOWAppExit / mmDrvInstall）的兼容处理，其注入器、LuaJIT 虚拟机与全部插件均为原版未修改。[/i]
 
 [h2]兼容性[/h2]
 [list]

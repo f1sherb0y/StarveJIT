@@ -22,7 +22,7 @@
 
 同屏常驻 1,504 个持续活跃实体（781 只多阵营无敌混战生物、50 座持续开火的眼球炮塔、38 台供电运行的投石机、375 只高频移动生物、50 座龙蝇火炉及浆果丛/花丛；无灭火、无冰冻、零减员）。生成后预热 10 秒，连续采集 20 秒纯稳态数据，同脚本各测 3 轮取中位数：
 
-| 指标 | 原版 | HyperCore | LuaJIT2 | StarveJIT |
+| 指标 | 原版 | HyperCore | DontStarveLuaJIT2 | StarveJIT |
 | --- | --- | --- | --- | --- |
 | 服务端帧率 (TPS) | 3.0 FPS | 3.4 FPS | 4.3 FPS | **31.7 FPS** |
 | 服务端平均帧耗时 | 332.7 ms | 295.6 ms | 233.8 ms | **31.6 ms** |
@@ -33,7 +33,6 @@
 | 客户端 P99 / 峰值耗时 | 33.7 / 46.1 ms | 42.0 / 53.1 ms | 32.7 / 38.9 ms | **27.2 / 29.5 ms** |
 
 对比版本：原版 DST（Build 765779）、HyperCore Server v1.6.0-beta6 + HyperSmooth Pro v3.0.0、DontStarveLuaJIT2 v3.6.1、StarveJIT v1.0.0（均为默认配置）。
-*\* 测试环境为 Linux 专用服 + Proton Win64 客户端；DontStarveLuaJIT2 的客户端代理 `Winmm.dll` 在 Proton 下做了 1 字节跳过缺失导出（`WOWAppExit` / `mmDrvInstall`）的兼容处理，其注入器、LuaJIT 虚拟机与全部插件均保持原版未修改。*
 
 ## 兼容性
 
