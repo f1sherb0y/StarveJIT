@@ -422,6 +422,10 @@ int sj_srv_createent_precheck(int has_ents_tab, int ents_has_mt,
                               int has_mt_ref, int has_str_entity);
 
 /* Opt 14 v4: RM3 Full Pipeline pure kernels */
+int sj_srv_rm3_ent_header_is_clean(uint8_t tag_dirty, uint8_t ent_flags,
+                                   uint64_t nv_count);
+int sj_srv_rm3_ent_postser_rearm_only(uint8_t tag_dirty, uint8_t ent_flags,
+                                      uint64_t nv_count);
 int sj_srv_rm3_postser_can_skip_clean(uint32_t last_mode, uint32_t bs_bits,
                                       uint8_t tag_dirty, uint8_t nv_ever_dirty);
 int sj_srv_ent_serialize_tags_encode(const uint32_t *cur, uint32_t n_cur,

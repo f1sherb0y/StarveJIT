@@ -1437,12 +1437,28 @@ static void test_rm3_v4_full_pipeline_kernels(void)
 
   printf("[20] Testing Opt 14 v4 RM3 Full Pipeline (PostSer skip, SerializeTags, BS copy)...\n");
 
-  /* 14D: PostSerialize clean-skip */
+  /* 14D: PostSerialize clean-skip + Win64 NetVar 0x1c1=0x02 re-arm guards */
   CHECK(sj_srv_rm3_postser_can_skip_clean(2u, 0u, 0u, 0u) == 1, "RM3 v4 clean PostSer skip");
   CHECK(sj_srv_rm3_postser_can_skip_clean(1u, 0u, 0u, 0u) == 0, "RM3 v4 initial mode no skip");
   CHECK(sj_srv_rm3_postser_can_skip_clean(2u, 16u, 0u, 0u) == 0, "RM3 v4 non-zero bits no skip");
   CHECK(sj_srv_rm3_postser_can_skip_clean(2u, 0u, 1u, 0u) == 0, "RM3 v4 dirty tags no skip");
   CHECK(sj_srv_rm3_postser_can_skip_clean(2u, 0u, 0u, 1u) == 0, "RM3 v4 dirty netvars no skip");
+
+  /* Regression: Win64 stock cEntity keeps ent[0x1c1]=0x02 armed; entities with
+     nv_count > 0 must NOT skip Serialize or PostSerialize while bit 0x02 is set,
+     while entities with nv_count == 0 or bit 0x02 cleared (0x00) may fast-path
+     (and PostSerialize must always re-arm ent[0x1c1]=0x02). */
+  CHECK(sj_srv_rm3_ent_header_is_clean(0u, 0x02u, 0ULL) == 1, "RM3 hdr clean: armed 0x02 + 0 netvars");
+  CHECK(sj_srv_rm3_ent_header_is_clean(0u, 0x02u, 42ULL) == 0, "RM3 hdr NOT clean: armed 0x02 + player_classified netvars");
+  CHECK(sj_srv_rm3_ent_header_is_clean(0u, 0x00u, 42ULL) == 1, "RM3 hdr clean: 0x00 after clean netvar scan");
+  CHECK(sj_srv_rm3_ent_header_is_clean(0u, 0x04u, 0ULL) == 0, "RM3 hdr NOT clean: non-netvar flag 0x04");
+  CHECK(sj_srv_rm3_ent_header_is_clean(1u, 0x00u, 0ULL) == 0, "RM3 hdr NOT clean: dirty tags");
+  CHECK(sj_srv_rm3_ent_postser_rearm_only(0u, 0x00u, 42ULL) == 1, "RM3 postser rearm-only: 0x00 with netvars");
+  CHECK(sj_srv_rm3_ent_postser_rearm_only(0u, 0x02u, 0ULL) == 1, "RM3 postser rearm-only: 0x02 with 0 netvars");
+  CHECK(sj_srv_rm3_ent_postser_rearm_only(0u, 0x02u, 42ULL) == 0, "RM3 postser MUST run stock: 0x02 with netvars");
+  CHECK(sj_srv_rm3_ent_postser_rearm_only(0u, 0x01u, 0ULL) == 0, "RM3 postser MUST run stock: bit 0x01 set");
+  CHECK(sj_srv_rm3_ent_postser_rearm_only(0u, 0x04u, 0ULL) == 0, "RM3 postser MUST run stock: bit 0x04 set");
+  CHECK(sj_srv_rm3_ent_postser_rearm_only(1u, 0x00u, 0ULL) == 0, "RM3 postser MUST run stock: dirty tags");
 
   /* 14F: Zero-alloc bit-exact cEntity::SerializeTags encoder */
   memset(buf, 0xff, sizeof(buf));

@@ -9664,6 +9664,37 @@ static inline void sj_srv_bs_write_aligned_zeros(uint8_t *bs, uint32_t nbytes)
 /* Opt 14 v4: RM3 Full Pipeline pure kernels */
 static int g_srv_rm3_full_enabled = 0;
 
+/* Stock Win64 cEntity (without Linux Opt 10 MarkDirty hook) relies on
+   ent[0x1c1] bit 1 (0x02) staying armed across ticks so cEntity::SerializeNetVars
+   scans mNetVars (size at ent+0x1b8). An entity's header/NetVars section is
+   guaranteed to emit 0 bits on incremental sync iff tags are clean, non-NetVar
+   dirty bits (0xfc) are 0, and either bit 1 (0x02) is 0 or nv_count == 0. */
+SJ_SRV_API int sj_srv_rm3_ent_header_is_clean(uint8_t tag_dirty,
+                                              uint8_t ent_flags,
+                                              uint64_t nv_count)
+{
+  if (tag_dirty != 0u) return 0;
+  if ((ent_flags & 0xfcu) != 0u) return 0;
+  if ((ent_flags & 0x02u) != 0u && nv_count != 0ULL) return 0;
+  return 1;
+}
+
+/* Stock Win64 cEntity::PostSerialize (0x1025f0) reduces strictly to
+   `ent[0x1c1] = 0x02u` (leaving ent[0x1c0] unchanged and skipping the mNetVars
+   RB-tree walk) iff tags are clean, all non-bit-1 flags (0xfd, including bit 0)
+   are 0, and either bit 1 (0x02) is 0 or nv_count == 0.
+   CRITICAL: Any caller skipping stock cEntity::PostSerialize MUST still write
+   `ent[0x1c1] = 0x02u` (matching 0x1027d6) so future NetVar updates replicate! */
+SJ_SRV_API int sj_srv_rm3_ent_postser_rearm_only(uint8_t tag_dirty,
+                                                 uint8_t ent_flags,
+                                                 uint64_t nv_count)
+{
+  if (tag_dirty != 0u) return 0;
+  if ((ent_flags & 0xfdu) != 0u) return 0;
+  if ((ent_flags & 0x02u) != 0u && nv_count != 0ULL) return 0;
+  return 1;
+}
+
 SJ_SRV_API int sj_srv_rm3_postser_can_skip_clean(uint32_t last_mode,
                                                  uint32_t bs_bits,
                                                  uint8_t tag_dirty,
@@ -9968,7 +9999,9 @@ static int sj_srv_netcomp_serialize_hook(void *rep_ptr, void *sp_ptr)
   *(uint32_t *)(rep + 0x2e8) = is_initial ? 1u : 2u; /* 1=initial, 2=incremental */
 
   /* 1. Entity tags & NetVars section (16-bit header). */
-  if (!is_initial && ent[0x198] == 0u && (ent[0x1c1] & 0xfeu) == 0u) {
+  if (!is_initial &&
+      sj_srv_rm3_ent_header_is_clean(ent[0x198], ent[0x1c1],
+                                     *(const uint64_t *)(ent + 0x1b8))) {
     pending_hdrs[n_pending++] = 0u;
   } else {
     uint32_t hdr_pos = 0u, bits_before, bits_after;
@@ -10085,35 +10118,43 @@ static void sj_srv_netcomp_postser_hook(void *rep_ptr)
   if (!ent || ent[0x20c] != 0u)
     return;
   /* Opt 14 v4: O(1) clean PostSerialize skip when incremental sync wrote 0 bits
-     and entity tags/NetVars are clean. */
-  if (g_srv_rm3_full_enabled &&
-      sj_srv_rm3_postser_can_skip_clean(*(const uint32_t *)(rep + 0x2e8),
-                                        *(const uint32_t *)(rep + 0x1c8),
-                                        ent[0x198], ent[0x1c1])) {
-    *(uint32_t *)(rep + 0x2e8) = 0u;
-    *(uint32_t *)(rep + 0x1c8) = 0u;
-    *(uint32_t *)(rep + 0x1d0) = 0u;
-    return;
-  }
+     and entity tags/NetVars only need the stock 0x1c1=0x02 re-arm. */
   {
-    void **cbeg = *(void ***)(ent + 0x100);
-    void **cend = *(void ***)(ent + 0x108);
-    for (; cbeg < cend; cbeg++) {
-      uint8_t *comp = (uint8_t *)(*cbeg);
-      if (sj_srv_rm3_comp_postser_inline(comp, g_srv_base))
-        continue;
-      {
-        void *const *vtbl = *(void *const *const *)comp;
-        void *net_if = ((comp_getnet_fn)vtbl[0x80 / sizeof(void *)])(comp);
-        if (net_if) {
-          void *const *nvtbl = *(void *const *const *)net_if;
-          ((comp_postser_fn)nvtbl[0xa8 / sizeof(void *)])(net_if);
+    int ent_rearm_only = sj_srv_rm3_ent_postser_rearm_only(
+        ent[0x198], ent[0x1c1], *(const uint64_t *)(ent + 0x1b8));
+    if (g_srv_rm3_full_enabled &&
+        sj_srv_rm3_postser_can_skip_clean(*(const uint32_t *)(rep + 0x2e8),
+                                          *(const uint32_t *)(rep + 0x1c8),
+                                          ent[0x198], ent_rearm_only ? 0u : 1u)) {
+      ent[0x1c1] = 0x02u; /* Match stock cEntity::PostSerialize (0x1027d6) re-arm! */
+      *(uint32_t *)(rep + 0x2e8) = 0u;
+      *(uint32_t *)(rep + 0x1c8) = 0u;
+      *(uint32_t *)(rep + 0x1d0) = 0u;
+      return;
+    }
+    {
+      void **cbeg = *(void ***)(ent + 0x100);
+      void **cend = *(void ***)(ent + 0x108);
+      for (; cbeg < cend; cbeg++) {
+        uint8_t *comp = (uint8_t *)(*cbeg);
+        if (sj_srv_rm3_comp_postser_inline(comp, g_srv_base))
+          continue;
+        {
+          void *const *vtbl = *(void *const *const *)comp;
+          void *net_if = ((comp_getnet_fn)vtbl[0x80 / sizeof(void *)])(comp);
+          if (net_if) {
+            void *const *nvtbl = *(void *const *const *)net_if;
+            ((comp_postser_fn)nvtbl[0xa8 / sizeof(void *)])(net_if);
+          }
         }
       }
     }
+    if (!g_srv_rm3_full_enabled || !ent_rearm_only) {
+      ((ent_postser_fn)(g_srv_base + SRV_RVA_ENT_POSTSER_FN))(ent);
+    } else {
+      ent[0x1c1] = 0x02u; /* Match stock cEntity::PostSerialize (0x1027d6) re-arm! */
+    }
   }
-  if (!g_srv_rm3_full_enabled || ent[0x198] != 0u || ent[0x1c1] != 0u)
-    ((ent_postser_fn)(g_srv_base + SRV_RVA_ENT_POSTSER_FN))(ent);
   if (*(const uint32_t *)(rep + 0x2e8) != 0u) {
     *(uint32_t *)(rep + 0x2e8) = 0u;
     /* Inline BitStream::Reset (0x325bc0): numberOfBitsUsed=0, readOffset=0 */
@@ -10324,7 +10365,8 @@ static int sj_srv_rm3_sendser_hook(void *conn, void *lsr, void *sp, uint64_t cur
 
       if (has_nid && !force_send && !is_init && !nm_cli && !ent_inv &&
           last_mode == 0u && bs_bits == 0u) {
-        if (ent[0x198] == 0u && (ent[0x1c1] & 0xfeu) == 0u) {
+        if (sj_srv_rm3_ent_header_is_clean(ent[0x198], ent[0x1c1],
+                                           *(const uint64_t *)(ent + 0x1b8))) {
           uint8_t *const *cb = *(uint8_t *const *const *)(ent + 0x100);
           uint8_t *const *ce = *(uint8_t *const *const *)(ent + 0x108);
           all_clean = 1;
