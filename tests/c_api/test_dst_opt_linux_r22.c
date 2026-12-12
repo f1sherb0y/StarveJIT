@@ -218,6 +218,55 @@ static void test_find_ent_reg_id(void)
 }
 
 /* 5. Opt 65D: Exact Pathfinder:IsClear option StringHash -> flags[0..5] mapping */
+/* A definite negative may avoid the host only when even the host's
+** timestamp writes would leave memory unchanged. */
+static void test_registered_query_empty(void)
+{
+  uint8_t entities[3][0x200] = {{0}};
+  void *a[] = {entities[0], entities[1]};
+  void *b[] = {entities[2]};
+  SjSpatialCell c[] = {
+    {-2,-1,b,b+1,b+1}, {-1,-2,b,b+1,b+1}, {-1,-1,a,a+2,a+2},
+    {-1,2,b,b+1,b+1},  {0,-3,b,b+1,b+1},  {0,0,b,b+1,b+1},
+    {2,0,b,b+1,b+1}
+  };
+  float pos[] = {-1.0f, 0.0f, -1.0f};
+  uint16_t key = 0x8017;
+  uint8_t old[sizeof entities];
+  unsigned i;
+#define EMPTY_QUERY(r) sj_registered_query_empty(c, c+7, 10.0f, pos, r, 23, 17)
+  memset(entities[0] + 0x100, 0xff, 16);
+  memset(entities[1] + 0x100, 0xff, 16);
+  memcpy(entities[0] + 0x10e, &key, 2);
+  memcpy(entities[1] + 0x100, &key, 2);
+  entities[0][0x11f] = entities[1][0x111] = 17;
+  for (i = 0; i < 2; ++i)
+    memcpy(entities[i] + 0x1e8, pos, sizeof pos);
+  memcpy(old, entities, sizeof entities);
+  CHECK(EMPTY_QUERY(0.0f), "zero-radius current negatives, first and last slot");
+  CHECK(!EMPTY_QUERY(2.0f), "uncached next column triggers host");
+  CHECK(EMPTY_QUERY(1.0f), "uncached outside sphere");
+  entities[2][0x1f4] = 1;
+  CHECK(EMPTY_QUERY(2.0f), "retired uncached entry ignored");
+  entities[2][0x1f4] = 0;
+  entities[0][0x11e] = 1;
+  CHECK(!EMPTY_QUERY(0.0f), "positive answer goes to stock sort");
+  entities[0][0x11e] = 0;
+  entities[1][0x111] = 16;
+  CHECK(!EMPTY_QUERY(0.0f), "timestamp refresh required");
+  entities[1][0x111] = 17;
+  CHECK(!memcmp(old, entities, sizeof entities), "probe is read only");
+  memcpy(entities[0] + 0x100, &key, 2);
+  entities[0][0x110] = 1;
+  entities[0][0x111] = 17;
+  CHECK(!EMPTY_QUERY(0.0f), "earliest duplicate ID wins");
+  CHECK(!EMPTY_QUERY(INFINITY) && !EMPTY_QUERY(NAN) && !EMPTY_QUERY(-1),
+        "invalid query goes to host");
+  CHECK(!sj_registered_query_empty(c, c+7, 10.0f, pos, 0, 0x7fff, 0),
+        "sentinel ID cannot match an empty slot");
+#undef EMPTY_QUERY
+}
+
 static void test_pathfinder_opt_slots(void)
 {
   CHECK(sj_pathfinder_opt_hash_to_slot(sj_string_hash_fast("ignorecreep")) == 0,
@@ -242,6 +291,7 @@ int main(void)
   test_anim_find_build_lookup();
   test_anim_find_anim_lookup();
   test_find_ent_reg_id();
+  test_registered_query_empty();
   test_pathfinder_opt_slots();
 
   if (g_fails == 0) {

@@ -116,6 +116,12 @@ return {
             ctx.assert_eq(p.components.inventory:GetEquippedItem(EQUIPSLOTS.HANDS), axe, "axe equipped")
 
             local axe_uses_before = axe.components.finiteuses:GetUses()
+            -- A chain-work mod can dig the new stump during finishedwork.
+            -- Observe the real transition before any automatic removal.
+            local became_stump = false
+            tree:ListenForEvent("workfinished", function(inst)
+                if inst:HasTag("stump") then became_stump = true end
+            end)
             local chops = 0
             while tree:IsValid() and not tree:HasTag("stump") and chops < 30 do
                 tree.components.workable:WorkedBy(p, 1)
@@ -124,7 +130,13 @@ return {
             end
             ctx.step(2)
             ctx.assert(chops > 0, "chopped tree at least once")
-            ctx.assert(tree:IsValid() and tree:HasTag("stump"), "evergreen turned into stump")
+            ctx.assert(became_stump, "evergreen turned into stump")
+            if TUNING.CHSWI_AUTO_REMOVE_STUMP then
+                ctx.assert(not tree:IsValid(), "chain work removed the chopped stump")
+                -- Exercise digging independently with the same installed mods.
+                tree = ctx.spawn("evergreen_stump", 4, 0)
+            end
+            ctx.assert(tree:IsValid() and tree:HasTag("stump"), "stump ready to dig")
             ctx.assert(axe.components.finiteuses:GetUses() < axe_uses_before, "axe lost durability from chopping")
 
             local logs = track_nearby_prefab(ctx, ax + 4, az, 8, "log")

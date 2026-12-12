@@ -226,6 +226,122 @@ static void test_find_ent_scan_cells_raw(void)
                                     NULL, 0, NULL, 0, NULL, 0, out, 8) == 0);
 }
 
+/* Reuse one cell across changing tag constraints, removals, retirement,
+** movement and a positional refill. Distances collide intentionally. */
+static void test_sparse_candidates(void)
+{
+  enum { N = 128 };
+  FakeEnt512 ents[N];
+  void *ptrs[N];
+  uint32_t first[] = { 11u }, second[] = { 22u };
+  uint32_t pair[] = { 11u, 22u }, both[] = { 11u, 22u, 33u };
+  SjFindEntItem out[N];
+  SjSpatialCell cell;
+  unsigned i;
+  memset(&cell, 0, sizeof(cell));
+  for (i = 0; i < N; ++i) {
+    ptrs[i] = &ents[i];
+    init_fake_ent(&ents[i], 2000u + i, 1, 0, 0, 0, both+2, 1);
+  }
+  cell.begin = ptrs;
+  cell.end = cell.cap = ptrs + N;
+  sj_fe_test_snapshots(1);
+#define SCAN(qx, r, m, nm, c, nc, o, no) \
+  sj_find_ent_scan_cells_raw(&cell, &cell+1, 32, qx, 0, 0, r, \
+                             m, nm, c, nc, o, no, out, N)
+  for (i = 0; i < 3; ++i)
+    assert(SCAN(0, 2, NULL, 0, NULL, 0, pair, 2) == 0);
+  assert(sj_fe_test_index_calls() == 2);
+  /* The first addition invalidates the empty pair result immediately. */
+  init_fake_ent(&ents[83], 2083, 1, 0, 0, 0, second, 1);
+  sj_fe_test_add_tag(22u);
+  assert(SCAN(0, 2, NULL, 0, NULL, 0, pair, 2) == 1 && out[0].guid == 2083u);
+  init_fake_ent(&ents[2], 2002, 1, 0, 0, 0, first, 1);
+  sj_fe_test_add_tag(11u);
+  assert(SCAN(0, 2, NULL, 0, NULL, 0, pair, 2) == 2);
+  assert(out[0].guid == 2002u && out[1].guid == 2083u);
+  sj_fe_test_snapshots(1);
+  for (i = 0; i < 3; ++i)
+    assert(SCAN(0, 2, NULL, 0, NULL, 0, pair, 2) == 2);
+  assert(out[0].guid == 2002u && out[1].guid == 2083u);
+  assert(SCAN(4, 1, NULL, 0, NULL, 0, pair, 2) == 0);
+  assert(SCAN(1, 0, NULL, 0, first, 1, pair, 2) == 1 && out[0].guid == 2083u);
+  assert(SCAN(1, 0, first, 1, NULL, 0, NULL, 0) == 1 && out[0].guid == 2002u);
+  assert(SCAN(0, 2, first, 1, NULL, 0, second, 1) == 0);
+  ents[83].raw[0x1f4] = 1;
+  assert(SCAN(0, 2, NULL, 0, NULL, 0, pair, 2) == 1 && out[0].guid == 2002u);
+  *(uint32_t *)(ents[2].raw + 0x160) = 0;
+  assert(SCAN(0, 2, NULL, 0, NULL, 0, pair, 2) == 0);
+  /* Simulate a cell refill with the same backing array and a new member
+  ** at a different index. Stale positions must never survive the refill. */
+  init_fake_ent(&ents[7], 2007, 3, 0, 0, 0, first, 1);
+  sj_fe_test_move_cell(cell.cx, cell.cz);
+  for (i = 0; i < 3; i++) {
+    assert(SCAN(0, 3, NULL, 0, NULL, 0, pair, 2) == 1 && out[0].guid == 2007u);
+    assert(SCAN(0, 2, NULL, 0, NULL, 0, pair, 2) == 0);
+    assert(SCAN(0, 5, both+2, 1, NULL, 0, NULL, 0) == N - 3);
+  }
+  for (i = 0; i < 12; ++i) {
+    uint32_t more[] = { 131u+i, 11u };
+    assert(SCAN(0, 4, NULL, 0, NULL, 0, more, 2) == 1 && out[0].guid == 2007u);
+  }
+#undef SCAN
+  sj_fe_test_snapshots(0);
+}
+
+/* Compare the capped API with first overflow, repeated growth and reuse.
+** Distances intentionally collide. Preserve the original encounter order
+** before sorting as well as the final sorted GUID sequence. */
+static void test_growing_find_ent_scan(void)
+{
+  enum { N = 1504 };
+  FakeEnt512 *ents = calloc(N, sizeof(*ents));
+  void *ptrs[N];
+  SjSpatialCell cell = {0};
+  SjFindEntItem expected[N], local[1024];
+  SjFindEntBuffer buf = { NULL, 0 };
+  size_t i, n;
+  assert(ents);
+  for (i = 0; i < N; i++) {
+    ptrs[i] = &ents[i];
+    init_fake_ent(&ents[i], 0x81000000u + (uint32_t)i * 4711u,
+                  (float)(i % 7), 0, 0, 0, NULL, 0);
+  }
+  cell.begin = ptrs;
+  cell.end = cell.cap = ptrs + N;
+  n = sj_find_ent_scan_cells_raw(&cell, &cell+1, 16, 0, 0, 0, 8,
+                                  NULL, 0, NULL, 0, NULL, 0, expected, N);
+  assert(n == N);
+  cell.end = ptrs + 1024;
+  n = sj_find_ent_scan_cells_grow(&cell, &cell+1, 16, 0, 0, 0, 8,
+                                   NULL, 0, NULL, 0, NULL, 0, local, 1024, &buf);
+  assert(n == 1024 && buf.items == NULL);
+  cell.end = ptrs + N;
+  for (i = 0; i < 2; i++) {
+    size_t initial = i ? 1 : 1024;
+    SjFindEntItem *saved;
+    n = sj_find_ent_scan_cells_grow(&cell, &cell+1, 16, 0, 0, 0, 8,
+                                     NULL, 0, NULL, 0, NULL, 0, local, initial, &buf);
+    assert(n == N && buf.capacity >= N && buf.items != NULL);
+    assert(!memcmp(expected, buf.items, sizeof(expected)));
+    saved = buf.items;
+    n = sj_find_ent_scan_cells_grow(&cell, &cell+1, 16, 0, 0, 0, 8,
+                                     NULL, 0, NULL, 0, NULL, 0, local, initial, &buf);
+    assert(n == N && buf.items == saved);
+    assert(!memcmp(expected, buf.items, sizeof(expected)));
+    if (!i) {
+      free(buf.items);
+      buf.items = NULL;
+      buf.capacity = 0;
+    }
+  }
+  sj_find_ent_sort_items(expected, N);
+  sj_find_ent_sort_items(buf.items, N);
+  assert(!memcmp(expected, buf.items, sizeof(expected)));
+  free(buf.items);
+  free(ents);
+}
+
 /* ------------------------------------------------------------------------- */
 /* 2. Opt 60B: Fat-margin AABB inflation & batch PhysDefer drain             */
 /* ------------------------------------------------------------------------- */
@@ -526,6 +642,8 @@ int main(void)
   test_find_ent_tags_and_classified();
   test_find_ent_sort_items();
   test_find_ent_scan_cells_raw();
+  test_growing_find_ent_scan();
+  test_sparse_candidates();
   test_bullet_v5_kernels();
   test_sh_cell_mru();
   test_sh_rbtree_find_ptr();

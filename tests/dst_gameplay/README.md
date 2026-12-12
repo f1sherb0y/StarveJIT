@@ -4,6 +4,10 @@ End-to-end live gameplay verification suite for **StarveJIT** running against a 
 
 Every scene executes on the live server with the connected Win64 Client camera focused on the action, exercising real client-server entity replication, RM3 NetVars, StateGraphs, AI brains, combat, crafting, bosses, sailing, and Win64 Client rendering (`dbghelp.dll`) on screen.
 
+For performance testing, see the [visible-client stress runner](stress/README.md) and [765779 measurements](../../docs/stress-765779.md). Use a disposable arena and review both endpoint activity and the screenshots.
+
+The suite checks the debugger timeline and new lines in the local game logs across all active shards, including time spent migrating. The exit code can indicate failure even when each scene passes. Check `suite_errors` in the JSON report for errors outside individual scenes. The per-scene crash counters cover only that scene's active shard and the client.
+
 ## Quick Start
 
 1. Start the live Server + Win64 Client rig (if not already running):

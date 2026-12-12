@@ -1,6 +1,6 @@
 /*
 ** Standalone host C unit tests for StarveJIT Linux Server Engine Optimizations
-** Round 9 (Opts 37-41):
+** Round 9 (Opts 37-40):
 **   - Opt 37:  SG/Brain-aware PushEvent skip decision kernel
 **              (`sj_push_event_skip_decide_ex`)
 **   - Opt 38:  O(1) noop-pool check (`sj_postupdate_pool_is_noop`) &
@@ -11,8 +11,6 @@
 **   - Opt 40:  TagSet sorted binary-search & early-exit remove
 **              (`sj_tagset_contains_u32`, `sj_tagset_try_remove_u32`) &
 **              AnimState RGBA unchanged skip (`sj_anim_colour_unchanged`)
-**   - Opt 41:  Traceable SpawnPrefab wrapper fast-path gate
-**              (`sj_spawn_wrapper_should_fastpath`)
 */
 
 #define _GNU_SOURCE
@@ -385,37 +383,13 @@ static void test_opt40_tag_anim_fast(void)
   printf("  [PASS] Opt 40: TagSet early-exit & AnimState RGBA unchanged skip\n");
 }
 
-/* =========================================================================
-** Test 5: Opt 41 — Traceable SpawnPrefab Fast-Path Gate
-** ========================================================================= */
-static void test_opt41_spawn_traceable(void)
-{
-  int skin, sid, creator, is_str, can_fast;
-  for (skin = 0; skin <= 1; skin++) {
-    for (sid = 0; sid <= 1; sid++) {
-      for (creator = 0; creator <= 1; creator++) {
-        for (is_str = 0; is_str <= 1; is_str++) {
-          for (can_fast = 0; can_fast <= 1; can_fast++) {
-            int expected = (!skin && !sid && !creator && is_str && can_fast) ? 1 : 0;
-            int got = sj_spawn_wrapper_should_fastpath(
-                skin, sid, creator, is_str, can_fast);
-            assert(got == expected);
-          }
-        }
-      }
-    }
-  }
-  printf("  [PASS] Opt 41: traceable SpawnPrefab fast-path decision gate\n");
-}
-
 int main(void)
 {
-  printf("Running StarveJIT Linux Server Engine Opts Round 9 unit tests (Opts 37-41)...\n");
+  printf("Running StarveJIT Linux Server Engine Opts Round 9 unit tests (Opts 37-40)...\n");
   test_opt37_evfast_sg_brain();
   test_opt38_empu_headless();
   test_opt39_slab_rbtree_vis();
   test_opt40_tag_anim_fast();
-  test_opt41_spawn_traceable();
   printf("ALL ROUND 9 ENGINE OPT UNIT TESTS PASSED!\n");
   return 0;
 }

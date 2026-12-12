@@ -347,7 +347,6 @@ for attempt in range(1, 4):
     env["LD_PRELOAD"] = f"{src_work}/lib/libstarvejit_dst.so"
     env["LD_LIBRARY_PATH"] = f"{src_work}/lib:" + env.get("LD_LIBRARY_PATH", "")
     env["STARVEJIT_MJIT"] = "1"
-    env["STARVEJIT_DST_OPT_CORE_FAST"] = "0"
     cmd = [
         "taskset", "-c", cpus,
         "./dontstarve_dedicated_server_nullrenderer_x64",
@@ -388,8 +387,10 @@ for attempt in range(1, 4):
             p.terminate()
             break
     rc = p.wait(timeout=30)
-    if done:
+    # Profile counters are flushed on normal exit, after TRAIN_ALL_DONE.
+    if done and rc == 0:
         break
+    done = False
     print(f"  [DST] Attempt {attempt} incomplete (rc={rc}, booted={booted}), retrying...", flush=True)
     for tl in tail[-25:]:
         print("    [DST-TAIL]", tl, flush=True)

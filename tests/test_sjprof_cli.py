@@ -138,6 +138,23 @@ def test_cli_end_to_end():
         except ValueError:
             pass
 
+        # Frames-only must still observe engine Update pairs, with no zone events.
+        frames_only = td_p / "frames_only.sjprof"
+        run_cmd([str(SJ_BIN), "-e",
+                 "local p=starvejit.profiler; assert(p.start{frames=true,zones=false,"
+                 "vm=false,sample_us=0,alloc_bytes=0}); "
+                 "for i=1,3 do p.push('Update'); p.push('nested'); p.pop(); p.pop() end; "
+                 f"assert(p.stop({sjprof._lua_quote(str(frames_only))}))"])
+        data = sjprof.parse_sjprof(frames_only)
+        assert len(data.frames) == 3
+        assert not any(e.kind == 1 for th in data.threads for e in th.events)
+        for i, frame in enumerate(data.frames):
+            frame.wall_ns = 29_999_999 + i
+            frame.ts_ns = (i + 1) * 30_000_000
+        metrics = sjprof.analyze_frames(data)
+        assert metrics["over_30ms"] == 2 and metrics["over_33ms"] == 0
+        assert metrics["cadence"]["dt_over_30ms"] == 2
+
         # 8. Regression: live dump duration > 0, NaN/Inf counters & invalid UTF-8 in JSON,
         #    explicit `--html <path>`, arg[0] preservation, and XSS-safe HTML escaping!
         edge_script = td_p / "edge_check.lua"

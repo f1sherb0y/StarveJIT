@@ -93,6 +93,26 @@ int main(int argc, char **argv)
   assert(L != NULL);
   luaL_openlibs(L);
 
+  /* Simulate the host's paired zones outside any Lua call. A diagnostic
+     callback can itself enter engine zones or raise an error. */
+  assert(luaL_dostring(L,
+    "local p = starvejit.profiler; observed = ''\n"
+    "assert(p.start({zones=false, frames=true, vm=false, sample_us=0,\n"
+    "  network_observer=function(entering)\n"
+    "    observed = observed .. (entering and 'in' or 'out')\n"
+    "    p.push('nested'); p.pop()\n"
+    "    if not entering then error('observer failure') end\n"
+    "  end}))") == 0);
+  starvejit_profiler_zone_push("Update", __FILE__, __LINE__, 0);
+  starvejit_profiler_zone_push("cNetworkManager::Update", __FILE__, __LINE__, 0);
+  starvejit_profiler_zone_pop();
+  starvejit_profiler_zone_pop();
+  assert(lua_gettop(L) == 0);
+  assert(luaL_dostring(L,
+    "local p = starvejit.profiler; local r = p.stop()\n"
+    "assert(observed == 'inout' and r.observer_errors == 1 and r.frame_count == 1)\n"
+    "p.reset()") == 0);
+
   for (int cycle = 0; cycle < 12; cycle++) {
     const char *script =
       "local out_p, live_p = ...\n"

@@ -69,8 +69,19 @@ def wine_env():
     return env
 
 
+def capture(cmd, env, timeout, cwd=None):
+    # Wine services can inherit pipe writers after the test executable exits.
+    # Wait for the executable itself, without waiting for unrelated pipe EOF.
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as out, \
+            tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as err:
+        res = subprocess.run(cmd, stdout=out, stderr=err, env=env, timeout=timeout, cwd=cwd)
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(cmd, res.returncode, out.read(), err.read())
+
+
 def run(cmd, env=None, timeout=60):
-    res = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=timeout)
+    res = capture(cmd, env, timeout)
     if res.returncode != 0:
         raise RuntimeError(
             f"Command failed ({res.returncode}): {' '.join(cmd)}\n"
@@ -185,6 +196,22 @@ def test_jit_speedup():
     print(f"  [PASS] Win64 JIT active & fast: JIT={dt_jit:.4f}s vs interp={dt_int:.4f}s ({ratio:.1f}x speedup)")
 
 
+def test_win64_gather():
+    with tempfile.TemporaryDirectory() as td:
+        for name, marker in (("test_win64_gather", "WIN_GATHER_OK"),
+                             ("test_guid_lookup", "GUID_LOOKUP_OK"),
+                             ("test_r13_core_fast_c", "R13_CORE_FAST_C_OK")):
+            exe = os.path.join(td, name + ".exe")
+            run([WIN64_CC, "-O2", "-fno-strict-aliasing", "-DSTARVEJIT=1",
+                 "-DLUAJIT_DISABLE_FFI", "-I" + os.path.join(ROOT, "vm", "src"),
+                 "-I" + os.path.join(ROOT, "dst"),
+                 os.path.join(ROOT, "tests", "c_api", name + ".c"),
+                 os.path.join(ROOT, "lib", "libstarvejit_win64.a"),
+                 "-static-libgcc", "-lm", "-o", exe])
+            assert marker in run([WINE, exe], env=wine_env())
+    print("  [PASS] Win64 ordered GUID gathers, rebinding and Lua method identity")
+
+
 def test_dbghelp_proxy():
     if not os.path.isfile(PROXY_DLL) or not WIN64_CC:
         print("  [SKIP] Win64 dbghelp.dll proxy forwarding test (missing dbghelp.dll or mingw gcc)")
@@ -238,15 +265,13 @@ int main(void) {
         run([WIN64_CC, "-O2", c_path, "-ldbghelp", "-o", exe_path])
         env = wine_env()
         env["WINEDLLOVERRIDES"] = "dbghelp=n,b"
-        res = subprocess.run([WINE, exe_path], cwd=pdir, env=env,
-                             capture_output=True, text=True, timeout=30)
+        res = capture([WINE, exe_path], cwd=pdir, env=env, timeout=30)
         assert res.returncode == 0, f"dbghelp proxy test failed ({res.returncode}): {res.stdout}\n{res.stderr}"
         assert "PROXY_OK" in res.stdout, f"Missing PROXY_OK: {res.stdout}"
         # Also verify native-only override (no builtin system32 dbghelp) returns cleanly without infinite loop
         env_n = wine_env()
         env_n["WINEDLLOVERRIDES"] = "dbghelp=n"
-        res_n = subprocess.run([WINE, exe_path], cwd=pdir, env=env_n,
-                               capture_output=True, text=True, timeout=15)
+        res_n = capture([WINE, exe_path], cwd=pdir, env=env_n, timeout=15)
         assert res_n.returncode == 12, f"Expected clean rc=12 with dbghelp=n, got {res_n.returncode}"
     print("  [PASS] Win64 dbghelp.dll proxy forwarding (SymInitialize, 7-arg MiniDumpWriteDump + callback, SymCleanup, no-loop guard)")
 
@@ -354,6 +379,7 @@ def main():
     test_hostile_luac()
     test_cross_vm_dump_and_260k()
     test_jit_speedup()
+    test_win64_gather()
     test_dbghelp_proxy()
     test_install_uninstall_scripts()
     print("=== ALL WIN64 CONFORMANCE TESTS PASSED! ===")

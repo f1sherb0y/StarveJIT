@@ -1164,12 +1164,14 @@ def analyze_frames(prof: ProfileData, top_spikes: int = 8) -> dict[str, Any]:
             "dt_p95_ms": dts_sorted[(m * 95) // 100] / 1e6,
             "dt_p99_ms": dts_sorted[(m * 99) // 100] / 1e6,
             "dt_max_ms": dts_sorted[-1] / 1e6,
+            "dt_over_30ms": sum(1 for d in dts_sorted if d >= 30_000_000),
             "dt_over_33ms": sum(1 for d in dts_sorted if d >= 33_333_333),
             "dt_over_50ms": sum(1 for d in dts_sorted if d >= 50_000_000),
             "dt_over_100ms": sum(1 for d in dts_sorted if d >= 100_000_000),
             "gap_avg_ms": gap_avg / 1e6,
             "gap_p95_ms": gaps_sorted[(m * 95) // 100] / 1e6,
             "gap_max_ms": gaps_sorted[-1] / 1e6,
+            "gap_over_30ms": sum(1 for g in gaps_sorted if g >= 30_000_000),
             "gap_over_33ms": sum(1 for g in gaps_sorted if g >= 33_333_333),
             "gap_over_50ms": sum(1 for g in gaps_sorted if g >= 50_000_000),
             "gap_over_100ms": sum(1 for g in gaps_sorted if g >= 100_000_000),
@@ -1276,6 +1278,7 @@ def analyze_frames(prof: ProfileData, top_spikes: int = 8) -> dict[str, Any]:
         "p95_ms": walls[(n * 95) // 100] / 1e6,
         "p99_ms": walls[(n * 99) // 100] / 1e6,
         "max_ms": walls[-1] / 1e6,
+        "over_30ms": sum(1 for w in walls if w >= 30_000_000),
         "over_33ms": over33,
         "over_50ms": over50,
         "over_100ms": over100,
@@ -1339,7 +1342,7 @@ def format_report(prof: ProfileData, top_n: int = 20, sort_by: str = "self", top
         lines.append(
             f"  Update P50: {fr['p50_ms']:.2f}ms | P90: {fr['p90_ms']:.2f}ms | P95: {fr['p95_ms']:.2f}ms | "
             f"P99: {fr['p99_ms']:.2f}ms | Max: {fr['max_ms']:.2f}ms | "
-            f">33ms: {fr['over_33ms']} | >50ms: {fr['over_50ms']} | >100ms: {fr['over_100ms']}"
+            f">=30ms: {fr['over_30ms']} | >=33.333ms: {fr['over_33ms']} | >=50ms: {fr['over_50ms']} | >=100ms: {fr['over_100ms']}"
         )
         cad = fr.get("cadence") or {}
         if cad.get("intervals", 0) > 0:
@@ -1347,12 +1350,12 @@ def format_report(prof: ProfileData, top_n: int = 20, sort_by: str = "self", top
                 f"  Cadence (dt): {cad['fps_avg']:.1f} FPS avg | dt Avg: {cad['dt_avg_ms']:.2f}ms | "
                 f"P50: {cad['dt_p50_ms']:.2f}ms | P95: {cad['dt_p95_ms']:.2f}ms | "
                 f"P99: {cad['dt_p99_ms']:.2f}ms | Max: {cad['dt_max_ms']:.2f}ms | "
-                f">33ms: {cad['dt_over_33ms']} | >50ms: {cad['dt_over_50ms']} | >100ms: {cad['dt_over_100ms']}"
+                f">=30ms: {cad['dt_over_30ms']} | >=33.333ms: {cad['dt_over_33ms']} | >=50ms: {cad['dt_over_50ms']} | >=100ms: {cad['dt_over_100ms']}"
             )
             lines.append(
                 f"  Inter-Frame Gap (outside Update): Avg: {cad['gap_avg_ms']:.2f}ms | "
                 f"P95: {cad['gap_p95_ms']:.2f}ms | Max: {cad['gap_max_ms']:.2f}ms | "
-                f">33.3ms: {cad['gap_over_33ms']} | >50ms: {cad['gap_over_50ms']} | >100ms: {cad['gap_over_100ms']}"
+                f">=30ms: {cad['gap_over_30ms']} | >=33.333ms: {cad['gap_over_33ms']} | >=50ms: {cad['gap_over_50ms']} | >=100ms: {cad['gap_over_100ms']}"
             )
         lines.append("  Worst Spike Frames (Update duration):")
         for sp in fr["spikes"]:

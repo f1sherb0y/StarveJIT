@@ -1,20 +1,6 @@
-/* Track 13A DST VM Core Fast-Primitives C-API + Lua Parity & Stress Suite:
- *
- * Tests all 7 core primitives installed by starvejit_install_dst_core_fast(L):
- *   1. EntityScript.ListenForEvent
- *   2. EntityScript.RemoveEventCallback
- *   3. EntityScript.PushEvent_Internal / PushEvent / PushEventImmediate
- *   4. BehaviourNode.Stop (+ ClassRegistry subclass propagation)
- *   5. Periodic.Cancel + Scheduler.ExecutePeriodic / ExecuteInTime
- *   6. ModManager.GetPostInitFns
- *   7. EntityScript.AddComponent + ReplicateComponent + RegisterComponentActions
- *      + Fast Class instantiation & per-class (asize, hbits) learning
- *
- * Plus:
- *   - STARVEJIT_DST_OPT_CORE_FAST=0 kill-switch & idempotency
- *   - Stock chunkname identity guard (mod overrides NOT replaced!)
- *   - Vanilla vs Fast 100% behavioral parity (JIT ON and JIT OFF)
- *   - Heavy GC & write-barrier stress (passes under -DLUA_USE_ASSERT!)
+/* Lua method identity and behavioral parity across the old installer ABI.
+ * Exercise event and component mutations, iterator order, scheduler overrides,
+ * upvalue changes and heavy collections with the interpreter and JIT.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,10 +11,6 @@
 #include "lauxlib.h"
 #include "lualib.h"
 #include "luajit.h"
-
-#ifndef STARVEJIT_HAS_DST_CORE_FAST
-#error "STARVEJIT_HAS_DST_CORE_FAST must be defined in luajit.h"
-#endif
 
 #define CHECK(cond) do { \
   if (!(cond)) { \
@@ -496,56 +478,65 @@ static lua_State *make_dst_vm(int jit_on)
 /* =========================================================================
  * Test 1: Env var gate, Idempotency, Mod-Override Protection
  * ========================================================================= */
+static void set_legacy_option(const char *value)
+{
+#ifdef _WIN32
+  CHECK(_putenv_s("STARVEJIT_DST_OPT_CORE_FAST", value ? value : "") == 0);
+#else
+  if (value) CHECK(setenv("STARVEJIT_DST_OPT_CORE_FAST", value, 1) == 0);
+  else CHECK(unsetenv("STARVEJIT_DST_OPT_CORE_FAST") == 0);
+#endif
+}
+
 static void test_install_gating_and_identity(void)
 {
+  int i, n1;
   lua_State *L;
-  int n1, n2;
-
-  /* 1a. STARVEJIT_DST_OPT_CORE_FAST=0 disables install completely. */
-  setenv("STARVEJIT_DST_OPT_CORE_FAST", "0", 1);
-  L = make_dst_vm(1);
-  CHECK(starvejit_install_dst_core_fast(L) == 0);
-  run_chunk(L,
-    "assert(debug.getinfo(EntityScript.ListenForEvent, 'S').what == 'Lua')\n"
-    "assert(debug.getinfo(EntityScript.AddComponent, 'S').what == 'Lua')\n"
-    "assert(debug.getinfo(BehaviourNode.Stop, 'S').what == 'Lua')\n"
-    "assert(debug.getinfo(Periodic.Cancel, 'S').what == 'Lua')\n"
-    "assert(debug.getinfo(ModManager.GetPostInitFns, 'S').what == 'Lua')\n",
-    "=test_disabled");
-  lua_close(L);
-
-  /* 1b. Default ON installs all 13 hooks and is idempotent. */
-  unsetenv("STARVEJIT_DST_OPT_CORE_FAST");
-  L = make_dst_vm(1);
-  n1 = starvejit_install_dst_core_fast(L);
-  CHECK(n1 == 13);
-  run_chunk(L,
-    "assert(debug.getinfo(EntityScript.ListenForEvent, 'S').what == 'C')\n"
-    "assert(debug.getinfo(EntityScript.RemoveEventCallback, 'S').what == 'C')\n"
-    "assert(debug.getinfo(EntityScript.PushEvent_Internal, 'S').what == 'C')\n"
-    "assert(debug.getinfo(EntityScript.PushEvent, 'S').what == 'C')\n"
-    "assert(debug.getinfo(EntityScript.PushEventImmediate, 'S').what == 'C')\n"
-    "assert(debug.getinfo(BehaviourNode.Stop, 'S').what == 'C')\n"
-    "assert(debug.getinfo(PriorityNode.Stop, 'S').what == 'C')\n"
-    "assert(debug.getinfo(SequenceNode.Stop, 'S').what == 'C')\n"
-    "assert(debug.getinfo(CustomStopNode.Stop, 'S').what == 'Lua')\n"
-    "assert(debug.getinfo(Periodic.Cancel, 'S').what == 'C')\n"
-    "assert(debug.getinfo(scheduler.ExecutePeriodic, 'S').what == 'C')\n"
-    "assert(debug.getinfo(scheduler.ExecuteInTime, 'S').what == 'C')\n"
-    "assert(debug.getinfo(ModManager.GetPostInitFns, 'S').what == 'C')\n"
-    "assert(debug.getinfo(EntityScript.ReplicateComponent, 'S').what == 'C')\n"
-    "assert(debug.getinfo(EntityScript.RegisterComponentActions, 'S').what == 'C')\n"
-    "assert(debug.getinfo(EntityScript.AddComponent, 'S').what == 'C')\n"
-    "_G._f1 = EntityScript.ListenForEvent\n"
-    "_G._f2 = EntityScript.AddComponent\n",
-    "=test_installed");
-  n2 = starvejit_install_dst_core_fast(L);
-  CHECK(n2 == n1);
-  run_chunk(L,
-    "assert(EntityScript.ListenForEvent == _G._f1)\n"
-    "assert(EntityScript.AddComponent == _G._f2)\n",
-    "=test_idempotent");
-  lua_close(L);
+  const char *cases[] = {NULL, "0", "1"};
+  for (i = 0; i < 3; ++i) {
+    int top;
+    set_legacy_option(cases[i]);
+    L = make_dst_vm(1);
+    run_chunk(L,
+      "local function current() return {\n"
+      "  EntityScript.ListenForEvent, EntityScript.RemoveEventCallback,\n"
+      "  EntityScript.PushEvent_Internal, EntityScript.PushEvent,\n"
+      "  EntityScript.PushEventImmediate, EntityScript.ReplicateComponent,\n"
+      "  EntityScript.RegisterComponentActions, EntityScript.AddComponent,\n"
+      "  Periodic.Cancel, scheduler.ExecutePeriodic, scheduler.ExecuteInTime,\n"
+      "  ModManager.GetPostInitFns, BehaviourNode.Stop, PriorityNode.Stop,\n"
+      "  SequenceNode.Stop, CustomStopNode.Stop } end\n"
+      "local saved=current() assert(#saved==16)\n"
+      "local name,helper=debug.getupvalue(saved[1],1) assert(name=='AddListener')\n"
+      "function verify_methods()\n"
+      "  local live=current()\n"
+      "  for i=1,#saved do\n"
+      "    assert(rawequal(saved[i],live[i]), 'method replaced '..i)\n"
+      "    assert(debug.getinfo(live[i],'S').what=='Lua')\n"
+      "  end\n"
+      "  local n,v=debug.getupvalue(live[1],1) assert(n==name and v==helper)\n"
+      "end\n"
+      "verify_methods()\n", "=before_install");
+    lua_getglobal(L, "EntityScript");
+    lua_getfield(L, -1, "AddComponent");
+    top = lua_gettop(L);
+    CHECK(starvejit_install_dst_core_fast(L) == 0);
+    CHECK(starvejit_is_dst_core_fast_fn(L, -1) == 0);
+    CHECK(lua_gettop(L) == top && !lua_iscfunction(L, -1));
+    lua_pop(L, 2);
+    run_chunk(L,
+      "verify_methods()\n"
+      "local e=EntityScript() local count=0\n"
+      "local function cb() count=count+1 end\n"
+      "for i=1,500 do e:ListenForEvent('x',cb) e:PushEvent('x')\n"
+      "  e:RemoveEventCallback('x',cb) end\n"
+      "assert(count==500) collectgarbage('collect') verify_methods()\n",
+      "=after_warmup");
+    CHECK(starvejit_install_dst_core_fast(L) == 0);
+    run_chunk(L, "verify_methods()", "=repeat_install");
+    lua_close(L);
+  }
+  set_legacy_option(NULL);
 
   /* 1c. Mod overrides (even with matching basename under mods/) are NOT replaced! */
   L = make_dst_vm(1);
@@ -556,7 +547,7 @@ static void test_install_gating_and_identity(void)
     "function BehaviourNode:Stop() _G.MOD_STOP = true end\n",
     "@my_mod.lua");
   n1 = starvejit_install_dst_core_fast(L);
-  CHECK(n1 == 11);  /* 13 - 2 mod-overridden methods */
+  CHECK(n1 == 0);
   run_chunk(L,
     "assert(debug.getinfo(EntityScript.ListenForEvent, 'S').what == 'Lua')\n"
     "assert(debug.getinfo(BehaviourNode.Stop, 'S').what == 'Lua')\n"
@@ -566,11 +557,11 @@ static void test_install_gating_and_identity(void)
     "=test_mod_guard");
   lua_close(L);
 
-  printf("  [OK] Test 1: install gating, idempotency, mod-override protection\n");
+  printf("  [OK] Test 1: Lua function identity, warmup and mod overrides\n");
 }
 
 /* =========================================================================
- * Comprehensive Parity Suite run on BOTH vanilla VM and fast VM
+ * Compare normal dispatch with calls through the retired installer ABI
  * ========================================================================= */
 static const char *LUA_PARITY_SCENARIO =
   "local log = {}\n"
@@ -764,6 +755,30 @@ static const char *LUA_PARITY_SCENARIO =
   "  mroot.OnStop = function(self) table.insert(mut_log, 'MROOT'); self.children = { mc2 } end\n"
   "  mroot:Stop()\n"
   "  emit('bn_mut=' .. table.concat(mut_log, ','))\n"
+  "  -- Lua looks up OnStop twice and resolves ipairs after the callback.\n"
+  "  local log, saved, root = {}, ipairs, {}\n"
+  "  local kids = setmetatable({mc1}, {__index = function() error('ipairs is raw') end})\n"
+  "  local reads = 0\n"
+  "  setmetatable(root, {__index = function(_, k)\n"
+  "    if k == 'OnStop' then\n"
+  "      reads = reads + 1\n"
+  "      local id = reads\n"
+  "      return function()\n"
+  "        log[#log+1] = 'call' .. id\n"
+  "        ipairs = function(t)\n"
+  "          log[#log+1] = 'iter'\n"
+  "          return saved(t)\n"
+  "        end\n"
+  "      end\n"
+  "    elseif k == 'children' then\n"
+  "      log[#log+1] = 'kids'\n"
+  "      return kids\n"
+  "    end\n"
+  "  end})\n"
+  "  local ok = pcall(BehaviourNode.Stop, root)\n"
+  "  ipairs = saved\n"
+  "  assert(ok and table.concat(log, ',') == 'call2,kids,kids,iter')\n"
+  "  emit('bn_meta=' .. tostring(ok) .. ':' .. table.concat(log, ','))\n"
   "end\n"
   "\n"
   "-- === P5: Periodic.Cancel + Scheduler.ExecuteInTime / ExecutePeriodic ===\n"
@@ -839,6 +854,57 @@ static const char *LUA_PARITY_SCENARIO =
   "  -- 0 enabled mods: GetPostInitFns returns empty\n"
   "  emit('mm0=' .. #ModManager:GetPostInitFns('ComponentPostInit', 'health'))\n"
   "\n"
+  "  -- Observe a replaced iterator even for empty lists after warmup.\n"
+  "  local ip, sm, pp = ipairs, setmetatable, pairs\n"
+  "  local log = {}\n"
+  "  local function wrap(name, f)\n"
+  "    return function(...)\n"
+  "      log[#log+1] = name\n"
+  "      return f(...)\n"
+  "    end\n"
+  "  end\n"
+  "  local instance = EntityScript()\n"
+  "  ipairs = wrap('ip', ip)\n"
+  "  ModManager:GetPostInitFns('ComponentPostInit', 'edible')\n"
+  "  instance:AddComponent('edible')\n"
+  "  ipairs = ip\n"
+  "  emit('iterators=' .. table.concat(log, ','))\n"
+  "  instance = EntityScript()\n"
+  "  log = {}\n"
+  "  setmetatable, pairs = wrap('sm', sm), wrap('pp', pp)\n"
+  "  instance:AddComponent('health')\n"
+  "  setmetatable, pairs = sm, pp\n"
+  "  emit('constructor=' .. table.concat(log, ','))\n"
+  "  local mt = getmetatable(EdibleComp)\n"
+  "  local ctor, oldidx, calls = EdibleComp._ctor, mt.__index, 0\n"
+  "  EdibleComp._ctor = nil\n"
+  "  mt.__index = function(_,key)\n"
+  "    if key == '_ctor' then calls = calls + 1; return ctor end\n"
+  "  end\n"
+  "  EntityScript():AddComponent('edible')\n"
+  "  mt.__index, EdibleComp._ctor = oldidx, ctor\n"
+  "  emit('inherited_ctor=' .. calls)\n"
+  "  -- A constructor may change the iterator after AddComponent has begun.\n"
+  "  -- It can supply callbacks even for an empty list. A false control is valid.\n"
+  "  _G._MOCK_COMPONENTS.switchiter = function(inst)\n"
+  "    local item = {id = 117}\n"
+  "    ipairs = function(t)\n"
+  "      if t == ModManager.enabledmods then return ip(t) end\n"
+  "      return function(state, control)\n"
+  "        if control == nil then\n"
+  "          return false, function(c, e)\n"
+  "            assert(c == item and e == inst and state == t)\n"
+  "            item.id = item.id + 1\n"
+  "          end\n"
+  "        end\n"
+  "      end, t, nil\n"
+  "    end\n"
+  "    return item\n"
+  "  end\n"
+  "  local changed = EntityScript():AddComponent('switchiter')\n"
+  "  ipairs = ip\n"
+  "  assert(changed.id == 118)\n"
+  "  emit('switchiter=' .. changed.id)\n"
   "  local ar_sets = 0\n"
   "  local e1 = EntityScript()\n"
   "  e1.actionreplica = {\n"
@@ -852,6 +918,28 @@ static const char *LUA_PARITY_SCENARIO =
   "  local e2 = EntityScript()\n"
   "  local h2 = e2:AddComponent('health')\n"
   "  emit('h2=' .. h2.currenthealth .. ':' .. h2.f8 .. ':' .. tostring(e2.replica._.health.is_replica) .. ':' .. #e2.actioncomponents)\n"
+  "  -- Stock class.lua builds empty tables. Check order both during growth\n"
+  "  -- and on later instances after a larger constructor trained the cache.\n"
+  "  local function order(t)\n"
+  "    local ks = {}\n"
+  "    for k in pairs(t) do ks[#ks+1] = tostring(k) end\n"
+  "    return table.concat(ks, ',')\n"
+  "  end\n"
+  "  local props = {}\n"
+  "  for i = 1, 11 do props['prop'..i] = function() end end\n"
+  "  _G._MOCK_COMPONENTS.ordered = Class(function(self, inst)\n"
+  "    emit('props=' .. order(self._))\n"
+  "    for i = 1, inst.n do\n"
+  "      self['field'..i] = i\n"
+  "      if i == 7 then emit('growing=' .. order(self)) end\n"
+  "    end\n"
+  "    self.field2 = nil; self.field4 = nil; self.field2 = true\n"
+  "    self.extra = 42\n"
+  "  end, nil, props)\n"
+  "  for _, n in ipairs({27, 7, 14, 5, 27}) do\n"
+  "    local owner = EntityScript(); owner.n = n\n"
+  "    emit('fields=' .. order(owner:AddComponent('ordered')))\n"
+  "  end\n"
   "  -- Pre-replicated entity with __health tag\n"
   "  local e3 = EntityScript()\n"
   "  e3:AddTag('__health')\n"
@@ -883,6 +971,25 @@ static const char *LUA_PARITY_SCENARIO =
   "    },\n"
   "  })\n"
   "  table.insert(ModManager.enabledmods, 'modA')\n"
+  "  local env = ModManager.mods[1]\n"
+  "  local inherited, reads = {modname='modA',postinitfns=env.postinitfns}, 0\n"
+  "  setmetatable(env, {__index=function(_,k) reads=reads+1; return inherited[k] end})\n"
+  "  for i=1,40 do assert(#ModManager:GetPostInitFns('ComponentPostInit','health')==0) end\n"
+  "  assert(reads==0)\n"
+  "  env.modname = nil; env.postinitfns = nil\n"
+  "  emit('inherited=' .. #ModManager:GetPostInitFns('ComponentPostInit','edible') .. ':' .. reads)\n"
+  "  env.modname = inherited.modname; env.postinitfns = inherited.postinitfns\n"
+  "  -- Probe past a short prefix, then request a name from that prefix.\n"
+  "  local mods, enabled = ModManager.mods, ModManager.enabledmods\n"
+  "  local list = {{modname='modA', postinitfns={}}, env}\n"
+  "  for i=3,25 do list[i]={modname='other'..i, postinitfns={}} end\n"
+  "  ModManager.mods, ModManager.enabledmods = list, {'other25', 'modA'}\n"
+  "  for i=1,60 do assert(#ModManager:GetPostInitFns('ComponentPostInit','edible')==0) end\n"
+  "  list[1].modname='renamed'\n"
+  "  assert(#ModManager:GetPostInitFns('ComponentPostInit','edible')==1)\n"
+  "  list[1],list[2]=list[2],list[1]\n"
+  "  assert(#ModManager:GetPostInitFns('ComponentPostInit','edible')==1)\n"
+  "  ModManager.mods, ModManager.enabledmods = mods, enabled\n"
   "  emit('mm_nomatch=' .. #ModManager:GetPostInitFns('ComponentPostInit', 'health'))\n"
   "  emit('mm_match=' .. #ModManager:GetPostInitFns('ComponentPostInit', 'edible'))\n"
   "  emit('mm_sim_none=' .. #ModManager:GetPostInitFns('SimPostInit'))\n"
@@ -904,16 +1011,16 @@ static const char *LUA_PARITY_SCENARIO =
   "\n"
   "_G.PARITY_RESULT = table.concat(log, '\\n')\n";
 
-static char *run_parity_on_vm(int install_fast, int jit_on)
+static char *run_parity_on_vm(int call_legacy, int jit_on)
 {
   lua_State *L = make_dst_vm(jit_on);
   const char *res;
   size_t len;
   char *copy;
 
-  if (install_fast) {
+  if (call_legacy) {
     int n = starvejit_install_dst_core_fast(L);
-    CHECK(n == 13);
+    CHECK(n == 0);
   }
   run_chunk(L, LUA_PARITY_SCENARIO, "=parity");
   lua_getglobal(L, "PARITY_RESULT");
@@ -926,27 +1033,27 @@ static char *run_parity_on_vm(int install_fast, int jit_on)
   return copy;
 }
 
-static void test_vanilla_vs_fast_parity(void)
+static void test_legacy_parity(void)
 {
   char *ref_jit = run_parity_on_vm(0, 1);
-  char *fast_jit = run_parity_on_vm(1, 1);
-  char *fast_interp = run_parity_on_vm(1, 0);
+  char *legacy_jit = run_parity_on_vm(1, 1);
+  char *legacy_interp = run_parity_on_vm(1, 0);
 
-  if (strcmp(ref_jit, fast_jit) != 0) {
-    fprintf(stderr, "PARITY MISMATCH (JIT ON)!\n--- VANILLA ---\n%s\n--- FAST ---\n%s\n",
-            ref_jit, fast_jit);
+  if (strcmp(ref_jit, legacy_jit) != 0) {
+    fprintf(stderr, "PARITY MISMATCH (JIT ON)!\n--- REFERENCE ---\n%s\n--- LEGACY ABI ---\n%s\n",
+            ref_jit, legacy_jit);
     exit(1);
   }
-  if (strcmp(ref_jit, fast_interp) != 0) {
-    fprintf(stderr, "PARITY MISMATCH (JIT OFF)!\n--- VANILLA ---\n%s\n--- FAST ---\n%s\n",
-            ref_jit, fast_interp);
+  if (strcmp(ref_jit, legacy_interp) != 0) {
+    fprintf(stderr, "PARITY MISMATCH (JIT OFF)!\n--- REFERENCE ---\n%s\n--- LEGACY ABI ---\n%s\n",
+            ref_jit, legacy_interp);
     exit(1);
   }
 
   free(ref_jit);
-  free(fast_jit);
-  free(fast_interp);
-  printf("  [OK] Test 2: 100%% vanilla vs fast parity across all 7 primitives (JIT ON + JIT OFF)\n");
+  free(legacy_jit);
+  free(legacy_interp);
+  printf("  [OK] Test 2: event and component parity across JIT and interpreter\n");
 }
 
 /* =========================================================================
@@ -955,7 +1062,7 @@ static void test_vanilla_vs_fast_parity(void)
 static void test_scheduler_custom_clock_and_overrides(void)
 {
   lua_State *L = make_dst_vm(1);
-  CHECK(starvejit_install_dst_core_fast(L) == 13);
+  CHECK(starvejit_install_dst_core_fast(L) == 0);
   run_chunk(L,
     "local t = 200\n"
     "function GetTick() return t end\n"
@@ -987,7 +1094,7 @@ static void test_scheduler_custom_clock_and_overrides(void)
 static void test_gc_stress(int jit_on)
 {
   lua_State *L = make_dst_vm(jit_on);
-  CHECK(starvejit_install_dst_core_fast(L) == 13);
+  CHECK(starvejit_install_dst_core_fast(L) == 0);
   run_chunk(L,
     "local BigComp = Class(function(self, inst)\n"
     "  self.inst = inst\n"
@@ -1038,11 +1145,196 @@ static void test_gc_stress(int jit_on)
          jit_on ? "JIT ON" : "JIT OFF");
 }
 
+/* Keep the Lua methods, as a mod loaded before activation can do. */
+static void test_component_rebinding(int legacy, int jit_on)
+{
+  lua_State *L = make_dst_vm(jit_on);
+  run_chunk(L, "oldadd = EntityScript.AddComponent; "
+               "oldactions = EntityScript.RegisterComponentActions; "
+               "oldrep = EntityScript.ReplicateComponent", "=capture");
+  if (legacy) CHECK(starvejit_install_dst_core_fast(L) == 0);
+  run_chunk(L,
+    "local function upvalue(f, name, value)\n"
+    "    for i=1,160 do\n"
+    "        local k, v = debug.getupvalue(f, i)\n"
+    "        if k == name then\n"
+    "            if value then assert(debug.setupvalue(f,i,value)==name) end\n"
+    "            return v\n"
+    "        end\n"
+    "    end\n"
+    "    error(name)\n"
+    "end\n"
+    "local function marker(_, name) return {name=name} end\n"
+    "local function instance() return EntityScript() end\n"
+    "local function add() return instance():AddComponent(\"modtest\") end\n"
+    "_MOCK_COMPONENTS.modtest = function() return marker(nil,\"old\") end\n"
+    "for i=1,64 do assert(add().name==\"old\") end\n"
+    "local old = upvalue(oldadd,\"LoadComponent\",function() return function() return marker(nil,\"new\") end end)\n"
+    "assert(add().name==\"new\", \"LoadComponent rebinding\")\n"
+    "upvalue(oldadd,\"LoadComponent\",old)\n"
+    "local cache = upvalue(old,\"Components\",{modtest=function() return marker(nil,\"changed\") end})\n"
+    "assert(add().name==\"changed\", \"Components rebinding\")\n"
+    "upvalue(old,\"Components\",cache)\n"
+    "local hit=0\n"
+    "local lower=string.lower\n"
+    "string.lower=function(s) hit=hit+1;return lower(s) end\n"
+    "assert(add().name==\"old\")\n"
+    "string.lower=lower\n"
+    "assert(hit==1,\"overridden lower\")\n"
+    "local previous=upvalue(oldactions,\"ACTION_COMPONENT_IDS\",{modtest=8})\n"
+    "local t=instance()\n"
+    "local insert=table.insert\n"
+    "table.insert=function(a,v) hit=hit+1;insert(a,v) end\n"
+    "t:RegisterComponentActions(\"modtest\")\n"
+    "table.insert=insert\n"
+    "assert(hit==2 and t.actioncomponents[1]==8, \"live action and insert\")\n"
+    "upvalue(oldactions,\"ACTION_COMPONENT_IDS\",previous)\n"
+    "upvalue(oldactions,\"MOD_ACTION_COMPONENT_IDS\",{fake={modtest=7}})\n"
+    "t:RegisterComponentActions(\"modtest\")\n"
+    "assert(t.modactioncomponents.fake[1]==7, \"updated mod actions\")\n"
+    "upvalue(oldactions,\"MOD_ACTION_COMPONENT_IDS\",{})\n"
+    "t.actionreplica={actioncomponents={set=function()\n"
+    "    upvalue(oldactions,\"MOD_ACTION_COMPONENT_IDS\",{later={edible=73}})\n"
+    "end},modactioncomponents={later={set=function() end}}}\n"
+    "t:RegisterComponentActions(\"edible\")\n"
+    "assert(t.modactioncomponents.later[1]==73, \"actions changed during callback\")\n"
+    "local orig=upvalue(oldrep,\"REPLICATABLE_COMPONENTS\",{})\n"
+    "instance():ReplicateComponent(\"health\")\n"
+    "upvalue(oldrep,\"REPLICATABLE_COMPONENTS\",orig)\n"
+    "_MOCK_REPLICAS.health_replica=Class(function(self, owner)\n"
+    "    self.visited=true\n"
+    "    owner.replica={_={}}\n"
+    "end)\n"
+    "for i=1,6 do\n"
+    "    local owner=instance()\n"
+    "    local target=owner.replica._\n"
+    "    owner:ReplicateComponent(\"health\")\n"
+    "    assert(target.health and target.health.visited and owner.replica._.health==nil, \"wrong replica destination\")\n"
+    "end\n"
+    "local owner=instance()\n"
+    "function owner:AddTag()\n"
+    "    hit=hit+1\n"
+    "    upvalue(oldrep,\"Replicas\",{health_replica=function() return 37 end})\n"
+    "end\n"
+    "owner:ReplicateComponent(\"health\")\n"
+    "assert(hit==3 and owner.replica._.health==37,\"replica changed in tag callback\")\n",
+    "=component_rebinding");
+  lua_close(L);
+}
+
+/* Run the same mutations with the original functions and both VM modes.
+** Capture the original method closures before any native replacement. */
+static void test_event_rebinding(int legacy, int jit_on)
+{
+  lua_State *L = make_dst_vm(jit_on);
+  run_chunk(L,
+    "oldlisten = EntityScript.ListenForEvent\n"
+    "oldremove = EntityScript.RemoveEventCallback\n"
+    "oldinternal = EntityScript.PushEvent_Internal\n", "=capture");
+  if (legacy) CHECK(starvejit_install_dst_core_fast(L) == 0);
+  run_chunk(L,
+    "local function replace(f,key,fn)\n"
+    "    for i=1,160 do\n"
+    "        local k,v=debug.getupvalue(f,i)\n"
+    "        if k==key then assert(debug.setupvalue(f,i,fn)==key) return v end\n"
+    "    end\n"
+    "    error(key)\n"
+    "end\n"
+    "local fired=0\n"
+    "local function cb() fired=fired+1 end\n"
+    "local function fresh()\n"
+    "    local t=EntityScript()\n"
+    "    t:ListenForEvent('test',cb)\n"
+    "    t:PushEvent('test')\n"
+    "    t:RemoveEventCallback('test',cb)\n"
+    "end\n"
+    "for _=1,200 do fresh() end\n"
+    "assert(fired==200)\n"
+    "local cmt=getmetatable(EntityScript)\n"
+    "local sink={}\n"
+    "local reads=0\n"
+    "cmt.__index=function(_,key)\n"
+    "    if key=='event_listeners' then reads=reads+1 return sink end\n"
+    "end\n"
+    "local e=EntityScript()\n"
+    "e:ListenForEvent('test',cb)\n"
+    "assert(reads==2 and sink.test[e][1]==cb and not rawget(e,'event_listeners'), 'inherited event map')\n"
+    "e:PushEvent('test')\n"
+    "assert(fired==201 and reads==4)\n"
+    "e:RemoveEventCallback('test',cb)\n"
+    "assert(reads==5 and sink.test==nil)\n"
+    "cmt.__index=nil\n"
+
+    "local insert,remove,rbv=table.insert,table.remove,RemoveByValue\n"
+    "local added,removed,byvalue=0,0,0\n"
+    "table.insert=function(...) added=added+1 return insert(...) end\n"
+    "e:ListenForEvent('test',cb)\n"
+    "assert(added==2, 'add listener uses current table.insert')\n"
+    "e:PushEventImmediate('test')\n"
+    "assert(fired==202 and added==3, 'copy listener uses current table.insert')\n"
+    "table.insert=insert\n"
+    "table.remove=function(...) removed=removed+1 return remove(...) end\n"
+    "RemoveByValue=function(...) byvalue=byvalue+1 return rbv(...) end\n"
+    "e:RemoveEventCallback('test',cb)\n"
+    "assert(byvalue==2 and removed==2, 'RemoveByValue')\n"
+    "RemoveByValue=rbv\n"
+    "e:ListenForEvent('test',cb)\n"
+    "e:RemoveEventCallback('test',cb)\n"
+    "assert(removed==4,'table.remove')\n"
+    "table.remove=remove\n"
+
+    "local function swap(f,name)\n"
+    "    local n=0\n"
+    "    local function track() n=n+1 end\n"
+    "    local prev=replace(f,name,track)\n"
+    "    if name=='AddListener' then e:ListenForEvent('test',cb)\n"
+    "    else e:RemoveEventCallback('test',cb) end\n"
+    "    replace(f,name,prev)\n"
+    "    assert(n==2,'upvalue '..name)\n"
+    "end\n"
+    "swap(oldlisten,'AddListener')\n"
+    "swap(oldremove,'RemoveListener')\n"
+    "local calls=0\n"
+    "local b={PushEvent=function() calls=calls+1 end}\n"
+    "local sg={HandleEvent=function() calls=calls+1 end}\n"
+    "local bReads,sReads=0,0\n"
+    "cmt.__index=function(_,key)\n"
+    "    if key=='brain' then\n"
+    "        bReads=bReads+1\n"
+    "        if bReads==1 then return {} end\n"
+    "        return b\n"
+    "    elseif key=='sg' then\n"
+    "        sReads=sReads+1\n"
+    "        if sReads==1 then return {} end\n"
+    "        return sg\n"
+    "    end\n"
+    "end\n"
+    "e:PushEventImmediate('now')\n"
+    "assert(bReads==2 and sReads==2 and calls==2,'dynamic event receiver')\n"
+    "cmt.__index=nil\n"
+
+    "local owner=EntityScript()\n"
+    "owner.sg={IsListeningForEvent=function() return true end,PushEvent=function() calls=calls+1 end}\n"
+    "local env=setmetatable({SGManager={OnPushEvent=function() calls=calls+1 return true end}}, {__index=_G})\n"
+    "setfenv(oldinternal,env)\n"
+    "owner:PushEvent('ping')\n"
+    "assert(calls==4,'original PushEvent_Internal environment')\n",
+    "=event_rebinding");
+  lua_close(L);
+}
+
 int main(void)
 {
-  printf("=== Track 13A DST VM Core Fast-Primitives Suite ===\n");
+  printf("=== DST Lua Method Identity Suite ===\n");
   test_install_gating_and_identity();
-  test_vanilla_vs_fast_parity();
+  test_legacy_parity();
+  test_event_rebinding(0, 0);
+  test_event_rebinding(0, 1);
+  test_event_rebinding(1, 0);
+  test_event_rebinding(1, 1);
+  test_component_rebinding(0, 1);
+  test_component_rebinding(1, 0);
+  test_component_rebinding(1, 1);
   test_scheduler_custom_clock_and_overrides();
   test_gc_stress(1);
   test_gc_stress(0);

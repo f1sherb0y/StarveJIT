@@ -146,6 +146,35 @@ def test_r28_bridge_c():
     print("  [PASS] Round 28A Bridge & Zero-Throw Table Helpers C-API suite (static + dynamic, MJIT=1/0)")
 
 
+def test_vm_table_paths():
+    lib = os.path.join(ROOT, "lib", "libstarvejit.a")
+    with tempfile.TemporaryDirectory() as td:
+        for name, marker in (("test_guid_lookup", "GUID_LOOKUP_OK"),
+                             ("test_reserved_growth", "RESERVED_GROWTH_OK"),
+                             ("test_debug_framepc", "DEBUG_FRAMEPC_OK")):
+            src = os.path.join(ROOT, "tests", "c_api", name + ".c")
+            exe = os.path.join(td, name)
+            run(["gcc", "-O2", "-DSTARVEJIT=1", "-DLUAJIT_DISABLE_FFI",
+                 "-I" + os.path.join(ROOT, "vm", "src"), "-I" + os.path.join(ROOT, "dst"),
+                 src, lib, "-lm", "-ldl", "-o", exe])
+            assert marker in run([exe], env=dict(os.environ, STARVEJIT_NO_SHAPE="1"))
+    print("  [PASS] shared GUID lookup, in-place JIT table growth and debug PCs")
+
+
+def test_mjit_budget():
+    src = os.path.join(ROOT, "tests", "c_api", "test_mjit_budget.c")
+    inc = os.path.join(ROOT, "vm", "src")
+    lib = os.path.join(ROOT, "lib", "libstarvejit.a")
+    with tempfile.TemporaryDirectory() as td:
+        exe = os.path.join(td, "test_mjit_budget")
+        run(["gcc", "-O2", "-DSTARVEJIT=1", "-DLUAJIT_DISABLE_FFI",
+             f"-I{inc}", src, lib, "-lm", "-ldl", "-o", exe])
+        env = dict(os.environ, STARVEJIT_MJIT="1", STARVEJIT_MJIT_HOTFUNC="4",
+                   STARVEJIT_JIT_FRAME_BUDGET_US="100", STARVEJIT_MJIT_MAX_MB="2")
+        assert "MJIT_BUDGET_OK" in run([exe], env=env)
+    print("  [PASS] shared trace and method budget, deferral and rearm")
+
+
 def test_r32_vm_c():
     src = os.path.join(ROOT, "tests", "c_api", "test_r32_vm_c.c")
     inc = os.path.join(ROOT, "vm", "src")
@@ -187,7 +216,7 @@ def test_r13_core_fast_c():
                  f"-Wl,-rpath,{lib_dir}", "-lm", "-ldl", "-o", bin_dyn])
             out_dyn = run([bin_dyn], timeout=60)
             assert "R13_CORE_FAST_C_OK" in out_dyn, f"Unexpected dyn output: {out_dyn!r}"
-    print("  [PASS] Track 13A DST VM Core Fast-Primitives C-API suite (static + dynamic)")
+    print("  [PASS] DST Lua function identity and callback parity (static + dynamic)")
 
 
 def test_r1_vm_opt():
@@ -221,13 +250,47 @@ def test_r1_vm_opt():
     print("  [PASS] R1 VM C-API stress suite (slab OOM/func_newL/trim, TNEW presize API, udmt cache, C-API fast paths)")
 
 
+def test_translated_constants_and_dumps():
+    """High constant indexes and child dumps surviving collection of the root."""
+    with tempfile.TemporaryDirectory() as td:
+        src = os.path.join(td, "translation.lua")
+        bc = src + "c"
+        child = os.path.join(td, "child.luac")
+        with open(src, "w") as f:
+            f.write("local x\n" + "".join(f"x=G{i}\n" for i in range(257)))
+            f.write("x=G256; G256=x\n" * 33000 + "return x\n")
+        run([LUAC51, "-o", bc, src])
+        for flags in ([], ["-joff"]):
+            run([SJ, *flags, "-e", f'G256=42; assert(dofile("{bc}")==42)'])
+        for size in (8, 65536):
+            with open(src, "w") as f:
+                f.write('local big="' + 'y'*65536 + '"\n')
+                f.write('return function() return "' + 'x'*size + '" end\n')
+            run([LUAC51, "-o", bc, src])
+            script = f"""
+                local f = dofile("{bc}")
+                collectgarbage(); collectgarbage()
+                assert(debug.getinfo(f).source == "@{src}")
+                local out = assert(io.open("{child}", "wb"))
+                out:write(string.dump(f)); out:close()
+            """
+            run([LUA51, "-e", script])
+            with open(child, "rb") as f:
+                expected = f.read()
+            run([SJ, "-e", script])
+            with open(child, "rb") as f:
+                assert f.read() == expected
+            run([LUA51, "-e", f'assert(#dofile("{child}")=={size})'])
+    print("  [PASS] Large repeated global index and surviving translated child dumps")
+
+
 def test_r3_tnew():
     """Verify Round 3A: inline IR_TNEW slab bump, SJProtoTpl cloning, kill switch & PR-6 pairs() parity."""
     lua_test = os.path.join(ROOT, "tests", "conformance", "test_r3_tnew.lua")
     # 1. Default standalone mode (sj_tnew_presize == 0): source + .luac, JIT + interp
     test_lua_file(lua_test, "CONFORMANCE_R3_TNEW_OK")
 
-    # 2. STARVEJIT_TNEW_PRESIZE=1 (enables SJProtoTpl learning + lj_tab_dup_skel + IR_TDUP!)
+    # 2. Train physical capacity at repeatedly executed constructors.
     env_on = os.environ.copy()
     env_on["STARVEJIT_TNEW_PRESIZE"] = "1"
     out_jit = run([SJ, lua_test], env=env_on, timeout=60)
@@ -256,6 +319,34 @@ def test_r3_tnew():
         f"PR-6 pairs() parity broken when sj_tnew_presize=0: lua5.1={out_l51!r} "
         f"sj_jit={out_sj_jit!r} sj_int={out_sj_int!r}"
     )
+    # Trained sites used to swap foo and bar after otherwise identical writes.
+    with tempfile.TemporaryDirectory() as td:
+        source = os.path.join(td, "order.lua")
+        with open(source, "w") as f:
+            f.write("""
+local function make(i)
+    local t = {}
+    t.foo=i; t.bar=i; t.baz=i; t.qux=i; t.x=i
+    return t
+end
+local function show(t)
+    local keys = {}
+    for k in pairs(t) do keys[#keys+1] = k end
+    print(table.concat(keys, ","))
+end
+for i=1,200 do
+    local t = make(i)
+    show(t)
+    t.baz=nil; t.extra=i; t.baz=i; t[5]=i; t[2]=i
+    show(t)
+end
+""")
+        run([LUAC51, "-o", source + "c", source])
+        expected = run([LUA51, source])
+        for path in (source, source + "c"):
+            for flags in ([], ["-joff"]):
+                for env in (env_on, env_notpl):
+                    assert run([SJ, *flags, path], env=env) == expected, (path, flags)
     print("  [PASS] test_r3_tnew.lua (PRESIZE=1 + TEMPLATE=0 kill switch JIT/interp + PR-6 pairs() parity)")
 
 
@@ -700,6 +791,7 @@ def main():
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_profiler.lua"),
                   "CONFORMANCE_PROFILER_OK")
     test_r1_vm_opt()
+    test_translated_constants_and_dumps()
     test_r3_tnew()
     test_lua_file(os.path.join(ROOT, "tests", "conformance", "test_r7_vm_opt.lua"),
                   "CONFORMANCE_R7_VM_OPT_OK")
@@ -797,6 +889,29 @@ def main():
     print("  [PASS] test_r34_vm_opt.lua (PRESIZE=1 + SHAPE=0/1 + MJIT=0/1 + SLAB_RESERVE_MB=4)")
     mjit_path = os.path.join(ROOT, "tests", "conformance", "test_mjit.lua")
     test_lua_file(mjit_path, "CONFORMANCE_MJIT_OK")
+    if sys.platform.startswith("linux") and os.uname().machine == "x86_64":
+        test_vm_table_paths()
+        test_mjit_budget()
+        path = os.path.join(ROOT, "tests", "conformance", "test_mjit_rearm.lua")
+        env = dict(os.environ, STARVEJIT_MJIT="1", STARVEJIT_MJIT_HOTFUNC="4")
+        with tempfile.TemporaryDirectory() as td:
+            bc = os.path.join(td, "rearm.luac")
+            run([LUAC51, "-o", bc, path])
+            for case in (path, bc):
+                assert "MJIT_REARM_OK" in run([SJ, case], env=env)
+        print("  [PASS] MJIT off / on / flush (source + bytecode)")
+        tree = os.path.join(ROOT, "tests", "conformance", "test_mjit_tree.lua")
+        with tempfile.TemporaryDirectory() as td:
+            bytecode = os.path.join(td, "tree.luac")
+            stripped = os.path.join(td, "tree-stripped.luac")
+            run([LUAC51, "-o", bytecode, tree])
+            run([LUAC51, "-s", "-o", stripped, tree])
+            for case in (tree, bytecode, stripped):
+                for enabled in ("0", "1"):
+                    opts = dict(env, STARVEJIT_MJIT=enabled, EXPECT_TREE="0")
+                    assert "MJIT_TREE_OK" in run([SJ, case], env=opts)
+                assert "MJIT_TREE_OK" in run([SJ, "-joff", case])
+        print("  [PASS] Recursive Lua callbacks and overrides (source, bytecode, stripped)")
     env_mjit0 = dict(os.environ, STARVEJIT_MJIT="0")
     assert "CONFORMANCE_MJIT_OK" in run([SJ, mjit_path], env=env_mjit0, timeout=60)
     print("  [PASS] test_mjit.lua (STARVEJIT_MJIT=0 kill-switch)")
@@ -818,6 +933,8 @@ def main():
     test_gc_track_a_c()
     test_gc_track_a_remset_reduction()
     test_profiler_mt()
+    run([sys.executable, os.path.join(ROOT, "tests", "test_sjcode.py")], timeout=30)
+    print("  [PASS] SJCODE block parsing, source mapping and partial records")
     if jit_compiled:
         test_profiler_cli()
     else:

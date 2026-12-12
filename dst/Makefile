@@ -19,7 +19,7 @@ all: libstarvejit_dst_bindings.a libstarvejit_dst.so
 sj_dst_bindings.o: sj_dst_bindings.c sj_dst_bindings.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-sj_dst_opt_linux.o: sj_dst_opt_linux.c sj_dst_opt_linux.h
+sj_dst_opt_linux.o: sj_dst_opt_linux.c sj_dst_opt_linux.h sj_dst_guid.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 sj_dst_inject.o: sj_dst_inject.c sj_dst_bindings.h sj_dst_opt_linux.h
@@ -45,7 +45,7 @@ $(WIN64_DIR)/sj_dst_inject_win64.o: sj_dst_inject_win64.c sj_dst_bindings.h sj_d
 $(WIN64_DIR)/sj_dst_opt_win64.o: sj_dst_opt_win64.c sj_dst_opt_win64.h | $(WIN64_DIR)
 	$(WIN64_CC) $(WIN64_CFLAGS) -c -o $@ $<
 
-$(WIN64_DIR)/sj_dst_opt_win64_server.o: sj_dst_opt_win64_server.c sj_dst_opt_win64_server.h | $(WIN64_DIR)
+$(WIN64_DIR)/sj_dst_opt_win64_server.o: sj_dst_opt_win64_server.c sj_dst_opt_win64_server.h sj_dst_guid.h | $(WIN64_DIR)
 	$(WIN64_CC) $(WIN64_CFLAGS) -c -o $@ $<
 
 $(WIN64_DIR)/dbghelp_proxy_win64.o: dbghelp_proxy.S | $(WIN64_DIR)

@@ -79,29 +79,36 @@ static void test_opt46_flush_fast(void)
   /* 46A: Per-component-MT cache */
   {
     SjPwMtCache cache;
-    int mt_a = 1, mt_b = 2, mt_c = 3;
+    /* Three adjacent ints can all hash to the same direct-mapped slot.
+       Use distinct 16-byte lines within a single aligned block. */
+    _Alignas(64) int keys[16] = {0};
+    int *mt_a = &keys[0], *mt_b = &keys[4], *mt_c = &keys[8];
     memset(&cache, 0, sizeof(cache));
     cache.epoch = 1u;
 
-    assert(sj_pw_mt_cache_lookup(&cache, &mt_a) == 0u);
-    sj_pw_mt_cache_store(&cache, &mt_a, 1u);
-    sj_pw_mt_cache_store(&cache, &mt_b, 2u);
-    sj_pw_mt_cache_store(&cache, &mt_c, 3u);
-    assert(sj_pw_mt_cache_lookup(&cache, &mt_a) == 1u);
-    assert(sj_pw_mt_cache_lookup(&cache, &mt_b) == 2u);
-    assert(sj_pw_mt_cache_lookup(&cache, &mt_c) == 3u);
+    assert(sj_pw_mt_cache_lookup(&cache, mt_a) == 0u);
+    sj_pw_mt_cache_store(&cache, mt_a, 1u);
+    sj_pw_mt_cache_store(&cache, mt_b, 2u);
+    sj_pw_mt_cache_store(&cache, mt_c, 3u);
+    assert(sj_pw_mt_cache_lookup(&cache, mt_a) == 1u);
+    assert(sj_pw_mt_cache_lookup(&cache, mt_b) == 2u);
+    assert(sj_pw_mt_cache_lookup(&cache, mt_c) == 3u);
 
     sj_pw_mt_cache_invalidate(&cache);
-    assert(sj_pw_mt_cache_lookup(&cache, &mt_a) == 0u);
-    assert(sj_pw_mt_cache_lookup(&cache, &mt_b) == 0u);
+    assert(sj_pw_mt_cache_lookup(&cache, mt_a) == 0u);
+    assert(sj_pw_mt_cache_lookup(&cache, mt_b) == 0u);
 
     /* Epoch wraparound to 0 must safely clear all slots. */
     cache.epoch = UINT32_MAX;
-    sj_pw_mt_cache_store(&cache, &mt_a, 1u);
-    assert(sj_pw_mt_cache_lookup(&cache, &mt_a) == 1u);
+    sj_pw_mt_cache_store(&cache, mt_a, 1u);
+    assert(sj_pw_mt_cache_lookup(&cache, mt_a) == 1u);
     sj_pw_mt_cache_invalidate(&cache);
     assert(cache.epoch == 1u);
-    assert(sj_pw_mt_cache_lookup(&cache, &mt_a) == 0u);
+    assert(sj_pw_mt_cache_lookup(&cache, mt_a) == 0u);
+    sj_pw_mt_cache_store(&cache, mt_a, 1u);
+    sj_pw_mt_cache_store(&cache, &keys[1], 2u);
+    assert(sj_pw_mt_cache_lookup(&cache, mt_a) == 0u);
+    assert(sj_pw_mt_cache_lookup(&cache, &keys[1]) == 2u);
   }
 
   /* 46A: Heavy-frame pre-defer decision */

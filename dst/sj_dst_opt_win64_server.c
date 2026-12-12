@@ -26,6 +26,7 @@
 #include "luajit.h"
 #include "lj_obj.h"
 #include "lj_tab.h"
+#include "sj_dst_guid.h"
 #include "lj_gc.h"
 #include "sj_dst_opt_win64_server.h"
 
@@ -1233,22 +1234,6 @@ static inline cTValue *sj_srv_lj_tab_getstr_fast(const GCtab *t, const GCstr *ke
   ktv = ((uint64_t)LJ_TSTR << 47) | (uint64_t)(uintptr_t)key;
   do {
     if (n->key.u64 == ktv)
-      return &n->val;
-  } while ((n = nextnode(n)));
-  return NULL;
-}
-
-static inline cTValue *sj_srv_lj_tab_getu32_fast(const GCtab *t, uint32_t k)
-{
-  TValue kv;
-  const Node *n;
-  if (!t) return NULL;
-  if (k < t->asize)
-    return arrayslot(t, k);
-  kv.n = (lua_Number)k;
-  n = hashnum(t, &kv);
-  do {
-    if (tvisnum(&n->key) && n->key.n == kv.n)
       return &n->val;
   } while ((n = nextnode(n)));
   return NULL;
@@ -2944,8 +2929,10 @@ static void sj_srv_find_ent_insertion_sort(SjSrvFindEntItem *a, size_t n)
 SJ_SRV_API void sj_srv_find_ent_radix_sort(SjSrvFindEntItem *items, size_t n)
 {
   uint32_t cnt[4][256];
-  SjSrvFindEntItem stack_tmp[1024];
-  SjSrvFindEntItem *tmp = stack_tmp;
+  /* Sorting is a leaf operation: no Lua or host callbacks while borrowed.
+     Keep this separate from query results, which survive Lua allocation. */
+  static _Thread_local SjSrvFindEntItem radix_tmp[2048];
+  SjSrvFindEntItem *tmp = radix_tmp;
   SjSrvFindEntItem *src = items;
   SjSrvFindEntItem *dst;
   int heap_tmp = 0;
@@ -2958,7 +2945,7 @@ SJ_SRV_API void sj_srv_find_ent_radix_sort(SjSrvFindEntItem *items, size_t n)
     sj_srv_find_ent_insertion_sort(items, n);
     return;
   }
-  if (n > 1024u) {
+  if (n > sizeof(radix_tmp) / sizeof(radix_tmp[0])) {
     tmp = (SjSrvFindEntItem *)malloc(n * sizeof(SjSrvFindEntItem));
     if (!tmp) {
       sj_srv_find_ent_insertion_sort(items, n);
@@ -3532,16 +3519,14 @@ static srv_vec_reserve_fn g_srv_vec_reserve = NULL;
 static srv_klei_free_fn   g_srv_klei_free   = NULL;
 static srv_entmgr_find_fn g_srv_entmgr_find = NULL;
 
-/* ABA-safe cached Lua/GC pointers for FindEntities, net_entity, Sim:CreateEntity,
-   and Sim:SpawnPrefab fast paths (purged on lua_close / lua_newstate). */
-static global_State *g_srv_lua_cache_g   = NULL;
-static GCtab        *g_srv_ents_tab      = NULL;
-static GCstr        *g_srv_str_entity_lo = NULL; /* "entity" (for net_entity:set(inst)) */
-static GCstr        *g_srv_str_entity_hi = NULL; /* "Entity" (for Sim:CreateEntity) */
-static int           g_srv_ent_mt_ref    = LUA_NOREF;
-static lua_State    *g_srv_spawn_cache_L = NULL;
-static int           g_srv_spawn_fn_ref  = LUA_NOREF;
-static int           g_srv_spawn_prefab_ok = 0;
+/* Keep only registry indices. Resolve against the calling thread's globals
+   on every access, including after a mod replaces Ents or its metatable. */
+static global_State *g_srv_lua_cache_g = NULL;
+static int g_srv_ents_key_ref = LUA_NOREF;
+static int g_srv_entity_lo_ref = LUA_NOREF; /* net_entity:set(inst) */
+static int g_srv_entity_hi_ref = LUA_NOREF; /* Sim:CreateEntity */
+static int g_srv_ent_mt_ref = LUA_NOREF;
+static int g_srv_spawn_prefab_ok = 0;
 
 /* Opt 8 v5 + Opt 26 + Opt 27: Fast Lua tag-table extractor (zero Lua C-API).
    Returns >= 0 tag count if parsed directly (metatable-free pure-string array
@@ -3621,9 +3606,9 @@ static int sj_srv_sim_find_entities_impl(void *sim_proxy, lua_State *L, int arg_
           cant_b[n_cant++] = 0x321a0c13u;
 
         {
-          SjSrvFindEntItem stack_items[512];
+          SjSrvFindEntItem stack_items[SJ_SRV_FE_CELL_SNAP_MAX_ENT];
           SjSrvFindEntItem *items = stack_items;
-          size_t cap = 512u;
+          size_t cap = sizeof(stack_items) / sizeof(stack_items[0]);
           size_t n = sj_srv_fe_scan_cells_raw(cbeg, cend, cell_sz, qx, qy, qz, rad,
                                               n_must  ? must_b  : NULL, (uint32_t)n_must,
                                               n_cant  ? cant_b  : NULL, (uint32_t)n_cant,
@@ -3638,10 +3623,12 @@ static int sj_srv_sim_find_entities_impl(void *sim_proxy, lua_State *L, int arg_
                                            n_cant  ? cant_b  : NULL, (uint32_t)n_cant,
                                            n_oneof ? oneof_b : NULL, (uint32_t)n_oneof,
                                            items, cap);
-              if (n > cap) n = cap;
+              if (n > cap) {
+                free(items);
+                goto engine_scan;
+              }
             } else {
-              n = 0u;
-              items = stack_items;
+              goto engine_scan;
             }
           }
 
@@ -3650,51 +3637,26 @@ static int sj_srv_sim_find_entities_impl(void *sim_proxy, lua_State *L, int arg_
 
           {
             global_State *g = G(L);
+            const GCtab *et;
             int built = 0;
             if (n == 0u) {
               lua_createtable(L, 0, 0);
               built = 1;
-            } else if (g_srv_lua_cache_g == g && g_srv_ents_tab != NULL &&
-                       tabref(g_srv_ents_tab->metatable) == NULL && n <= 65536u) {
-              const GCtab *et = g_srv_ents_tab;
-              lua_createtable(L, (int)n, 0);
+            } else if (g_srv_lua_cache_g == g && n <= 65536u &&
+                       (et = sj_current_plain_ents(L, g_srv_ents_key_ref)) != NULL) {
+              sj_guid_new_result(L, et, (int)n);
               {
                 GCtab *out_t = tabV(L->top - 1);
                 if (out_t && out_t->asize > (uint32_t)n && !isblack(obj2gco(out_t))) {
                   TValue *arr = tvref(out_t->array);
-                  uint32_t et_asize = et->asize;
-                  const TValue *et_arr = tvref(et->array);
-                  uint32_t et_hmask = et->hmask;
-                  const Node *et_node = noderef(et->node);
                   size_t i;
                   for (i = 0u; i < n; i++) {
                     uint32_t guid = items[i].guid;
-                    if (guid < et_asize) {
-                      arr[i + 1u].u64 = et_arr[guid].u64;
-                    } else if (et_hmask > 0u) {
-                      double dkey = (double)guid;
-                      uint32_t lo, hi, h;
-                      const Node *nd;
-                      TValue tvk;
-                      setnumV(&tvk, dkey);
-                      lo = tvk.u32.lo; hi = tvk.u32.hi << 1;
-                      h = lo ^ hi;
-                      h -= (hi << 14) | (hi >> 18);
-                      hi = lo ^ h;
-                      hi -= (h << 5) | (h >> 27);
-                      h ^= hi;
-                      h -= (hi << 13) | (hi >> 19);
-                      nd = &et_node[h & et_hmask];
+                    cTValue *value = sj_lj_tab_getu32_fast(et, guid);
+                    if (value)
+                      arr[i + 1u].u64 = value->u64;
+                    else
                       setnilV(&arr[i + 1u]);
-                      do {
-                        if (tvisnum(&nd->key) && numV(&nd->key) == dkey) {
-                          arr[i + 1u].u64 = nd->val.u64;
-                          break;
-                        }
-                      } while ((nd = nextnode(nd)));
-                    } else {
-                      setnilV(&arr[i + 1u]);
-                    }
                   }
                   built = 1;
                 } else {
@@ -3729,6 +3691,7 @@ static int sj_srv_sim_find_entities_impl(void *sim_proxy, lua_State *L, int arg_
     }
   }
 
+engine_scan:
   /* If invoked from Luna thunk with non-fast args, fall back cleanly to stock shift path. */
   if (arg_base != 0)
     return -1;
@@ -3782,6 +3745,7 @@ static int sj_srv_sim_find_entities_impl(void *sim_proxy, lua_State *L, int arg_
     {
       size_t n = (results.end > results.begin) ? (size_t)(results.end - results.begin) : 0;
       int ents_idx;
+      const GCtab *et;
       global_State *g = G(L);
 
       if (n == 0u) {
@@ -3789,50 +3753,24 @@ static int sj_srv_sim_find_entities_impl(void *sim_proxy, lua_State *L, int arg_
         goto cleanup_fallback;
       }
 
-      if (g_srv_lua_cache_g == g && g_srv_ents_tab != NULL &&
-          tabref(g_srv_ents_tab->metatable) == NULL && n <= 65536u) {
-        const GCtab *et = g_srv_ents_tab;
-        lua_createtable(L, (int)n, 0);
+      if (g_srv_lua_cache_g == g && n <= 65536u &&
+          (et = sj_current_plain_ents(L, g_srv_ents_key_ref)) != NULL) {
+        sj_guid_new_result(L, et, (int)n);
         {
           GCtab *out_t = tabV(L->top - 1);
           if (out_t && out_t->asize > (uint32_t)n && !isblack(obj2gco(out_t))) {
             TValue *arr = tvref(out_t->array);
-            uint32_t et_asize = et->asize;
-            const TValue *et_arr = tvref(et->array);
-            uint32_t et_hmask = et->hmask;
-            const Node *et_node = noderef(et->node);
             size_t i;
             for (i = 0u; i < n; i++) {
               const uint8_t *ent = (const uint8_t *)results.begin[i];
               uint32_t guid = *(const uint32_t *)(ent + 0x08);
               if (i + 8u < n)
                 __builtin_prefetch(results.begin[i + 8u], 0, 1);
-              if (guid < et_asize) {
-                arr[i + 1u].u64 = et_arr[guid].u64;
-              } else if (et_hmask > 0u) {
-                double dkey = (double)guid;
-                uint32_t lo, hi, h;
-                const Node *nd;
-                TValue tvk;
-                setnumV(&tvk, dkey);
-                lo = tvk.u32.lo; hi = tvk.u32.hi << 1;
-                h = lo ^ hi;
-                h -= (hi << 14) | (hi >> 18);
-                hi = lo ^ h;
-                hi -= (h << 5) | (h >> 27);
-                h ^= hi;
-                h -= (hi << 13) | (hi >> 19);
-                nd = &et_node[h & et_hmask];
+              cTValue *value = sj_lj_tab_getu32_fast(et, guid);
+              if (value)
+                arr[i + 1u].u64 = value->u64;
+              else
                 setnilV(&arr[i + 1u]);
-                do {
-                  if (tvisnum(&nd->key) && numV(&nd->key) == dkey) {
-                    arr[i + 1u].u64 = nd->val.u64;
-                    break;
-                  }
-                } while ((nd = nextnode(nd)));
-              } else {
-                setnilV(&arr[i + 1u]);
-              }
             }
             goto cleanup_fallback;
           }
@@ -4058,12 +3996,10 @@ static void sj_srv_purge_lua_caches(void)
     g_srv_luna[i].cached_mt        = NULL;
   }
   g_srv_lua_cache_g   = NULL;
-  g_srv_ents_tab      = NULL;
-  g_srv_str_entity_lo = NULL;
-  g_srv_str_entity_hi = NULL;
+  g_srv_ents_key_ref = LUA_NOREF;
+  g_srv_entity_lo_ref = LUA_NOREF;
+  g_srv_entity_hi_ref = LUA_NOREF;
   g_srv_ent_mt_ref    = LUA_NOREF;
-  g_srv_spawn_cache_L = NULL;
-  g_srv_spawn_fn_ref  = LUA_NOREF;
   sj_srv_fe_cell_snap_invalidate();
 }
 
@@ -4084,21 +4020,6 @@ SJ_SRV_API int sj_srv_sim_spawnprefab_args_ok(int nargs, int arg0_is_str,
 static int sj_srv_sim_rethrow_lua_err(lua_State *L)
 {
   return lua_error(L);
-}
-
-static void sj_srv_push_spawn_prefab_from_sim(lua_State *L)
-{
-  if (g_srv_spawn_cache_L != L || g_srv_spawn_fn_ref == LUA_NOREF) {
-    g_srv_spawn_cache_L = L;
-    g_srv_spawn_fn_ref = LUA_NOREF;
-    lua_getfield(L, LUA_GLOBALSINDEX, "SpawnPrefabFromSim");
-    if (lua_isfunction(L, -1)) {
-      lua_pushvalue(L, -1);
-      g_srv_spawn_fn_ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    }
-    return;
-  }
-  lua_rawgeti(L, LUA_REGISTRYINDEX, g_srv_spawn_fn_ref);
 }
 
 static int sj_srv_sim_spawn_prefab_luna(void *sim_proxy, lua_State *L)
@@ -4146,35 +4067,12 @@ static int sj_srv_sim_spawn_prefab_luna(void *sim_proxy, lua_State *L)
     int rc;
     uint32_t guid;
     uint8_t *em, *ent, *nm;
-    const TValue *reg_tv = registry(L);
-    const GCtab *reg_tab = tvistab(reg_tv) ? tabV(reg_tv) : NULL;
-    int pushed_direct = 0;
-
-    /* Trim trailing nil args in O(1): stack is [base[0]=self, base[1]=name]. */
+    /* Resolve the live Lua closure on every spawn. A registry reference
+       cannot detect a mod replacing this global after warmup. */
     L->top = base + 2;
-
-    if (reg_tab && state_val == 0 &&
-        g_srv_spawn_cache_L == L && g_srv_spawn_fn_ref > 0 &&
-        (uint32_t)g_srv_spawn_fn_ref < reg_tab->asize &&
-        err_ref > 0 && (uint32_t)err_ref < reg_tab->asize &&
-        (mref(L->maxstack, TValue) - L->top) >= 4) {
-      cTValue *err_tv = arrayslot(reg_tab, (uint32_t)err_ref);
-      cTValue *fn_tv  = arrayslot(reg_tab, (uint32_t)g_srv_spawn_fn_ref);
-      if (!tvisnil(err_tv) && tvisfunc(fn_tv)) {
-        TValue *p = L->top;
-        p[0].u64 = err_tv->u64;
-        p[1].u64 = fn_tv->u64;
-        p[2].u64 = base[1].u64;
-        L->top = p + 3;
-        pushed_direct = 1;
-      }
-    }
-    if (!pushed_direct) {
-      lua_rawgeti(L, LUA_REGISTRYINDEX, err_ref);
-      sj_srv_push_spawn_prefab_from_sim(L);
-      lua_pushvalue(L, 2);
-    }
-
+    lua_rawgeti(L, LUA_REGISTRYINDEX, err_ref);
+    lua_getfield(L, LUA_GLOBALSINDEX, "SpawnPrefabFromSim");
+    lua_pushvalue(L, 2);
     rc = lua_pcall(L, 1, 1, 3);
     if (__builtin_expect(rc == 0, 1)) {
       TValue *res = L->top - 1;
@@ -4232,32 +4130,21 @@ static void sj_srv_warm_lua_caches(lua_State *L)
     sj_srv_purge_lua_caches();
     g_srv_lua_cache_g = g;
   }
-  if (!g_srv_ents_tab) {
-    lua_getfield(L, LUA_GLOBALSINDEX, "Ents");
-    if (tvistab(L->top - 1))
-      g_srv_ents_tab = tabV(L->top - 1);
-    lua_pop(L, 1);
+  if (g_srv_ents_key_ref == LUA_NOREF) {
+    lua_pushliteral(L, "Ents");
+    g_srv_ents_key_ref = luaL_ref(L, LUA_REGISTRYINDEX);
   }
-  if (!g_srv_str_entity_lo) {
+  if (g_srv_entity_lo_ref == LUA_NOREF) {
     lua_pushliteral(L, "entity");
-    if (tvisstr(L->top - 1)) {
-      g_srv_str_entity_lo = strV(L->top - 1);
-      (void)luaL_ref(L, LUA_REGISTRYINDEX);
-    } else {
-      lua_pop(L, 1);
-    }
+    g_srv_entity_lo_ref = luaL_ref(L, LUA_REGISTRYINDEX);
   }
-  if (!g_srv_str_entity_hi) {
+  if (g_srv_entity_hi_ref == LUA_NOREF) {
     lua_pushliteral(L, "Entity");
-    if (tvisstr(L->top - 1)) {
-      g_srv_str_entity_hi = strV(L->top - 1);
-      (void)luaL_ref(L, LUA_REGISTRYINDEX);
-    } else {
-      lua_pop(L, 1);
-    }
+    g_srv_entity_hi_ref = luaL_ref(L, LUA_REGISTRYINDEX);
   }
   if (g_srv_ent_mt_ref == LUA_NOREF) {
-    lua_getfield(L, LUA_REGISTRYINDEX, "Entity");
+    lua_pushliteral(L, "Entity");
+    lua_rawget(L, LUA_REGISTRYINDEX);
     if (tvistab(L->top - 1))
       g_srv_ent_mt_ref = luaL_ref(L, LUA_REGISTRYINDEX);
     else
@@ -4473,11 +4360,12 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
                     L->top = base + 1;
                     return 1;
                   }
-                  if (__builtin_expect(g_srv_lua_cache_g != g || !g_srv_ents_tab, 0))
+                  if (__builtin_expect(g_srv_lua_cache_g != g || g_srv_ents_key_ref == LUA_NOREF, 0))
                     sj_srv_warm_lua_caches(L);
-                  if (g_srv_ents_tab && tabref(g_srv_ents_tab->metatable) == NULL) {
+                  const GCtab *ents = sj_current_plain_ents(L, g_srv_ents_key_ref);
+                  if (ents) {
                     uint32_t tguid = *(const uint32_t *)(target + 0x08);
-                    cTValue *tv = sj_srv_lj_tab_getu32_fast(g_srv_ents_tab, tguid);
+                    cTValue *tv = sj_lj_tab_getu32_fast(ents, tguid);
                     if (tv)
                       copyTV(L, base, tv);
                     else
@@ -4568,7 +4456,7 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
             } else if (idx == 6) {
               if (reg_rva == SRV_RVA_REG_SIM_CREATE_ENT) {
                 /* Warm Ents/"Entity"/mt_ref caches once per lua_State for Sim:CreateEntity Direct-Bridge. */
-                if (__builtin_expect(g_srv_lua_cache_g != g || !g_srv_ents_tab ||
+                if (__builtin_expect(g_srv_lua_cache_g != g || g_srv_ents_key_ref == LUA_NOREF ||
                                      g_srv_ent_mt_ref == LUA_NOREF, 0))
                   sj_srv_warm_lua_caches(L);
               } else if (reg_rva == SRV_RVA_REG_SIM_SPAWN_PREFAB) {
@@ -4592,9 +4480,10 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
                   L->top = base + 1;
                   return 1;
                 }
-                if (__builtin_expect(g_srv_lua_cache_g != g || !g_srv_ents_tab, 0))
+                if (__builtin_expect(g_srv_lua_cache_g != g || g_srv_ents_key_ref == LUA_NOREF, 0))
                   sj_srv_warm_lua_caches(L);
-                if (g_srv_ents_tab && tabref(g_srv_ents_tab->metatable) == NULL) {
+                const GCtab *ents = sj_current_plain_ents(L, g_srv_ents_key_ref);
+                if (ents) {
                   typedef void *(*nm_get_ent_fn)(void *nm, uint64_t netid);
                   void *nm = *(void *const *)(g_srv_base + SRV_RVA_G_NETMGR);
                   uint8_t *ent = nm
@@ -4604,7 +4493,7 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
                     setnilV(base);
                   } else {
                     uint32_t guid = *(const uint32_t *)(ent + 0x08);
-                    cTValue *tv = sj_srv_lj_tab_getu32_fast(g_srv_ents_tab, guid);
+                    cTValue *tv = sj_lj_tab_getu32_fast(ents, guid);
                     if (tv && !tvisnil(tv))
                       base[0].u64 = tv->u64;
                     else
@@ -4621,10 +4510,11 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
                   nid = UINT64_MAX;
                   resolved = 1;
                 } else if (tvistab(&base[1])) {
-                  if (__builtin_expect(g_srv_lua_cache_g != g || !g_srv_str_entity_lo, 0))
+                  if (__builtin_expect(g_srv_lua_cache_g != g || g_srv_entity_lo_ref == LUA_NOREF, 0))
                     sj_srv_warm_lua_caches(L);
-                  if (g_srv_str_entity_lo) {
-                    cTValue *etv = sj_srv_lj_tab_getstr_fast(tabV(&base[1]), g_srv_str_entity_lo);
+                  GCstr *key = sj_binding_key(L, g_srv_entity_lo_ref, "entity");
+                  if (key) {
+                    cTValue *etv = sj_srv_lj_tab_getstr_fast(tabV(&base[1]), key);
                     if (etv && tvisudata(etv)) {
                       GCudata *eud = udataV(etv);
                       if (eud->len >= 0x18u) {
@@ -7257,15 +7147,17 @@ static void *sj_srv_dir_sim_create_entity_r28(void *sim_proxy, lua_State *L)
     return NULL;
 
   next_guid = *(const uint32_t *)(em + 0x08);
+  GCtab *ents = sj_current_plain_ents(L, g_srv_ents_key_ref);
+  GCstr *key = sj_binding_key(L, g_srv_entity_hi_ref, "Entity");
   if (!sj_srv_createent_precheck(
-          g_srv_ents_tab != NULL,
-          g_srv_ents_tab != NULL && tabref(g_srv_ents_tab->metatable) != NULL,
+          ents != NULL,
+          ents != NULL && tabref(ents->metatable) != NULL,
           next_guid,
-          (g_srv_ents_tab && next_guid <= (uint32_t)INT32_MAX)
-              ? starvejit_tab_can_setint_norehash(g_srv_ents_tab, (int32_t)next_guid)
+          (ents && next_guid <= (uint32_t)INT32_MAX)
+              ? starvejit_tab_can_setint_norehash(ents, (int32_t)next_guid)
               : 0,
-          g_srv_ent_mt_ref != LUA_NOREF,
-          g_srv_str_entity_hi != NULL))
+          sj_binding_matches_mt(L, g_srv_ent_mt_ref, key),
+          key != NULL))
     return NULL;
 
   /* Pre-allocate EntityProxy (0x18B), GCudata*, and 1-KV { Entity = ud } BEFORE
@@ -7284,7 +7176,7 @@ static void *sj_srv_dir_sim_create_entity_r28(void *sim_proxy, lua_State *L)
   ud_pay[0x10] = 0u;
   *(uint32_t *)(ud_pay + 0x14) = 0u;
 
-  ent_tab = starvejit_tab_new_1kv_nothrow(L, g_srv_str_entity_hi, ud_gc);
+  ent_tab = starvejit_tab_new_1kv_nothrow(L, key, ud_gc);
   if (!ent_tab) {
     ((klei_free_fn)(g_srv_base + SRV_RVA_KLEI_FREE))(proxy);
     return NULL;
@@ -7306,7 +7198,7 @@ static void *sj_srv_dir_sim_create_entity_r28(void *sim_proxy, lua_State *L)
   *(uint32_t *)(ud_pay + 0x14) = cnt;
   *(uint32_t *)(g_srv_base + SRV_RVA_ENT_PROXY_CTR) = cnt;
 
-  (void)starvejit_tab_setint_tab_norehash(L, g_srv_ents_tab, (int32_t)guid, ent_tab);
+  (void)starvejit_tab_setint_tab_norehash(L, ents, (int32_t)guid, ent_tab);
   return ud_gc;
 }
 #endif
@@ -8176,6 +8068,10 @@ int sj_dst_opt_win64_server_register_direct(lua_State *L)
 
   for (i = 0; i < n; i++) {
     const SjSrvDbSpec *sp = &specs[i];
+    /* SetParent can trigger sleep/wake callbacks. A trace returning from
+       the native leaf was observed with a displaced Lua frame. Keep the
+       normal C call boundary for these mutations. */
+    if (sp->reg_rva == SRV_RVA_REG_ENT_SET_PARENT) continue;
     SJDirectCFuncDesc d;
     memset(&d, 0, sizeof(d));
     d.lua_cfunc        = (lua_CFunction)(g_srv_base + sp->thunk_rva);

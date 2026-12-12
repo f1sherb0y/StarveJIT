@@ -769,6 +769,23 @@ local scene_spring_moose_moslings = {
         wait_loot(ctx, m1x, m1z, 12, "goose_feather", 20, "mossling goose_feather loot")
         ctx.info("verified moose & mossling death and goose_feather/drumstick/meat drops")
 
+        -- Removing an occupied nest runs Herd:OnRemoveEntity, which starts
+        -- ErodeAway on its last member. Let that coroutine finish while
+        -- the nest still owns its AnimState, before sweeping this stage.
+        if egg:IsValid() and egg.components.herd then
+            local herd = egg.components.herd
+            local members = {}
+            for member in pairs(herd.members) do
+                members[#members + 1] = member
+            end
+            for _, member in ipairs(members) do
+                herd:RemoveMember(member)
+            end
+            if egg._eroding_away then
+                ctx.wait_until(function() return not egg:IsValid() end, 60, "empty nest erosion")
+            end
+        end
+
         prep_player(p, false)
         ctx.clear_area(ax, az, 42)
         restore_world(ctx)

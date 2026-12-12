@@ -2200,7 +2200,7 @@ static int sj_client_has_local_player(void)
   return has_player;
 }
 
-static int sj_on_frame_packet_hook(void *rm, void *pkt, uint8_t *data,
+static int sj_on_frame_packet_impl(void *rm, void *pkt, uint8_t *data,
                                    uint32_t length, const SjRakNetGUID *guid,
                                    uint8_t ignore_bytes, uint8_t world_id,
                                    uint64_t timestamp, uint8_t has_construction)
@@ -2374,6 +2374,22 @@ static int sj_on_frame_packet_hook(void *rm, void *pkt, uint8_t *data,
   /* Return 3 (RR_STOP_PROCESSING): RakPeer::Receive keeps `pkt` alive and
      returns NULL immediately to yield the rest of this frame. */
   return 3;
+}
+
+/* One event per RM3 frame dispatch, independent of packet size,
+   number of changed entities, and distance travelled. A paced join may
+   finish the work on a later frame, so this is not a presentation event. */
+static int sj_on_frame_packet_hook(void *rm, void *pkt, uint8_t *data,
+                                   uint32_t length, const SjRakNetGUID *guid,
+                                   uint8_t ignore_bytes, uint8_t world_id,
+                                   uint64_t timestamp, uint8_t has_construction)
+{
+  int result;
+  starvejit_profiler_zone_push("RM3::FramePacket", NULL, 0, 0);
+  result = sj_on_frame_packet_impl(rm, pkt, data, length, guid,
+                                   ignore_bytes, world_id, timestamp, has_construction);
+  starvejit_profiler_zone_pop();
+  return result;
 }
 
 static void *sj_rakpeer_receive_hook(void *peer)

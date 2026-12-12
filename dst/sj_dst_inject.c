@@ -213,7 +213,9 @@ static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
   }
 
 #ifdef STARVEJIT_HAS_TNEW_PRESIZE
-  if (L) starvejit_set_tnew_presize(L, 1);
+  /* Trained sizes change pairs() order. Even a standalone benchmark
+     environment override must not leak into a game state. */
+  if (L) starvejit_set_tnew_presize(L, 0);
 #endif
 #ifdef STARVEJIT_HAS_RODATA_RANGE
   if (L && g_pie_base)

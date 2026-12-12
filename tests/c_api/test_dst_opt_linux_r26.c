@@ -4,7 +4,7 @@
 **   - Opt 69B-1: Fused zero-angVel/no-CCD integrateTransforms + proceedToTransform
 **   - Opt 69B-2: Identity-basis updateInertiaTensor fast path
 **   - Opt 69B-3: Bit-exact updateActivationState body kernel
-**   - Opt 69C-2: Phase D no-op OnRemoveEntity skip truth table
+**   - Phase D callback ordering, including removals queued by callbacks
 **   - Opt 69D-3: Single-pass SSE2 FindEntities tag matcher (2,000-trial fuzz parity)
 **   - ABA Fix:   sj_dst_opt_on_lua_close() invalidation cycle verification
 */
@@ -193,19 +193,37 @@ static void test_opt69b_update_activation(void)
   assert(*(int32_t *)(body + 0xec) == 1);
 }
 
-static void test_opt69c_on_remove_skip_truth_table(void)
+typedef struct {
+  void *pending[3];
+  uint8_t *mgr;
+  unsigned calls;
+} RemovalFixture;
+
+static void on_remove(void *sim, uint32_t guid)
 {
-  int m;
-  for (m = 0; m < 32; m++) {
-    int stock_ok   = (m >> 0) & 1;
-    int ents_plain = (m >> 1) & 1;
-    int pcc_plain  = (m >> 2) & 1;
-    int has_e      = (m >> 3) & 1;
-    int has_p      = (m >> 4) & 1;
-    int exp = (stock_ok && ents_plain && pcc_plain && !has_e && !has_p) ? 1 : 0;
-    assert(sj_pd_can_skip_on_remove_r26(stock_ok, ents_plain, pcc_plain,
-                                        has_e, has_p) == exp);
+  RemovalFixture *f = (RemovalFixture *)sim;
+  assert(f->calls < 3 && guid == 90001u + f->calls);
+  /* The first callback extends the live list. Drain it after the third
+     notification so the mock never enters C++ component destruction. */
+  ++f->calls;
+  *(void ***)(f->mgr + 0xc8) = f->pending + (f->calls == 3 ? 0 : 3);
+}
+
+static void test_removal_order(void)
+{
+  uint64_t manager[80] = {0}, entities[3][64] = {{0}};
+  uint8_t *mgr = (uint8_t *)manager;
+  RemovalFixture f = {{0}, mgr, 0};
+  unsigned i;
+  for (i = 0; i < 3; ++i) {
+    f.pending[i] = entities[i];
+    *(uint32_t *)((uint8_t *)entities[i] + 8) = 90001u + i;
   }
+  *(void **)(mgr + 0x10) = &f;
+  *(void ***)(mgr + 0xc0) = f.pending;
+  *(void ***)(mgr + 0xc8) = f.pending + 2;
+  assert(sj_em_phase_d_dispatch(mgr, on_remove) == 1);
+  assert(f.calls == 3);
 }
 
 static uint32_t xorshift32(uint32_t *st)
@@ -229,6 +247,26 @@ static void test_opt69d_findents_sse2_fuzz(void)
 {
   uint32_t rng = 0x26b0cafeu;
   int trial;
+
+  /* Each exclusion lane against each entity tag, including unaligned
+     vectors, overlapping tails and disjoint sets. */
+  {
+    uint32_t tags[34], cant[5], count, n, i, j;
+    for (i = 0; i < 34; i++) tags[i] = 100u + i;
+    for (count = 0; count <= 33; count++) {
+      for (n = 1; n <= 5; n++) {
+        for (j = 0; j < n; j++) cant[j] = 500u + j;
+        assert(sj_find_ent_match_tags_sse2_r26(tags+1, count, NULL, 0, cant, n, NULL, 0));
+        for (i = 0; i < count; i++) {
+          for (j = 0; j < n; j++) {
+            cant[j] = tags[i+1];
+            assert(!sj_find_ent_match_tags_sse2_r26(tags+1, count, NULL, 0, cant, n, NULL, 0));
+            cant[j] = 500u + j;
+          }
+        }
+      }
+    }
+  }
 
   /* 2,000 randomized trials covering empty, small, SIMD-aligned, tail, and
      overflow (>4 must / >8 cant / >4 oneof) query shapes vs scalar reference. */
@@ -275,7 +313,7 @@ int main(void)
   test_opt69b_integrate_zero_angvel();
   test_opt69b_update_inertia_fast();
   test_opt69b_update_activation();
-  test_opt69c_on_remove_skip_truth_table();
+  test_removal_order();
   test_opt69d_findents_sse2_fuzz();
   test_lua_close_aba_reset();
   printf("test_dst_opt_linux_r26: ALL PASSED\n");

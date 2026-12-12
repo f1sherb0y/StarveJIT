@@ -65,7 +65,11 @@ do
       return obj
     end
     setmetatable(c, mt)
-    if sj then sj.off(mt.__call); sj.off(c.__newindex) end
+    if sj then
+      sj.off(mt.__call)
+      -- Passing nil to off() disables the entire engine.
+      if c.__newindex then sj.off(c.__newindex) end
+    end
     return c
   end
 

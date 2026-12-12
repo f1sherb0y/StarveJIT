@@ -188,7 +188,20 @@ return {
             ctx.assert(not leak.components.boatleak.has_leaks, "repaired boat_leak should clear has_leaks")
 
             -- Test sinking a non-buoyant item on open ocean via ShouldEntitySink + SinkEntity.
-            local sink_x, sink_z = bx + 12, bz
+            -- The boat moved during the sailing test. A fixed eastward
+            -- offset can now land on shore or another boat.
+            local sink_x, sink_z
+            local map = TheWorld.Map
+            for i = 0, 15 do
+                local angle = i * math.pi / 8
+                local x, z = bx + 12 * math.cos(angle), bz + 12 * math.sin(angle)
+                if map:IsOceanTileAtPoint(x, 0, z) and not map:GetPlatformAtPoint(x, z)
+                    and not map:IsPassableAtPoint(x, 0, z, false) then
+                    sink_x, sink_z = x, z
+                    break
+                end
+            end
+            ctx.assert(sink_x ~= nil, "open water required for sink test")
             local nugget = ctx.spawn_at("goldnugget", sink_x, 0, sink_z)
             ctx.assert(nugget ~= nil and nugget:IsValid(), "goldnugget must spawn for sink test")
             ctx.assert(ShouldEntitySink(nugget, true) == true, "non-buoyant goldnugget over open ocean should satisfy ShouldEntitySink")

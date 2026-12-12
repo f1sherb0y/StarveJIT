@@ -402,6 +402,11 @@ local function clear_area_at(x, z, r, live_player, preexisting)
             and ent:IsValid()
             and ent.prefab ~= nil
             and not KEEP_PREFABS[ent.prefab]
+            -- Burnable owns these effects, including followers with no
+            -- parent. A pre-existing plant can still be burning after the
+            -- scene ends. Removing its FX here breaks its later KillFX.
+            and not (ent.components and ent.components.firefx)
+            and ent.prefab ~= "firefx_light" -- removed with the owning FireFX
             and not is_attached_to(ent, live_player)
             and (preexisting == nil or not preexisting[ent])
         then

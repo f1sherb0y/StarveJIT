@@ -504,7 +504,7 @@ static int mock_lunar_thunk(lua_State *L)
 }
 
 /* Helper to register all mock direct intrinsics on L. */
-static void register_all_mock_intrinsics(lua_State *L)
+static void register_mock_intrinsics(lua_State *L, int pure_predicate)
 {
   typedef struct Spec {
     int id;
@@ -545,6 +545,8 @@ static void register_all_mock_intrinsics(lua_State *L)
     memcpy(d.arg_kinds, specs[i].kinds, sizeof(d.arg_kinds));
     d.ret_kind = specs[i].ret;
     d.flags = specs[i].flags;
+    if (pure_predicate && specs[i].id == M_CHECK_BOOL)
+      d.flags |= SJ_DCALL_PURE_READ;
     d.ud_mt_name = g_mock_mt_name;
     d.min_ud_len = sizeof(MockProxy);
     d.tag_ofs = (uint16_t)offsetof(MockProxy, tag);
@@ -576,6 +578,11 @@ static void register_all_mock_intrinsics(lua_State *L)
     d.ret_kind = SJ_DRET_NUM;
     assert(starvejit_register_direct_cfunc(L, &d) == 0);
   }
+}
+
+static void register_all_mock_intrinsics(lua_State *L)
+{
+  register_mock_intrinsics(L, 0);
 }
 
 static void setup_mock_env(lua_State *L)
@@ -1022,7 +1029,18 @@ static void test_guards_and_deopt(void)
     assert(g_direct_hits + g_lua_hits == 300);
   }
 
-  /* 4d. Registry metatable mutation BEFORE trace recording must be respected! */
+  /* Warm the same call site that will observe the replacement. */
+  run_lua(L,
+    "function read_positions() local n=0; for i=1,500 do "
+    "local x=good_ud:get_pos(); if x==5 then n=n+1 end end return n end "
+    "assert(read_positions()==500)");
+  lua_newtable(L);
+  lua_setfield(L, LUA_REGISTRYINDEX, g_mock_mt_name);
+  reset_counters();
+  run_lua(L, "assert(read_positions()==0)");
+  assert(g_direct_hits == 0 && g_lua_hits == 500);
+
+  /* Also test a fresh call site recorded after replacement. */
   lua_newtable(L);
   lua_setfield(L, LUA_REGISTRYINDEX, g_mock_mt_name);
   reset_counters();
@@ -1300,6 +1318,82 @@ static void test_mjit_direct_ic(void)
   printf("  [OK] test_mjit_direct_ic\n");
 }
 
+/* Exercise the method compiler without inlining the callee into a loop
+** trace. A failed check must re-enter CALLT, never repeat a field lookup. */
+static void test_mjit_tail_predicate(void)
+{
+  lua_State *L = luaL_newstate();
+  MockObj obj = {0};
+  MockProxy *ud;
+  const char *env = getenv("STARVEJIT_MJIT");
+  setup_mock_env(L);
+  register_mock_intrinsics(L, 1);
+  ud = push_mock_ud(L, &obj, g_mock_mt_name, (void *)&g_mock_mt_name, sizeof(MockProxy));
+  lua_setglobal(L, "ud");
+  obj.bool_state = 1;
+  reset_counters();
+  run_lua(L,
+    "seen = 0\n"
+    "holder = setmetatable({}, {__index=function(_, k)\n"
+    "  assert(k == 'entity') seen = seen+1 return ud\n"
+    "end})\n"
+    "function predicate(self) return self.entity:check_bool() end\n"
+    "local function drive(n)\n"
+    "  for i=1,n do assert(predicate(holder)==true) end\n"
+    "end\n"
+    "starvejit.off(drive)\n"
+    "drive(40) assert(seen==40)\n");
+  assert(g_total_side_effects == 40);
+  if (env && !strcmp(env, "1") && !getenv("STARVEJIT_MJIT_HOTFUNC") &&
+      !getenv("STARVEJIT_MJIT_T2_HOTFUNC") && is_jit_enabled(L))
+    assert(g_direct_hits > 20);
+  obj.bool_state = 0;
+  obj.bail_on_next = 1;
+  reset_counters();
+  run_lua(L,
+    "assert(predicate(holder)==false and seen==41)\n"
+    "local m=getmetatable(ud).__index local old=m.check_bool\n"
+    "m.check_bool=function(o) assert(o==ud) return 4,nil,6 end\n"
+    "local a,b,c=predicate(holder) assert(a==4 and b==nil and c==6 and seen==42)\n"
+    "m.check_bool=old assert(predicate(holder)==false and seen==43)\n"
+    "local r=debug.getregistry() local keep=r.MockObjMT\n"
+    "r.MockObjMT={} assert(predicate(holder)==nil and seen==44) r.MockObjMT=keep\n");
+  assert(g_total_side_effects == 3 && g_lua_hits >= 2);
+  ud->self = NULL;
+  run_lua(L, "assert(predicate(holder)==nil and seen==45)");
+  ud->self = &obj;
+  run_lua(L, "assert(predicate(holder)==false and seen==46)");
+  /* Promote the same predicate into a trace, alternate its result from
+  ** outside, then replace the binding. Test both exit counts and values. */
+  run_lua(L, "holder = {entity=ud}; function query(t) return t.entity:check_bool() end\n"
+             "function repeated(n, expected)\n"
+             "  local t=holder\n"
+             "  for i=1,n do assert(query(t)==expected) end\n"
+             "end\n"
+             "starvejit.opt.start('hotloop=12', 'hotexit=5')\n"
+             "repeated(2000,false)");
+  reset_counters();
+  run_lua(L, "repeated(4096,false)");
+  assert(g_total_side_effects == 4096);
+  if (is_jit_enabled(L))
+    assert(g_direct_hits > 3500);
+  reset_counters();
+  obj.bool_state = 1;
+  run_lua(L, "repeated(2048,true)");
+  obj.bail_on_next = 1;
+  run_lua(L, "repeated(2048,true)");
+  assert(g_total_side_effects == 4096 && g_lua_hits >= 1);
+  run_lua(L,
+    "local m=getmetatable(ud).__index local old=m.check_bool\n"
+    "m.check_bool=function(o) return 9, nil, 7 end\n"
+    "local a,b,c=query(holder) assert(a==9 and b==nil and c==7)\n"
+    "repeated(256,9) m.check_bool=old repeated(256,true)\n"
+    "local r=debug.getregistry() local keep=r.MockObjMT\n"
+    "r.MockObjMT={} repeated(256,nil) r.MockObjMT=keep repeated(256,true)\n");
+  lua_close(L);
+  printf("  [OK] test_mjit_tail_predicate\n");
+}
+
 int main(void)
 {
   printf("=== Round 3B Direct-to-Native C++ Intrinsic Bridge Stress Suite ===\n");
@@ -1311,6 +1405,7 @@ int main(void)
   test_sink_safety();
   test_benchmark();
   test_mjit_direct_ic();
+  test_mjit_tail_predicate();
   printf("R3_DIRECT_BRIDGE_C_OK\n");
   return 0;
 }

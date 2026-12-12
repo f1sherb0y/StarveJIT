@@ -279,6 +279,7 @@ static void test_opt31_netvar_evfast_and_wake_budget(void)
     FakeRbNode *hdr = (FakeRbNode *)(fake_ent + 0x180);
     for (i = 0; i < NV_N; i++) {
       fake_nvs[i][0x08] = 0x0bu; /* EVENT_DIRTY | DIRTY | NONDEFAULT */
+      fake_nvs[i][0x18] = 1; /* Nonempty event name. */
       nodes[i].hash = (uint32_t)(1000 + i * 17);
       nodes[i].val = fake_nvs[i];
       nodes[i].parent = (i == 0) ? hdr : &nodes[i - 1];
@@ -339,6 +340,9 @@ static void test_opt31_netvar_evfast_and_wake_budget(void)
     {
       uint8_t extra[40][0x40];
       memset(extra, 0, sizeof(extra));
+      sj_ent_cache_on_set(&c, extra[0]); /* Unnamed NetVars emit no events. */
+      assert(c.ev_dirty_cnt == 0);
+      for (i = 0; i <= 32; i++) extra[i][0x18] = 1;
       for (i = 0; i < 32; i++)
         sj_ent_cache_on_set(&c, extra[i]);
       assert(c.ev_dirty_cnt == 32);

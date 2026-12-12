@@ -234,10 +234,16 @@ if jit_on then
   assert(long_mod_fn(200) > 0)
   assert(fake_mod_fn(200) > 0)
   local vs = 0
-  for i = 1, 200 do vs = vs + varg_fn(i, i + 1) end
+  -- Cross each branch repeatedly. If tracing starts late, a single
+  -- transition can be over before the first loop trace is installed.
+  for j = 1, 1600 do
+    local i = j % 200 + 1
+    vs = vs + varg_fn(i, i + 1)
+  end
   assert(vs > 0)
   local ms = 0
-  for i = 1, 200 do
+  for j = 1, 1600 do
+    local i = j % 200 + 1
     local r = setmetatable({ v = i }, mm_mt) + setmetatable({ v = 10 }, mm_mt)
     ms = ms + r.v
   end

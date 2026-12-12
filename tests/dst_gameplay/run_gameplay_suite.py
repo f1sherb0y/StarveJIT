@@ -63,6 +63,29 @@ def safe_filename(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") or "scene"
 
 
+def capture_game_window(rig, width: int, path: Path | None = None) -> tuple[Path, int]:
+    """Ask dst-debugger for the game window again after an X11 capture race."""
+    for attempt in range(1, 4):
+        try:
+            result = rig.screenshot(path=path, width=width, index=1)
+            with result.open("rb") as stream:
+                if stream.read(2) != b"\xff\xd8":
+                    raise ValueError("Game screenshot has no JPEG header")
+                stream.seek(-2, 2)
+                if stream.read(2) != b"\xff\xd9":
+                    raise ValueError("Incomplete game screenshot")
+            return result, attempt
+        except SystemExit as exc:
+            # xwd can lose the colormap while Proton changes its drawable.
+            # Keep terminal errors visible, including a missing client.
+            if attempt == 3 or not any(code in str(exc) for code in (
+                    "BadColor", "BadMatch", "BadDrawable", "BadWindow")):
+                raise
+            print(f"       [WARN] retrying game screenshot after X11 error (attempt {attempt})")
+            time.sleep(0.2 * attempt)
+    raise AssertionError("Unreachable screenshot retry state")
+
+
 def load_dstd_modules(dstd_dir: Path):
     dstd_str = str(dstd_dir)
     if dstd_str not in sys.path:
@@ -81,13 +104,20 @@ def load_dstd_modules(dstd_dir: Path):
 def probe_engine_info(debugger, role: str) -> dict[str, Any]:
     lua = """
 local sj = rawget(_G, "starvejit")
+local mjit
+if type(sj) == "table" then
+    local ok, util = pcall(require, "starvejit.util")
+    if ok and type(util.mjitstats) == "function" then
+        mjit = util.mjitstats()
+    end
+end
 local dbg_t = rawget(_G, "dbg")
 local sim = rawget(_G, "TheSim")
 local world = rawget(_G, "TheWorld")
 local player = (dbg_t ~= nil and type(dbg_t.player) == "function") and dbg_t.player() or rawget(_G, "ThePlayer")
 return {
     starvejit_version = (type(sj) == "table" and sj.version) or nil,
-    starvejit_mjit = (type(sj) == "table" and sj.mjit) or nil,
+    starvejit_mjit = mjit,
     lua_version = _VERSION,
     crashes = (type(dbg_t) == "table" and dbg_t.crashes) or 0,
     screen = (type(dbg_t) == "table" and type(dbg_t.screen) == "function") and dbg_t.screen() or nil,
@@ -259,8 +289,8 @@ def order_scenes_by_story_shard(queue: list[dict[str, Any]], has_caves: bool) ->
 def collect_error_logs(debugger, since_seq: int) -> list[str]:
     try:
         data = debugger.logs(since=since_seq, grep=ERROR_LOG_PATTERN)
-    except Exception:
-        return []
+    except Exception as exc:
+        return [f"unable to verify logs: {exc}"]
     lines = data.get("lines") or []
     hits: list[str] = []
     for item in lines:
@@ -271,6 +301,33 @@ def collect_error_logs(debugger, since_seq: int) -> list[str]:
                 continue
             hits.append(f"[{tag}] {text}")
     return hits
+
+
+def native_log_offsets(config, caves: bool):
+    """The Lua timeline misses engine-only diagnostics such as stale handles."""
+    paths = {"master": config.server_log(), "client": config.client_log()}
+    if caves:
+        paths["caves"] = config.caves_log()
+    return {role: (path, path.stat().st_size if path.is_file() else 0)
+            for role, path in paths.items()}
+
+
+def native_log_errors(offsets):
+    errors = []
+    for role, (path, start) in offsets.items():
+        try:
+            with path.open("rb") as log:
+                if log.seek(0, 2) < start:
+                    errors.append(f"{role}: log truncated during suite")
+                    start = 0
+                log.seek(start)
+                for raw in log:
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if re.search(ERROR_LOG_PATTERN, line):
+                        errors.append(f"[{role}] {line}")
+        except OSError as exc:
+            errors.append(f"{role}: unable to check game log ({exc.strerror})")
+    return errors
 
 
 def print_comparison_table(current_report: dict[str, Any], other_path: Path) -> None:
@@ -468,9 +525,12 @@ def main(argv: list[str] | None = None) -> int:
     current_shard = "caves" if status.get("shard") == "caves" else "master"
 
     print(f"Running {len(queue)} scene(s) live on {'Master + Caves' if has_caves else 'Master'} + Win64 Client...\n")
-    print(f"{'#':>6} {'Result':<6} {'Shard':<6} {'Scene ID':<34} {'Wall':>6} {'Ticks':>6} {'CliEnt':>6} {'CliTPS':>7} {'Crash':>7}  {'Location'}")
+    print(f"{'#':>6} {'Result':<6} {'Shard':<6} {'Scene ID':<34} {'Wall':>6} {'Ticks':>6} {'CliEnt':>6} {'CliRate':>7} {'Crash':>7}  {'Location'}")
     print("-" * 114)
 
+    # Per-scene checks miss failures on the other shard and during travel.
+    logs_start = native_log_offsets(dbg_rig.config, has_caves)
+    suite_mark = debugger.mark("sj_gameplay_start")
     suite_t0 = time.monotonic()
     results: list[dict[str, Any]] = []
     passed = 0
@@ -499,6 +559,7 @@ def main(argv: list[str] | None = None) -> int:
                 set_client_cave_light(debugger, True)
 
             srv_c0, _, _ = probe_server_crashes(debugger, exec_shard)
+            cli_start = time.monotonic()
             cli_pre = probe_client_live(debugger)
             cli_c0 = int(cli_pre.get("crashes") or 0)
             cli_tick0 = int(cli_pre.get("tick") or 0)
@@ -534,12 +595,14 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as exc:
                 cli_probe_err = str(exc)
 
+            cli_elapsed = time.monotonic() - cli_start
+
             # Optional live screenshot of the Win64 Client window.
             shot_path_str: str | None = None
             if args.screenshots is not None:
                 shot_file = args.screenshots / f"{pos:02d}_{safe_filename(sid)}.jpg"
                 try:
-                    saved = dbg_rig.screenshot(path=shot_file, width=1280, index=1)
+                    saved, _ = capture_game_window(dbg_rig, width=1280, path=shot_file)
                     shot_path_str = str(saved)
                 except (SystemExit, Exception) as exc:
                     print(f"       [WARN] screenshot failed for {sid}: {exc}")
@@ -569,7 +632,7 @@ def main(argv: list[str] | None = None) -> int:
             log_errors = collect_error_logs(debugger, mark_seq)
 
             cli_tick1 = int(cli_live.get("tick") or cli_tick0)
-            cli_tps = (cli_tick1 - cli_tick0) / wall_s if wall_s > 0.05 and cli_tick1 >= cli_tick0 else 0.0
+            cli_tps = (cli_tick1 - cli_tick0) / cli_elapsed if cli_elapsed > 0.05 and cli_tick1 >= cli_tick0 else 0.0
             cli_fps = cli_live.get("fps")
             cli_ents = int(cli_live.get("replicated_ents") or 0)
             cli_joined_ok = bool(cli_live.get("joined")) and bool(cli_post.get("joined"))
@@ -605,7 +668,7 @@ def main(argv: list[str] | None = None) -> int:
                 failed += 1
 
             ticks = int(srv_res.get("ticks") or 0)
-            rate_str = f"{cli_fps:.0f}fps" if isinstance(cli_fps, (int, float)) and cli_fps > 0 else f"{cli_tps:5.1f}"
+            rate_str = f"{cli_fps:.0f}fps" if isinstance(cli_fps, (int, float)) and cli_fps > 0 else f"{cli_tps:.1f}tps"
             status_lbl = "PASS" if ok else "FAIL"
             idx_lbl = f"[{pos}/{len(queue)}]"
             loc_lbl = str(srv_res.get("location_label") or item.get("location_label") or "")
@@ -680,17 +743,25 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:
                 pass
 
+    suite_errors = collect_error_logs(debugger, suite_mark)
+    suite_errors.extend(native_log_errors(logs_start))
+    if suite_errors:
+        print(f"Suite-wide errors (including migration and inactive shards): {len(suite_errors)}")
+        for line in suite_errors[:5]:
+            print(f"  {line}")
     total_wall = time.monotonic() - suite_t0
     print("-" * 114)
     print(
         f"SUMMARY: passed={passed}  failed={failed}  total={len(results)}  "
-        f"wall={total_wall:.2f}s  crashes(S/C)={total_srv_crashes}/{total_cli_crashes}"
+        f"wall={total_wall:.2f}s  scene crashes(S/C)={total_srv_crashes}/{total_cli_crashes}  suite error lines={len(suite_errors)}"
     )
     print("=" * 114)
 
     report = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "server_engine": srv_info,
+        "caves_engine": caves_info,
+        "suite_errors": suite_errors,
         "client_engine": cli_info,
         "filter": args.filter,
         "passed": passed,
@@ -710,7 +781,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.compare_json is not None:
         print_comparison_table(report, args.compare_json)
 
-    return 0 if (failed == 0 and passed > 0) else 1
+    return 0 if (failed == 0 and passed > 0 and not suite_errors) else 1
 
 
 if __name__ == "__main__":

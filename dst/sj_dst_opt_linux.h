@@ -30,6 +30,16 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L);
    a subsequent lua_newstate() returns the exact same L address). */
 void sj_dst_opt_on_lua_close(struct lua_State *L);
 
+typedef struct SjFindEntItem {
+  float    dist2;
+  uint32_t guid;
+} SjFindEntItem;
+
+typedef struct SjFindEntBuffer {
+  SjFindEntItem *items;
+  size_t capacity;
+} SjFindEntBuffer;
+
 #ifdef STARVEJIT_OPT_UNIT_TEST
 
 /* Expose pure algorithmic kernels directly for host C unit testing. */
@@ -96,7 +106,7 @@ typedef struct SjEntNetCache {
   uint8_t ev_dirty_cnt;
   uint8_t ev_dirty_overflow;
   uint8_t ev_dirty_pad[2];
-  uint8_t *inline_vars[8];
+  uint8_t *inline_vars[4];
   uint8_t *ev_dirty_inline[SJ_NV_EV_DIRTY_INLINE];
   uint8_t **ev_dirty_list;
 } SjEntNetCache;
@@ -422,11 +432,6 @@ int sj_tagset_try_remove_u32(uint32_t *arr, uint32_t *n_ptr, uint8_t *dirty_ptr,
                              uint32_t target);
 int sj_anim_colour_unchanged(uint32_t current_rgba, double r, double g,
                              double b, double a, uint32_t *out_rgba);
-
-/* Opt 41: Traceable SpawnPrefab fast-path decision kernel */
-int sj_spawn_wrapper_should_fastpath(int has_skin, int has_skin_id,
-                                     int has_creator, int name_is_str,
-                                     int can_fast_spawn);
 
 /* Opt 42: Multi-Threaded Bullet Physics worker pool, island LPT partitioner,
    and deterministic narrowphase staged/serial index merge kernels */
@@ -767,11 +772,6 @@ int sj_bt_quantized_bvh_has_overlap(const uint8_t *bvh,
 
 /* Opt 60A: Fast FindEntities tag-set matching, CLASSIFIED auto-exclusion,
    column-wise SpatialHash scan, and scalar dist2 sort */
-typedef struct SjFindEntItem {
-  float    dist2;
-  uint32_t guid;
-} SjFindEntItem;
-
 int  sj_find_ent_add_tag_unique(uint32_t *tags, uint32_t *io_cnt,
                                 uint32_t cap, uint32_t tag);
 void sj_find_ent_apply_classified_rule(const uint32_t *must, uint32_t n_must,
@@ -783,6 +783,20 @@ int  sj_find_ent_match_tags_u32(const uint32_t *etags, uint32_t ecnt,
                                 const uint32_t *cant, uint32_t n_cant,
                                 const uint32_t *oneof, uint32_t n_oneof);
 void sj_find_ent_sort_items(SjFindEntItem *items, size_t n);
+void sj_fe_test_snapshots(int enable);
+void sj_fe_test_move_cell(int32_t x, int32_t z);
+void sj_fe_test_add_tag(uint32_t tag);
+unsigned sj_fe_test_index_calls(void);
+
+size_t sj_find_ent_scan_cells_grow(const SjSpatialCell *cells_beg,
+                                   const SjSpatialCell *cells_end,
+                                   float cell_sz,
+                                   float qx, float qy, float qz, float r,
+                                   const uint32_t *must, uint32_t n_must,
+                                   const uint32_t *cant, uint32_t n_cant,
+                                   const uint32_t *oneof, uint32_t n_oneof,
+                                   SjFindEntItem *out_items, size_t max_items,
+                                   SjFindEntBuffer *spill);
 size_t sj_find_ent_scan_cells_raw(const SjSpatialCell *cells_beg,
                                   const SjSpatialCell *cells_end,
                                   float cell_sz,
@@ -1051,6 +1065,10 @@ void *sj_anim_find_anim_lookup(const uint8_t *banks_beg, const uint8_t *banks_en
 
 /* Opt 65C: Exact FindEntities_Registered uint16 tag-registration ID coercion */
 uint16_t sj_find_ent_reg_id_from_double(double d);
+int sj_registered_query_empty(const SjSpatialCell *begin,
+                              const SjSpatialCell *end,
+                              float cs, const float pos[3], float r,
+                              uint16_t id, uint8_t stamp);
 
 /* Opt 65D: Exact Pathfinder:IsClear option StringHash -> flags[0..5] slot mapper */
 int sj_pathfinder_opt_hash_to_slot(uint32_t h);
@@ -1223,10 +1241,8 @@ int sj_bt_update_inertia_tensor_fast_r26(uint8_t *body);
 void sj_bt_update_activation_body_r26(uint8_t *body, float dt,
                                       uint8_t disable_deact, float deact_time);
 
-/* Opt 69C-2: Decision kernel for skipping stock Lua OnRemoveEntity(guid) in
-   EMPU Phase D Pass 1e (returns 1 iff guaranteed zero-effect no-op). */
-int sj_pd_can_skip_on_remove_r26(int stock_fn_ok, int ents_plain, int pcc_plain,
-                                 int ents_has_guid, int pcc_has_guid);
+/* Phase D must deliver every removal to the engine in queue order. */
+int sj_em_phase_d_dispatch(void *mgr, void (*notify)(void *, uint32_t));
 
 /* Opt 69D-3: Single-pass SSE2 register-resident tag matcher for Sim::FindEntities
    (loads each 4-tag chunk of etags once and compares against pre-splatted

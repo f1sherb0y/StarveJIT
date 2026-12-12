@@ -24,6 +24,28 @@ for i = 1, 20000000 do
 end
 assert(s > 900000000)
 """,
+    "branch_dispatch": r"""
+-- One full permutation of the 16 states per block, with three paths.
+local sum = 0
+for i = 1, 6400000 do
+  local state = (i * 7) % 16
+  if state < 4 then
+    sum = sum + 3
+  elseif state < 10 then
+    sum = sum - 1
+  else
+    sum = sum + 2
+  end
+end
+assert(sum == 400000 * (4 * 3 - 6 + 6 * 2))
+""",
+    "recursion": r"""
+local function fib(n)
+  if n < 2 then return n end
+  return fib(n - 1) + fib(n - 2)
+end
+assert(fib(30) == 832040)
+""",
     "sieve_array": r"""
 local N = 50000
 local flags = {}
@@ -188,9 +210,9 @@ print(string.format("%.3f %.3f", sum_ms / 300.0, max_ms))
         open(gcp, "w").write(gc_src)
         l51_gc = subprocess.check_output([LUA51, gcp], text=True).strip().split()
         sj_gc = subprocess.check_output([SJ, gcp], text=True).strip().split()
-        print("\n=== PERF-3 GC Frame Pacing (300 frames x 400 allocs + incremental GC) ===")
-        print(f"  PUC-Rio Lua 5.1 : mean={float(l51_gc[0]):6.3f} ms/frame, max_pause={float(l51_gc[1]):6.3f} ms")
-        print(f"  StarveJIT (JIT) : mean={float(sj_gc[0]):6.3f} ms/frame, max_pause={float(sj_gc[1]):6.3f} ms")
+        print("\n=== PERF-3 GC Frame Pacing (300 frames x 400 updates + incremental GC, process CPU) ===")
+        print(f"  PUC-Rio Lua 5.1 : mean={float(l51_gc[0]):6.3f} ms/frame, max_frame={float(l51_gc[1]):6.3f} ms")
+        print(f"  StarveJIT (JIT) : mean={float(sj_gc[0]):6.3f} ms/frame, max_frame={float(sj_gc[1]):6.3f} ms")
 
 
 if __name__ == "__main__":
