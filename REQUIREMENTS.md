@@ -1,112 +1,112 @@
-# StarveJIT Requirements
+# StarveJIT requirements
 
-> **Scope:** Requirement decisions only. This document intentionally omits an implementation plan so architecture and task plans can evolve during development.
+StarveJIT accelerates *Don't Starve Together* (DST) on the client and server while preserving the behavior of the official game, its Lua 5.1 runtime, mods and saves. It builds on LuaJIT 2.1 and runs both Lua source and PUC-Rio Lua 5.1 bytecode.
 
----
+**Compatibility is mandatory.** A faster run only counts if it performs equivalent simulation, rendering and network work. Never edit Klei’s Lua scripts or patch the installed game executables on disk. Prefer improvements that benefit many mods and workloads, and reduce memory use where practical.
 
-## 1. Project Overview & Foundation Decision
+This document defines required behavior and how to evaluate it. Performance targets describe the desired outcome. See the [README](README.en.md) for published measurements and the [changelog](CHANGELOG.md) for release history.
 
-- **Name:** `StarveJIT`
-- **Goal:** A JIT-accelerated Lua 5.1 engine tailored specifically for *Don't Starve Together* (DST), delivering LuaJIT 2–class performance for both Lua source code and Lua 5.1 bytecode while maintaining full behavioral parity with DST's official Lua 5.1 engine.
-- **Chosen Foundation (Option A):** Custom fork of **LuaJIT 2.1**, extended with:
-  1. A native Lua 5.1 bytecode (`\x1bLuaQ`) frontend/transpiler into LuaJIT 2's execution engine.
-  2. A full DST Lua 5.1 parity runtime & compiler layer.
-  3. A DST engine integration/injection layer.
+## 1. Supported platforms and delivery
 
----
+The current release baseline is **StarveJIT 1.1.0 for DST build 765779, 64-bit**. Each release must identify its supported game build and process roles.
 
-## 2. Functional Requirements
+| ID | Platform | Required coverage |
+| --- | --- | --- |
+| PLAT-1 | Native Linux x86-64 | Standalone CLI, embeddable library and dedicated server, including Master and Caves |
+| PLAT-2 | Windows x86-64 | Standalone VM and library, client, self-hosted worlds and dedicated server |
+| PLAT-3 | Linux and Steam Deck using Proton | Win64 client and self-hosted worlds, including Master and Caves |
 
-### FR-1: Lua 5.1 Source Compilation & JIT Execution
-- Compile and JIT-execute standard Lua 5.1 source code loaded from files, strings, or streaming reader functions.
+The same observable behavior is required across execution tiers. The available tiers can differ by platform. The current baseline method JIT targets Linux x86-64. Win64 supports tracing without that tier.
 
-### FR-2: Native Lua 5.1 Bytecode Loading & JIT Execution
-- Accept, load, and JIT-execute standard PUC-Rio Lua 5.1 binary bytecode (`\x1bLuaQ`) transparently through **every** Lua 5.1 and DST loading path:
-  - C API: `lua_load`, `luaL_loadbuffer`, `luaL_loadfile`, `luaL_loadstring`
-  - Lua base/package APIs: `loadstring`, `load`, `loadfile`, `dofile`, `require` / `package.loaders`
-  - DST APIs & entrypoints: `kleiloadlua`, `modimport`, `modinfo.lua`, `modmain.lua`, `modworldgenmain.lua`, `PrefabFiles` (`LoadPrefabFile`), `LoadScript` / `RunScript`, `ExecuteConsoleCommand`
+- **DIST-1 — Installation.** Players must be able to install once for the client and self-hosted shards, restart and launch normally through Steam. Provide Windows and Proton install and uninstall paths. Provide a reversible launcher or preload option for native Linux dedicated servers.
+- **DIST-2 — Workshop.** The optional client-only companion must show runtime status and version compatibility and offer a main-menu link to the installer. Subscription alone does not install the native runtime. Players must be able to find the installer without locating a Workshop directory. Other players and remote servers need no companion mod.
+- **DIST-3 — Updates and recovery.** Verify the game build and target process before activating native changes. On mismatched or unsupported builds, leave the affected process running vanilla. Support bypassing integration (`STARVEJIT_DST_DISABLE=1`) separately from running StarveJIT with compilation disabled (`STARVEJIT_DST_JIT=0`). Uninstall must preserve unrelated files and settings.
+- **DIST-4 — Release artifacts.** Publish versioned GitHub release packages and SHA-256 checksums. Keep the Workshop, installers and release metadata consistent. Provide setup instructions in Chinese and English, with Chinese as the primary language. Use profile-guided optimization (PGO) and link-time optimization (LTO) for the Linux release build. Identify the build configuration used for comparisons.
 
-### FR-3: Encrypted & Obfuscated Mod Compatibility
-Support all four categories of encrypted/obfuscated DST mods:
-1. **Standard `\x1bLuaQ` bytecode** shipped directly in `.lua` / asset files or decrypted at runtime into `loadstring` / `load`.
-2. **Obfuscated / anti-decompiler `\x1bLuaQ` bytecode** (stripped debug info, dead code, non-structured control flow, unusual `LOADBOOL`/`TEST`+`JMP`/`FORPREP`/`CLOSURE` idioms).
-3. **Pure-Lua VM-in-Lua obfuscators** (e.g., FiOne, Rerubi, IronBrew, Luraph, MoonSec, Prometheus, custom Lua VMs).
-4. **Anti-LuaJIT / anti-tamper checks** (see FR-4 and PR-3/PR-4).
+## 2. Lua and mod compatibility
 
-### FR-4: Stealth & Naming Isolation (`starvejit` instead of `*.jit`)
-- **No `*.jit` exposure:** Do not expose `_G.jit`, `package.loaded.jit`, `package.preload.jit`, `ffi`, or any `*.jit` identifiers/modules in the standard Lua global or package tables visible to scripts and mods.
-- **`starvejit` namespace:** Any StarveJIT-specific runtime control, configuration, or diagnostics API must use the **`starvejit`** name rather than `jit`.
-- Scripts probing for LuaJIT via `jit` / `ffi` globals, `package.loaded`, or `string.dump` magic headers must observe standard DST Lua 5.1 behavior.
+### FR-1 — Source execution
 
----
+Compile and run Lua 5.1 source from files, strings and streaming readers. Eligible code must be able to reach the JIT. Unsupported operations must retain correct interpreter behavior.
 
-## 3. Full Parity Requirements (Hard Requirements)
+### FR-2 — Lua 5.1 bytecode
 
-Full behavioral parity with DST's official Lua 5.1 engine is a **hard requirement**.
+Load and JIT-compile standard PUC-Rio `\x1bLuaQ` chunks through every supported source loading path, regardless of filename extension. Preserve loader errors, chunk names, environments and sandbox behavior.
 
-### PR-1: Lua 5.1 Language & Standard Library Parity
-- `LUAJIT_ENABLE_LUA52COMPAT` must remain **disabled**.
-- **Implicit `arg` table (`VARARG_NEEDSARG` / `LUA_COMPAT_VARARG`):** Supported identically in **both** Lua source compilation and `.luac` bytecode loading (required e.g. by DST's `runmodfn` in `scripts/mods.lua`).
-- **`setfenv` / `getfenv`:** Full support for function and numeric stack-level forms (`getfenv(level)`), used by DST's mod sandboxes and call-stack mod discovery (`scripts/modindex.lua`, `scripts/modutil.lua`).
-- **`newproxy(true)`:** Full userdata proxy support enabling `__gc` and `__len` metamethods (`scripts/metaclass.lua`).
-- **All Lua 5.1 APIs used by DST:** `module()`, global `unpack`, `loadstring`, `load`, `package.loaders`, `table.getn`, `math.atan2`, `math.pow`, single IEEE-754 `double` numeric type, and global `bit.*` (LuaBitOp).
+| Entry point | Required coverage |
+| --- | --- |
+| C API | `lua_load`, `luaL_loadbuffer`, `luaL_loadfile`, `luaL_loadstring` |
+| Lua | `load`, `loadstring`, `loadfile`, `dofile`, `require`, `package.loaders` |
+| DST | `kleiloadlua`, `modimport`, `modinfo.lua`, `modmain.lua`, `modworldgenmain.lua`, `PrefabFiles` / `LoadPrefabFile`, `LoadScript` / `RunScript`, `ExecuteConsoleCommand` |
 
-### PR-2: Lua 5.1 Compiler & VM Limits
-- Support Lua 5.1's full constant pool capacity (**up to $2^{18} = 262{,}144$ constants per function**, exceeding LuaJIT 2's default $2^{16} = 65{,}536$ limit).
-- Support Lua 5.1's stack/register, local variable (200), and upvalue (60) limits per function without failing on transpiled functions near the limit.
+### FR-3 — Encrypted and obfuscated mods
 
-### PR-3: `debug` Library & Call-Stack Parity
-- **Exact stack-frame depth:** `debug.getinfo(level, ...)` must report the exact frame depth and `.what` classification expected by DST (e.g., `strict.lua`'s `debug.getinfo(2, "S").what` inside `_G.__index` / `_G.__newindex`).
-- **Tail-call frame parity:** Match Lua 5.1's `debug.getinfo` tail-call frame behavior (including `func == nil` / stack-level counting semantics relied on by `scripts/modutil.lua` and obfuscated mods).
-- **Reflection & upvalue hacking:** Preserve exact upvalue ordering/names (`debug.getupvalue` / `debug.setupvalue`), local variable names/scopes (`debug.getlocal` / `debug.setlocal`), and source line numbers (`lineinfo`) across both `.lua` source and transpiled `.luac` bytecode.
-- **Debug hooks:** Support `debug.sethook` (call, return, line, and instruction-count hooks), including infinite-loop termination in `RunInSandboxSafeCatchInfiniteLoops` (`scripts/util.lua`).
+Support bytecode embedded in assets or decrypted by mods at runtime, stripped debug data, legal noncanonical control flow, and pure Lua interpreters used by obfuscators. Cover unusual `LOADBOOL`, `TEST` / `JMP`, `FORPREP` and `CLOSURE` sequences. Reject malformed input cleanly. Preserve the debug, environment and serialization behavior used by mod compatibility checks. Add regression fixtures for newly observed DST and encrypted-mod quirks.
 
-### PR-4: `string.dump()` Bytecode Format Parity
-- `string.dump(fn)` must emit standard **Lua 5.1 bytecode (`\x1bLuaQ`)**, matching official DST so header checks (`\27Lua`), function serialization (`scripts/dumper.lua`), and cross-VM round-tripping behave identically.
+### FR-4 — Lua-visible runtime identity
 
-### PR-5: Deterministic `math.random` / `math.randomseed` Parity
-- Match the exact PRNG sequence of official DST's Lua 5.1 on the target platform so identical worldgen seeds produce identical worlds.
+Report `_VERSION == "Lua 5.1"`. Keep StarveJIT controls and diagnostics under `starvejit`. Keep `jit`, `jit.*` and `ffi` out of script-visible globals and standard package tables, including `package.loaded` and `package.preload`.
 
-### PR-6: Exact `pairs()` / `next()` Iteration Order Parity
-- Match official PUC-Rio Lua 5.1's table/hash iteration order.
-- **Known Engineering Constraint:** LuaJIT 2's assembly interpreter and tracing JIT are tightly coupled to LuaJIT's internal table layout and hash function. Preserving bit-for-bit PUC-Rio Lua 5.1 `pairs()` order without sacrificing PERF-1 (3×–50× JIT speedup) is a primary technical risk to evaluate carefully during design.
+## 3. Mandatory behavioral parity
 
-### PR-7: DST Engine C-API & Custom Binding Parity
-- Drop-in ABI compatibility with the Lua 5.1 C API (`lua_*` / `luaL_*`) used by DST's C++ engine.
-- Exact behavioral parity with Klei's engine hooks and customizations:
-  - `kleiloadlua`, `kleifileexists`, `kleiregistermods`
-  - Sandboxed `io.open` (restricted to the game's data tree)
-  - `debug.traceback` integration with DST's crash reporter
+Official DST on the same build and platform is the reference for game-specific behavior. Use stock PUC-Rio Lua 5.1 for portable semantics. Apply these requirements to source, bytecode, cold and warmed execution, JIT on and off, and the optimization settings actually enabled in game.
 
----
+| ID | Contract |
+| --- | --- |
+| PR-1 | Preserve Lua 5.1 semantics with Lua 5.2 compatibility disabled, a single double-precision number type, implicit vararg `arg` when required, nil holes and multiple returns. Support `getfenv` / `setfenv` by function and stack level, `newproxy(true)` with `__gc` and `__len`, `module`, global `unpack`, `table.getn`, `math.atan2`, `math.pow` and LuaBitOp `bit.*`. |
+| PR-2 | Support the full 18-bit constant index range (262,144 constants per function), 200 locals, the 250-slot Lua 5.1 frame limit, and **DST's 160 upvalues** per function. Repeated references to one global must not exhaust the constant pool. |
+| PR-3 | Match stack depth, tail-call frames (including `func == nil`), `debug.getinfo` classifications, tracebacks and available source lines. Preserve local scopes and names through `debug.getlocal` / `debug.setlocal` and upvalue order, identity and mutation through `debug.getupvalue` / `debug.setupvalue`. Call, return, line and count hooks must work, including DST's sandbox timeout. Preserve protected calls, coroutine yields, resume and error unwinding across optimized calls. |
+| PR-4 | `string.dump` must emit standard Lua 5.1 chunks. Verify serialization of source and translated functions, including nested closures, and cross-runtime loading within the target VM's limits. Exercise DST's `strict.lua` and `dumper.lua`. |
+| PR-5 | Match `math.random` and `math.randomseed` on the target platform. In game, preserve the random stream shared with Klei's world generator. Identical seeds, settings, mods and inputs must produce equivalent worlds. |
+| PR-6 | Match official `pairs()` and `next()` order for the same table history. Test construction, deletion, reinsertion and resizing after repeated calls, including table pre-sizing and other enabled optimizations. This applies during gameplay as well as world generation. |
+| PR-7 | Preserve the Lua 5.1 C ABI used by DST, Klei bindings including `kleiloadlua`, `kleifileexists` and `kleiregistermods`, the game data sandbox for `io.open`, and the game's crash-reporting and traceback behavior. |
 
-## 4. Performance Requirements
+### Native execution and multiplayer
 
-- **PERF-1 (JIT Speedup):** Reach typical LuaJIT / LuaJIT 2 speedup (**3× – 50×** over PUC-Rio Lua 5.1) for **both**:
-  - Plain Lua 5.1 source code (`.lua`)
-  - Precompiled Lua 5.1 bytecode (`.luac`)
-- **PERF-2 (Interpreter / Fallback Speed):** When JIT is disabled or traces abort (e.g., C-API boundaries or NYI paths), execution must still outperform PUC-Rio Lua 5.1 (targeting LuaJIT 2 interpreter-class speed, ~2×–4×).
-- **PERF-3 (Frame Pacing / GC):** No severe GC stutter regressions compared to official DST; suitable for 60 FPS clients and long-running dedicated servers.
+- **GAME-1 — Mod changes take effect.** Respect changes to functions, upvalues, metatables, registry bindings and globals after warmup. Preserve component, prefab, state graph and brain post-init hooks. If an optimization's assumptions cease to hold, use the current behavior without repeating or losing side effects.
+- **GAME-2 — Simulation.** Preserve query membership and order, entity validity and retirement within a tick, event and listener ordering, prefab creation from coroutines, AI, state graphs and physics. A cached `FindEntities` query must return the same ordered GUIDs as its uncached equivalent, including large sparse GUIDs.
+- **GAME-3 — Replication and saves.** Preserve vanilla network and save compatibility. NetVars that change after clean frames must reach the client. Verify movement, pickup, HUD values, equipment and effects, reconnects, shard travel and save/reload with the expected state on both sides. A player must be able to return to vanilla with the same saves and mods.
 
----
+## 4. Performance and diagnostics
 
-## 5. Platform & Delivery Scope
+| ID | Target | Evaluation |
+| --- | --- | --- |
+| PERF-1 | Typical **3×–50×** JIT speedup over PUC-Rio Lua 5.1 on representative compilable workloads | Report source and precompiled bytecode separately. Include entity updates, branching, recursion, tables and VM-in-Lua workloads alongside numeric loops. |
+| PERF-2 | Faster fallback execution than stock Lua 5.1, targeting **2×–4×** | Measure interpreter-only execution separately from mixed execution with trace exits. |
+| PERF-3 | Smooth 60 FPS client operation and stable long-running servers | Report client frame time and server milliseconds per tick separately. Include allocation, GC, first compilation, code-cache growth and eviction. Track resident memory and Lua heap across repeated loads and gameplay cycles. |
+| PERF-4 | **Every server tick and client frame under 30 ms** in the 1,060-entity spike scenario | Evaluate the entire run, including the first five seconds. Report the maximum and count at or above 30 ms on each side. Any such sample misses this scenario's target. |
+| PERF-5 | Sustain higher server throughput and client FPS than vanilla under persistent load | Use the separate 1,504-entity scenario below. Report server TPS, client FPS and timing distributions. |
 
-- **PLAT-1 (Primary Target):** **Linux x86-64** — standalone CLI/library first, then integration with DST Linux x86-64 client and dedicated server.
-- **PLAT-2 (Future Portability):** Keep core VM, transpiler, and parity logic clean and portable for eventual Windows x86-64 (`bin64`) support.
+**PERF-4 is an outstanding stress target.** The original optimization campaign stopped with server spikes still above 30 ms. An improved average, a low p99 or a warm steady-state result cannot establish that every tick met the target.
 
----
+### Measurement rules
 
-## 6. Verification & Acceptance Requirements
+- **Burst and recovery (PERF-4).** Use the 1,060-entity scene (seed 1337), including 60 lit fire pits and 40 active Ice Flingomatics. Capture synchronous spawn, snowball flight and impact, mass freezing and recovery. Report cold and warm peaks for spawn and impact separately. Measure visible snowball **position changes** from launch through impact, including the longest gap. Target at least 10 position updates per second while moving. Animation FPS alone cannot establish movement smoothness.
+- **Sustained load (PERF-5).** Use the 1,504-entity scene (seed 2026) with 781 invincible combatants, 50 Houndius Shootius turrets, 38 powered catapults, 375 critters and 260 batteries, furnaces and plants. Keep the action on screen. Check entity counts and activity at the start and end. For the published comparison use 10 seconds of warmup, 20 seconds of capture and the median of three runs.
+- **Comparability.** Record build, platform, hardware, CPU affinity, compiler settings, mods, network conditions, enabled optimizations and profiler state. Use matching worlds and workloads. Report unpinned results separately from affinity experiments. For frame and tick durations report mean, p95, p99, maximum, overruns and sample size. Distinguish time spent processing a tick from the interval between ticks, which can include deliberate pacing. Separate fresh-process latency from warmed VM throughput. Verify the intended execution tier ran before attributing a speedup to it.
+- **Work equivalence.** Compare simulation progress over the same number of ticks, ordered results, callback effects, replication and final state against vanilla. Dropped entities, skipped updates, broken rendering or stale client data invalidate the comparison.
 
-### VER-1: Standalone Verification Gate (Before DST Integration)
-StarveJIT must first ship and pass verification as a **standalone CLI (`starvejit`) + embeddable library** with:
-1. **Conformance suite:** Lua 5.1 language test suite + DST-specific quirk regression tests (`arg`/`VARARG_NEEDSARG`, `setfenv`/`getfenv(level)`, `newproxy`, `strict.lua`, tail-call `debug.getinfo`, `pairs()` order, `math.random` sequences, `string.dump` `\x1bLuaQ` format, >65,536 constants, upvalue hacking, `debug.sethook`, `starvejit` stealth checks).
-2. **Differential test harness:** Automated comparison against reference PUC-Rio Lua 5.1.4 on identical `.lua` sources, `.luac` bytecode files, and obfuscated bytecode fixtures.
-3. **Benchmark suite:** Repeatable benchmarks measuring speedup vs. reference PUC-Rio Lua 5.1.4 on both `.lua` source and compiled `.luac` bytecode to verify the **3× – 50×** target.
+### PROF-1 — Profiling
 
-### VER-2: DST Integration Gate
-Once VER-1 passes, verify inside Linux x86-64 DST (dedicated server + client):
-1. Clean boot, world generation (matching official DST seed output), and gameplay.
-2. Compatibility with vanilla scripts, heavy modpacks, upvalue-hacking mods, and encrypted workshop mods.
-3. Measurable Lua simulation / tick CPU time reduction in heavy late-game or modded worlds.
+Provide low-overhead, opt-in profiling through `starvejit.profiler` and offline analysis with [SJProf](tools/sjprof.py). Capture wall and CPU time, native and Lua stacks, engine zones, allocations, GC pauses, compilation, trace aborts, exits and evictions. Include startup and individual spikes. Support flamegraphs and timeline analysis with Perfetto, Speedscope and Tracy. Compare against profiling disabled when reporting performance.
+
+## 5. Verification and acceptance
+
+Record the exact VM, game build and configuration for each run. Distinguish passes, failures, intentional differences, skips and untested combinations. The following are acceptance criteria, independent of which checks CI currently runs.
+
+### VER-1 — Standalone VM and embedding
+
+- Run `make test`, `make diff-test`, `make test-upstream`, `make test-win64` and `make bench` in their supported environments. Exercise both method-JIT settings where available, debug assertions, relevant native C API and engine tests, and profiler capture and export. Record upstream exclusions and the reasons for them.
+- Compare identical source, compiled and stripped chunks, obfuscation fixtures and cross-VM dumps. Retain PUC-Rio **5.1.4** as the specified reference and report the exact interpreter and compiler versions used if substituting another 5.1 build.
+- Test warmed mutations, trace aborts, eviction, flush, JIT disable and re-enable, GC and memory pressure. When a frame compilation budget is enabled, account for both method and trace compilation, including first use. Report overruns separately.
+
+### VER-2 — Live DST and mod compatibility
+
+- Verify the active runtime on each process. Compare vanilla and accelerated runs for clean boot, seeded world generation, existing saves, joining, reconnecting, Master and Caves, self-hosting and dedicated servers.
+- Use [the live gameplay suite](tests/dst_gameplay/README.md) with `dst-debugger` and a visible client. Move the player and camera to the relevant locations and shards. Cover survival, crafting, seasons, bosses, ocean and lunar content, caves, ruins, rifts and endgame progression. Check visuals, controls, replication and both logs for crashes, Lua errors and stale references.
+- Run the ActionQueue Neo offline suite. Run its live scenarios under both `good` and `medium` network profiles, including combinations with **登仙** (Dengxian). Check encrypted mod loading, fresh and warm joins, modded prefab creation and reconnects. Exercise representative heavy modpacks and mods that wrap functions or edit upvalues.
+- Reproduce both performance scenarios with a vanilla control. Report each target independently and identify any missed target or incomplete run.
+
+### VER-3 — Distribution
+
+Verify package checksums, installation, ordinary Steam launch, companion status, self-hosted shard activation, dedicated launch, bypass, interpreter mode, unsupported-build fallback and uninstall. Confirm that game files, existing saves and unrelated installation settings remain usable.

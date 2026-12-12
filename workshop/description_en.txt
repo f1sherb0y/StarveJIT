@@ -79,9 +79,10 @@ Tested builds (all default settings): Vanilla DST (Build 765779), HyperCore Serv
 [h2]Install & Uninstall[/h2]
 [olist]
 [*]Subscribe and enable this mod in Client Mods.
-[*]Click the [b]StarveJIT[/b] badge at the bottom-right of the Main Menu to download the package (or from [url=https://github.com/f1sherb0y/StarveJIT/releases/latest]GitHub Releases[/url]).
-[*]Extract and run [code]install_windows.bat[/code] (Linux / Steam Deck: [code]./install_proton.sh[/code]), then restart 64-bit DST.
+[*]Click the [b]StarveJIT[/b] badge at the bottom-right of the Main Menu and download [code]StarveJIT-*-win64-dst.zip[/code] (or directly from [url=https://github.com/f1sherb0y/StarveJIT/releases/latest]GitHub Releases[/url]).
+[*]Extract and run [code]install_windows.bat[/code] (auto-detects custom Steam libraries or lets you pick the DST folder; Linux / Steam Deck: [code]./install_proton.sh[/code]), then restart 64-bit DST.
 [/olist]
+Manual fallback: copy [code]dbghelp.dll[/code] from the archive into [code]<DST>/bin64/[/code].
 Uninstall: run [code]uninstall_windows.bat[/code] or delete [code]bin64/dbghelp.dll[/code].
 
 Source & issues: [url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]

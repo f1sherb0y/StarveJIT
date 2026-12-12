@@ -11,7 +11,7 @@ local tostring = G.tostring
 local type = G.type
 
 local TARGET_DST_BUILD = "765779"
-local EXPECTED_SJ_VER = (modinfo and modinfo.version) or "1.0.0"
+local EXPECTED_SJ_VER = (modinfo and modinfo.version) or "1.1.0"
 local RELEASES_URL = "https://github.com/f1sherb0y/StarveJIT/releases/latest"
 local GITHUB_URL = "https://github.com/f1sherb0y/StarveJIT"
 
@@ -24,18 +24,28 @@ if JIT_ENABLED == nil then JIT_ENABLED = true end
 local LOG_STATUS = GetModConfigData("log_status")
 if LOG_STATUS == nil then LOG_STATUS = true end
 
--- Detect UI language safely
-local function IsChinese()
+-- Detect UI language safely (EN / ZH / ZHT / KO to match modinfo.lua)
+local function GetLang()
     local loc = G.LOC and G.LOC.GetLocaleCode and G.LOC.GetLocaleCode() or ""
-    if loc == "zh" or loc == "zhr" or loc == "zht" then
-        return true
+    if loc == "" then
+        loc = G.LanguageTranslator and G.LanguageTranslator.defaultlang or ""
     end
-    local lang = G.LanguageTranslator and G.LanguageTranslator.defaultlang or ""
-    return lang == "zh" or lang == "zhr" or lang == "zht"
+    if loc == "zh" or loc == "zhr" then
+        return 2
+    elseif loc == "zht" then
+        return 3
+    elseif loc == "ko" then
+        return 4
+    end
+    return 1
 end
 
-local function L(en, zh)
-    return IsChinese() and zh or en
+local function L(en, zh, zht, ko)
+    local lang = GetLang()
+    if lang == 2 then return zh end
+    if lang == 3 then return zht or zh end
+    if lang == 4 then return ko or en end
+    return en
 end
 
 local function GetStarveJIT()
@@ -158,16 +168,28 @@ if SHOW_MENU_BADGE then
         elseif st.active and st.update_needed then
             label = L(
                 string.format("StarveJIT · Update to v%s", EXPECTED_SJ_VER),
-                string.format("StarveJIT · 点击更新至 v%s", EXPECTED_SJ_VER)
+                string.format("StarveJIT · 点击更新至 v%s", EXPECTED_SJ_VER),
+                string.format("StarveJIT · 點擊更新至 v%s", EXPECTED_SJ_VER),
+                string.format("StarveJIT · v%s 업데이트", EXPECTED_SJ_VER)
             )
             colour = { 1.0, 0.78, 0.35, 0.92 }
             hover_colour = { 1.0, 0.90, 0.55, 1.0 }
         elseif not st.build_match then
-            label = L("StarveJIT · Waiting for Patch", "StarveJIT · 等待适配新版本")
+            label = L(
+                "StarveJIT · Waiting for Patch",
+                "StarveJIT · 等待适配新版本",
+                "StarveJIT · 等待適配新版本",
+                "StarveJIT · 패치 대기 중"
+            )
             colour = { 0.95, 0.65, 0.40, 0.92 }
             hover_colour = { 1.0, 0.80, 0.55, 1.0 }
         else
-            label = L("StarveJIT · Click to Install", "StarveJIT · 点击一键安装")
+            label = L(
+                "StarveJIT · Click to Install",
+                "StarveJIT · 点击一键安装",
+                "StarveJIT · 點擊一鍵安裝",
+                "StarveJIT · 클릭하여 설치"
+            )
             colour = { 1.0, 0.78, 0.35, 0.92 }
             hover_colour = { 1.0, 0.90, 0.55, 1.0 }
         end
@@ -212,28 +234,64 @@ if SHOW_MENU_BADGE then
                         .. "当前 DST 版本：%s\n\n"
                         .. "如需卸载，运行安装包内的 uninstall_windows.bat 或直接删除游戏 bin64/dbghelp.dll。",
                         cur.os, cur.arch, cur.jit_on and "已开启" or "仅解释器", cur.app_build
+                    ),
+                    string.format(
+                        "StarveJIT 已生效，正在同時加速遊戲用戶端與自建房（地上 + 洞穴）。\n\n"
+                        .. "執行平台：%s / %s\n"
+                        .. "用戶端 JIT：%s\n"
+                        .. "目前 DST 版本：%s\n\n"
+                        .. "如需移除，請執行安裝包內的 uninstall_windows.bat 或直接刪除遊戲 bin64/dbghelp.dll。",
+                        cur.os, cur.arch, cur.jit_on and "已開啟" or "僅直譯器", cur.app_build
+                    ),
+                    string.format(
+                        "StarveJIT가 활성화되어 클라이언트와 로컬 호스트(지상 + 동굴)를 함께 가속하고 있습니다.\n\n"
+                        .. "플랫폼: %s / %s\n"
+                        .. "클라이언트 JIT: %s\n"
+                        .. "DST 빌드: %s\n\n"
+                        .. "제거하려면 uninstall_windows.bat을 실행하거나 게임 bin64/dbghelp.dll 파일을 삭제하세요.",
+                        cur.os, cur.arch, cur.jit_on and "켜짐" or "인터프리터 전용", cur.app_build
                     )
                 )
-                primary_text = L("GitHub Page", "访问 GitHub")
+                primary_text = L("GitHub Page", "访问 GitHub", "前往 GitHub", "GitHub 페이지")
                 primary_url = GITHUB_URL
             elseif cur.active and cur.update_needed then
-                title = L("StarveJIT — Update Available", "StarveJIT — 发现新版本")
+                title = L(
+                    "StarveJIT — Update Available",
+                    "StarveJIT — 发现新版本",
+                    "StarveJIT — 發現新版本",
+                    "StarveJIT — 업데이트 가능"
+                )
                 body = L(
                     string.format(
                         "Installed engine: %s\nLatest companion mod: v%s\n\n"
-                        .. "Click \"Download Update\" below, extract the zip, and double-click install_windows.bat (Linux/Steam Deck: ./install_proton.sh), then restart DST.",
+                        .. "Click \"Download Update\" below, download StarveJIT-*-win64-dst.zip, extract and run install_windows.bat (Linux / Steam Deck: ./install_proton.sh), then restart DST.",
                         cur.version, EXPECTED_SJ_VER
                     ),
                     string.format(
                         "当前已安装引擎：%s\n最新伴生模组版本：v%s\n\n"
-                        .. "点击下方「下载更新」，解压后双击 install_windows.bat（Linux / Steam Deck 运行 ./install_proton.sh），重启游戏即可完成更新。",
+                        .. "点击下方「下载更新」，下载 StarveJIT-*-win64-dst.zip，解压后双击 install_windows.bat（Linux / Steam Deck 运行 ./install_proton.sh），重启游戏即可完成更新。",
+                        cur.version, EXPECTED_SJ_VER
+                    ),
+                    string.format(
+                        "目前已安裝引擎：%s\n最新伴生模組版本：v%s\n\n"
+                        .. "點擊下方「下載更新」，下載 StarveJIT-*-win64-dst.zip，解壓縮後雙擊 install_windows.bat（Linux / Steam Deck 執行 ./install_proton.sh），重啟遊戲即可完成更新。",
+                        cur.version, EXPECTED_SJ_VER
+                    ),
+                    string.format(
+                        "설치된 엔진: %s\n최신 보조 모드: v%s\n\n"
+                        .. "아래 \"업데이트 다운로드\"를 눌러 StarveJIT-*-win64-dst.zip을 받은 뒤 압축을 풀고 install_windows.bat(Linux / Steam Deck: ./install_proton.sh)을 실행한 다음 DST를 재시작하세요.",
                         cur.version, EXPECTED_SJ_VER
                     )
                 )
-                primary_text = L("Download Update", "下载更新")
+                primary_text = L("Download Update", "下载更新", "下載更新", "업데이트 다운로드")
                 primary_url = RELEASES_URL
             elseif not cur.build_match then
-                title = L("StarveJIT — Waiting for Build Update", "StarveJIT — 等待适配新版本")
+                title = L(
+                    "StarveJIT — Waiting for Build Update",
+                    "StarveJIT — 等待适配新版本",
+                    "StarveJIT — 等待適配新版本",
+                    "StarveJIT — 빌드 업데이트 대기 중"
+                )
                 body = L(
                     string.format(
                         "Your DST client is Build %s, while this StarveJIT release targets Build %s.\n\n"
@@ -246,27 +304,63 @@ if SHOW_MENU_BADGE then
                         .. "为确保稳定，StarveJIT 已自动安全跳过注入并回落至原版引擎。\n"
                         .. "请点击下方按钮查看是否已发布适配 Build %s 的新版安装包。",
                         cur.app_build, TARGET_DST_BUILD, cur.app_build
+                    ),
+                    string.format(
+                        "目前遊戲版本為 Build %s，本版 StarveJIT 適配目標為 Build %s。\n\n"
+                        .. "為確保穩定，StarveJIT 已自動安全跳過注入並回退至原版引擎。\n"
+                        .. "請點擊下方按鈕查看是否已發布適配 Build %s 的新版安裝包。",
+                        cur.app_build, TARGET_DST_BUILD, cur.app_build
+                    ),
+                    string.format(
+                        "현재 DST 빌드는 %s이며, 이 StarveJIT 릴리스는 빌드 %s용입니다.\n\n"
+                        .. "안전을 위해 StarveJIT가 자동으로 비활성화되고 기본 Lua 5.1로 실행되었습니다.\n"
+                        .. "빌드 %s 대응 업데이트가 릴리스되었는지 확인해 주세요.",
+                        cur.app_build, TARGET_DST_BUILD, cur.app_build
                     )
                 )
-                primary_text = L("Check Releases", "查看新版发布")
+                primary_text = L("Check Releases", "查看新版发布", "查看新版發布", "릴리스 확인")
                 primary_url = RELEASES_URL
             else
-                title = L("StarveJIT — Easy 1-Step Install", "StarveJIT — 极简一步安装")
+                title = L(
+                    "StarveJIT — Install Guide",
+                    "StarveJIT — 安装指引",
+                    "StarveJIT — 安裝指引",
+                    "StarveJIT — 설치 안내"
+                )
                 body = L(
                     "StarveJIT's native accelerator is not yet installed in DST's bin64/ folder.\n\n"
                     .. "1. Click \"Download Installer\" below and download StarveJIT-*-win64-dst.zip.\n"
                     .. "2. Extract anywhere and double-click install_windows.bat\n"
-                    .. "   (Linux / Steam Deck Proton: run ./install_proton.sh).\n"
-                    .. "3. Restart Don't Starve Together (make sure you launch the 64-bit client).\n\n"
-                    .. "Installing once automatically accelerates both the Client and Client-Hosted Worlds!",
-                    "尚未安装 StarveJIT 原生加速文件（无需手动寻找游戏目录）：\n\n"
+                    .. "   (auto-detects custom Steam libraries or lets you pick the DST folder;\n"
+                    .. "   Linux / Steam Deck Proton: run ./install_proton.sh).\n"
+                    .. "   Manual fallback: copy dbghelp.dll into <DST>/bin64/.\n"
+                    .. "3. Restart Don't Starve Together (64-bit client).\n\n"
+                    .. "Installing once accelerates both the Client and Self-Hosted Worlds!",
+                    "尚未安装 StarveJIT 原生加速文件：\n\n"
                     .. "1. 点击下方「下载安装包」，下载 StarveJIT-*-win64-dst.zip。\n"
                     .. "2. 解压到任意位置，双击运行 install_windows.bat\n"
-                    .. "   （Linux / Steam Deck Proton 用户运行 ./install_proton.sh）。\n"
-                    .. "3. 重启《饥荒联机版》（请确保通过 Steam 启动 64 位客户端）。\n\n"
-                    .. "安装一次即可同时加速客户端与自建房（地上 + 洞穴）！"
+                    .. "   （支持自动识别自定义 Steam 库，也可手动选择游戏目录；\n"
+                    .. "   Linux / Steam Deck Proton 用户运行 ./install_proton.sh）。\n"
+                    .. "   手动方式：直接将 dbghelp.dll 复制到游戏根目录的 bin64/ 文件夹。\n"
+                    .. "3. 重启《饥荒联机版》（64 位客户端）。\n\n"
+                    .. "安装一次即可同时加速客户端与自建房（地上 + 洞穴）！",
+                    "尚未安裝 StarveJIT 原生加速檔案：\n\n"
+                    .. "1. 點擊下方「下載安裝包」，下載 StarveJIT-*-win64-dst.zip。\n"
+                    .. "2. 解壓縮到任意位置，雙擊執行 install_windows.bat\n"
+                    .. "   （支援自動辨識自訂 Steam 遊戲庫，亦可手動選擇遊戲目錄；\n"
+                    .. "   Linux / Steam Deck Proton 使用者執行 ./install_proton.sh）。\n"
+                    .. "   手動方式：直接將 dbghelp.dll 複製到遊戲根目錄的 bin64/ 資料夾。\n"
+                    .. "3. 重啟《饑荒聯機版》（64 位元用戶端）。\n\n"
+                    .. "安裝一次即可同時加速用戶端與自建房（地上 + 洞穴）！",
+                    "StarveJIT 네이티브 가속 파일이 아직 DST bin64/ 폴더에 설치되지 않았습니다.\n\n"
+                    .. "1. 아래 \"설치 파일 다운로드\"를 눌러 StarveJIT-*-win64-dst.zip을 받으세요.\n"
+                    .. "2. 압축을 풀고 install_windows.bat을 실행하세요\n"
+                    .. "   (사용자 지정 Steam 라이브러리 자동 감지 및 폴더 선택 지원;\n"
+                    .. "   Linux / Steam Deck Proton: ./install_proton.sh 실행).\n"
+                    .. "   수동 설치: dbghelp.dll을 게임 폴더의 bin64/ 안에 직접 복사.\n"
+                    .. "3. 64비트 DST를 재시작하면 적용됩니다."
                 )
-                primary_text = L("Download Installer", "下载安装包")
+                primary_text = L("Download Installer", "下载安装包", "下載安裝包", "설치 파일 다운로드")
                 primary_url = RELEASES_URL
             end
 
@@ -281,7 +375,7 @@ if SHOW_MENU_BADGE then
                     end,
                 },
                 {
-                    text = L("Close", "关闭"),
+                    text = L("Close", "关闭", "關閉", "닫기"),
                     cb = function()
                         G.TheFrontEnd:PopScreen()
                     end,

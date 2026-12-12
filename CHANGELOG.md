@@ -2,6 +2,29 @@
 
 All notable changes to **StarveJIT** will be documented in this file.
 
+## [1.1.0] - 2026-12-12
+
+Engine stability, performance, and installer update targeting **Don't Starve Together Build `765779` (64-bit)**.
+
+### Engine & Runtime Improvements
+- **DST Callback & Entity Rebinding Soundness (`dst/`)**:
+  - Removed native replacements for game Lua methods so mod hooks and callbacks are always preserved.
+  - Resolve current entity and component bindings before native mutations, and dispatch queued removals cleanly once per entry.
+  - Added fast GUID lookup helper (`dst/sj_dst_guid.h`), Win64 gather & RM3 `PostSerialize` NetVar re-arm fixes (`ed8aaa3`), and `SJ_STR_IN_OOP_INST` Trace JIT soundness fix (`b7d8f30`).
+- **VM, JIT & Profiler Updates (`vm/`, `tools/sjprof.py`)**:
+  - Updated MJIT budget/re-arm handling, GC & table reserved-growth tuning, `debug` frame PC handling, and expanded profiler / machine-code inspection tooling.
+  - Expanded regression coverage (`make test`, `make diff-test`, `make test-upstream` 731/731, `make test-win64` under Wine).
+
+### Windows Installer & Workshop UX Fixes
+- **Reliable Custom Steam Library Detection (`install_windows.bat`, `uninstall_windows.bat`, `tools/install.ps1`)**:
+  - Fixed `cmd.exe` quoting/pipe failures in the batch installers by moving the PowerShell detector cleanly to an embedded UTF-8 block with CRLF line endings.
+  - Added direct `Steam App 322330` / `343050` Uninstall registry detection, running `steam.exe` path discovery, forced UTF-8 `libraryfolders.vdf` + `appmanifest_*.acf` parsing (fixes Chinese custom library paths on PowerShell 5.1), all-drive scan, 32-bit DST diagnostic warning, and interactive folder picker / drag-and-drop fallback.
+  - Enabled TLS 1.2 and `-UseBasicParsing` in `tools/install.ps1` for fresh Windows 10 PowerShell 5.1 environments.
+- **Documentation & Localization Parity**:
+  - Explicitly named `StarveJIT-*-win64-dst.zip` and documented manual `dbghelp.dll` copy fallback across Workshop descriptions, `modinfo.lua`, `modmain.lua`, and READMEs.
+  - Added Traditional Chinese (`zht`) and Korean (`ko`) translations to the in-game status badge and popup in `workshop/modmain.lua`.
+  - Generated archive-accurate `README.txt` per GitHub Release bundle in `tools/package_release.sh`.
+
 ## [1.0.0] - 2026-12-09
 
 Initial public release targeting **Don't Starve Together Build `765779` (64-bit)**.

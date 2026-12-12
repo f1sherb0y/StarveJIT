@@ -45,8 +45,8 @@ Tested builds (all default settings): Vanilla DST (Build 765779), HyperCore Serv
 
 ### Windows / Linux & Steam Deck (Client + Self-Hosted)
 
-- **Option 1 (Recommended)**: Subscribe and enable the [Steam Workshop companion mod](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361), then click the **StarveJIT** badge at the bottom-right of the Main Menu to download (or grab `StarveJIT-v1.0.0-win64-dst.zip` from [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest)). Extract and run:
-  - Windows: double-click `install_windows.bat` (uninstall: `uninstall_windows.bat` or delete `bin64/dbghelp.dll`)
+- **Option 1 (Recommended)**: Subscribe and enable the [Steam Workshop companion mod](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361), then click the **StarveJIT** badge at the bottom-right of the Main Menu to download `StarveJIT-*-win64-dst.zip` (or grab it directly from [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest)). Extract and run:
+  - Windows: double-click `install_windows.bat` (auto-detects custom Steam libraries with a folder picker / drag-and-drop fallback, or manually copy `dbghelp.dll` into `<DST>/bin64/`; uninstall: `uninstall_windows.bat` or delete `bin64/dbghelp.dll`)
   - Linux / Steam Deck (Proton): run `./install_proton.sh` (uninstall: `./uninstall_proton.sh`)
 - **Option 2 (One-line installer)**:
   - Windows PowerShell: `irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex`
@@ -56,7 +56,7 @@ Tested builds (all default settings): Vanilla DST (Build 765779), HyperCore Serv
 
 ### Linux Dedicated Server
 
-Download and extract `StarveJIT-v1.0.0-linux-x64-dst-server.tar.gz` from [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest), then launch with the wrapper or `LD_PRELOAD` (remove the prefix to uninstall):
+Download and extract `StarveJIT-*-linux-x64-dst-server.tar.gz` from [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest), then launch with the wrapper or `LD_PRELOAD` (remove the prefix to uninstall):
 
 ```bash
 ./starvejit-dst-launch "/path/to/dontstarve_dedicated_server_nullrenderer_x64" -cluster Cluster_1 -shard Master
