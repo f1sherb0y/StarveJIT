@@ -137,7 +137,7 @@ set "BIN64_DIR=%DST_DIR%\bin64"
 set "TARGET_DLL=%BIN64_DIR%\dbghelp.dll"
 
 echo ========================================================================
-echo   StarveJIT v1.1.1 - Windows x64 Installer / 安装程序
+echo   StarveJIT v1.1.2 - Windows x64 Installer / 安装程序
 echo ========================================================================
 echo Source / 源文件: %PROXY_DLL%
 echo Target / 目标目录: %BIN64_DIR%

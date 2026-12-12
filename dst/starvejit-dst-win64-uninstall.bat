@@ -116,7 +116,7 @@ if not defined DST_DIR (
 set "TARGET_DLL=%DST_DIR%\bin64\dbghelp.dll"
 
 echo ========================================================================
-echo   StarveJIT v1.1.1 - Windows x64 Uninstaller / 卸载程序
+echo   StarveJIT v1.1.2 - Windows x64 Uninstaller / 卸载程序
 echo ========================================================================
 echo Target / 目标目录: %DST_DIR%\bin64
 echo.

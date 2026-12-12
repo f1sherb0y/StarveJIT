@@ -45,7 +45,7 @@
 
 ### Windows / Linux & Steam Deck（客户端 + 自建房）
 
-- **方式一（推荐）**：订阅并启用 [Steam 创意工坊伴生模组](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361)，在游戏主菜单点击右下角 **StarveJIT** 按钮下载 `StarveJIT-*-win64-dst.zip`（或直接从 [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest) 下载），解压后运行：
+- **方式一（推荐）**：订阅并启用 [Steam 创意工坊伴生模组](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361)，在主菜单点击右下角版本号旁的 **StarveJIT** 文字，选择「打开下载页」，下载 `StarveJIT-*-win64-dst.zip`（或直接从 [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest) 下载），解压后运行：
   - Windows：双击 `install_windows.bat`（支持自动识别自定义 Steam 库，未找到时可弹窗选择或拖入游戏目录；也可手动将压缩包内的 `dbghelp.dll` 复制到 `<游戏目录>/bin64/`；卸载：`uninstall_windows.bat` 或删除 `bin64/dbghelp.dll`）
   - Linux / Steam Deck (Proton)：运行 `./install_proton.sh`（卸载：`./uninstall_proton.sh`）
 - **方式二（一行命令）**：

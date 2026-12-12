@@ -1,5 +1,5 @@
 -- StarveJIT Steam Workshop Companion Mod
--- Detects StarveJIT runtime status, checks version parity with this companion mod,
+-- Detects StarveJIT runtime status, compares the loaded engine with the companion,
 -- applies optional client JIT mode toggle, and shows a clickable Main Menu status badge
 -- with a 1-click download link (no manual Workshop folder hunting required).
 
@@ -11,7 +11,7 @@ local tostring = G.tostring
 local type = G.type
 
 local TARGET_DST_BUILD = "765779"
-local EXPECTED_SJ_VER = (modinfo and modinfo.version) or "1.1.1"
+local COMPANION_VER = modinfo and modinfo.version or "?"
 local RELEASES_URL = "https://github.com/f1sherb0y/StarveJIT/releases/latest"
 local GITHUB_URL = "https://github.com/f1sherb0y/StarveJIT"
 
@@ -61,6 +61,17 @@ local function ParseSemver(ver_str)
     return ver_str:match("(%d+%.%d+%.%d+)")
 end
 
+-- Steam and the native installer update independently. Never offer a downgrade.
+local function IsOlder(installed, target)
+    if not installed or not target then return false end
+    local a, b = installed:gmatch("%d+"), target:gmatch("%d+")
+    for i = 1, 3 do
+        local x, y = G.tonumber(a()), G.tonumber(b())
+        if x ~= y then return x < y end
+    end
+    return false
+end
+
 local function GetStatusSummary()
     local sj = GetStarveJIT()
     local app_build = rawget(G, "APP_VERSION") and tostring(rawget(G, "APP_VERSION")) or "unknown"
@@ -80,7 +91,7 @@ local function GetStatusSummary()
     local ok, jit_on = pcall(sj.status)
     local ver_str = tostring(sj.version or "StarveJIT")
     local semver = ParseSemver(ver_str)
-    local update_needed = (semver ~= nil and EXPECTED_SJ_VER ~= nil and semver ~= EXPECTED_SJ_VER)
+    local update_needed = IsOlder(semver, ParseSemver(COMPANION_VER))
     return {
         active = true,
         version = ver_str,
@@ -109,9 +120,9 @@ do
         local st = GetStatusSummary()
         if st.active then
             print(string.format(
-                "[StarveJIT] Active: %s (%s/%s, JIT=%s, DST build=%s)%s",
-                st.version, st.os, st.arch, st.jit_on and "ON" or "OFF", st.app_build,
-                st.update_needed and (" [Update available: v" .. EXPECTED_SJ_VER .. "]") or ""
+                "[StarveJIT] Active: %s (%s/%s, JIT=%s, DST build=%s, companion=%s)%s",
+                st.version, st.os, st.arch, st.jit_on and "ON" or "OFF", st.app_build, COMPANION_VER,
+                st.update_needed and (" [Update available: v" .. COMPANION_VER .. "]") or ""
             ))
         else
             print(string.format(
@@ -127,8 +138,8 @@ rawset(G, "StarveJITStatus", function()
     local st = GetStatusSummary()
     if st.active then
         local msg = string.format(
-            "[StarveJIT] %s (%s/%s) | JIT: %s | DST Build: %s",
-            st.version, st.os, st.arch, st.jit_on and "ON" or "OFF", st.app_build
+            "[StarveJIT] %s (%s/%s) | JIT: %s | DST Build: %s | Companion: %s",
+            st.version, st.os, st.arch, st.jit_on and "ON" or "OFF", st.app_build, COMPANION_VER
         )
         print(msg)
         return msg
@@ -142,74 +153,87 @@ rawset(G, "StarveJITStatus", function()
     end
 end)
 
--- Main Menu status badge + 1-click download/info popup
+-- Only the automatic prompt is dismissed. The version text stays clickable.
+local HIDE_PROMPT_KEY = "starvejit_hide_install_prompt"
+local promptHandled = false
+
+local function AddStatusText(screen, st)
+    local TextButton = G.require("widgets/textbutton")
+    local build = screen.build_number
+    local label
+    if st.active then
+        label = st.version
+        if st.update_needed then
+            label = label .. L(" (Update)", "（可更新）", "（可更新）", " (업데이트)")
+        elseif not st.jit_on then
+            label = label .. " (JIT OFF)"
+        end
+    elseif st.build_match then
+        label = L("Install StarveJIT", "安装 StarveJIT", "安裝 StarveJIT", "StarveJIT 설치")
+    else
+        label = L("StarveJIT (Patch pending)", "StarveJIT（等待适配）",
+            "StarveJIT（等待適配）", "StarveJIT (패치 대기 중)")
+    end
+
+    -- Reuse the game's localized two-line build string and its right edge.
+    -- TextButton provides a transparent click target with no extra artwork.
+    local btn = screen.fixed_root:AddChild(TextButton("StarveJITStatus"))
+    btn:SetFont(build and build.font or G.BODYTEXTFONT)
+    btn:SetTextSize(18)
+    btn:SetTextColour(build and build:GetColour() or G.UICOLOURS.GOLD_UNIMPORTANT)
+    btn:SetTextFocusColour(G.UICOLOURS.GOLD_SELECTED)
+    btn:SetText(build and (build:GetString() .. "  ·  " .. label) or label)
+    btn.text:SetHAlign(G.ANCHOR_RIGHT)
+    if build then
+        local x, y = build:GetPositionXYZ()
+        local w, h = build:GetRegionSize()
+        local width = G.math.max(w, (btn.text:GetRegionSize()))
+        btn.text:SetRegionSize(width, h)
+        btn.image:SetSize(width, h)
+        btn:SetPosition(x + (w - width) / 2, y, 0)
+        build:Hide()
+    else
+        btn:SetPosition(G.RESOLUTION_X / 2 - 25 - btn.text:GetRegionSize() / 2,
+            -G.RESOLUTION_Y / 2 + 20, 0)
+    end
+    return btn
+end
+
+-- Wait for the main menu to be on top. Never cover a game dialog or interrupt
+-- a player who has already moved to another screen during the preference read.
+local function OfferInstall(screen, show)
+    local previous = screen.OnBecomeActive
+    screen.OnBecomeActive = function(self, ...)
+        previous(self, ...)
+        if promptHandled then return end
+        self.inst:DoTaskInTime(0.5, function()
+            if promptHandled or G.TheFrontEnd:GetActiveScreen() ~= self then return end
+            G.TheSim:GetPersistentString(HIDE_PROMPT_KEY, function(ok, value)
+                if ok and value == "1" then promptHandled = true end
+                if promptHandled or G.TheFrontEnd:GetActiveScreen() ~= self then return end
+                show(true)
+            end)
+        end)
+    end
+end
+
 if SHOW_MENU_BADGE then
     AddClassPostConstruct("screens/redux/multiplayermainscreen", function(self)
         if not self or not self.fixed_root then
             return
         end
 
-        local ok_tb, TextButton = pcall(G.require, "widgets/textbutton")
         local ok_pd, PopupDialogScreen = pcall(G.require, "screens/redux/popupdialog")
-        if not ok_tb or not TextButton then
-            return
-        end
-
         local st = GetStatusSummary()
-        local label
-        local colour
-        local hover_colour
+        local btn = AddStatusText(self, st)
 
-        if st.active and not st.update_needed then
-            local mode_str = st.jit_on and "JIT ON" or "INTERP"
-            label = string.format("%s · %s", st.version, mode_str)
-            colour = { 0.45, 0.90, 0.55, 0.92 }
-            hover_colour = { 0.65, 1.00, 0.72, 1.0 }
-        elseif st.active and st.update_needed then
-            label = L(
-                string.format("StarveJIT · Update to v%s", EXPECTED_SJ_VER),
-                string.format("StarveJIT · 点击更新至 v%s", EXPECTED_SJ_VER),
-                string.format("StarveJIT · 點擊更新至 v%s", EXPECTED_SJ_VER),
-                string.format("StarveJIT · v%s 업데이트", EXPECTED_SJ_VER)
-            )
-            colour = { 1.0, 0.78, 0.35, 0.92 }
-            hover_colour = { 1.0, 0.90, 0.55, 1.0 }
-        elseif not st.build_match then
-            label = L(
-                "StarveJIT · Waiting for Patch",
-                "StarveJIT · 等待适配新版本",
-                "StarveJIT · 等待適配新版本",
-                "StarveJIT · 패치 대기 중"
-            )
-            colour = { 0.95, 0.65, 0.40, 0.92 }
-            hover_colour = { 1.0, 0.80, 0.55, 1.0 }
-        else
-            label = L(
-                "StarveJIT · Click to Install",
-                "StarveJIT · 点击一键安装",
-                "StarveJIT · 點擊一鍵安裝",
-                "StarveJIT · 클릭하여 설치"
-            )
-            colour = { 1.0, 0.78, 0.35, 0.92 }
-            hover_colour = { 1.0, 0.90, 0.55, 1.0 }
-        end
-
-        local btn = self.fixed_root:AddChild(TextButton("StarveJITStatusBadge"))
-        btn:SetFont(G.CHATFONT)
-        btn:SetTextSize(18)
-        btn:SetText(label)
-        btn:SetTextColour(colour)
-        btn:SetTextFocusColour(hover_colour)
-
-        local res_x = G.RESOLUTION_X or 1280
-        local res_y = G.RESOLUTION_Y or 720
-        btn:SetPosition(res_x * 0.5 - 150, -res_y * 0.5 + 46, 0)
-
-        btn:SetOnClick(function()
+        local function ShowDialog(automatic)
             if not ok_pd or not PopupDialogScreen or not G.TheFrontEnd then
+                print("[StarveJIT] Menu unavailable. " .. RELEASES_URL)
                 return
             end
 
+            promptHandled = true
             local cur = GetStatusSummary()
             local title
             local body
@@ -218,73 +242,14 @@ if SHOW_MENU_BADGE then
 
             if cur.active and not cur.update_needed then
                 title = cur.version
-                body = L(
-                    string.format(
-                        "StarveJIT is active and accelerating both the Client and Client-Hosted Worlds (Master + Caves).\n\n"
-                        .. "Platform: %s / %s\n"
-                        .. "Client JIT: %s\n"
-                        .. "DST Build: %s\n\n"
-                        .. "To uninstall anytime, run uninstall_windows.bat (or delete bin64/dbghelp.dll).",
-                        cur.os, cur.arch, cur.jit_on and "Enabled" or "Interpreter Only", cur.app_build
-                    ),
-                    string.format(
-                        "StarveJIT 已生效，正在同时加速游戏客户端与自建房（地上 + 洞穴）。\n\n"
-                        .. "运行平台：%s / %s\n"
-                        .. "客户端 JIT：%s\n"
-                        .. "当前 DST 版本：%s\n\n"
-                        .. "如需卸载，运行安装包内的 uninstall_windows.bat 或直接删除游戏 bin64/dbghelp.dll。",
-                        cur.os, cur.arch, cur.jit_on and "已开启" or "仅解释器", cur.app_build
-                    ),
-                    string.format(
-                        "StarveJIT 已生效，正在同時加速遊戲用戶端與自建房（地上 + 洞穴）。\n\n"
-                        .. "執行平台：%s / %s\n"
-                        .. "用戶端 JIT：%s\n"
-                        .. "目前 DST 版本：%s\n\n"
-                        .. "如需移除，請執行安裝包內的 uninstall_windows.bat 或直接刪除遊戲 bin64/dbghelp.dll。",
-                        cur.os, cur.arch, cur.jit_on and "已開啟" or "僅直譯器", cur.app_build
-                    ),
-                    string.format(
-                        "StarveJIT가 활성화되어 클라이언트와 로컬 호스트(지상 + 동굴)를 함께 가속하고 있습니다.\n\n"
-                        .. "플랫폼: %s / %s\n"
-                        .. "클라이언트 JIT: %s\n"
-                        .. "DST 빌드: %s\n\n"
-                        .. "제거하려면 uninstall_windows.bat을 실행하거나 게임 bin64/dbghelp.dll 파일을 삭제하세요.",
-                        cur.os, cur.arch, cur.jit_on and "켜짐" or "인터프리터 전용", cur.app_build
-                    )
-                )
+                body = string.format(L(
+                    "Engine active (%s / %s)\nClient JIT: %s   ·   DST build: %s\nWorkshop companion: v%s\n\nTo uninstall on Windows, run uninstall_windows.bat.",
+                    "引擎已生效（%s / %s）\n客户端 JIT：%s   ·   游戏版本：%s\n创意工坊伴生模组：v%s\n\nWindows 卸载请运行 uninstall_windows.bat。",
+                    "引擎已生效（%s / %s）\n用戶端 JIT：%s   ·   遊戲版本：%s\n工作坊伴生模組：v%s\n\nWindows 移除請執行 uninstall_windows.bat。",
+                    "엔진 활성화 (%s / %s)\n클라이언트 JIT: %s   ·   DST 빌드: %s\n창작마당 보조 모드: v%s\n\nWindows 제거: uninstall_windows.bat 실행"
+                ), cur.os, cur.arch, cur.jit_on and "ON" or "OFF", cur.app_build, COMPANION_VER)
                 primary_text = L("GitHub Page", "访问 GitHub", "前往 GitHub", "GitHub 페이지")
                 primary_url = GITHUB_URL
-            elseif cur.active and cur.update_needed then
-                title = L(
-                    "StarveJIT — Update Available",
-                    "StarveJIT — 发现新版本",
-                    "StarveJIT — 發現新版本",
-                    "StarveJIT — 업데이트 가능"
-                )
-                body = L(
-                    string.format(
-                        "Installed engine: %s\nLatest companion mod: v%s\n\n"
-                        .. "Click \"Download Update\" below, download StarveJIT-*-win64-dst.zip, extract and run install_windows.bat (Linux / Steam Deck: ./install_proton.sh), then restart DST.",
-                        cur.version, EXPECTED_SJ_VER
-                    ),
-                    string.format(
-                        "当前已安装引擎：%s\n最新伴生模组版本：v%s\n\n"
-                        .. "点击下方「下载更新」，下载 StarveJIT-*-win64-dst.zip，解压后双击 install_windows.bat（Linux / Steam Deck 运行 ./install_proton.sh），重启游戏即可完成更新。",
-                        cur.version, EXPECTED_SJ_VER
-                    ),
-                    string.format(
-                        "目前已安裝引擎：%s\n最新伴生模組版本：v%s\n\n"
-                        .. "點擊下方「下載更新」，下載 StarveJIT-*-win64-dst.zip，解壓縮後雙擊 install_windows.bat（Linux / Steam Deck 執行 ./install_proton.sh），重啟遊戲即可完成更新。",
-                        cur.version, EXPECTED_SJ_VER
-                    ),
-                    string.format(
-                        "설치된 엔진: %s\n최신 보조 모드: v%s\n\n"
-                        .. "아래 \"업데이트 다운로드\"를 눌러 StarveJIT-*-win64-dst.zip을 받은 뒤 압축을 풀고 install_windows.bat(Linux / Steam Deck: ./install_proton.sh)을 실행한 다음 DST를 재시작하세요.",
-                        cur.version, EXPECTED_SJ_VER
-                    )
-                )
-                primary_text = L("Download Update", "下载更新", "下載更新", "업데이트 다운로드")
-                primary_url = RELEASES_URL
             elseif not cur.build_match then
                 title = L(
                     "StarveJIT — Waiting for Build Update",
@@ -321,70 +286,69 @@ if SHOW_MENU_BADGE then
                 primary_text = L("Check Releases", "查看新版发布", "查看新版發布", "릴리스 확인")
                 primary_url = RELEASES_URL
             else
-                title = L(
-                    "StarveJIT — Install Guide",
-                    "StarveJIT — 安装指引",
-                    "StarveJIT — 安裝指引",
-                    "StarveJIT — 설치 안내"
+                if cur.update_needed then
+                    title = L("StarveJIT Update", "StarveJIT 可更新", "StarveJIT 可更新", "StarveJIT 업데이트")
+                    body = string.format(L(
+                        "Engine: %s   ·   Workshop: v%s",
+                        "当前引擎：%s   ·   伴生模组：v%s",
+                        "目前引擎：%s   ·   伴生模組：v%s",
+                        "엔진: %s   ·   보조 모드: v%s"
+                    ), cur.version, COMPANION_VER)
+                else
+                    title = L("StarveJIT Setup", "StarveJIT 安装指引", "StarveJIT 安裝指引", "StarveJIT 설치 안내")
+                    body = L(
+                        "The Workshop mod is enabled. The engine is not running.",
+                        "伴生模组已启用，尚未检测到 StarveJIT 引擎。",
+                        "伴生模組已啟用，尚未偵測到 StarveJIT 引擎。",
+                        "보조 모드는 켜져 있지만 StarveJIT 엔진이 실행되지 않았습니다."
+                    )
+                end
+                body = body .. "\n\n" .. L(
+                    "Download StarveJIT-*-win64-dst.zip from GitHub.\nQuit DST, extract the ZIP and run install_windows.bat\n(Proton: ./install_proton.sh). Restart DST.",
+                    "前往 GitHub 下载 StarveJIT-*-win64-dst.zip。\n退出游戏，解压后运行 install_windows.bat\n（Proton 请运行 ./install_proton.sh），再启动游戏。",
+                    "前往 GitHub 下載 StarveJIT-*-win64-dst.zip。\n退出遊戲，解壓縮後執行 install_windows.bat\n（Proton 請執行 ./install_proton.sh），再啟動遊戲。",
+                    "GitHub에서 StarveJIT-*-win64-dst.zip을 받으세요.\n게임 종료 후 압축을 풀고 install_windows.bat을 실행한 뒤\n(Proton: ./install_proton.sh) 게임을 재시작하세요."
                 )
-                body = L(
-                    "StarveJIT's native accelerator is not yet installed in DST's bin64/ folder.\n\n"
-                    .. "1. Click \"Download Installer\" below and download StarveJIT-*-win64-dst.zip.\n"
-                    .. "2. Extract anywhere and double-click install_windows.bat\n"
-                    .. "   (auto-detects custom Steam libraries or lets you pick the DST folder;\n"
-                    .. "   Linux / Steam Deck Proton: run ./install_proton.sh).\n"
-                    .. "   Manual fallback: copy dbghelp.dll into <DST>/bin64/.\n"
-                    .. "3. Restart Don't Starve Together (64-bit client).\n\n"
-                    .. "Installing once accelerates both the Client and Self-Hosted Worlds!",
-                    "尚未安装 StarveJIT 原生加速文件：\n\n"
-                    .. "1. 点击下方「下载安装包」，下载 StarveJIT-*-win64-dst.zip。\n"
-                    .. "2. 解压到任意位置，双击运行 install_windows.bat\n"
-                    .. "   （支持自动识别自定义 Steam 库，也可手动选择游戏目录；\n"
-                    .. "   Linux / Steam Deck Proton 用户运行 ./install_proton.sh）。\n"
-                    .. "   手动方式：直接将 dbghelp.dll 复制到游戏根目录的 bin64/ 文件夹。\n"
-                    .. "3. 重启《饥荒联机版》（64 位客户端）。\n\n"
-                    .. "安装一次即可同时加速客户端与自建房（地上 + 洞穴）！",
-                    "尚未安裝 StarveJIT 原生加速檔案：\n\n"
-                    .. "1. 點擊下方「下載安裝包」，下載 StarveJIT-*-win64-dst.zip。\n"
-                    .. "2. 解壓縮到任意位置，雙擊執行 install_windows.bat\n"
-                    .. "   （支援自動辨識自訂 Steam 遊戲庫，亦可手動選擇遊戲目錄；\n"
-                    .. "   Linux / Steam Deck Proton 使用者執行 ./install_proton.sh）。\n"
-                    .. "   手動方式：直接將 dbghelp.dll 複製到遊戲根目錄的 bin64/ 資料夾。\n"
-                    .. "3. 重啟《饑荒聯機版》（64 位元用戶端）。\n\n"
-                    .. "安裝一次即可同時加速用戶端與自建房（地上 + 洞穴）！",
-                    "StarveJIT 네이티브 가속 파일이 아직 DST bin64/ 폴더에 설치되지 않았습니다.\n\n"
-                    .. "1. 아래 \"설치 파일 다운로드\"를 눌러 StarveJIT-*-win64-dst.zip을 받으세요.\n"
-                    .. "2. 압축을 풀고 install_windows.bat을 실행하세요\n"
-                    .. "   (사용자 지정 Steam 라이브러리 자동 감지 및 폴더 선택 지원;\n"
-                    .. "   Linux / Steam Deck Proton: ./install_proton.sh 실행).\n"
-                    .. "   수동 설치: dbghelp.dll을 게임 폴더의 bin64/ 안에 직접 복사.\n"
-                    .. "3. 64비트 DST를 재시작하면 적용됩니다."
-                )
-                primary_text = L("Download Installer", "下载安装包", "下載安裝包", "설치 파일 다운로드")
+                primary_text = L("Open Downloads", "打开下载页", "開啟下載頁", "다운로드 페이지")
                 primary_url = RELEASES_URL
             end
 
+            local popup
             local buttons = {
                 {
                     text = primary_text,
                     cb = function()
-                        G.TheFrontEnd:PopScreen()
-                        if G.VisitURL then
-                            G.VisitURL(primary_url)
-                        end
-                    end,
-                },
-                {
-                    text = L("Close", "关闭", "關閉", "닫기"),
-                    cb = function()
-                        G.TheFrontEnd:PopScreen()
+                        -- Steam may silently ignore the request if the overlay is off.
+                        local ok, result = pcall(rawget(G, "VisitURL"), primary_url)
+                        local hint = ok and result ~= false
+                            and L("If nothing opened, visit", "若未跳转，请用浏览器打开", "若未跳轉，請用瀏覽器開啟", "열리지 않으면 브라우저에서 여세요")
+                            or L("Open in your browser", "请用浏览器打开", "請用瀏覽器開啟", "브라우저에서 여세요")
+                        popup.dialog.body:SetString(body .. "\n" .. hint .. "\n" .. primary_url)
                     end,
                 },
             }
+            if automatic then
+                buttons[#buttons + 1] = {
+                    text = L("Don't show again", "不再显示", "不再顯示", "다시 보지 않기"),
+                    cb = function()
+                        G.TheSim:SetPersistentString(HIDE_PROMPT_KEY, "1", false)
+                        G.TheFrontEnd:PopScreen()
+                    end,
+                }
+            end
+            buttons[#buttons + 1] = {
+                text = L("Close", "关闭", "關閉", "닫기"),
+                cb = function() G.TheFrontEnd:PopScreen() end,
+            }
 
-            G.TheFrontEnd:PushScreen(PopupDialogScreen(title, body, buttons))
-        end)
+            popup = PopupDialogScreen(title, body, buttons, automatic and 235 or nil, "bigger", "dark_wide")
+            G.TheFrontEnd:PushScreen(popup)
+        end
 
+        btn:SetOnClick(function() ShowDialog(false) end)
+        if not st.active and st.build_match and not promptHandled then
+            OfferInstall(self, ShowDialog)
+        end
         self.starvejit_badge = btn
     end)
 end

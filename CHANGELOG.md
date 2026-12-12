@@ -2,6 +2,15 @@
 
 All notable changes to **StarveJIT** will be documented in this file.
 
+## [1.1.2] - 2026-12-13
+
+Workshop companion update for **Don't Starve Together Build `765779` (64-bit)**.
+
+- Show the loaded engine version next to the main menu build number. Click the text to see details.
+- Offer setup on supported builds when the runtime is inactive. Choosing “Don't show again” keeps the manual link available across restarts.
+- Compare numeric version components so an older Workshop download never offers an engine downgrade. Keep the download address visible after requesting the browser.
+- Existing v1.1.x engines can keep running. The native version strings and packages are aligned with the companion.
+
 ## [1.1.1] - 2026-12-12
 
 Patch release for **Don't Starve Together Build `765779` (64-bit)**.
