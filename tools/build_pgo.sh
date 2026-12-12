@@ -152,6 +152,8 @@ build_all() {
 
   mkdir -p "$SRC_WORK/bin" "$SRC_WORK/lib"
   cp -f "$VM_DIR/luajit" "$SRC_WORK/bin/starvejit"
+  # The profiler CLI test also runs in a fresh checkout without a prior make vm.
+  install -m 755 "$SRC_WORK/tools/starvejit-prof" "$SRC_WORK/bin/starvejit-prof"
   cp -f "$VM_DIR/libluajit.a" "$SRC_WORK/lib/libstarvejit.a"
   cp -f "$VM_DIR/libluajit.so" "$SRC_WORK/lib/libstarvejit.so"
 

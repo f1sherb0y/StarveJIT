@@ -11,7 +11,7 @@ local tostring = G.tostring
 local type = G.type
 
 local TARGET_DST_BUILD = "765779"
-local EXPECTED_SJ_VER = (modinfo and modinfo.version) or "1.1.0"
+local EXPECTED_SJ_VER = (modinfo and modinfo.version) or "1.1.1"
 local RELEASES_URL = "https://github.com/f1sherb0y/StarveJIT/releases/latest"
 local GITHUB_URL = "https://github.com/f1sherb0y/StarveJIT"
 

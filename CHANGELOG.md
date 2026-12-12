@@ -2,6 +2,15 @@
 
 All notable changes to **StarveJIT** will be documented in this file.
 
+## [1.1.1] - 2026-12-12
+
+Patch release for **Don't Starve Together Build `765779` (64-bit)**.
+
+- Fixed a Linux dedicated server replication issue that could leave the client with a washed-out screen or missing inventory after changing characters in a crowded world. Update the dedicated server to get the fix.
+- Removed the 256-entity and 1.8 ms cutoffs that could separate a player from dependent entities across replication updates. Bulk merging stays enabled. The server now ignores `STARVEJIT_DST_SERVER_REPLICA_BUDGET`. Large bursts may take longer in a single update.
+- Added a character swap regression test and checks for invalid parent warnings and missing player or inventory links in the gameplay suite.
+- Fixed profiler CLI verification in Linux PGO builds from a clean checkout.
+
 ## [1.1.0] - 2026-12-12
 
 Engine stability, performance, and installer update targeting **Don't Starve Together Build `765779` (64-bit)**.

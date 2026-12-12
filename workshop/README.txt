@@ -1,4 +1,4 @@
-StarveJIT v1.1.0 — Installation Guide / 安装说明
+StarveJIT v1.1.1 — Installation Guide / 安装说明
 ========================================================================
 
 [中文说明]

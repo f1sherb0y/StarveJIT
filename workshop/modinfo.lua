@@ -15,7 +15,7 @@ end
 
 name = "StarveJIT"
 author = "f1sherb0y"
-version = "1.1.0"
+version = "1.1.1"
 forumthread = ""
 api_version = 10
 
@@ -33,7 +33,7 @@ icon_atlas = "modicon.xml"
 icon = "modicon.tex"
 
 description = T([[
-StarveJIT v1.1.0 — Performance engine for Don't Starve Together (Build 765779, 64-bit).
+StarveJIT v1.1.1 — Performance engine for Don't Starve Together (Build 765779, 64-bit).
 
 - Reduces late-game and heavy-modpack stutters and frame drops
 - Compatible with encrypted/obfuscated mods and large content mods; full save parity with Vanilla
@@ -46,7 +46,7 @@ Setup:
 
 Source: https://github.com/f1sherb0y/StarveJIT
 ]], [[
-StarveJIT v1.1.0 —— 《饥荒联机版》（Build 765779，64位）性能优化引擎。
+StarveJIT v1.1.1 —— 《饥荒联机版》（Build 765779，64位）性能优化引擎。
 
 - 显著降低大后期与多模组场景下的卡顿与掉帧
 - 兼容加密与混淆模组及大型内容模组，世界生成与存档和原版一致
@@ -59,7 +59,7 @@ StarveJIT v1.1.0 —— 《饥荒联机版》（Build 765779，64位）性能优
 
 开源地址：https://github.com/f1sherb0y/StarveJIT
 ]], [[
-StarveJIT v1.1.0 —— 《饑荒聯機版》（Build 765779，64位元）效能最佳化引擎。
+StarveJIT v1.1.1 —— 《饑荒聯機版》（Build 765779，64位元）效能最佳化引擎。
 
 - 顯著降低大後期與多模組場景下的卡頓與掉幀
 - 相容加密與混淆模組及大型內容模組，世界生成與存檔和原版一致
@@ -72,7 +72,7 @@ StarveJIT v1.1.0 —— 《饑荒聯機版》（Build 765779，64位元）效能
 
 開源位址：https://github.com/f1sherb0y/StarveJIT
 ]], [[
-StarveJIT v1.1.0 — Don't Starve Together (Build 765779, 64-bit) 성능 최적화 엔진.
+StarveJIT v1.1.1 — Don't Starve Together (Build 765779, 64-bit) 성능 최적화 엔진.
 
 - 후반부 및 대형 모드팩 환경의 끊김과 프레임 저하를 줄여 줍니다
 - 암호화/난독화 모드 및 대형 콘텐츠 모드와 호환되며 원판과 동일한 세이브 형식을 유지합니다
