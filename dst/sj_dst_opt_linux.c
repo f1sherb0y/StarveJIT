@@ -13,8 +13,7 @@
 **      invalidation on FlushPendingEntities and ~cEntityManager)
 **   7. GetEntityByGUID profiler-free safeguarded interpolation search
 **   8. Server 64-slot UpdateReplicaVisibilityMask lazy connected-slots fix
-**   9. Server ReplicaManager3 per-tick AutoConstructByQuery pacing (OFF by
-**      default; enable explicitly via STARVEJIT_DST_SERVER_REPLICA_BUDGET=<N>)
+**   9. Retired. Replica construction must remain atomic within each query.
 **  10. cEntity NetVar dirty bitset + fix forced 0x1a9=0x02 +
 **      ComponentWallUpdate O(1) dedup
 **  11. cNetworkTileChunk::Serialize unchanged chunk fast-path
@@ -172,9 +171,8 @@
 #define DST_OFF_NM_GLOBAL_PTR       0x57dda8UL
 #define DST_OFF_NM_FIND_CLIENT      0x202ea0UL
 
-/* Opt 9: Server ReplicaManager3 AutoConstructByQuery pacing */
+/* Replica visibility and construction */
 #define DST_OFF_QUERY_REP_LIST         0x26f4c0UL
-#define DST_OFF_NETENT_QCONSTR         0x24b460UL
 
 /* Opt 10: cEntity NetVar Dirty Bitset + ComponentWallUpdate Dedup */
 #define DST_OFF_NV_VTBL_FLOAT          0x519980UL
@@ -974,7 +972,7 @@
 #define DST_OFF_SLEEP_DIST_SQ_AWAKE      0x449810UL
 #define DST_OFF_VEC_ENT_PUSH_SLOW        0x0e5620UL
 
-/* Opt 45: Fast AutoConstructByQuery (bulk OnLocalReference + adaptive pacing) */
+/* Opt 45: Fast AutoConstructByQuery (bulk OnLocalReference) */
 #define DST_OFF_RM3_AUTOCONSTRUCT_QUERY  0x3103b0UL
 #define DST_OFF_RM3_ON_LOCAL_REF         0x30f100UL
 #define DST_OFF_RM3_OL_REMOVE_AT         0x30af20UL
@@ -7699,7 +7697,6 @@ static int install_opt_guid(void)
 
 /* =========================================================================
 ** Opt 8: Server 64-Slot UpdateReplicaVisibilityMask Lazy Connected Slots
-** Opt 9: Server ReplicaManager3 Per-Tick AutoConstructByQuery Pacing
 ** ========================================================================= */
 
 #ifndef STARVEJIT_OPT_UNIT_TEST
@@ -7733,11 +7730,6 @@ typedef void (*query_rep_list_fn)(void *conn, void *out_construct, void *out_des
 
 static int g_opt_vismask_on = 0;
 static int g_opt_fast_addnet = 0;
-static int g_opt_replica_budget = 0;
-static int g_in_query_replica_list = 0;
-static int g_construct_budget = 0;
-static int g_opt_autoconstruct_fast = 0;
-static uint64_t g_ac_start_ns = 0;
 
 typedef void (*autoconstruct_by_query_fn)(void *conn, void *rm3,
                                           int send_ts, uint64_t cur_time);
@@ -7831,19 +7823,6 @@ SJ_OPT_API uint32_t sj_conn_ol_bulk_merge(SjMockLsr *const *old_arr,
   if (items != stk)
     free(items);
   return o;
-}
-
-/* Opt 45C: O(1) early-break decision in QueryReplicaList Phase 1. */
-SJ_OPT_API int sj_qrl_should_early_break(uint32_t n_cons, uint32_t budget,
-                                         int time_guard_on,
-                                         uint64_t elapsed_ns,
-                                         uint64_t limit_ns)
-{
-  if (budget > 0u && n_cons >= budget)
-    return 1;
-  if (time_guard_on && n_cons >= 64u && elapsed_ns >= limit_ns)
-    return 1;
-  return 0;
 }
 
 static void *g_rm_ptr = NULL;
@@ -8669,14 +8648,6 @@ static void sj_query_replica_list_fast(void *conn, void *out_construct,
   }
 
   int outer_qrl_cache = g_qrl_cache_active;
-  uint64_t qrl_t0_ns = (g_opt_autoconstruct_fast && g_ac_start_ns != 0)
-                           ? g_ac_start_ns
-                           : sj_mono_ns();
-
-  if (g_opt_replica_budget > 0) {
-    g_in_query_replica_list = 1;
-    g_construct_budget = g_opt_replica_budget;
-  }
   if (!outer_qrl_cache) {
     g_qrl_cached_sa_q0 = *(const uint64_t *)((const uint8_t *)conn + 0x20);
     g_qrl_cached_sa_w4 = *(const uint16_t *)((const uint8_t *)conn + 0x28);
@@ -8692,7 +8663,11 @@ static void sj_query_replica_list_fast(void *conn, void *out_construct,
   skip_default_vfn = (void *)(g_opt_pie + DST_OFF_QRL_SKIP_DEFAULT_VFN);
   qdes_default_vfn = (void *)(g_opt_pie + DST_OFF_QRL_QDEST_DEFAULT_VFN);
 
-  /* Phase 1: Pending -> Construct (exact match to 0x26f587..0x26f745). */
+  /* Phase 1: Pending -> Construct. Scan the complete list as DST does.
+     Pending entries are ordered by pointer, not by parent dependency. A
+     player_classified may precede its player by thousands of entries. A
+     count or time cutoff can publish the child in an earlier snapshot,
+     before the client can resolve its parent during deserialization. */
   {
     uint32_t n_pend = *(const uint32_t *)(l_pend + 0x08);
     if (n_pend > 0) {
@@ -8714,7 +8689,6 @@ static void sj_query_replica_list_fast(void *conn, void *out_construct,
           free(add_cons);
           g_orig_query_rep_list(conn, out_construct, out_destroy);
           if (!outer_qrl_cache) g_qrl_cache_active = 0;
-          g_in_query_replica_list = 0;
           return;
         }
         heap_rem = 1;
@@ -8727,7 +8701,6 @@ static void sj_query_replica_list_fast(void *conn, void *out_construct,
           if (heap_cons) free(add_cons);
           g_orig_query_rep_list(conn, out_construct, out_destroy);
           if (!outer_qrl_cache) g_qrl_cache_active = 0;
-          g_in_query_replica_list = 0;
           return;
         }
         heap_alr = 1;
@@ -8739,16 +8712,6 @@ static void sj_query_replica_list_fast(void *conn, void *out_construct,
         void *const *vt;
         void *skip_vfn;
         int rc;
-
-        /* Opt 45C: O(1) early-break once budget reached, or adaptive 1.8ms guard
-           (only checked every 32 constructed entities after >= 64 constructed). */
-        if (g_opt_replica_budget > 0 && n_cons >= (uint32_t)g_opt_replica_budget)
-          break;
-        if (g_opt_autoconstruct_fast && n_cons >= 64u && (n_cons & 31u) == 0u) {
-          if (sj_qrl_should_early_break(n_cons, (uint32_t)g_opt_replica_budget,
-                                        1, sj_mono_ns() - qrl_t0_ns, 1800000ULL))
-            break;
-        }
 
         r = parr[i].val;
         vt = *(void *const *const *)r;
@@ -8883,7 +8846,6 @@ static void sj_query_replica_list_fast(void *conn, void *out_construct,
 
   if (!outer_qrl_cache)
     g_qrl_cache_active = 0;
-  g_in_query_replica_list = 0;
 }
 
 static uint32_t sj_replica_get_ref_idx(const void *replica)
@@ -8995,7 +8957,7 @@ static void sj_conn_bulk_on_local_ref(uint8_t *conn, void *const *new_reps,
     free(new_lsr);
 }
 
-/* Opt 45A+45B+45C: Fast Connection_RM3::AutoConstructByQuery (0x3103b0). */
+/* Opt 45A+45B: Fast Connection_RM3::AutoConstructByQuery (0x3103b0). */
 static void sj_autoconstruct_by_query_hook(void *conn_ptr, void *rm3_ptr,
                                            int send_ts, uint64_t cur_time)
 {
@@ -9040,8 +9002,6 @@ static void sj_autoconstruct_by_query_hook(void *conn_ptr, void *rm3_ptr,
         set_cache = 1;
       }
     }
-
-    g_ac_start_ns = sj_mono_ns();
 
     /* Clear newReplicas ([conn+0x70]) and destroyReplicas ([conn+0x80]), exact match 0x3103ff..0x310464. */
     if (*(uint32_t *)(conn + 0x7c) != 0) {
@@ -9110,7 +9070,6 @@ static void sj_autoconstruct_by_query_hook(void *conn_ptr, void *rm3_ptr,
         *(const uint64_t *)(rm3 + 0x08),
         (uint8_t)send_ts, rm3, cur_time);
 
-    g_ac_start_ns = 0;
     if (set_cache)
       g_qrl_cache_active = 0;
   }
@@ -9150,7 +9109,6 @@ static int install_opt_autoconstruct(void)
                            (void *)sj_autoconstruct_by_query_hook, &orig_ac,
                            "rm3_autoconstruct_by_query")) {
     g_orig_autoconstruct_by_query = (autoconstruct_by_query_fn)orig_ac;
-    g_opt_autoconstruct_fast = 1;
     return 1;
   }
   return 0;
@@ -9190,45 +9148,10 @@ static void sj_query_replica_list_hook(void *conn, void *out_construct,
     }
   }
 
-  if (g_opt_replica_budget > 0) {
-    g_in_query_replica_list = 1;
-    g_construct_budget = g_opt_replica_budget;
-  }
-
   g_orig_query_rep_list(conn, out_construct, out_destroy);
-
-  g_in_query_replica_list = 0;
 }
 
-static int sj_net_entity_query_construction(void *self, void *dest_conn, void *rm3)
-{
-  typedef int (*qcs_fn)(void *self, void *dest_conn, int arg3);
-  uint8_t *nm;
-  void *const *vtbl;
-  qcs_fn fn;
-  int rc;
-  (void)rm3;
-
-  if (g_in_query_replica_list && g_construct_budget <= 0)
-    return 4; /* RM3CS_NO_ACTION: defer remaining entities to next tick */
-
-  nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
-  if (!nm || !nm[0x2d1])
-    return 3;
-  if (((const uint8_t *)self)[0x32a] != 0)
-    return 4;
-
-  vtbl = *(void *const *const *)self;
-  fn = (qcs_fn)vtbl[0xe0 / sizeof(void *)];
-  rc = fn(self, dest_conn, 1);
-  if (g_in_query_replica_list && rc == 0)
-    g_construct_budget--;
-  return rc;
-}
-
-static int install_opt_vismask_and_pacing(int want_vismask, int budget,
-                                          int *out_vismask_ok,
-                                          int *out_pacing_ok)
+static int install_opt_vismask(void)
 {
   /* 0x26f4c0: endbr64; push r15; mov ecx, 0xb4 (7B stolen) */
   static const uint8_t p_qrl[11] = {
@@ -9243,34 +9166,16 @@ static int install_opt_vismask_and_pacing(int want_vismask, int budget,
   static const uint8_t p_reset[12] = {
     0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x31,0xc9, 0xba,0x01,0x00,0x00
   };
-  static const uint8_t p_qcon[12] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x8b,0x05,0x3d, 0x29,0x33,0x00,0x80
-  };
 
-  *out_vismask_ok = 0;
-  *out_pacing_ok = 0;
-  if (!want_vismask && budget <= 0) return 0;
-
-  /* Both Opt 8 and Opt 9 require the shared QueryReplicaList detour. */
   if (!opt_verify_bytes(DST_OFF_QUERY_REP_LIST, p_qrl, sizeof(p_qrl), "query_replica_list"))
     return 0;
 
-  int can_vismask = 0;
-  if (want_vismask) {
-    can_vismask =
-        opt_verify_bytes(DST_OFF_RM_REM_ALL, p_remall, sizeof(p_remall), "rm_remove_all") &&
-        opt_verify_bytes(DST_OFF_RM_UPDATE_VIS, p_vis, sizeof(p_vis), "rm_update_vis") &&
-        opt_verify_bytes(DST_OFF_RM_RESET_SLOTS, p_reset, sizeof(p_reset), "rm_reset_slots") &&
-        opt_verify_vtable_slot(DST_OFF_RM_VTBL + 0x00, DST_OFF_RM_DTOR, "rm_dtor") &&
-        opt_verify_vtable_slot(DST_OFF_RM_VTBL + 0x08, DST_OFF_RM_DEL_DTOR, "rm_del_dtor");
-  }
-
-  int can_pacing = 0;
-  if (budget > 0) {
-    can_pacing = opt_verify_bytes(DST_OFF_NETENT_QCONSTR, p_qcon, sizeof(p_qcon), "netent_qconstr");
-  }
-
-  if (!can_vismask && !can_pacing) return 0;
+  if (!opt_verify_bytes(DST_OFF_RM_REM_ALL, p_remall, sizeof(p_remall), "rm_remove_all") ||
+      !opt_verify_bytes(DST_OFF_RM_UPDATE_VIS, p_vis, sizeof(p_vis), "rm_update_vis") ||
+      !opt_verify_bytes(DST_OFF_RM_RESET_SLOTS, p_reset, sizeof(p_reset), "rm_reset_slots") ||
+      !opt_verify_vtable_slot(DST_OFF_RM_VTBL + 0x00, DST_OFF_RM_DTOR, "rm_dtor") ||
+      !opt_verify_vtable_slot(DST_OFF_RM_VTBL + 0x08, DST_OFF_RM_DEL_DTOR, "rm_del_dtor"))
+    return 0;
 
   void *orig_qrl = NULL;
   if (!opt_install_callorig(DST_OFF_QUERY_REP_LIST, p_qrl, 7,
@@ -9279,7 +9184,7 @@ static int install_opt_vismask_and_pacing(int want_vismask, int budget,
     return 0;
   g_orig_query_rep_list = (query_rep_list_fn)orig_qrl;
 
-  if (can_vismask) {
+  {
     void *old_d0 = NULL, *old_d1 = NULL;
     if (opt_install_dropin(DST_OFF_RM_REM_ALL, p_remall, sizeof(p_remall),
                            (void *)sj_rm_remove_from_all_maps, "rm_remove_all") &&
@@ -9294,20 +9199,10 @@ static int install_opt_vismask_and_pacing(int want_vismask, int budget,
       g_orig_rm_dtor = (rm_dtor_fn)old_d0;
       g_orig_rm_del_dtor = (rm_dtor_fn)old_d1;
       g_opt_vismask_on = 1;
-      *out_vismask_ok = 1;
+      return 1;
     }
   }
-
-  if (can_pacing) {
-    if (opt_install_dropin(DST_OFF_NETENT_QCONSTR, p_qcon, sizeof(p_qcon),
-                           (void *)sj_net_entity_query_construction,
-                           "netent_qconstr")) {
-      g_opt_replica_budget = budget;
-      *out_pacing_ok = 1;
-    }
-  }
-
-  return (*out_vismask_ok || *out_pacing_ok);
+  return 0;
 }
 
 /* =========================================================================
@@ -42779,11 +42674,11 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   int en_emwu_preflush_r31, en_bt_sync_slab_r31, en_empu_pd_rm3_r31, en_findents_v5_r31, en_empu_rm3_r31;
   int en_opt74e_r33, en_prefault_idle_r33;
   int en_opt75a_r34, en_opt75b_r34, en_opt75c_r34, en_opt75d_r34;
-  int budget, wake_budget, bt_iters, wake_heavy_ms, wake_drain_cap_ms;
+  int wake_budget, bt_iters, wake_heavy_ms, wake_drain_cap_ms;
   int bt_mt_threads, bt_mt_min_pairs, bt_max_substeps;
   int ok_qt = 0, ok_mat4 = 0, ok_contact = 0, ok_pu = 0;
   int ok_bullet = 0, ok_bullet_def = 0, ok_sh = 0, ok_guid = 0;
-  int ok_vismask = 0, ok_pacing = 0;
+  int ok_vismask = 0;
   int ok_netvar = 0, ok_tilechunk = 0, ok_anim = 0, ok_direct = 0, ok_anim_col = 0;
   int ok_fixed_pace = 0, ok_ref_int = 0, ok_awake = 0, ok_find_ent = 0, ok_phys_defer = 0;
   int ok_phys_wake_skip = 0, ok_wake_pace = 0, ok_bullet_narrow = 0;
@@ -42983,9 +42878,6 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   en_opt75b_r34            = env_opt_enabled("STARVEJIT_DST_OPT_OPT75B_R34",            "STARVEJIT_NO_OPT75B");
   en_opt75c_r34            = env_opt_enabled("STARVEJIT_DST_OPT_OPT75C_R34",            "STARVEJIT_NO_OPT75C");
   en_opt75d_r34            = env_opt_enabled("STARVEJIT_DST_OPT_OPT75D_R34",            "STARVEJIT_NO_OPT75D");
-  /* Opt 45C: smart default replica pacing budget = 256 when Opt 45 enabled. */
-  budget              = env_int_default("STARVEJIT_DST_SERVER_REPLICA_BUDGET",
-                                        en_autoconstruct ? 256 : 0);
   wake_budget         = env_int_default("STARVEJIT_DST_OPT_WAKE_BUDGET", SJ_WAKE_BUDGET_DEFAULT);
   /* Opt 42A: default 0 keeps stock DST m_numIterations = 4 (was 6). */
   bt_iters            = env_int_default("STARVEJIT_DST_OPT_BT_ITERS", 0);
@@ -43101,8 +42993,8 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   if (en_bullet)           ok_bullet           = install_opt_bullet(&ok_bullet_def);
   if (en_sh)               ok_sh               = install_opt_spatialhash();
   if (en_guid)             ok_guid             = install_opt_guid();
-  if (en_vismask || budget > 0)
-    install_opt_vismask_and_pacing(en_vismask, budget, &ok_vismask, &ok_pacing);
+  if (en_vismask)
+    ok_vismask = install_opt_vismask();
   if (en_autoconstruct)    ok_autoconstruct    = install_opt_autoconstruct();
   if (en_netvar)           ok_netvar           = install_opt_netvar();
   g_opt_netvar_on = ok_netvar;
@@ -43341,11 +43233,6 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
     pos += (size_t)snprintf(summary + pos, sizeof(summary) - pos,
                             "%sdirect-bridge=%d", pos ? " " : "",
                             ok_direct);
-  }
-  if (pos + 32 < sizeof(summary)) {
-    pos += (size_t)snprintf(summary + pos, sizeof(summary) - pos,
-                            "%sreplica-pace=%d", pos ? " " : "",
-                            ok_pacing ? budget : 0);
   }
 #undef APPEND_OPT
 

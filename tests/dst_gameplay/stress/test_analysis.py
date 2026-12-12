@@ -16,6 +16,19 @@ from progress import elapsed_at_ticks
 
 
 class AnalysisTest(unittest.TestCase):
+    def test_parent_replication_error(self):
+        from run_gameplay_suite import native_log_errors
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "client.log"
+            log.write_text("Deserialized invalid parent for entity flies[1]\n")
+            offsets = {"client": (log, log.stat().st_size)}
+            with log.open("a") as stream:
+                stream.write("normal message\nDeserialized invalid parent for entity player_classified[42]\n")
+            self.assertEqual(native_log_errors(offsets), [
+                "[client] Deserialized invalid parent for entity player_classified[42]"
+            ])
+
+
     def test_transient_colormap_failure(self):
         with tempfile.TemporaryDirectory() as tmp, patch("run_gameplay_suite.time.sleep"):
             rig = Mock()

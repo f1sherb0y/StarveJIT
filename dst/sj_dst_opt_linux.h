@@ -471,7 +471,7 @@ int sj_spatial_cell_in_two_circles(int32_t cx, int32_t cz, float cell_size,
 int sj_sleep_unchanged_skip_decide(int num_clients, int prev_state,
                                    int final_state, int cur_is_sleeping);
 
-/* Opt 45: AutoConstructByQuery O(N log N) bulk OrderedList merge & pacing gate */
+/* Opt 45: AutoConstructByQuery O(N log N) bulk OrderedList merge */
 typedef struct SjMockLsr {
   void *replica;
   uint64_t f8;
@@ -482,9 +482,6 @@ uint32_t sj_conn_ol_bulk_merge(SjMockLsr *const *old_arr, uint32_t n_old,
                                SjMockLsr **new_arr, uint32_t n_new,
                                SjMockLsr **out_arr,
                                uint32_t (*get_key)(const void *replica));
-int sj_qrl_should_early_break(uint32_t n_cons, uint32_t budget,
-                              int time_guard_on, uint64_t elapsed_ns,
-                              uint64_t limit_ns);
 
 /* Opt 46: Fast FlushPendingEntities (batch wake cache, fast PostFlush,
    O(1) RemoveFromAwakeList, batched Phase D compaction) */

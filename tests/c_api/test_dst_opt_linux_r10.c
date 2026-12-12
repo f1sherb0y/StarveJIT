@@ -13,8 +13,7 @@
 **              single-client unchanged sleep-state push skip
 **              (`sj_sleep_unchanged_skip_decide`)
 **   - Opt 45:  AutoConstructByQuery O(N log N) bulk OrderedList merge
-**              (`sj_conn_ol_bulk_merge`) & budget/time-guard early-break
-**              (`sj_qrl_should_early_break`)
+**              (`sj_conn_ol_bulk_merge`)
 */
 
 #define _GNU_SOURCE
@@ -390,7 +389,7 @@ static void test_opt44_checksleepers_spatial(void)
 }
 
 /* =========================================================================
-** Test 4: Opt 45 — AutoConstructByQuery Bulk Merge & Budget Early-Break
+** Test 4: Opt 45 — AutoConstructByQuery Bulk Merge
 ** ========================================================================= */
 
 typedef struct MockReplica {
@@ -422,7 +421,7 @@ static uint32_t ref_ol_insert_one(SjMockLsr **arr, uint32_t n, SjMockLsr *item)
   return n + 1;
 }
 
-static void test_opt45_autoconstruct_bulk_merge_and_budget(void)
+static void test_opt45_autoconstruct_bulk_merge(void)
 {
   int trial;
 
@@ -483,24 +482,7 @@ static void test_opt45_autoconstruct_bulk_merge_and_budget(void)
     free(out_arr);
   }
 
-  /* 2. Early-break pacing & adaptive time-guard tests. */
-  /* Budget = 256: stops at 256, continues below 256. */
-  assert(sj_qrl_should_early_break(0,   256, 1, 0,       1800000ULL) == 0);
-  assert(sj_qrl_should_early_break(255, 256, 1, 500000,  1800000ULL) == 0);
-  assert(sj_qrl_should_early_break(256, 256, 1, 100000,  1800000ULL) == 1);
-  assert(sj_qrl_should_early_break(300, 256, 0, 0,       1800000ULL) == 1);
-
-  /* Budget = 0 (unlimited): never breaks from budget. */
-  assert(sj_qrl_should_early_break(500, 0, 0, 5000000ULL, 1800000ULL) == 0);
-
-  /* Adaptive 1.8ms time-guard: NEVER starves below 64 entities, stops at >= 64 if >= 1.8ms. */
-  assert(sj_qrl_should_early_break(0,  256, 1, 5000000ULL, 1800000ULL) == 0);
-  assert(sj_qrl_should_early_break(63, 256, 1, 5000000ULL, 1800000ULL) == 0);
-  assert(sj_qrl_should_early_break(64, 256, 1, 1799999ULL, 1800000ULL) == 0);
-  assert(sj_qrl_should_early_break(64, 256, 1, 1800000ULL, 1800000ULL) == 1);
-  assert(sj_qrl_should_early_break(64, 256, 0, 5000000ULL, 1800000ULL) == 0);
-
-  printf("  [PASS] Opt 45: AutoConstructByQuery bulk merge (200 fuzz trials) & pacing gate\n");
+  printf("  [PASS] Opt 45: AutoConstructByQuery bulk merge (200 fuzz trials)\n");
 }
 
 int main(void)
@@ -509,7 +491,7 @@ int main(void)
   test_opt42_worker_pool_and_determinism();
   test_opt43_brain_and_sg_class_check();
   test_opt44_checksleepers_spatial();
-  test_opt45_autoconstruct_bulk_merge_and_budget();
+  test_opt45_autoconstruct_bulk_merge();
   printf("ALL ROUND 10 ENGINE OPT TESTS PASSED!\n");
   return 0;
 }

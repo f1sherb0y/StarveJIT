@@ -33,7 +33,7 @@ DEFAULT_DSTD_DIR = Path(
     os.environ.get("DSTD_DIR", str(SCRIPT_DIR.parent.parent.parent / "dst-debugger"))
 )
 
-ERROR_LOG_PATTERN = r"LUA ERROR|Stale Component Reference|\[dst-debugger\] CRASH #"
+ERROR_LOG_PATTERN = r"LUA ERROR|Stale Component Reference|Deserialized invalid parent for entity|\[dst-debugger\] CRASH #"
 
 
 def lua_quote(text: str) -> str:
@@ -151,6 +151,10 @@ if sim ~= nil and type(sim.GetFPS) == "function" then
 end
 return {
     joined = valid,
+    character = valid and p.prefab or nil,
+    player_link = valid and p.player_classified ~= nil and p.player_classified._parent == p,
+    inventory_link = valid and p.replica.inventory ~= nil and p.replica.inventory.classified ~= nil
+        and p.replica.inventory.classified.entity:GetParent() == p,
     screen = (type(dbg_t) == "table" and type(dbg_t.screen) == "function") and dbg_t.screen() or nil,
     crashes = (type(dbg_t) == "table" and dbg_t.crashes) or 0,
     last_crash = (type(dbg_t) == "table" and dbg_t.last_crash) or nil,
@@ -654,6 +658,10 @@ def main(argv: list[str] | None = None) -> int:
                 reasons.append(f"client_probe: {cli_probe_err}")
             if not cli_joined_ok:
                 reasons.append("client_disconnected")
+            for label, sample in (("live", cli_live), ("post", cli_post)):
+                for field in ("player_link", "inventory_link"):
+                    if not sample.get(field):
+                        reasons.append(f"{label}: missing {field}")
             if cli_screen_live != "HUD" or cli_screen_post != "HUD":
                 reasons.append(f"client_screen={cli_screen_live}->{cli_screen_post}")
             if cleanup_err is not None:

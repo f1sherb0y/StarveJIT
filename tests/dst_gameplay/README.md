@@ -82,3 +82,13 @@ The suite checks the debugger timeline and new lines in the local game logs acro
 | `--compare-json PATH` | off | Print side-by-side parity table against a saved JSON report |
 | `--stop-on-fail` | off | Stop immediately after the first failing scene |
 | `--verbose` | off | Print `[SCENE-INFO]` lines for passing scenes too |
+
+## Character replication regression
+
+Use a disposable, already joined, single-client dedicated test world. Character changes despawn the current player. This probe leaves the world running and requests the original character on completion. Use a high-density portal area with more than 256 relevant network entities, then compare the same save and mod set on both runtimes.
+
+```sh
+python3 tests/dst_gameplay/check_character_swap.py --out /tmp/respawns wilson willow wilson willow
+```
+
+The probe checks the server character, the client's player and inventory parent links, the HUD, native log errors, and recovered crashes. Inspect every saved screenshot as well. A missing-parent warning fails the run even if the new HUD is visible. Pre-existing mod warnings such as stale widget references also fail the strict check. Preserve the logs and repeat on vanilla to distinguish these from a replication regression.
