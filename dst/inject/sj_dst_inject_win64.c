@@ -719,6 +719,55 @@ static int sj_dst_pcall_hook(lua_State *L, int nargs, int nresults, int errfunc)
   return rc;
 }
 
+/* STARVEJIT-2N. Windows servers can leave Steam's file writer alive until
+** DLL teardown, where Steam aborts the process. A Lua close can be a world
+** reset, and even the final close precedes DST's last use of Steam. Use the
+** executable's exit list, not the proxy's atexit list or DllMain. All three
+** modules are normal imports of the supported dedicated server executables. */
+#ifdef SJ_DST_VARIANT
+extern void sj_win64_register_steam_cleanup(void);
+#else
+static int __cdecl sj_finish_steam_server(void)
+{
+  typedef int32_t (__cdecl *GetPipe)(void);
+  typedef void (__cdecl *Shutdown)(void);
+  HMODULE sdk = GetModuleHandleW(L"steam_api64.dll");
+  GetPipe pipe = sdk ? (GetPipe)(void *)GetProcAddress(sdk, "SteamGameServer_GetHSteamPipe") : NULL;
+  Shutdown shutdown = sdk ? (Shutdown)(void *)GetProcAddress(sdk, "SteamGameServer_Shutdown") : NULL;
+
+  if (!pipe || !shutdown) {
+    sj_log("Steam game server cleanup failed: SDK exports unavailable");
+  } else if (pipe() == 0) {
+    sj_log("Steam game server at exit: already closed");
+  } else {
+    shutdown();
+    if (pipe() == 0)
+      sj_log("Steam game server at exit: closed remaining connection");
+    else
+      sj_log("Steam game server cleanup failed: connection still open");
+  }
+  return 0;
+}
+
+static BOOL CALLBACK sj_register_host_exit(PINIT_ONCE once, PVOID arg, PVOID *context)
+{
+  /* Only subscribe to the host's normal exit. No Lua semantics run in its CRT. */
+  typedef int (__cdecl *ExitCallback)(void);
+  typedef ExitCallback (__cdecl *OnExit)(ExitCallback);
+  HMODULE crt = GetModuleHandleW(L"msvcr90.dll");
+  OnExit on_exit = crt ? (OnExit)(void *)GetProcAddress(crt, "_onexit") : NULL;
+  (void)once; (void)arg; (void)context;
+  return on_exit && on_exit(sj_finish_steam_server) != NULL;
+}
+
+void sj_win64_register_steam_cleanup(void)
+{
+  static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+  if (!InitOnceExecuteOnce(&once, sj_register_host_exit, NULL, NULL))
+    sj_log("Steam game server cleanup failed: cannot register host exit callback");
+}
+#endif
+
 static void sj_dst_lua_close(lua_State *L)
 {
 #ifdef STARVEJIT_ORACLE_TRACE
@@ -727,6 +776,8 @@ static void sj_dst_lua_close(lua_State *L)
   if (g_profile) {
     if (g_profile->is_client)
       sj_dst_opt_win64_on_lua_close(L);
+    else
+      sj_win64_register_steam_cleanup();
     sj_dst_opt_win64_server_on_lua_close(L);
   }
   sj_telemetry_clear_lua_state_win64(L);

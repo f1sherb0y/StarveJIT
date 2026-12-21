@@ -234,10 +234,17 @@ def verify_win64_injection_log(
         raise RuntimeError(f"{label} starvejit_dst.log contains unexpected SKIP:\n{sj_win_log}")
     if "failed" in sj_win_log.lower():
         raise RuntimeError(f"{label} starvejit_dst.log contains hook failure:\n{sj_win_log}")
+    # The executable's exit callback must run once, even after Lua resets.
+    exits = re.findall(
+        r"^\[StarveJIT pid=\d+\] Steam game server at exit: (already closed|closed remaining connection)\r?$",
+        sj_win_log, re.MULTILINE,
+    )
+    if len(exits) != 1:
+        raise RuntimeError(f"{label} expected one Steam game server exit callback, observed {len(exits)}")
 
 
 def verify_clean_shutdown(returncode: Optional[int], full_log: str, label: str = "server") -> None:
-    if returncode != 0 or "Shutting down" not in full_log:
+    if returncode != 0 or not re.search(r"^\[\d+:\d+:\d+\]: Shutting down[ \t]*\r?$", full_log, re.MULTILINE):
         markers = [
             line.split("]: ", 1)[-1][:125]
             for line in full_log.splitlines()

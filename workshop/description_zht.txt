@@ -1,7 +1,7 @@
 [h1]StarveJIT[/h1]
 
 面向《饑荒聯機版》的高效能最佳化引擎——顯著提升幀率與穩定性，相容主流加密模組、超大型模組與常見 LuaJIT 外掛生態。
-適配版本：[b]DST Build 768736 / 768513 / 765779（64位元）[/b]（Windows 用戶端及自建房 / Linux & Steam Deck / Linux 專用伺服器）｜目前版本：[b]v1.2.10[/b]
+適配版本：[b]DST Build 768736 / 768513 / 765779（64位元）[/b]（Windows 用戶端及自建房 / Linux & Steam Deck / Linux 專用伺服器）｜目前版本：[b]v1.2.11[/b]
 
 [h2]效能對比[/h2]
 測試場景：同畫面常駐 1,504 個持續活躍實體（781 隻多陣營無敵混戰生物、50 座持續開火的眼球砲塔、38 台供電運作的投石機、375 隻高頻移動生物、50 座龍蠅火爐及漿果叢/花叢；無滅火、無冰凍、零減員）。生成後預熱 10 秒，連續採集 20 秒純穩態資料，同腳本各測 3 輪取中位數：
@@ -96,8 +96,8 @@
 詳細說明與關閉方法：[url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
 
 [h2]更新日誌[/h2]
-[b]v1.2.10[/b] — 2026-12-21
-工作坊安裝包體積縮小約 37%，保留原有遊戲功能和當機回報。Linux 專用伺服器套件仍相容於 glibc 2.29。請退出遊戲後重新執行安裝指令碼，更新原生檔案。
+[b]v1.2.11[/b] — 2026-12-21
+修正 Windows 專用伺服器及開啟洞穴的自建房在結束時可能發生的當機。請等 Steam 下載完成，離開遊戲並停止本機伺服器，再重新執行安裝指令碼。
 歷史版本記錄請查看 [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url]｜專案原始碼與回報：[url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]
 
 [h2]致謝[/h2]

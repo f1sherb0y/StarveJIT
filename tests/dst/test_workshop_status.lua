@@ -22,7 +22,7 @@ local function test(version, lang, installed, supported, expected, extra_globals
     if installed then
         globals.starvejit = type(installed) == "table" and installed or {
             status = function() return true end,
-            version = type(installed) == "string" and installed or "StarveJIT 1.2.10",
+            version = type(installed) == "string" and installed or "StarveJIT 1.2.11",
             os = "Windows", arch = "x64",
         }
     end
@@ -41,7 +41,7 @@ local function test(version, lang, installed, supported, expected, extra_globals
         error("Unexpected UI module " .. module)
     end
     local env = setmetatable({
-        GLOBAL = globals, modinfo = {version = "1.2.10"},
+        GLOBAL = globals, modinfo = {version = "1.2.11"},
         GetModConfigData = function(key)
             if extra_globals and extra_globals._test_cfg and extra_globals._test_cfg[key] ~= nil then
                 return extra_globals._test_cfg[key]
@@ -71,22 +71,22 @@ local labels = {
     en = {
         "Install StarveJIT", "StarveJIT (Patch pending)",
         "StarveJIT (Unsupported OS)", "StarveJIT (Use 64-bit)",
-        "StarveJIT 1.2.9 (Update)",
+        "StarveJIT 1.2.10 (Update)",
     },
     zh = {
         "安装 StarveJIT", "StarveJIT（等待适配）",
         "StarveJIT（不支持 macOS）", "StarveJIT（请用 64 位）",
-        "StarveJIT 1.2.9（可更新）",
+        "StarveJIT 1.2.10（可更新）",
     },
     zht = {
         "安裝 StarveJIT", "StarveJIT（等待適配）",
         "StarveJIT（不支援 macOS）", "StarveJIT（請用 64 位元）",
-        "StarveJIT 1.2.9（可更新）",
+        "StarveJIT 1.2.10（可更新）",
     },
     ko = {
         "StarveJIT 설치", "StarveJIT (패치 대기 중)",
         "StarveJIT (macOS 미지원)", "StarveJIT (64비트 필요)",
-        "StarveJIT 1.2.9 (업데이트)",
+        "StarveJIT 1.2.10 (업데이트)",
     },
 }
 for lang, text in pairs(labels) do
@@ -102,10 +102,10 @@ for lang, text in pairs(labels) do
         assert(p_osx.body:find("macOS", 1, true), "osx body")
         local p_x32 = test(build, lang, false, true, text[4], {PLATFORM = "WIN32_STEAM", APP_ARCHITECTURE = "x32"}, true)
         assert(p_x32.body:find("bin64", 1, true), "x32 body")
-        local p_act = test(build, lang, true, true, "StarveJIT 1.2.10")
+        local p_act = test(build, lang, true, true, "StarveJIT 1.2.11")
         assert(not p_act.body:find("StarveJIT/", 1, true), "active popup must not recommend blanket StarveJIT/ deletion")
         assert(p_act.body:find("uninstall_windows.bat", 1, true) and p_act.body:find("uninstall_proton.sh", 1, true), "active popup must direct scripted installs to matching uninstaller")
-        test(build, lang, "StarveJIT 1.2.9", true, text[5], nil, false)
+        test(build, lang, "StarveJIT 1.2.10", true, text[5], nil, false)
     end
     test(unknown, lang, false, false, text[2])
 end
@@ -174,7 +174,7 @@ do
         RESOLUTION_X = 1920, RESOLUTION_Y = 1080, UICOLOURS = {},
         starvejit = {
             status = function() return true end,
-            version = "StarveJIT 1.2.10",
+            version = "StarveJIT 1.2.11",
             os = "Windows", arch = "x64",
             set_target_fps = function(v) set_fps_arg = v; return true, v end,
             set_anim_tween = function(v) set_tween_arg = v; return true, v end,
@@ -193,7 +193,7 @@ do
     }, { __index = _G })
     local cfg = { target_fps = 144, anim_tween = "on", show_menu_badge = false, jit_enabled = true, log_status = false }
     local env = setmetatable({
-        GLOBAL = globals, modinfo = { version = "1.2.10" },
+        GLOBAL = globals, modinfo = { version = "1.2.11" },
         GetModConfigData = function(k) return cfg[k] end,
         AddClassPostConstruct = noop,
     }, { __index = _G })
@@ -207,7 +207,7 @@ end
 -- Verify upgrade & downgrade safety across:
 -- 1) Tagged old 1.2.8 DLL (lacking FPS API) with 144 FPS + tween=on -> prompts installer update
 -- 2) Same-version stripped DLL lacking FPS API with 144 FPS -> prompts capability update
--- 3) Newer 1.3.0 DLL paired with 1.2.10 companion -> never offers a downgrade
+-- 3) Newer 1.3.0 DLL paired with 1.2.11 companion -> never offers a downgrade
 do
     local hi_cfg = { _test_cfg = { target_fps = 144, anim_tween = "on", show_menu_badge = true, jit_enabled = true, log_status = false } }
     local p_old = test(builds[1], "en", "StarveJIT 1.2.8", true, "StarveJIT 1.2.8 (Update)", hi_cfg, true)
@@ -215,7 +215,7 @@ do
     assert(p_old.body:find("Frame Rate Limit", 1, true) and p_old.body:find("install_windows.bat", 1, true),
         "expected missing FPS capability notice + installer instructions, got: " .. tostring(p_old.body))
 
-    local p_cap = test(builds[1], "en", "StarveJIT 1.2.10", true, "StarveJIT 1.2.10 (Update)", hi_cfg, true)
+    local p_cap = test(builds[1], "en", "StarveJIT 1.2.11", true, "StarveJIT 1.2.11 (Update)", hi_cfg, true)
     assert(p_cap.title == "StarveJIT Update" and p_cap.body:find("dbghelp.dll", 1, true),
         "expected capability update prompt when same-semver DLL lacks FPS functions")
 
@@ -231,7 +231,7 @@ do
     }
     local p_new = test(builds[1], "en", newer_full, true, "StarveJIT 1.3.0", hi_cfg, false)
     assert(p_new.title == "StarveJIT 1.3.0" and p_new.body:find("Engine active", 1, true),
-        "newer 1.3.0 DLL must never be offered a downgrade to 1.2.10")
+        "newer 1.3.0 DLL must never be offered a downgrade to 1.2.11")
 
     local p_new_stripped = test(builds[1], "en", "StarveJIT 1.3.0", true, "StarveJIT 1.3.0", hi_cfg, false)
     assert(p_new_stripped.title == "StarveJIT 1.3.0" and p_new_stripped.body:find("Engine active", 1, true),
@@ -266,12 +266,12 @@ do
         end,
     }
     local globals = setmetatable({
-        APP_VERSION = builds[1], starvejit = {version = "StarveJIT 1.2.10"},
+        APP_VERSION = builds[1], starvejit = {version = "StarveJIT 1.2.11"},
         STORM_TYPES = { SANDSTORM = 1, MOONSTORM = 2 },
         TheFrontEnd = { GetFadeLevel = function() return 0 end },
     }, {__index = _G})
     local env = setmetatable({
-        GLOBAL = globals, modinfo = {version = "1.2.10"},
+        GLOBAL = globals, modinfo = {version = "1.2.11"},
         GetModConfigData = function() return false end,
         AddClassPostConstruct = function(path, fn)
             assert(path == "widgets/moonstormover")

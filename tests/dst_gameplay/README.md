@@ -36,6 +36,8 @@ python3 tests/dst_gameplay/parity/run.py --dst-dir "$SERVERS" --matrix /tmp/pari
 
 An unsuccessful check fails the matrix. Independent builds and shard controls continue, with the runtime and failing shard named in the log. A shutdown message alone cannot certify a clean exit.
 
+On Windows, also test a hosted world with caves. Record the exit status of each child process when saving and returning to the menu. Each StarveJIT server should log exactly one `Steam game server at exit` result, even if it closed several Lua states. Test both a server that cleaned up Steam itself and an offline server that left its connection open. The client should never log a game-server exit callback. Keep the actual exit status for a failing mod startup.
+
 The matrix records stock, JIT and interpreter observations, numeric inputs and ordered diagnostics per build. Linux adds a JIT control with Opt 70D disabled. Each build also runs both shard controls. Pass `--libs /path/to/pgo_out` for a staged Linux build. On Windows build with `make dst-win64` first, then use the same Python command with local paths.
 
 For a focused rerun against one complete installation, use the following commands. The historical probe filename applies to all enabled versions. Build 765779 reports its missing pool, tick-rate and skating APIs separately and excludes retired Transform cases that stock cannot safely evaluate.

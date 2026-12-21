@@ -16,7 +16,7 @@
   <a href="CHANGELOG.md">更新日志</a>
 </p>
 
-**StarveJIT v1.2.10** 支持 64 位 DST **768736、768513、765779**。启动时自动匹配游戏版本。Windows 客户端、自建房、Windows 专用服务器及 Linux / Steam Deck 的 Proton 客户端使用 Windows 包。原生 Linux 专用服务器使用 Linux 包。
+**StarveJIT v1.2.11** 支持 64 位 DST **768736、768513、765779**。启动时自动匹配游戏版本。Windows 客户端、自建房、Windows 专用服务器及 Linux / Steam Deck 的 Proton 客户端使用 Windows 包。原生 Linux 专用服务器使用 Linux 包。
 
 联机时，客户端和服务端仍需使用相同的游戏版本。遇到未适配版本时，游戏沿用原版 Lua 运行时。
 

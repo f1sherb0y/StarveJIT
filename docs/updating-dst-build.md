@@ -45,6 +45,8 @@ python3 tools/dst_build/cli.py matrix --dst-dir "$BINARIES" --json /tmp/dst-matr
 
 For release builds, pass the symbolized inputs to the matrix with `--so /path/to/libstarvejit_dst.so --dll /path/to/dbghelp.dll`. The control-flow verifier needs their local symbols. Both packagers run `check-runtime` on the stripped copies to compare the embedded startup labels against the release list. This catches a stale `pgo_out` even if its StarveJIT version is current. Rebuild it before packaging. A successful static report still requires a gameplay run.
 
+The Win64 dedicated server must keep the proxy, Steam SDK and executable's exit list alive through normal shutdown. The matrix checks the corresponding load-time imports. If the server changes CRT or Steam SDK, revisit the exit callback in `dst/inject/sj_dst_inject_win64.c` and verify that the bundled `steam_api64.dll` exports `SteamGameServer_GetHSteamPipe` and `SteamGameServer_Shutdown`.
+
 ## Step 4. Exercise every server profile
 
 Prepare a separate directory `$SERVERS/<build>/` per complete game installation, including its original `version.txt`, `bin64/` and `data/databundles/scripts.zip`. Use a fresh output directory. Run the following on each supported OS.

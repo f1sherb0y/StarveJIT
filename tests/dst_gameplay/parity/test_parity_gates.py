@@ -109,11 +109,13 @@ class ParityGateNegativeTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             verify_linux_injection_banner(good_lin, "765779", jit=True)
 
-        good_win = (
+        startup = (
             "[StarveJIT] Injected into DST Dedicated Server (build 768513, JIT=ON)\n"
             "[StarveJIT] Win64 Engine: LunaThunk=33/33, registered 252/252 DirectBridge leaves\n"
         )
+        good_win = startup + "[StarveJIT pid=123] Steam game server at exit: closed remaining connection\n"
         verify_win64_injection_log(good_win, "768513", jit=True, require_full_engine=True)
+        verify_win64_injection_log(good_win.replace("closed remaining connection", "already closed"), "768513", jit=True)
         for bad_win in (
             "",
             "   \n",
@@ -122,6 +124,8 @@ class ParityGateNegativeTests(unittest.TestCase):
             good_win.replace("registered 252/", "registered 250/"),
             good_win + "[StarveJIT] SKIP hook lua_error\n",
             good_win + "[StarveJIT] prologue check failed\n",
+            startup,
+            good_win + "[StarveJIT pid=123] Steam game server at exit: already closed\n",
         ):
             with self.assertRaises(RuntimeError):
                 verify_win64_injection_log(bad_win, "768513", jit=True, require_full_engine=True)
@@ -136,14 +140,15 @@ class ParityGateNegativeTests(unittest.TestCase):
             with self.subTest(log=bad), self.assertRaises(RuntimeError):
                 verify_linux_luna(bad, "768513", want)
 
-    def test_shutdown_gate_rejects_sigsegv_even_after_shutting_down_marker(self) -> None:
-        verify_clean_shutdown(0, "[00:00:12]: ALL_DONE\n[00:00:12]: Shutting down\n")
-        with self.assertRaises(RuntimeError):
-            verify_clean_shutdown(-11, "[00:00:12]: ALL_DONE\n[00:00:12]: Shutting down\n")
-        with self.assertRaises(RuntimeError):
-            verify_clean_shutdown(139, "[00:00:12]: ALL_DONE\n[00:00:12]: Shutting down\n")
-        with self.assertRaises(RuntimeError):
-            verify_clean_shutdown(0, "[00:00:12]: ALL_DONE\n")
+    def test_shutdown_requires_final_marker_and_clean_process_exit(self) -> None:
+        log = "[00:00:12]: ALL_DONE\n[00:00:12]: Shutting down\r\n"
+        verify_clean_shutdown(0, log)
+        for rc in (-11, 139, 0xC0000409):
+            with self.subTest(returncode=rc), self.assertRaises(RuntimeError):
+                verify_clean_shutdown(rc, log)
+        for line in ("ALL_DONE", "[Special Event] Shutting down hallowed_nights"):
+            with self.subTest(line=line), self.assertRaises(RuntimeError):
+                verify_clean_shutdown(0, f"[00:00:12]: {line}\n")
 
     def test_compare_catches_order_float_hex_diagnostic_and_unexpected_failures(self) -> None:
         stock = _sample_record("stock")

@@ -16,7 +16,7 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-**StarveJIT v1.2.10** supports 64-bit DST builds **768736, 768513 and 765779**. Each platform package selects the matching game build at startup. Use the Windows package for the client, hosted worlds, Windows dedicated servers and Proton on Linux or Steam Deck. Use the Linux server package for native dedicated servers.
+**StarveJIT v1.2.11** supports 64-bit DST builds **768736, 768513 and 765779**. Each platform package selects the matching game build at startup. Use the Windows package for the client, hosted worlds, Windows dedicated servers and Proton on Linux or Steam Deck. Use the Linux server package for native dedicated servers.
 
 Keep your client and server on matching game versions. An unknown build runs with the game's original Lua runtime.
 

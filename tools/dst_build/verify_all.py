@@ -321,6 +321,18 @@ def verify_injectors_and_oracles(
                 )
 
     # 2. Win64 Lua symbols, injector hooks, stdlib & oracle hooks
+    # The normal exit list belongs to the executable's CRT. The server
+    # statically imports both the proxy and the SDK until after it runs.
+    imports = {(dll, name) for dll, _, name in srv_img.iat_map().values()}
+    for dll, name in (("msvcr90.dll", "_onexit"), ("msvcr90.dll", "exit"),
+                      ("steam_api64.dll", "SteamGameServer_Shutdown")):
+        checks += 1
+        if (dll, name) not in imports:
+            errors.append(f"windows_server: check Steam shutdown lifecycle, missing import {dll}!{name}")
+    checks += 1
+    if not any(dll == "dbghelp.dll" for dll, _ in imports):
+        errors.append("windows_server: dbghelp.dll is no longer a load-time dependency")
+
     wlua_cli = {k: hex_int(v) for k, v in bundle.bindings["win64_lua_symbols"]["windows_client"].items()}
     wlua_srv = {k: hex_int(v) for k, v in bundle.bindings["win64_lua_symbols"]["windows_server"].items()}
     whlp_cli = {k: hex_int(v) for k, v in bundle.bindings["win64_inject_helpers"]["windows_client"].items()}

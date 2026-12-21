@@ -178,9 +178,6 @@ def server(stage: Path, work: Path, name: str, stock: bool, build_id: str):
             s.wait("Telling Client our new session identifier:", 180)
             s.send('print("[PARITY] runtime "..type(rawget(_G,"starvejit")))')
             verify_runtime_identity(s.wait("[PARITY] runtime "), stock=stock, label=name)
-            if not stock and IS_WIN:
-                txt = sj_log.read_text(encoding="utf-8", errors="replace") if sj_log.is_file() else ""
-                verify_win64_injection_log(txt, build_id=build_id, jit=True, require_full_engine=True, label=name)
             yield s
         finally:
             if p.poll() is None:
@@ -200,6 +197,8 @@ def server(stage: Path, work: Path, name: str, stock: bool, build_id: str):
             p.stdin.close()
         runtime = "stock" if stock else "StarveJIT"
         verify_clean_shutdown(p.returncode, path.read_text("utf-8", "replace"), label=f"{runtime} {name}")
+        if not stock and IS_WIN:
+            verify_win64_injection_log(sj_log.read_text("utf-8", "replace"), build_id=build_id, jit=True, label=name)
 
 
 @contextmanager

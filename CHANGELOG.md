@@ -2,6 +2,12 @@
 
 All notable changes to **StarveJIT** will be documented in this file.
 
+## [1.2.11] - 2026-12-21
+
+- Fixed a Windows dedicated server exit crash (`0xc0000409`, STARVEJIT-2N). This also affected the Master and Caves processes when leaving a locally hosted world, even when the client exited normally.
+- Dedicated servers now close a remaining Steam game-server connection once, after DST's own shutdown work and before Windows unloads Steam. Lua resets leave the connection alone. The change preserves the original exit status on startup errors.
+- After updating, quit DST, stop local servers and rerun the installer to replace the installed `dbghelp.dll`. A host with separate client and server directories should update both.
+
 ## [1.2.10] - 2026-12-21
 
 - Reduced the unpacked Workshop bundle from 12.39 MB to about 7.8 MB. The Windows and Linux crash reporters use size-optimized builds, and packaging strips private symbols from distribution copies.
