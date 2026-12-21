@@ -51,10 +51,11 @@ Each `dst/opt/sj_dst_opt_*.c` is a thin **single-TU unity driver** that `#includ
 
 | Slice | Lines | Opts / Subsystems |
 |---|---:|---|
-| `01_host_kernels.inc` | 695 | Host-runnable pure-C unit kernels (Bullet adj, Opt 7 BloomCull, Opt 8 UniformCache, Opt 9A) |
+| `01_host_kernels.inc`, `sj_fps_tween_kernels.h` | 1,648 | Host-runnable pure-C unit kernels (Bullet adj, Opt 7 BloomCull, Opt 8 UniformCache, Opt 9A, Opt 9/10 FPS & polar-affine tweening) |
 | `02_client_hooks_base.inc` | 281 | Per-build client data, detour/trampoline patcher, shared Win64 client hook state |
 | `03_opt3_netpace.inc` | 1,522 | Opt 3 (`OnFramePacket` strictly-FIFO NetPace + `PhysDefer` frame-budgeted Bullet wake) |
-| `04_opt7_8_bloom_gles2_init.inc` | 1,027 | Opt 7 (Bloom occluder culling), Opt 8 (GLES2 uniform cache + bone trim), `sj_dst_opt_win64_install()` |
+| `04_opt7_8_bloom_gles2_init.inc`, `sj_fps_tween_win64.h` | 2,172 | Opt 7 (Bloom occluder culling), Opt 8 (GLES2 uniform cache + bone trim), Opt 9 (FPS unlock + EGL VSync + adaptive budgets), Opt 10 (C++ sub-frame animation tweening), `sj_dst_opt_win64_install()` |
+| `sj_anim_playback_win64.h` | 173 | Opt 10 playback controls and pause handling |
 | `sj_anim_mesh_win64.h` | 1,509 | Opt-in mesh cache, symbol effects and child draws |
 | `sj_anim_mesh_gl_win64.h` | 324 | GL buffers, shaders and saved rendering state |
 | `sj_anim_stencil_win64.h` | 899 | Stencil and optional whole-object opacity passes |

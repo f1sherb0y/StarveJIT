@@ -297,11 +297,545 @@ static void test_opt9a_bt_substeps(void)
   assert(approx_eq(lt, 0.1f, 1e-6f));
 }
 
+static void make_test_elem(uint8_t *el, uint32_t layer_hash, uint32_t sym_hash,
+                           uint32_t sym_frame,
+                           float m00, float m10, float m01, float m11,
+                           float tx, float ty)
+{
+  float a[6];
+  memset(el, 0, SJ_TWEEN_ELEMENT_STRIDE);
+  *(uint32_t *)(el + 0x00) = layer_hash;
+  *(uint32_t *)(el + 0x10) = sym_hash;
+  *(uint32_t *)(el + 0x20) = sym_frame;
+  a[0] = m00; a[1] = m10; a[2] = m01; a[3] = m11; a[4] = tx; a[5] = ty;
+  sj_anim_element_encode_affine(el, a);
+}
+
+static void test_opt9_fps_modes_and_pacing(void)
+{
+  int mode = 0;
+  float interval = 0.0f, eff_fps = 0.0f;
+  int swap_iv = -1;
+
+  /* Mode string parser */
+  assert(sj_fps_parse_mode("auto", &mode) == 1 && mode == SJ_FPS_MODE_AUTO);
+  assert(sj_fps_parse_mode(" VSYNC ", &mode) == 1 && mode == SJ_FPS_MODE_AUTO);
+  assert(sj_fps_parse_mode("monitor", &mode) == 1 && mode == SJ_FPS_MODE_AUTO);
+  assert(sj_fps_parse_mode("-1", &mode) == 1 && mode == SJ_FPS_MODE_AUTO);
+  assert(sj_fps_parse_mode("uncapped", &mode) == 1 && mode == SJ_FPS_MODE_UNCAPPED);
+  assert(sj_fps_parse_mode("UNLIMITED", &mode) == 1 && mode == SJ_FPS_MODE_UNCAPPED);
+  assert(sj_fps_parse_mode("0", &mode) == 1 && mode == SJ_FPS_MODE_UNCAPPED);
+  assert(sj_fps_parse_mode("default", &mode) == 1 && mode == SJ_FPS_MODE_STOCK);
+  assert(sj_fps_parse_mode("60", &mode) == 1 && mode == 60);
+  assert(sj_fps_parse_mode("144", &mode) == 1 && mode == 144);
+  assert(sj_fps_parse_mode("240", &mode) == 1 && mode == 240);
+  assert(sj_fps_parse_mode("2500", &mode) == 1 && mode == SJ_FPS_MAX_EXPLICIT);
+  assert(sj_fps_parse_mode("4294967296", &mode) == 1 && mode == SJ_FPS_MAX_EXPLICIT);
+  assert(sj_fps_parse_mode("30", &mode) == 1 && mode == 30);
+  assert(sj_fps_parse_mode("29", &mode) == 0);
+  assert(sj_fps_parse_mode("-2", &mode) == 0);
+  assert(sj_fps_parse_mode("-4294967296", &mode) == 0);
+  assert(sj_fps_parse_mode("", &mode) == 0);
+  assert(sj_fps_parse_mode("144fps", &mode) == 0);
+
+  /* Shared Lua/float FPS & tween number validators (reject fractional, NaN, Inf) */
+  assert(sj_fps_parse_number(144.0, &mode) == 1 && mode == 144);
+  assert(sj_fps_parse_number(30.0, &mode) == 1 && mode == 30);
+  assert(sj_fps_parse_number(-1.0, &mode) == 1 && mode == SJ_FPS_MODE_AUTO);
+  assert(sj_fps_parse_number(0.0, &mode) == 1 && mode == SJ_FPS_MODE_UNCAPPED);
+  assert(sj_fps_parse_number(-0.0, &mode) == 1 && mode == SJ_FPS_MODE_UNCAPPED);
+  assert(sj_fps_parse_number(1001.0, &mode) == 1 && mode == SJ_FPS_MAX_EXPLICIT);
+  assert(sj_fps_parse_number(4294967296.0, &mode) == 1 && mode == SJ_FPS_MAX_EXPLICIT);
+  assert(sj_fps_parse_number(4294967440.0, &mode) == 1 && mode == SJ_FPS_MAX_EXPLICIT);
+  assert(sj_fps_parse_number(144.5, &mode) == 0);
+  assert(sj_fps_parse_number(0.9, &mode) == 0);
+  assert(sj_fps_parse_number(-0.9, &mode) == 0);
+  assert(sj_fps_parse_number(29.0, &mode) == 0);
+  assert(sj_fps_parse_number(-2.0, &mode) == 0);
+  assert(sj_fps_parse_number(0.0 / 0.0, &mode) == 0);
+  assert(sj_fps_parse_number(1.0 / 0.0, &mode) == 0);
+  assert(sj_fps_parse_number(-1.0 / 0.0, &mode) == 0);
+
+  /* Tween mode parser */
+  assert(sj_tween_parse_mode("off", &mode) == 1 && mode == SJ_TWEEN_MODE_OFF);
+  assert(sj_tween_parse_mode("0", &mode) == 1 && mode == SJ_TWEEN_MODE_OFF);
+  assert(sj_tween_parse_mode("on", &mode) == 1 && mode == SJ_TWEEN_MODE_ON);
+  assert(sj_tween_parse_mode("TRUE", &mode) == 1 && mode == SJ_TWEEN_MODE_ON);
+  assert(sj_tween_parse_mode("auto", &mode) == 1 && mode == SJ_TWEEN_MODE_AUTO);
+  assert(sj_tween_parse_mode("bogus", &mode) == 0);
+  assert(sj_tween_parse_number(0.0, &mode) == 1 && mode == SJ_TWEEN_MODE_OFF);
+  assert(sj_tween_parse_number(1.0, &mode) == 1 && mode == SJ_TWEEN_MODE_ON);
+  assert(sj_tween_parse_number(2.0, &mode) == 1 && mode == SJ_TWEEN_MODE_AUTO);
+  assert(sj_tween_parse_number(1.8, &mode) == 0);
+  assert(sj_tween_parse_number(4294967297.0, &mode) == 0);
+  assert(sj_tween_parse_number(-1.0, &mode) == 0);
+  assert(sj_tween_parse_number(0.0 / 0.0, &mode) == 0);
+
+  /* Scoped animation plugin classifier */
+  assert(sj_plugin_needs_anim_handoff("bbgoat.dst_fastloading", "workshop-3833494568") == 0);
+  assert(sj_plugin_needs_anim_handoff("dst_ime_compat", "workshop-3809326873") == 0);
+  assert(sj_plugin_needs_anim_handoff("fmod_limit", "workshop-3850992122") == 0);
+  assert(sj_plugin_needs_anim_handoff("ordinary inventory mod", "fixture") == 0);
+  assert(sj_plugin_needs_anim_handoff("dst_animation_tween", "workshop-3844633071") == 1);
+  assert(sj_plugin_needs_anim_handoff("custom.plugin", "workshop-3844633071") == 1);
+  assert(sj_plugin_needs_anim_handoff("dst_animation_tween", "local-mod") == 1);
+  assert(sj_plugin_needs_anim_handoff("inventory.animation_labels", "tooltips") == 0);
+  assert(sj_plugin_needs_anim_handoff("inventory.labels", "animation-icons") == 0);
+  assert(sj_plugin_needs_anim_handoff("dst_animation_tween.debug", "workshop-38446330710") == 0);
+
+  /* Pacing: stock 60 */
+  assert(sj_fps_compute_pacing(60, 144, 0, 0, &interval, &swap_iv, &eff_fps) == 0);
+  assert(approx_eq(interval, 1.0f / 60.0f, 1e-6f) && swap_iv == 1 && approx_eq(eff_fps, 60.0f, 1e-5f));
+
+  /* Pacing: auto VSync on 144 Hz monitor */
+  assert(sj_fps_compute_pacing(SJ_FPS_MODE_AUTO, 144, 0, 0, &interval, &swap_iv, &eff_fps) == 1);
+  assert(approx_eq(interval, 1.0f / 150.0f, 1e-6f) && swap_iv == 1 && approx_eq(eff_fps, 144.0f, 1e-5f));
+
+  /* Pacing: explicit 120 FPS & 240 FPS */
+  assert(sj_fps_compute_pacing(120, 60, 0, 0, &interval, &swap_iv, &eff_fps) == 1);
+  assert(approx_eq(interval, 1.0f / 120.0f, 1e-6f) && swap_iv == 0 && approx_eq(eff_fps, 120.0f, 1e-5f));
+  assert(sj_fps_compute_pacing(240, 240, 0, 0, &interval, &swap_iv, &eff_fps) == 1);
+  assert(approx_eq(interval, 1.0f / 240.0f, 1e-6f) && swap_iv == 0 && approx_eq(eff_fps, 240.0f, 1e-5f));
+
+  /* Pacing: uncapped (1,000 FPS ceiling) */
+  assert(sj_fps_compute_pacing(SJ_FPS_MODE_UNCAPPED, 144, 0, 0, &interval, &swap_iv, &eff_fps) == 1);
+  assert(approx_eq(interval, 1.0f / 1000.0f, 1e-6f) && swap_iv == 0 && approx_eq(eff_fps, 240.0f, 1e-5f));
+
+  /* Netbook Mode overrides high FPS cleanly; minimized throttles to 30 FPS */
+  assert(sj_fps_compute_pacing(144, 144, 1, 0, &interval, &swap_iv, &eff_fps) == 0);
+  assert(approx_eq(interval, 1.0f / 30.0f, 1e-6f) && swap_iv == 1 && approx_eq(eff_fps, 30.0f, 1e-5f));
+  assert(sj_fps_compute_pacing(144, 144, 0, 1, &interval, &swap_iv, &eff_fps) == 1);
+  assert(approx_eq(interval, 1.0f / 30.0f, 1e-6f) && swap_iv == 0 && approx_eq(eff_fps, 30.0f, 1e-5f));
+  assert(sj_fps_compute_pacing(60, 144, 0, 1, &interval, &swap_iv, &eff_fps) == 1);
+  assert(approx_eq(interval, 1.0f / 30.0f, 1e-6f) && swap_iv == 1 && approx_eq(eff_fps, 30.0f, 1e-5f));
+
+  /* Adaptive NetPace & GC frame budgets */
+  assert(approx_eq((float)sj_fps_scaled_net_budget_ms(5.0, 60.0f), 5.0f, 1e-5f));
+  assert(approx_eq((float)sj_fps_scaled_net_budget_ms(5.0, 120.0f), 2.5f, 1e-5f));
+  assert(approx_eq((float)sj_fps_scaled_net_budget_ms(5.0, 144.0f), 5.0f * (60.0f / 144.0f), 1e-4f));
+  assert(approx_eq((float)sj_fps_scaled_net_budget_ms(5.0, 360.0f), 1.5f, 1e-5f));
+  assert(approx_eq((float)sj_fps_scaled_net_budget_ms(0.0, 240.0f), 0.0f, 1e-5f));
+
+  assert(approx_eq(sj_fps_gc_budget_scale(60.0f), 1.0f, 1e-5f));
+  assert(approx_eq(sj_fps_gc_budget_scale(120.0f), 0.5f, 1e-5f));
+  assert(approx_eq(sj_fps_gc_budget_scale(360.0f), 0.25f, 1e-5f));
+
+  /* Auto follows the effective budget, including minimized and Netbook limits. */
+  assert(!sj_tween_is_active_for_mode(SJ_TWEEN_MODE_AUTO, 30.f));
+  assert(!sj_tween_is_active_for_mode(SJ_TWEEN_MODE_AUTO, 60.f));
+  assert(sj_tween_is_active_for_mode(SJ_TWEEN_MODE_AUTO, 144.f));
+  assert(sj_tween_is_active_for_mode(SJ_TWEEN_MODE_ON, 30.f));
+  assert(!sj_tween_is_active_for_mode(SJ_TWEEN_MODE_OFF, 240.f));
+}
+
+static void test_opt10_fp16_and_polar_affine_tween(void)
+{
+  const float pi = 3.1415926535f;
+  float a0[6], a1[6], out[6];
+  uint8_t els0[3 * SJ_TWEEN_ELEMENT_STRIDE];
+  uint8_t els1[3 * SJ_TWEEN_ELEMENT_STRIDE];
+  float batch[3][6];
+
+  /* 1. FP16 <-> FP32 parity */
+  assert(sj_fp16_to_fp32(sj_fp32_to_fp16(0.0f)) == 0.0f);
+  assert(approx_eq(sj_fp16_to_fp32(sj_fp32_to_fp16(1.0f)), 1.0f, 1e-6f));
+  assert(approx_eq(sj_fp16_to_fp32(sj_fp32_to_fp16(-170.25f)), -170.25f, 1e-3f));
+  /* Subnormal / NaN clamp safely without propagating NaNs */
+  assert(sj_fp16_to_fp32(0x0001U) == 0.0f);
+  assert(sj_fp16_to_fp32(sj_fp32_to_fp16(0.0f / 0.0f)) == 0.0f);
+
+  /* 2. 60-degree weapon swing at alpha=0.5: must preserve exact 1.0 basis length
+        at 30 degrees (naive linear matrix lerp shrinks by cos(30)=0.866!). */
+  a0[0] = 1.0f; a0[1] = 0.0f;
+  a0[2] = 0.0f; a0[3] = 1.0f;
+  a0[4] = 10.0f; a0[5] = -50.0f;
+
+  a1[0] = cosf(pi / 3.0f);  a1[1] = sinf(pi / 3.0f);
+  a1[2] = -sinf(pi / 3.0f); a1[3] = cosf(pi / 3.0f);
+  a1[4] = 30.0f;            a1[5] = -70.0f;
+
+  sj_tween_interp_affine2d(out, a0, a1, 0.5f, 1);
+  assert(approx_eq(out[0], cosf(pi / 6.0f), 1e-4f));
+  assert(approx_eq(out[1], sinf(pi / 6.0f), 1e-4f));
+  assert(approx_eq(out[2], -sinf(pi / 6.0f), 1e-4f));
+  assert(approx_eq(out[3], cosf(pi / 6.0f), 1e-4f));
+  assert(approx_eq(sqrtf(out[0] * out[0] + out[1] * out[1]), 1.0f, 1e-5f));
+  assert(approx_eq(out[4], 20.0f, 1e-5f));
+  assert(approx_eq(out[5], -60.0f, 1e-5f));
+
+  /* 3. Mirrored bone (det < 0 on both frames) interpolates smoothly */
+  a0[0] = -1.0f; a0[1] = 0.0f; a0[2] = 0.0f; a0[3] = 1.0f; a0[4] = 0.0f; a0[5] = 0.0f;
+  a1[0] = -1.2f; a1[1] = 0.0f; a1[2] = 0.0f; a1[3] = 0.8f; a1[4] = 8.0f; a1[5] = 4.0f;
+  sj_tween_interp_affine2d(out, a0, a1, 0.5f, 1);
+  assert(approx_eq(out[0], -1.1f, 1e-5f) && approx_eq(out[3], 0.9f, 1e-5f));
+  assert(approx_eq(out[4], 4.0f, 1e-5f) && approx_eq(out[5], 2.0f, 1e-5f));
+
+  /* 4. Mirror flip (det0 > 0 -> det1 < 0): snaps cleanly without collapsing through 0 */
+  a0[0] = 1.0f;  a0[1] = 0.0f; a0[2] = 0.0f; a0[3] = 1.0f; a0[4] = 5.0f;  a0[5] = 6.0f;
+  a1[0] = -1.0f; a1[1] = 0.0f; a1[2] = 0.0f; a1[3] = 1.0f; a1[4] = 15.0f; a1[5] = 16.0f;
+  sj_tween_interp_affine2d(out, a0, a1, 0.5f, 1);
+  assert(approx_eq(out[0], 1.0f, 1e-5f) && approx_eq(out[4], 5.0f, 1e-5f));
+
+  /* 5. >180-unit teleport cut: snaps cleanly to authored frame */
+  a0[0] = 1.0f; a0[1] = 0.0f; a0[2] = 0.0f; a0[3] = 1.0f; a0[4] = 0.0f;   a0[5] = 0.0f;
+  a1[0] = 1.0f; a1[1] = 0.0f; a1[2] = 0.0f; a1[3] = 1.0f; a1[4] = 250.0f; a1[5] = 0.0f;
+  sj_tween_interp_affine2d(out, a0, a1, 0.5f, 1);
+  assert(approx_eq(out[4], 0.0f, 1e-5f));
+
+  /* 6. Joint-Socket Rule on sprite-frame swap (e.g. Wilson hand-2 -> hand-5
+        with 170-deg baked atlas rotation): socket (tx, ty) interpolates smoothly
+        so hand stays attached to moving wrist, while M0 orientation is held! */
+  a0[0] = 1.0f; a0[1] = 0.0f; a0[2] = 0.0f; a0[3] = 1.0f;
+  a0[4] = 10.0f; a0[5] = -20.0f;
+  a1[0] = cosf(170.0f * pi / 180.0f);  a1[1] = sinf(170.0f * pi / 180.0f);
+  a1[2] = -sinf(170.0f * pi / 180.0f); a1[3] = cosf(170.0f * pi / 180.0f);
+  a1[4] = 20.0f; a1[5] = -30.0f;
+  sj_tween_interp_affine2d(out, a0, a1, 0.5f, 0);
+  assert(approx_eq(out[0], 1.0f, 1e-5f) && approx_eq(out[1], 0.0f, 1e-5f));
+  assert(approx_eq(out[4], 15.0f, 1e-5f) && approx_eq(out[5], -25.0f, 1e-5f));
+
+  /* 7. O(N) two-pass element matching:
+        - Elements 0 & 1 share identical (layer=10, sym=100, frm=0) -> FIFO match!
+        - Element 2 swaps sym_frame 2 -> 5 on (layer=20, sym=200) -> Pass 2 socket match! */
+  make_test_elem(els0 + 0 * 48, 10U, 100U, 0U, 1, 0, 0, 1, 0.0f,  10.0f);
+  make_test_elem(els0 + 1 * 48, 10U, 100U, 0U, 1, 0, 0, 1, 50.0f, 10.0f);
+  make_test_elem(els0 + 2 * 48, 20U, 200U, 2U, 1, 0, 0, 1, 10.0f, -40.0f);
+
+  make_test_elem(els1 + 0 * 48, 10U, 100U, 0U, 1, 0, 0, 1, 8.0f,  14.0f);
+  make_test_elem(els1 + 1 * 48, 10U, 100U, 0U, 1, 0, 0, 1, 58.0f, 18.0f);
+  make_test_elem(els1 + 2 * 48, 20U, 200U, 5U, -1, 0, 0, -1, 18.0f, -48.0f);
+
+  sj_tween_interpolate_elements(batch, els0, 3U, els1, 3U, 0.5f);
+  assert(approx_eq(batch[0][4], 4.0f,  1e-2f) && approx_eq(batch[0][5], 12.0f, 1e-2f));
+  assert(approx_eq(batch[1][4], 54.0f, 1e-2f) && approx_eq(batch[1][5], 14.0f, 1e-2f));
+  assert(approx_eq(batch[2][0], 1.0f,  1e-2f) && approx_eq(batch[2][4], 14.0f, 1e-2f) &&
+         approx_eq(batch[2][5], -44.0f, 1e-2f));
+}
+
+static void test_opt10_tween_clock_table(void)
+{
+  const SjTweenPlayback playing = { 1.f, 0 }, paused = { 0.f, 0 };
+  static SjTweenClockTable tbl;
+  uint32_t next_idx = 0;
+  float alpha = 0.0f, alpha_bloom = 0.0f;
+  const uintptr_t key = 0x10002000UL;
+  const uintptr_t def = 0x30004000UL;
+  const float dt120 = 1.0f / 120.0f;
+
+  memset(&tbl, 0, sizeof(tbl));
+
+  /* 1. 30 Hz world animation rendered at 120 FPS (4 render frames per sim tick) */
+  assert(sj_tween_clock_step(&tbl, key, def, 4U, 30.0f, 1U, 0.0f, 0U, 1U, dt120, playing,
+                             &next_idx, &alpha) == 0);
+  /* Before first sim tick advance, static pose holds steady (alpha=0) */
+  assert(sj_tween_clock_step(&tbl, key, def, 4U, 30.0f, 1U, 0.0f, 0U, 2U, dt120, playing,
+                             &next_idx, &alpha) == 0);
+
+  /* Sim tick 1 advances raw_time to 1/30s (frame 1) on render frame 5:
+     right on the 30 Hz tick boundary, alpha == 0 (exact authored keyframe!),
+     and even though only 1/120s elapsed before this first step, rate seeds cleanly at 1.0x! */
+  assert(sj_tween_clock_step(&tbl, key, def, 4U, 30.0f, 1U, 1.0f / 30.0f, 1U, 5U, dt120, playing,
+                             &next_idx, &alpha) == 0);
+  assert(approx_eq(alpha, 0.0f, 1e-5f));
+  /* Intermediate 120 Hz frames 6, 7, 8 smoothly ramp alpha (0.25, 0.50, 0.75) toward frame 2 */
+  assert(sj_tween_clock_step(&tbl, key, def, 4U, 30.0f, 1U, 1.0f / 30.0f, 1U, 6U, dt120, playing,
+                             &next_idx, &alpha_bloom) == 1);
+  assert(next_idx == 2U && approx_eq(alpha_bloom, 0.25f, 1e-3f));
+
+  /* Multi-pass deduplication: Color pass on the SAME render_frame_id=6 gets
+     bit-identical (next_idx, alpha) as the Bloom pass! */
+  assert(sj_tween_clock_step(&tbl, key, def, 4U, 30.0f, 1U, 1.0f / 30.0f, 1U, 6U, dt120, playing,
+                             &next_idx, &alpha) == 1);
+  assert(next_idx == 2U && alpha == alpha_bloom);
+
+  assert(sj_tween_clock_step(&tbl, key, def, 4U, 30.0f, 1U, 1.0f / 30.0f, 1U, 7U, dt120, playing,
+                             &next_idx, &alpha) == 1);
+  assert(approx_eq(alpha, 0.50f, 1e-3f));
+
+  /* PLAY_LOOP wrap-around on last frame (curr_frame_idx=3 -> next_idx=0):
+     6 frames elapsed since frame 7 (2*dt120 + 6*dt120 = 8/120 = 2/30s == delta_raw),
+     so rate stays 1.0x -> exact keyframe on tick frame 13 (alpha=0), then 0.25 on sub-frame 14! */
+  assert(sj_tween_clock_step(&tbl, key, def, 4U, 30.0f, 1U, 3.0f / 30.0f, 3U, 13U, 6.0f * dt120, playing,
+                             &next_idx, &alpha) == 0);
+  assert(sj_tween_clock_step(&tbl, key, def, 4U, 30.0f, 1U, 3.0f / 30.0f, 3U, 14U, dt120, playing,
+                             &next_idx, &alpha) == 1);
+  assert(next_idx == 0U && approx_eq(alpha, 0.25f, 1e-3f));
+
+  /* Pausing on an authored keyframe immediately holds it, including the
+     last frame of a loop. Repeated passes must see the same pose. */
+  for (uint32_t f = 15; f < 115; f++) {
+    assert(!sj_tween_clock_step(&tbl, key, def, 4, 30, 1, 3.0f / 30, 3,
+                                f, dt120, paused, &next_idx, &alpha));
+    assert(next_idx == 3 && alpha == 0);
+  }
+  assert(!sj_tween_clock_step(&tbl, key, def, 4, 30, 1, 0, 0, 115, dt120, playing, &next_idx, &alpha));
+  assert(sj_tween_clock_step(&tbl, key, def, 4, 30, 1, 0, 0, 116, dt120, playing, &next_idx, &alpha));
+  assert(next_idx == 1 && approx_eq(alpha, .25f, 1e-4f));
+
+  /* Same drawable, different clip, paused at zero and then at a fractional time. */
+  for (uint32_t f = 117; f < 137; f++) {
+    float raw = f < 127 ? 0 : .137f;
+    int active = sj_tween_clock_step(&tbl, key, def + 1, 66, 30, 1, raw,
+                                     f < 127 ? 0 : 4, f, dt120, paused, &next_idx, &alpha);
+    assert(active == (f >= 127));
+    assert(approx_eq(alpha, f < 127 ? 0 : .11f, 1e-4f));
+  }
+
+  /* Even on a clip change, a non-finite rate cannot produce a NaN
+     interpolation matrix or move a fractional pose. */
+  for (uint32_t i = 0; i < 4; ++i) {
+    assert(sj_tween_clock_step(&tbl, key, def + 2, 16, 30, 1, .137f, 4,
+                               137 + i, dt120, (SjTweenPlayback){ i < 2 ? INFINITY : NAN, 0 },
+                               &next_idx, &alpha));
+    assert(next_idx == 5 && approx_eq(alpha, .11f, 1e-4f));
+  }
+
+  /* PLAY_ONCE (play_mode=0) holds final frame (curr_frame_idx == num_frames-1) */
+  assert(sj_tween_clock_step(&tbl, key + 8U, def, 4U, 30.0f, 0U, 3.0f / 30.0f, 3U, 200U, dt120, playing,
+                             &next_idx, &alpha) == 0);
+
+  /* PLAY_PERCENT (play_mode=2): SetPercent(0.5) across 4 frames -> pos=1.5 -> 1->2, alpha=0.5 */
+  assert(sj_tween_clock_step(&tbl, key + 16U, def, 4U, 30.0f, 2U, 0.5f, 1U, 201U, dt120, playing,
+                             &next_idx, &alpha) == 1);
+  assert(next_idx == 2U && approx_eq(alpha, 0.5f, 1e-4f));
+}
+
+static void test_opt10_adversarial_edge_cases(void)
+{
+  const SjTweenPlayback playing = { 1.f, 0 }, paused = { 0.f, 0 };
+  static SjTweenClockTable tbl;
+  uint32_t next_idx = 0;
+  float alpha = 0.0f;
+  const float dt120 = 1.0f / 120.0f;
+  const float dt165 = 1.0f / 165.0f;
+
+  memset(&tbl, 0, sizeof(tbl));
+
+  /* 1. Off-screen frustum-cull gap on active entity:
+        Leaving view for 40 frames (delta_raw = 0.20s < 0.25s while render_frame_id
+        jumps 10 -> 50) re-baselines cleanly on re-entry (holding frame 7 without
+        spiking rate to 4.0x or drifting if paused), then resumes 1.0x interpolation
+        as soon as the next 30 Hz sim tick arrives at frame 54! */
+  {
+    const uintptr_t k = 0x55001100UL, d = 0x77001100UL;
+    sj_tween_clock_step(&tbl, k, d, 12U, 30.0f, 1U, 0.0f, 0U, 5U, dt120, playing, &next_idx, &alpha);
+    sj_tween_clock_step(&tbl, k, d, 12U, 30.0f, 1U, 1.0f / 30.0f, 1U, 9U, 4.0f * dt120, playing, &next_idx, &alpha);
+    sj_tween_clock_step(&tbl, k, d, 12U, 30.0f, 1U, 1.0f / 30.0f, 1U, 10U, dt120, playing, &next_idx, &alpha);
+    /* Off-screen for frames 11..49 (40 frames = 0.333s, +6 anim frames = 0.200s):
+       plausible 0.6x off-screen run seeds cleanly at 1.0x (never 4.0x!) */
+    assert(sj_tween_clock_step(&tbl, k, d, 12U, 30.0f, 1U, 7.0f / 30.0f, 7U, 50U, dt120, playing,
+                               &next_idx, &alpha) == 0);
+    assert(sj_tween_clock_step(&tbl, k, d, 12U, 30.0f, 1U, 7.0f / 30.0f, 7U, 51U, dt120, playing,
+                               &next_idx, &alpha) == 1);
+    assert(next_idx == 8U && approx_eq(alpha, 0.25f, 1e-3f));
+  }
+
+  /* 2. Static prop off-screen cull gap: never stepped (raw_time stays 0.0f) ->
+        must remain inactive (alpha=0) so AnimMeshCache VBOs continue hitting! */
+  {
+    const uintptr_t k = 0x55002200UL, d = 0x77002200UL;
+    assert(sj_tween_clock_step(&tbl, k, d, 6U, 30.0f, 1U, 0.0f, 0U, 1U, dt120, playing, &next_idx, &alpha) == 0);
+    assert(sj_tween_clock_step(&tbl, k, d, 6U, 30.0f, 1U, 0.0f, 0U, 80U, dt120, playing, &next_idx, &alpha) == 0);
+    assert(sj_tween_clock_step(&tbl, k, d, 6U, 30.0f, 1U, 0.0f, 0U, 81U, dt120, playing, &next_idx, &alpha) == 0);
+    assert(alpha == 0.0f);
+  }
+
+  /* 3. First-observation loop wrap (enters view on last frame 5, first tick wraps 5 -> 0):
+        must immediately tween frame 0 -> 1 without stalling! */
+  {
+    const uintptr_t k = 0x55003300UL, d = 0x77003300UL;
+    assert(sj_tween_clock_step(&tbl, k, d, 6U, 30.0f, 1U, 5.0f / 30.0f, 5U, 10U, dt120, playing,
+                               &next_idx, &alpha) == 0);
+    assert(sj_tween_clock_step(&tbl, k, d, 6U, 30.0f, 1U, 0.0f, 0U, 12U, dt120, playing,
+                               &next_idx, &alpha) == 0);
+    assert(sj_tween_clock_step(&tbl, k, d, 6U, 30.0f, 1U, 0.0f, 0U, 13U, dt120, playing,
+                               &next_idx, &alpha) == 1);
+    assert(next_idx == 1U && approx_eq(alpha, 0.25f, 1e-3f));
+  }
+
+  /* DST keeps a second cycle of raw time. The clock can roll 32/30
+     back to 17/30 while the displayed 16-frame clip advances 0 -> 1.
+     Compare every intermediate draw, including two-frame advances. */
+  for (uint32_t step = 1; step <= 2; ++step) {
+    const uint32_t n = 16;
+    const uintptr_t k = 0x55004000UL + step;
+    for (uint32_t i = 0; i < 24; ++i) {
+      uint32_t pos = (step == 1 ? 30 : 28) + (i / 4) * step;
+      float raw = (float)(pos > 32 ? pos - n : pos) / 30;
+      sj_tween_clock_step(&tbl, k, 3, n, 30, 1, raw, pos % n, i + 1,
+                          dt120, (SjTweenPlayback){ (float)step, 0 }, &next_idx, &alpha);
+      if (i >= 4) {
+        float expect = fminf(.995f, (float)((i % 4) * step) / 4);
+        assert(approx_eq(alpha, expect, 1e-4f));
+      }
+    }
+  }
+
+  /* A seek can occur on the next high-refresh draw or exactly one tick
+     later. Also test the off-screen case and a reset near the loop end. */
+  {
+    static const struct { uint32_t from, to, skipped; } cases[] = {
+      {1, 12, 0}, {1, 6, 0}, {1, 3, 0}, {12, 0, 0}, {18, 0, 0}, {1, 12, 4},
+    };
+    for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ++ci) {
+      for (uint32_t delay = 1; delay <= 4; delay += 3) {
+        const uintptr_t k = 0x55004400UL + ci * 16 + delay;
+        uint32_t i, from = cases[ci].from, to = cases[ci].to;
+        for (i = 1; i < 5 + delay; ++i) {
+          uint32_t idx = i < 5 ? from - 1 : from;
+          sj_tween_clock_step(&tbl, k, 2, 20, 30, 1, idx / 30.f, idx, i,
+                              dt120, playing, &next_idx, &alpha);
+        }
+        for (i = 0; i < 6; ++i) {
+          assert(!sj_tween_clock_step(&tbl, k, 2, 20, 30, 1, to / 30.f, to,
+                                      5 + delay + cases[ci].skipped + i,
+                                      dt120, playing, &next_idx, &alpha));
+          assert(next_idx == to && alpha == 0);
+        }
+      }
+    }
+  }
+
+  /* A partial first tick after a clip change used to estimate 0.8x for a
+     0.4x animation and overshoot the second tick (0.992 -> 0.800). */
+  {
+    const uintptr_t k = 0x55005500UL;
+    sj_tween_clock_step(&tbl, k, 1, 66, 30, 1, .137f, 4, 1, dt120, paused, &next_idx, &alpha);
+    for (uint32_t i = 0; i < 10; ++i) {
+      float sample = i < 2 ? 0 : (i < 6 ? .4f : .8f);
+      sj_tween_clock_step(&tbl, k, 2, 16, 30, 1, sample / 30, 0, 2 + i,
+                          dt120, (SjTweenPlayback){ .4f, 0 }, &next_idx, &alpha);
+      float expected = i < 2 ? i * .1f : fminf(.995f, .2f + i * .1f);
+      assert(approx_eq(alpha, expected, 1e-4f));
+    }
+    for (uint32_t i = 12; i < 30; ++i) {
+      sj_tween_clock_step(&tbl, k, 2, 16, 30, 1, .8f / 30, 0, i,
+                          dt120, paused, &next_idx, &alpha);
+      assert(approx_eq(alpha, .8f, 1e-4f));
+    }
+  }
+
+  /* 6. UIAnim high-refresh (165 Hz) fractional raw_time continuity right across
+        DST's (raw_time + 0.001f) * 30.0f integer frame switch points */
+  {
+    const uintptr_t k = 0x55006600UL, d = 0x77006600UL;
+    float prev_pos = -1.0f;
+    uint32_t rf;
+    for (rf = 1U; rf <= 50U; rf++) {
+      float raw = (float)(rf - 1U) * dt165;
+      uint32_t cidx = (uint32_t)((raw + 0.001f) * 30.0f) % 16U;
+      float pos;
+      sj_tween_clock_step(&tbl, k, d, 16U, 30.0f, 1U, raw, cidx, rf, dt165, playing,
+                          &next_idx, &alpha);
+      pos = (float)cidx + alpha;
+      assert(pos >= prev_pos - 0.035f);
+      prev_pos = pos;
+    }
+  }
+
+  /* A server pause reaches the client while the previous 0.4x draw is
+     still queued. Do not rewind it from 15.4 to 15.2 for one draw. */
+  {
+    const uintptr_t k = 0x55006700UL;
+    const SjTweenPlayback slow = { .4f, 0 }, pending = { 0.f, 1 };
+    sj_tween_clock_step(&tbl, k, 3, 55, 30, 1, 14.8f/30, 14, 1,
+                        dt120, slow, &next_idx, &alpha);
+    for (uint32_t i = 2; i <= 5; ++i) {
+      sj_tween_clock_step(&tbl, k, 3, 55, 30, 1, 15.2f/30, 15, i,
+                          dt120, i == 5 ? pending : slow, &next_idx, &alpha);
+      assert(approx_eq(alpha, i == 2 ? .2f : i == 3 ? .3f : .4f, 1e-4f));
+    }
+    for (uint32_t i = 6; i < 10; ++i) {
+      sj_tween_clock_step(&tbl, k, 3, 55, 30, 1, 15.6f/30, 15, i,
+                          dt120, paused, &next_idx, &alpha);
+      assert(approx_eq(alpha, .6f, 1e-4f));
+    }
+  }
+
+  /* 7. Ambiguous 2-vs-1 Pass-2 element cardinality & malformed clock inputs */
+  {
+    uint8_t e0[2 * SJ_TWEEN_ELEMENT_STRIDE];
+    uint8_t e1[1 * SJ_TWEEN_ELEMENT_STRIDE];
+    float out_aff[2][6];
+    float nan_v = 0.0f / 0.0f;
+
+    make_test_elem(e0 + 0 * 48, 5U, 50U, 1U, 1, 0, 0, 1, 10.0f, 20.0f);
+    make_test_elem(e0 + 1 * 48, 5U, 50U, 2U, 1, 0, 0, 1, 30.0f, 40.0f);
+    make_test_elem(e1 + 0 * 48, 5U, 50U, 9U, 1, 0, 0, 1, 90.0f, 90.0f);
+    /* rem0=2 != rem1=1 -> neither element warps toward e1[0]! */
+    sj_tween_interpolate_elements(out_aff, e0, 2U, e1, 1U, 0.5f);
+    assert(approx_eq(out_aff[0][4], 10.0f, 1e-3f));
+    assert(approx_eq(out_aff[1][4], 30.0f, 1e-3f));
+
+    assert(sj_tween_clock_step(&tbl, 0x9999UL, 0x8888UL, 4U, 30.0f, 1U, nan_v,
+                               0U, 1U, dt120, playing, &next_idx, &alpha) == 0);
+    assert(sj_tween_clock_step(&tbl, 0x9999UL, 0x8888UL, 4U, 30.0f, 1U, -0.5f,
+                               0U, 2U, dt120, playing, &next_idx, &alpha) == 0);
+    assert(sj_tween_clock_step(&tbl, 0x9999UL, 0x8888UL, 1U, 30.0f, 1U, 0.0f,
+                               0U, 3U, dt120, playing, &next_idx, &alpha) == 0);
+  }
+
+  /* 8. Full 56-combination (rate x speed) monotonicity sweep + 512-element
+        full sprite-swap Pass-2 FIFO & unequal-count matching check */
+  {
+    static const int k_rates[] = { 60, 75, 90, 120, 144, 165, 240, 1000 };
+    static const float k_speeds[] = { 0.1f, 0.4f, 0.5f, 0.75f, 1.0f, 1.5f, 2.0f };
+    size_t ri, si;
+    for (ri = 0; ri < sizeof(k_rates) / sizeof(k_rates[0]); ri++) {
+      for (si = 0; si < sizeof(k_speeds) / sizeof(k_speeds[0]); si++) {
+        int rate = k_rates[ri];
+        float speed = k_speeds[si];
+        float pre = 0.0f;
+        int i;
+        memset(&tbl, 0, sizeof(tbl));
+        for (i = 0; i < rate * 4; i++) {
+          int tick = (i * 30) / rate;
+          float raw = (float)tick * speed / 30.0f;
+          uint32_t kidx = (uint32_t)((raw + 0.001f) * 30.0f);
+          float pos;
+          sj_tween_clock_step(&tbl, 1UL, 1UL, 500U, 30.0f, 1U, raw, kidx,
+                              (uint32_t)(i + 1), 1.0f / (float)rate, (SjTweenPlayback){ speed, 0 },
+                              &next_idx, &alpha);
+          pos = (float)kidx + alpha;
+          assert(pos >= pre - 1e-4f);
+          pre = pos;
+        }
+      }
+    }
+
+    {
+      static uint8_t big0[SJ_TWEEN_MAX_ELEMENTS * SJ_TWEEN_ELEMENT_STRIDE];
+      static uint8_t big1[SJ_TWEEN_MAX_ELEMENTS * SJ_TWEEN_ELEMENT_STRIDE];
+      static float big_out[SJ_TWEEN_MAX_ELEMENTS][6];
+      uint32_t idx;
+      for (idx = 0; idx < SJ_TWEEN_MAX_ELEMENTS; idx++) {
+        /* Pairwise duplicate (lay, sym) groups for first 64 elements to verify
+           multi-member FIFO Pass-2 matching, and distinct layers for 64..511. */
+        uint32_t grp = (idx < 64U) ? (idx / 2U) : idx;
+        make_test_elem(big0 + idx * 48U, grp, grp + 1000U, 1U + (idx & 1U),
+                       1, 0, 0, 1, (float)idx, 10.0f);
+        make_test_elem(big1 + idx * 48U, grp, grp + 1000U, 9U + (idx & 1U),
+                       1, 0, 0, 1, (float)idx + 20.0f, 30.0f);
+      }
+      sj_tween_interpolate_elements(big_out, big0, SJ_TWEEN_MAX_ELEMENTS,
+                                    big1, SJ_TWEEN_MAX_ELEMENTS, 0.5f);
+      for (idx = 0; idx < SJ_TWEEN_MAX_ELEMENTS; idx++) {
+        assert(approx_eq(big_out[idx][4], (float)idx + 10.0f, 0.25f));
+        assert(approx_eq(big_out[idx][5], 20.0f, 0.25f));
+      }
+    }
+  }
+}
+
 int main(void)
 {
   test_opt7_bloom_cull();
   test_opt8_uniform_cache_and_bones();
   test_opt9a_bt_substeps();
+  test_opt9_fps_modes_and_pacing();
+  test_opt10_fp16_and_polar_affine_tween();
+  test_opt10_tween_clock_table();
+  test_opt10_adversarial_edge_cases();
   printf("test_dst_opt_win64_r12: ALL PASSED\n");
   return 0;
 }

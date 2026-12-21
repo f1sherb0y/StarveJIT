@@ -1,5 +1,7 @@
 # StarveJIT 故障上报与诊断 / Crash reporting & diagnostics
 
+**简体中文** ｜ **[English Opt-Out & Privacy Guide](#english-opt-out--privacy-guide)**
+
 > 本说明同时涵盖 **Windows / Proton（客户端、自建房、专服）** 与 **原生 Linux 64 位专用服务器** 的故障上报，以及 Windows 诊断工具 `diagnose_windows.bat`。（保留原文件名以兼容既有文档与安装包链接。）
 
 ## 上报内容与关闭方法
@@ -39,7 +41,17 @@ Windows 安装包与发布页均附带 `diagnose_windows.bat`（源码位于 `ds
 - **默认行为**：双击运行后采集系统/显卡/PowerShell 信息、DST 目录与 `dbghelp.dll` 状态（含 MOTW 标记）、安装日志、过滤后的 Windows 事件日志（Event `1000`/`1001`/`1026`，按 EXE PE `TimeDateStamp` / Event `1001` `P3:` 剔除旧版本残留记录）及近期日志，并自动上传至 Sentry 后输出一行诊断编号（Report ID）。上传前会对 SteamID、聊天记录、HostUrl 等敏感字段做脱敏处理，但仍可能包含本机路径与环境信息。
 - **仅本地保存不上传**：`diagnose_windows.bat --no-upload`（可配合 `--out <文件>`、`--note "症状"`、`--no-pause`）。开发测试时**禁止**在未加 `--no-upload` 且未指向 `127.0.0.1` 本地接收器的情况下运行。
 
-## Operation and event contract
+---
+
+## English opt-out & privacy guide
+
+| Environment | How to disable crash reporting |
+|---|---|
+| **Windows (Client / Self-Hosted / Server)** | Double-click `bin64\StarveJIT\StarveJITReporter.exe` inside your DST folder and click **No**, or run `bin64\StarveJIT\StarveJITReporter.exe --disable` in a terminal, or set environment variable `STARVEJIT_REPORTS=0`. |
+| **Proton / Steam Deck** | In Steam Library → Right-click *Don't Starve Together* → **Properties → Launch Options**, enter `STARVEJIT_REPORTS=0 %command%`. |
+| **Native Linux Dedicated Server** | Run `./StarveJIT/starvejit-reporter --disable` in your server bundle folder, or export `STARVEJIT_REPORTS=0` in your service/startup script. |
+
+### Operation and event contract
 
 **Enabled by default** for installations that include the reporter. Use `STARVEJIT_REPORTS=0` before starting the game or server. On Proton set Steam launch options to `STARVEJIT_REPORTS=0 %command%`. For persistent settings run `bin64\StarveJIT\StarveJITReporter.exe --disable` on Windows or `./StarveJIT/starvejit-reporter --disable` in the Linux server package. Use `--enable` to restore reporting and `--status` to inspect the effective setting. An explicit environment setting overrides the per-user marker. The single Windows settings dialog appears only on manual launch.
 

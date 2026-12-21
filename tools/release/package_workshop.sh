@@ -35,7 +35,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$PGO_DIR" && -s "$ROOT_DIR/pgo_out/StarveJIT/reporter.version" && -f "$ROOT_DIR/pgo_out/libstarvejit_dst.so" ]]; then
-    PGO_DIR="$ROOT_DIR/pgo_out"
+    if [[ "$(tr -d '\r\n' < "$ROOT_DIR/pgo_out/StarveJIT/reporter.version")" == "$VERSION" ]]; then
+        PGO_DIR="$ROOT_DIR/pgo_out"
+    else
+        echo "[package_workshop] Skipping stale $ROOT_DIR/pgo_out (reporter.version != $VERSION)"
+    fi
 fi
 
 if [[ -n "$PGO_DIR" ]]; then
@@ -67,6 +71,8 @@ mkdir -p "$OUT_DIR/bin64" "$OUT_DIR/linux64"
 
 # Mod Lua entrypoints & metadata
 cp -f "$ROOT_DIR/workshop/modinfo.lua" "$OUT_DIR/modinfo.lua"
+cp -f "$ROOT_DIR/workshop/modinfo_chs.lua" "$OUT_DIR/modinfo_chs.lua"
+cp -f "$ROOT_DIR/workshop/modinfo_cht.lua" "$OUT_DIR/modinfo_cht.lua"
 cp -f "$ROOT_DIR/workshop/modmain.lua" "$OUT_DIR/modmain.lua"
 cp -f "$ROOT_DIR/workshop/README.txt" "$OUT_DIR/README.txt"
 cp -f "$ROOT_DIR/LICENSE" "$OUT_DIR/LICENSE"

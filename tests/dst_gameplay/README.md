@@ -8,6 +8,22 @@ For performance testing, see the [visible-client stress runner](stress/README.md
 
 The suite checks the debugger timeline and new lines in the local game logs across all active shards, including time spent migrating. The exit code can indicate failure even when each scene passes. Check `suite_errors` in the JSON report for errors outside individual scenes. The per-scene crash counters cover only that scene's active shard and the client.
 
+## Native Windows frame pacing
+
+Run [the frame timing test](frame_pacing/run.ps1) in Windows PowerShell 5.1 on the desktop with the client closed. It needs a supported local game installation, a Win64 StarveJIT build and a temporary directory that supports NTFS junctions. Choose an unused output filename. Supply `-Dll` if the DLL is outside `lib\win64`.
+
+```powershell
+.\tests\dst_gameplay\frame_pacing\run.ps1 -GameDir 'C:\Games\DST' -OutputFile .\frames.json
+```
+
+The runner copies the binaries to a temporary directory. Mods, `unsafedata`, profile, logs and saves are private. NTFS junctions let the game read static assets such as animations, images and sounds in place. Leave the installation unchanged during the test. The runner removes the temporary directory when the game closes.
+
+Keep the window visible and the character stationary. The runner creates a small offline world, checks the logger during setup and measures 120 stationary pigmen and 12 campfires. Four blocks alternate fixed 120 FPS, Auto and uncapped with tweening on and off. Each window includes the first interval after selecting its settings.
+
+The JSON records setup log durations and pairs every client wall interval with estimated game-thread CPU time in nanoseconds. Each window's `start_ns` uses the same monotonic clock as `starvejit.profiler.clock_ns()`. Add the cumulative `intervals_ns` to it to align frames with a trace. Wall time includes pacing. A large gap with little CPU time suggests a wait and needs a trace to identify the cause. The summary reports mean, p95, p99, maximum and the count of intervals at least 30 ms long. These samples do not measure monitor scanout or server tick duration.
+
+For native frame measurements, launch the client without routing stdout to a file. That extra output path can block the game thread on disk writes for each Lua print. Read `client_log.txt` after exit and buffer benchmark records until timing ends. Keep first-run profile creation and cache writes separate from the gameplay sample. The [1,060 and 1,504 entity tests](stress/README.md) retain their own full-run acceptance criteria.
+
 ## Offline Linux and Windows parity checks
 
 Run the [dedicated server checks](parity/run.py) on the native target OS. Use a fresh results path and a parent folder with one complete installation per build returned by `tools.dst_build.get_supported_build_ids()`. For example, `$SERVERS/768736/` needs its own `version.txt`, `bin64/` and `data/databundles/scripts.zip`. The runner verifies the build and file hashes before starting any game. Each test installation has its own mods directory. On Linux it links the contents of the data directory individually so that the server resolves `../mods` within the test installation.

@@ -693,3 +693,5 @@ static inline int sj_opt2_rm_has_any_entries(const void *self)
   return 0;
 }
 
+#include "sj_fps_tween_kernels.h"
+

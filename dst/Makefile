@@ -33,7 +33,7 @@ WIN64_ENGINE := $(call profile_objects,$(WIN64_DIR),sj_dst_opt_win64_server)
 WIN64_ENTRY := $(call profile_objects,$(WIN64_DIR),sj_dst_inject_win64)
 WIN64_SHARED := $(WIN64_DIR)/sj_dst_bindings_win64.o $(WIN64_DIR)/sj_dst_plugins_win64.o
 WIN64_LINK := $(WIN64_CLIENT) $(WIN64_ENGINE) $(WIN64_SHARED) $(WIN64_DIR)/dbghelp_proxy_win64.o inject/dbghelp.def $(WIN64_LIB_A)
-WIN64_LDFLAGS := -static -static-libgcc -Wl,--enable-stdcall-fixup,--build-id -lshell32 -lm
+WIN64_LDFLAGS := -static -static-libgcc -Wl,--enable-stdcall-fixup,--build-id -luser32 -lshell32 -lm
 DEPS := $(patsubst %.o,%.d,$(LINUX_ENGINE) $(LINUX_ENTRY) $(LINUX_SHARED) $(WIN64_CLIENT) $(WIN64_ENGINE) $(WIN64_ENTRY) $(WIN64_SHARED))
 
 .PHONY: all win64 clean dst-oracle dst-oracle-win64 dst-trace dst-trace-win64

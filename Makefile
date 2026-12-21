@@ -119,6 +119,7 @@ test-invariants:
 
 test-dst-tools:
 	@python3 $(ROOT)/tests/dst/test_dst_build.py
+	@python3 $(ROOT)/tests/dst/test_publish_workshop.py
 	@python3 $(ROOT)/tests/dst/test_win64_rvas.py
 	@python3 $(ROOT)/tests/dst/test_verify_bin_cfg.py
 	@python3 $(ROOT)/tests/dst_gameplay/parity/test_parity_gates.py
@@ -290,7 +291,9 @@ test-dst-opt: vm
 			-I"$(VM_DIR)" -I"$(DST_SRC_DIR)" -I"$(DST_SRC_DIR)/opt" -I"$(DST_SRC_DIR)/inject" -c "$(DST_SRC_DIR)/opt/sj_dst_opt_linux.c" -o "$$td/opt_linux.o"; \
 		gcc -O2 -I"$(VM_DIR)" -I"$(DST_SRC_DIR)" -I"$(DST_SRC_DIR)/opt" -I"$(DST_SRC_DIR)/inject" "$(ROOT)/tests/c_api/dst_win64/test_dst_opt_win64_r12.c" -lm -o "$$td/test_win64_r12"; \
 		STARVEJIT_REPORTS=0 "$$td/test_win64_r12"; \
-		cnt=1; \
+		gcc -O2 -Wall -Wextra -Werror -I"$(VM_DIR)" -I"$(DST_SRC_DIR)" -I"$(DST_SRC_DIR)/opt" -I"$(DST_SRC_DIR)/inject" "$(ROOT)/tests/c_api/dst_win64/test_win64_lua_fps_bridge.c" "$(STARVEJIT_A)" -lm -ldl -o "$$td/test_win64_lua_fps_bridge"; \
+		STARVEJIT_REPORTS=0 "$$td/test_win64_lua_fps_bridge"; \
+		cnt=2; \
 		for src in "$(ROOT)"/tests/c_api/dst_linux/test_dst_opt_linux_r*.c; do \
 			base=$$(basename "$$src" .c); \
 			gcc -O2 -fno-strict-aliasing -DSTARVEJIT=1 -DSTARVEJIT_OPT_UNIT_TEST=1 \

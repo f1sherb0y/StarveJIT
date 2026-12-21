@@ -71,6 +71,9 @@ def render_meta_inc(bundle: BuildBundle) -> str:
     lines.append("\n/* Typed ABI Layout: cAnimStateComponent (Win64 MSVC x64) */\n")
     for k, v in anim_win.items():
         lines.append(f"#define SJ_ANIM_WIN_OFF_{k.upper():<18} {_fmt_hex(hex_int(v), 3, 'u')}\n")
+    lines.append("\n/* Typed ABI Layout: cDrawableAnim (Win64 MSVC x64) */\n")
+    for k, v in bundle.meta["layouts"]["cDrawableAnim"]["win64_msvc"].items():
+        lines.append(f"#define SJ_DRAWABLE_ANIM_WIN_OFF_{k.upper():<9} {_fmt_hex(hex_int(v), 3, 'u')}\n")
 
     lines.extend(
         [
@@ -423,6 +426,9 @@ def _render_client_checks(cfg: Dict) -> str:
             # Detour installation refers to the sites by name, independent of check order.
             for field in ("mesh_unload", "mesh_shutdown", "mesh_upload", "mesh_lookup"):
                 lines.append(f"#define SJ_CHECK_{field.upper()} {fields.index(field)}\n")
+        elif group == "anim_tween":
+            for field in ("mesh_matrix", "fn_anim_set_paused", "fn_anim_set_dtmult", "anim_while_paused"):
+                lines.append(f"#define SJ_CHECK_ANIM_TWEEN_{field.upper()} {fields.index(field)}\n")
         lines.append(f"static const SjRenderCheck sj_{group}_checks[] = {{\n")
         for field in fields:
             sig = signatures[field]
@@ -444,7 +450,7 @@ def _render_client_checks(cfg: Dict) -> str:
 def render_win64_client_inc(bundle: BuildBundle) -> str:
     bid = bundle.build_id
     wcli = bundle.role_meta("windows_client")
-    cli_cfg = bundle.bindings["win64_client_exclusive"]
+    cli_cfg = bundle.client_render_bindings()
     fields: List[str] = cli_cfg["field_order"]
     rvas: Dict[str, str] = cli_cfg["rvas"]
     sigs: Dict[str, str] = cli_cfg["signatures"]
@@ -568,7 +574,16 @@ def _release_metadata(repo: pathlib.Path, bundles: List[BuildBundle]) -> Dict[pa
             raise ValueError(f"{rel}: missing or ambiguous build list markers")
         contents[path] = text.split(start)[0] + start + body + "\n" + end + text.split(end)[1]
     label = "Build " + " / ".join(ids)
-    for name in ("modinfo.lua", "README.txt", "description_en.txt", "description_zh.txt"):
+    for name in (
+        "modinfo.lua",
+        "modinfo_chs.lua",
+        "modinfo_cht.lua",
+        "README.txt",
+        "description_en.txt",
+        "description_zh.txt",
+        "description_zht.txt",
+        "description_ko.txt",
+    ):
         path = repo / "workshop" / name
         text = path.read_text(encoding="utf-8")
         # Translated headers have a 64-bit qualifier. Limit the Workshop

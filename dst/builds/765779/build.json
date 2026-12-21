@@ -121,7 +121,18 @@
         "hidden_begin": "0x140",
         "hidden_end": "0x148",
         "hidden_cap": "0x150",
-        "sort_order": "0x172"
+        "sort_order": "0x172",
+        "paused": "0x099",
+        "dt_multiplier": "0x02c",
+        "drawable": "0x0f0",
+        "animate_while_paused": "0x130",
+        "time": "0x028"
+      }
+    },
+    "cDrawableAnim": {
+      "win64_msvc": {
+        "ui": "0x128",
+        "time": "0x118"
       }
     }
   },

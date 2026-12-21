@@ -48,8 +48,11 @@ class DstBuildToolTests(TestCase):
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
             shutil.copytree(ROOT / "dst/builds", repo / "dst/builds")
-            for rel in ("workshop/modmain.lua", "workshop/modinfo.lua", "workshop/README.txt",
+            for rel in ("workshop/modmain.lua", "workshop/modinfo.lua",
+                        "workshop/modinfo_chs.lua", "workshop/modinfo_cht.lua",
+                        "workshop/README.txt",
                         "workshop/description_en.txt", "workshop/description_zh.txt",
+                        "workshop/description_zht.txt", "workshop/description_ko.txt",
                         "dst/scripts/starvejit-dst-win64-diagnose.bat", "tools/release/package_release.sh"):
                 (repo / rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / rel, repo / rel)
@@ -60,7 +63,7 @@ class DstBuildToolTests(TestCase):
             self.assertIn(f'SJ_DST_BUILD({active})', (repo / "dst/builds/compat.inc").read_text())
             self.assertIn(f'{{ "{new}", "{active}"', (repo / "workshop/modmain.lua").read_text())
             self.assertIn(f"Build {new} / {active}", (repo / "workshop/modinfo.lua").read_text())
-            for lang in ("zh", "en"):
+            for lang in ("zh", "en", "zht", "ko"):
                 desc = Path(f"workshop/description_{lang}.txt")
                 self.assertEqual((repo / desc).read_bytes().split(b"[h2]", 1)[1],
                                  (ROOT / desc).read_bytes().split(b"[h2]", 1)[1])
@@ -123,6 +126,8 @@ class DstBuildToolTests(TestCase):
         self.assertEqual(by_key[("cPhysicsComponent", "win64_msvc", "waker")]["delta"], 0x40)
         self.assertEqual(by_key[("cAnimStateComponent", "linux_x64", "hidden_begin")]["delta"], 0x40)
         self.assertEqual(by_key[("cAnimStateComponent", "win64_msvc", "hidden_begin")]["delta"], 0x40)
+        self.assertEqual(by_key[("cDrawableAnim", "win64_msvc", "time")]["delta"], 0x3C)
+        self.assertEqual(by_key[("cDrawableAnim", "win64_msvc", "ui")]["delta"], 0x3C)
         self.assertEqual(len(diff["contract_diffs"]), 6)
         # All three reports used to read nonexistent keys and always show zero.
         hooks = diff["hook_diffs"]
@@ -133,7 +138,7 @@ class DstBuildToolTests(TestCase):
             self.assertEqual(render_win64_client_inc(bundle),
                              (bundle.build_dir / "win64_client.inc").read_text(encoding="utf-8"))
 
-    def test_client_rejects_swapped_shader_globals_in_same_section(self) -> None:
+    def test_client_rejects_stale_drawable_layout_and_swapped_shader_globals(self) -> None:
         client = discover_binary_triple()["windows_client"]
         explicit = any(os.environ.get(key) for key in ("DST_WIN64_CLIENT", "DST_WIN64_CLI", "DST_DIR"))
         if not client.is_file() and not explicit:
@@ -145,6 +150,14 @@ class DstBuildToolTests(TestCase):
         image = PE64Image(client)
         _, errors = verify_win64_client_exclusive(bundle, image)
         self.assertEqual(errors, [])
+        # A drawable time offset from the other layout still points inside
+        # the object. Verify both the simulation write and the render read.
+        other = load_build("768513" if bundle.build_id == "765779" else "765779", repo=ROOT)
+        drawable = bundle.meta["layouts"]["cDrawableAnim"]["win64_msvc"]
+        with patch.dict(drawable, time=other.meta["layouts"]["cDrawableAnim"]["win64_msvc"]["time"]):
+            _, errors = verify_win64_client_exclusive(bundle, image)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(all("cDrawableAnim.time" in msg for msg in errors))
         rvas = bundle.bindings["win64_client_exclusive"]["rvas"]
         rvas["mesh_shader"], rvas["mesh_bloom_shader"] = rvas["mesh_bloom_shader"], rvas["mesh_shader"]
         _, errors = verify_win64_client_exclusive(bundle, image)

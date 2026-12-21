@@ -1,0 +1,106 @@
+[h1]StarveJIT[/h1]
+
+[i]Don't Starve Together[/i]를 위한 고성능 최적화 엔진 — 프레임 레이트와 안정성을 크게 높이고, 암호화/대형 콘텐츠 모드 및 주요 LuaJIT 플러그인과 폭넓게 호환됩니다.
+지원 빌드: [b]DST Build 768736 / 768513 / 765779 (64-bit)[/b] (Windows 클라이언트 및 로컬 호스트 / Linux & Steam Deck / Linux 전용 서버) | 현재 버전: [b]v1.2.9[/b]
+
+[h2]성능 비교[/h2]
+지속 부하 테스트: 화면 내 상시 활성 엔티티 1,504개 (무적 다진영 전투 생물 781마리, 연속 발사 하운디우스 슈티우스 50기, 동력 공급 투석기 38기, 이동 생물 375마리, 용파리 화로 50기 및 수풀/꽃 — 소화·빙결·사망 없음). 10초 워밍업 후 동일 스크립트로 20초 정상 상태 측정 (3회 중앙값):
+
+[table]
+[tr]
+    [th]항목[/th]
+    [th]원판 (Vanilla)[/th]
+    [th]HyperCore[/th]
+    [th]DontStarveLuaJIT2[/th]
+    [th]StarveJIT[/th]
+[/tr]
+[tr]
+    [td]서버 틱 레이트 (TPS)[/td]
+    [td]3.0 FPS[/td]
+    [td]3.4 FPS[/td]
+    [td]4.3 FPS[/td]
+    [td][b]31.7 FPS[/b][/td]
+[/tr]
+[tr]
+    [td]서버 평균 프레임 시간[/td]
+    [td]332.7 ms[/td]
+    [td]295.6 ms[/td]
+    [td]233.8 ms[/td]
+    [td][b]31.6 ms[/b][/td]
+[/tr]
+[tr]
+    [td]서버 P99 프레임 시간[/td]
+    [td]378.8 ms[/td]
+    [td]364.0 ms[/td]
+    [td]332.4 ms[/td]
+    [td][b]45.8 ms[/b][/td]
+[/tr]
+[tr]
+    [td]서버 최대 프레임 시간[/td]
+    [td]1000.0 ms[/td]
+    [td]765.3 ms[/td]
+    [td]365.8 ms[/td]
+    [td][b]49.2 ms[/b][/td]
+[/tr]
+[tr]
+    [td]서버 >100ms 프레임 비율[/td]
+    [td]100% (61/61)[/td]
+    [td]100% (69/69)[/td]
+    [td]100% (87/87)[/td]
+    [td][b]0% (0/640)[/b][/td]
+[/tr]
+[tr]
+    [td]클라이언트 평균 FPS[/td]
+    [td]45.9 FPS[/td]
+    [td]36.8 FPS[/td]
+    [td]45.5 FPS[/td]
+    [td][b]49.3 FPS[/b][/td]
+[/tr]
+[tr]
+    [td]클라이언트 P99 / 최대[/td]
+    [td]33.7 / 46.1 ms[/td]
+    [td]42.0 / 53.1 ms[/td]
+    [td]32.7 / 38.9 ms[/td]
+    [td][b]27.2 / 29.5 ms[/b][/td]
+[/tr]
+[/table]
+
+테스트 환경: [b]ASUS TUF Gaming A14 (2025)[/b] | CPU: AMD Ryzen AI 9 HX 370 | RAM: 32 GB | GPU: NVIDIA GeForce RTX 4060 Laptop GPU (8 GB).
+
+[h2]주요 기능 및 호환성[/h2]
+[list]
+[*]클라이언트 고주사율 FPS 제한 해제 (모니터 VSync 동기화 / 75~240 FPS / 무제한, 30Hz 게임 시뮬레이션 100% 유지) 및 네이티브 C++ 서브프레임 애니메이션 보간 기능을 모드 설정에서 바로 사용할 수 있습니다.
+[*]별도 설정 없이 암호화/난독화 모드 및 대형 콘텐츠 모드 ([i]Island Adventures[/i], [i]Functional Medal[/i], [i]Tropical Experience[/i] 등)와 호환됩니다.
+[*]주요 DontStarveLuaJIT2 플러그인 (빠른 로딩, IME 호환, 애니메이션 보간, FmodLimit 등)을 클라이언트에서 그대로 지원합니다 (전용 서버는 기본 비활성화, [b]STARVEJIT_DST_PLUGINS=0|1[/b]로 제어).
+[*][b]동시 설치 불가 (혼용 금지):[/b] [b]DontStarveLuaJIT2[/b], [b]HyperSmooth[/b] (Pure / Pro), [b]HyperCore[/b] 등 다른 네이티브 엔진/DLL 인젝터와는 함께 사용할 수 없습니다 (사용 전 해당 모드를 끄고 게임 [b]bin64/[/b] 폴더에 남은 [b]dinput8.dll[/b], [b]winmm.dll[/b], [b]iphlpapi.dll[/b] 등을 제거하세요).
+[*]월드 생성 시드와 세이브 형식이 원판과 100% 동일하여 언제든 안전하게 설치·제거할 수 있습니다.
+[*]클라이언트 전용 보조 모드로 멀티플레이 팀원은 구독할 필요가 없으며, 한 번 설치로 클라이언트와 로컬 호스트 월드(지상 + 동굴)가 모두 가속됩니다.
+[*]원본 게임 실행 파일을 수정하지 않으며, 게임 업데이트 시 미지원 빌드에서는 자동으로 안전하게 원판으로 복귀합니다.
+[/list]
+
+[h2]설치 및 업데이트[/h2]
+구독 후 다운로드가 끝나면 [b]먼저 DST(및 실행 중인 로컬 Windows 전용 서버)를 종료[/b]하고 아래 방법 중 하나를 실행하세요 ([b]업데이트 시에도 제거 없이 종료 후 다시 실행하면 덮어쓰기 됩니다[/b]):
+[olist]
+[*][b]한 줄 자동 설치 (권장, 폴더 탐색 불필요):[/b] Windows에서 [b]Win + X[/b] → [b]터미널 / PowerShell[/b]을 열고 실행하세요 (감지된 모든 64비트 DST 클라이언트·서버를 업데이트하며 단일 경로는 [b]-DstDir "경로"[/b]로 지정 가능):
+[b]irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex[/b]
+(Linux / Steam Deck Proton: [b]curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --proton[/b])
+[*][b]Steam에서 폴더 바로 열기 (마우스 전용):[/b] Steam 라이브러리에서 [i]Don't Starve Together[/i] 우클릭 → [b]관리 → 로컬 파일 탐색[/b], 주소창의 [b]steamapps[/b] 클릭 후 [b]workshop\content\322330\3853257361\[/b]에서 [b]install_windows.bat[/b] (Proton: [b]bash install_proton.sh[/b])을 실행하세요.
+[*][b]독립 실행형 ZIP 설치:[/b] [url=https://github.com/f1sherb0y/StarveJIT/releases/latest]GitHub Releases[/url]에서 [b]StarveJIT-*-win64-dst.zip[/b]의 압축을 풀고 [b]install_windows.bat[/b]을 실행하세요.
+[/olist]
+설치 후 64비트 DST를 실행하고 이 보조 모드를 켜면 메인 메뉴 오른쪽 아래에서 엔진 버전을 확인할 수 있습니다.
+제거: 스크립트 설치 시 게임 종료 후 제거 스크립트([b]uninstall_windows.bat[/b] / [b]install.ps1 -Uninstall[/b], Proton: [b]bash uninstall_proton.sh[/b])를 실행해 백업 DLL과 설정을 복원하고 무관한 파일을 보존하세요. 수동 설치 시에는 기존 [b]dbghelp.dll[/b]을 먼저 백업하고 복사한 파일만 제거한 뒤 백업본을 복원하세요.
+
+[h2]오류 보고 및 개인정보 안내[/h2]
+오류 보고는 기본적으로 활성화됩니다. 오류 발생 시 필터링되지 않은 로그, Lua 지역 변수, 모드, 하드웨어, 텔레메트리 및 Windows / Proton 미니덤프 또는 Linux 호출 스택이 Sentry로 전송되며 채팅이나 개인정보가 포함될 수 있습니다. 비활성화하려면 [b]STARVEJIT_REPORTS=0[/b] (Proton 시작 옵션: [b]STARVEJIT_REPORTS=0 %command%[/b])을 설정하세요. 자세한 안내: [url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
+
+[h2]최근 업데이트[/h2]
+[b]v1.2.9[/b] — 2026-12-20
+[list]
+[*]클라이언트 고주사율 FPS 제한 해제 (모니터 VSync / 75~240 FPS / 무제한, 30Hz 게임 시뮬레이션 유지) 및 네이티브 C++ 서브프레임 애니메이션 보간 추가 (외부 애니메이션 플러그인 자동 인계).
+[*]한국어·중국어(간체/번체)·영어 다국어 설정 및 네이티브 엔진 업데이트 감지 안내 추가.
+[*][b]DST Build 768736 / 768513 / 765779 (64-bit)[/b] 클라이언트, 로컬 호스트, Proton 및 전용 서버 동시 지원.
+[/list]
+전체 변경 내역: [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url] | 소스 코드 및 문의: [url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]
+
+[h2]감사의 글[/h2]
+[url=https://luajit.org/]LuaJIT 2.1[/url]을 기반으로 제작되었습니다. 기여자 [url=https://steamcommunity.com/profiles/76561199024158991]Ardent / 亚丹 (Noctice)[/url] ([url=https://space.bilibili.com/433998558]Bilibili[/url]), [url=https://github.com/bgColorGray]bgColorGray[/url], 그리고 [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3444078585]DontStarveLuaJIT2[/url], [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3843479810]HyperCore[/url] / [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3843218492]HyperSmooth[/url] 제작자분들과 피드백을 보내주신 모든 플레이어분들께 감사드립니다!

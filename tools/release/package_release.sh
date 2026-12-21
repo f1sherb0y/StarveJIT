@@ -42,7 +42,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$PGO_DIR" && -s "$ROOT_DIR/pgo_out/StarveJIT/reporter.version" && -f "$ROOT_DIR/pgo_out/libstarvejit_dst.so" ]]; then
-    PGO_DIR="$ROOT_DIR/pgo_out"
+    if [[ "$(tr -d '\r\n' < "$ROOT_DIR/pgo_out/StarveJIT/reporter.version")" == "${VERSION#v}" ]]; then
+        PGO_DIR="$ROOT_DIR/pgo_out"
+    else
+        echo "[package_release] Skipping stale $ROOT_DIR/pgo_out (reporter.version != ${VERSION#v})"
+    fi
 fi
 
 if [[ -z "$OUT_DIR" ]]; then
@@ -108,10 +112,10 @@ StarveJIT ${VERSION} — Windows & Proton Installation Guide / 安装说明
 本安装包适用于《饥荒联机版》（Build ${DST_BUILD}，64位）客户端与自建房：
 
 1. Windows 客户端 / 自建房 / 专用服：
-   - 安装：双击运行 install_windows.bat（支持自动识别自定义 Steam 库，未找到时可弹窗选择或拖入游戏目录）
-   - 卸载：双击运行 uninstall_windows.bat
+   - 安装：双击运行 install_windows.bat（支持自动识别自定义 Steam 库，专服目录可直接拖到 install_windows.bat 上）
+   - 卸载：由脚本安装时请双击运行 uninstall_windows.bat 以恢复原备份 DLL 并保留无关文件
    - 安装或启动失败时，可双击 diagnose_windows.bat。它会自动向 Sentry 上传系统信息和日志，可能包含个人信息。上传成功后，请分享诊断编号。仅在本地保存报告请运行 diagnose_windows.bat --no-upload。
-   - 手动方式：将本目录中的 dbghelp.dll 和整个 StarveJIT/ 目录复制到游戏根目录的 bin64\\ 文件夹
+   - 纯手动方式：先备份目标 bin64\\ 中已有的 dbghelp.dll（如有），再复制本目录的 dbghelp.dll 及 StarveJIT/ 下的三个上报文件；手动移除时仅删除当初复制的文件并恢复备份（切勿盲目删除其他无关文件）
 
 2. Linux / Steam Deck (Proton) 客户端：
    - 需要 Bash 和 Python 3.8+。先用 Proton 启动游戏一次并退出。
@@ -124,10 +128,10 @@ StarveJIT ${VERSION} — Windows & Proton Installation Guide / 安装说明
 This archive targets Don't Starve Together (builds ${DST_BUILD}, 64-bit):
 
 1. Windows Client / Self-Hosted / Dedicated Server:
-   - Install:   Double-click install_windows.bat (auto-detects custom Steam libraries or prompts for the DST folder)
-   - Uninstall: Double-click uninstall_windows.bat
+   - Install:   Double-click install_windows.bat (auto-detects custom Steam libraries; drag a Dedicated Server folder onto it to target a server)
+   - Uninstall: If installed via script, run uninstall_windows.bat so any backed-up DLL is restored and unrelated files are kept
    - If installation or startup fails, double-click diagnose_windows.bat. It uploads system details and logs to Sentry automatically. These may contain personal data. Share the Report ID after a successful upload. To save a local report only, run diagnose_windows.bat --no-upload.
-   - Manual:    Copy dbghelp.dll and the StarveJIT/ folder from this folder into <DST>\\bin64\\
+   - Manual:    Back up any pre-existing <DST>\\bin64\\dbghelp.dll first, then copy dbghelp.dll and the three reporter files in StarveJIT/ into <DST>\\bin64\\; to remove a manual copy, delete only the files you copied and restore any backup (keep unrelated files)
 
 2. Linux / Steam Deck (Proton):
    - Requires Bash and Python 3.8+. Start DST once with Proton, then quit.

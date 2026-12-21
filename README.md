@@ -5,15 +5,18 @@
 <h1 align="center">StarveJIT</h1>
 
 <p align="center">
+  <b>简体中文</b> ｜ <a href="README.en.md"><b>English Documentation</b></a>
+</p>
+
+<p align="center">
   用于《饥荒联机版》（Don't Starve Together）的性能优化引擎，主打高帧率与模组兼容性。<br/>
-  <a href="README.en.md">English</a> ·
   <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361">Steam 创意工坊</a> ·
   <a href="https://github.com/f1sherb0y/StarveJIT/releases/latest">下载发布版</a> ·
   <a href="https://www.bilibili.com/video/BV1GSyPzhEdj/">Bilibili 视频</a> ·
   <a href="CHANGELOG.md">更新日志</a>
 </p>
 
-**StarveJIT v1.2.8** 支持 64 位 DST **768736、768513、765779**。启动时自动匹配游戏版本。Windows 客户端、自建房、Windows 专用服务器及 Linux / Steam Deck 的 Proton 客户端使用 Windows 包。原生 Linux 专用服务器使用 Linux 包。
+**StarveJIT v1.2.9** 支持 64 位 DST **768736、768513、765779**。启动时自动匹配游戏版本。Windows 客户端、自建房、Windows 专用服务器及 Linux / Steam Deck 的 Proton 客户端使用 Windows 包。原生 Linux 专用服务器使用 Linux 包。
 
 联机时，客户端和服务端仍需使用相同的游戏版本。遇到未适配版本时，游戏沿用原版 Lua 运行时。
 
@@ -41,6 +44,7 @@
 
 ## 兼容性
 
+- **高刷帧率解锁与原生 C++ 动画补帧**：客户端内置帧率上限解锁（支持跟随显示器垂直同步、模组菜单预设 75~240 帧、环境变量/接口显式 30~1000 帧及无上限，60 帧为原版默认，保持 30Hz 世界逻辑不变）与原生 C++ 骨骼/图层子帧动画补帧，可在模组配置页一键调整。
 - **加密与大型模组**：无需额外配置即可加载加密/混淆模组与超大型模组，实测可正常运行《岛屿冒险》《登仙》《能力勋章》《璇儿》《热带体验》《行为排队》《连锁采集》等模组（[查看已测试支持的加密模组清单](docs/encrypted-mods.md)）。
 - **DontStarveLuaJIT2 插件生态兼容**：客户端默认支持常见 LuaJIT 插件（如《快速加载》《中文输入法兼容》《DST动画补帧》《FmodLimit》等，专服默认关闭；可通过 `STARVEJIT_DST_PLUGINS=0|1` 控制）。
 - **存档与世界生成**：与原版保持一致，随时安装或卸载均不影响已有存档。
@@ -64,15 +68,18 @@
 
 单次安装同时加速 64 位客户端与游戏内创建的自建房（地上 + 洞穴）。
 
-- **安装 / 更新**（先退出游戏，任选一种——**方式 1、2 全程自动识别游戏目录，无需自己找路径**）：
+- **安装 / 更新**（请先关闭正在运行的游戏及同机所有 Windows 专服分片进程，任选一种——**方式 1、2 自动识别游戏目录，无需自己找路径**）：
   1. **PowerShell 一行命令（推荐，免找目录、免解压）**：按 `Win + X` 打开「终端 / PowerShell」，粘贴回车（若已订阅 [StarveJIT 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) 会直接复用本地工坊文件，否则自动拉取最新版并校验 SHA-256）：
      ```powershell
      irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex
      ```
-  2. **下载压缩包双击即装（免找目录）**：从 [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest) 下载 `StarveJIT-*-win64-dst.zip`，**完整解压到桌面或任意位置**，直接双击 **`install_windows.bat`**（自动跨盘扫描 Steam 库定位《饥荒联机版》完成安装）。
-  3. **从 Steam 快捷打开工坊目录安装（纯鼠标操作）**：订阅 [StarveJIT 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) 下载完成后，在 Steam 库右键 **《Don't Starve Together》→ 管理 → 浏览本地文件**，点击资源管理器上方地址栏中的 **`steamapps`** 退回上级，依次进入 **`workshop\content\322330\3853257361\`**，双击 **`install_windows.bat`**。（或手动将 `bin64\` 下的 `dbghelp.dll` 和整个 `StarveJIT\` 文件夹复制到 `<游戏根目录>\bin64\`。）
+     *（范围说明：不带参数的在线一行命令会同时更新本机检测到的**所有** 64 位《饥荒联机版》客户端与 Windows 专用服务器目录，执行前请关闭全部相关进程；若只想更新单个指定目录，请改用：`& ([scriptblock]::Create((irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1))) -DstDir "C:\你的游戏目录"`。）*
+  2. **下载压缩包双击即装（免找目录，单次仅更新一个目标）**：从 [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest) 下载 `StarveJIT-*-win64-dst.zip`，**完整解压到桌面或任意位置**，直接双击 **`install_windows.bat`**（自动跨盘扫描 Steam 库并优先安装到客户端）。
+  3. **从 Steam 快捷打开工坊目录安装（纯鼠标操作）**：订阅 [StarveJIT 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) 下载完成后，在 Steam 库右键 **《Don't Starve Together》→ 管理 → 浏览本地文件**，点击资源管理器上方地址栏中的 **`steamapps`** 退回上级，依次进入 **`workshop\content\322330\3853257361\`**，双击 **`install_windows.bat`**。（若采用纯手动复制：请先备份目标 `<游戏根目录>\bin64\` 中原有的 `dbghelp.dll`（如有），再将 `bin64\` 下的 `dbghelp.dll` 及 `StarveJIT\` 中的 `StarveJITReporter.exe`、`dsn.txt`、`reporter.version` 复制过去。）
   - 安装后启动 64 位游戏并启用伴生模组，即可在主菜单右下角确认引擎状态。
-- **卸载**：退出游戏，双击 **`uninstall_windows.bat`**；或直接在 Steam 库右键游戏 → **管理 → 浏览本地文件**，进入 `bin64\` 删除 **`dbghelp.dll`** 与 **`StarveJIT\`** 文件夹。
+- **卸载**：
+  - **通过脚本安装的用户**：请退出游戏（及同机受影响的专服进程），运行对应的卸载脚本以自动恢复备份的 `dbghelp.dll.bak` 并保留无关文件——双击 **`uninstall_windows.bat`**，或在 PowerShell 执行 `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1))) -Uninstall`（仅卸载单个目录可追加 `-DstDir "C:\你的游戏目录"`）。
+  - **纯手动复制安装的用户**：退出游戏后，仅移除当初手动复制到 `<游戏根目录>\bin64\` 的 `dbghelp.dll` 及 `StarveJIT\` 内的那三个上报程序文件，并恢复此前自行备份的原 `dbghelp.dll`（请勿整目录强删包含其他无关文件的文件夹）。
 - **故障诊断与杀软误报**：若安装或启动失败，可双击 `diagnose_windows.bat` 上传诊断报告并获取诊断编号（仅本地保存请运行 `diagnose_windows.bat --no-upload`）。部分杀毒软件可能对未签名代理 `dbghelp.dll` 误报，可核对发布页 SHA-256 后添加信任，或从源码自行编译。
 
 ---
@@ -82,13 +89,13 @@
 Windows 64 位独立专服（`dontstarve_dedicated_server_nullrenderer_x64.exe`）与客户端共用同一份 Windows 安装包（`StarveJIT-*-win64-dst.zip` 或工坊目录 `3853257361\bin64\`）。
 
 - **安装 / 更新**（先关闭所有 Master / Caves 专服进程）：
-  - **手动复制（推荐 SteamCMD / 面板专服）**：从 `StarveJIT-*-win64-dst.zip`（或工坊 `3853257361\bin64\`）将 **`dbghelp.dll`** 和整个 **`StarveJIT\`** 文件夹复制到 `<专服根目录>\bin64\`（与 `dontstarve_dedicated_server_nullrenderer_x64.exe` 同目录），按原脚本正常启动 64 位专服即可。
-  - **脚本指定目录安装**：直接将 `<专服根目录>` 文件夹**拖拽到 `install_windows.bat` 图标上**，或在终端执行：
+  - **脚本指定目录安装（推荐，自动备份已有 DLL）**：直接将 `<专服根目录>` 文件夹**拖拽到 `install_windows.bat` 图标上**，或在终端执行：
     ```bat
     install_windows.bat "C:\你的专服目录"
     ```
-    *（注：当同一台电脑同时装有客户端与专服时，直接双击 `install_windows.bat` 默认优先安装到客户端，因此专服请使用拖拽、传参或手动复制。）*
-- **卸载**：关闭专服后，将 `<专服根目录>` 拖到 `uninstall_windows.bat` 上（或执行 `uninstall_windows.bat "C:\你的专服目录"`），或手动删除 `<专服根目录>\bin64\dbghelp.dll` 与 `<专服根目录>\bin64\StarveJIT\`。
+    *（注：当同一台电脑同时装有客户端与专服时，直接双击无参数的 `install_windows.bat` 默认仅安装到客户端；而在线 PowerShell 一行命令默认同时更新所有检测到的客户端与专服，亦可通过 `-DstDir "C:\你的专服目录"` 仅更新指定专服。）*
+  - **手动复制（适用于无脚本环境的面板专服）**：复制前若 `<专服根目录>\bin64\` 已存在其他 `dbghelp.dll` 请先自行备份，再从 `StarveJIT-*-win64-dst.zip`（或工坊 `3853257361\bin64\`）将 **`dbghelp.dll`** 及 **`StarveJIT\`** 下的三个上报文件复制到 `<专服根目录>\bin64\`（与 `dontstarve_dedicated_server_nullrenderer_x64.exe` 同目录）。
+- **卸载**：关闭专服后，若由脚本安装请将 `<专服根目录>` 拖到 `uninstall_windows.bat` 上（或执行 `uninstall_windows.bat "C:\你的专服目录"`）以自动恢复备份文件；仅在当初纯手动复制时才手动移除所复制的文件并恢复原备份（请勿盲目整目录删除其他无关文件）。
 
 ---
 
@@ -161,8 +168,10 @@ make test       # 运行自动化测试套件
 
 常用调试环境变量（Windows / Linux 通用，完整列表见 [docs/env-vars.md](docs/env-vars.md)）：
 - `STARVEJIT_DST_DISABLE=1`：临时跳过注入，直接以原版运行
-- `STARVEJIT_DST_JIT=0` 关闭 JIT 编译器，仅使用解释器模式。
-- `STARVEJIT_DST_OPT_ANIM_MESH_CACHE=1` 在 Windows 或 Proton 客户端试用动画缓存。默认关闭，试用时可重点观察多层动画和半透明效果。
+- `STARVEJIT_DST_JIT=0`：关闭 JIT 编译器，仅使用解释器模式
+- `STARVEJIT_DST_CLIENT_FPS=<mode>`：客户端目标帧率覆盖（`60` 原版默认 / `auto` / `30..1000` / `uncapped`）
+- `STARVEJIT_DST_ANIM_TWEEN=auto|on|off`：客户端原生 C++ 子帧动画补帧开关
+- `STARVEJIT_DST_OPT_ANIM_MESH_CACHE=1`：在 Windows 或 Proton 客户端试用动画网格缓存（默认关闭）
 - `STARVEJIT_REPORTS=0`：关闭本进程故障上报（开发与实机测试务必开启）
 
 开发者与协作文档：[AGENTS.md](AGENTS.md)（架构图、避坑守则与测试矩阵）· [REQUIREMENTS.md](REQUIREMENTS.md) · [docs/updating-dst-build.md](docs/updating-dst-build.md) · [docs/windows-crash-reporting.md](docs/windows-crash-reporting.md)

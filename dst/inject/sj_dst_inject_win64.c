@@ -51,6 +51,7 @@
 #include "sj_dst_env.h"
 #include "sj_dst_plugins.h"
 #include "sj_dst_opt_win64.h"
+#include "win64_client/sj_fps_tween_kernels.h"
 #include "sj_dst_opt_win64_server.h"
 #include "sj_dst_win64_rvas.h"
 #include "sj_reporter_win64.h"
@@ -131,10 +132,14 @@ static void sj_plugin_log_cb(const char *msg)
 
 static void sj_win64_plugin_preload_cb(const char *plugin_id, const char *modname)
 {
-  (void)plugin_id;
-  (void)modname;
-  if (g_profile && g_profile->is_client)
-    sj_dst_opt_win64_yield_draw_anim_frame();
+  if (g_profile && g_profile->is_client &&
+      sj_plugin_needs_anim_handoff(plugin_id, modname)) {
+    if (!sj_dst_opt_win64_yield_draw_anim_frame()) {
+      sj_log("WARNING: animation plugin '%s' (mod '%s') requested renderer handoff, "
+             "but active renderer prologues could not be handed over cleanly",
+             plugin_id ? plugin_id : "?", modname ? modname : "?");
+    }
+  }
 }
 
 static char g_sj_conflict_dlls[128] = { 0 };
@@ -570,6 +575,10 @@ static int sj_dst_lua_xpcall(lua_State *L)
   return lua_gettop(L);
 }
 
+#ifndef STARVEJIT_ORACLE_TRACE
+#include "sj_win64_lua_fps_bridge.inc"
+#endif
+
 static void sj_dst_openlibs(lua_State *L)
 {
   static const luaL_Reg sj_libs[] = {
@@ -642,14 +651,24 @@ static void sj_dst_openlibs(lua_State *L)
   lua_call(L, 1, 0);
 
   sj_warn_if_coloaded_luajit2("openlibs");
-  if (g_sj_conflict_dlls[0] != '\0') {
-    lua_getfield(L, LUA_GLOBALSINDEX, LUA_STARVEJITLIBNAME);
-    if (lua_istable(L, -1)) {
+  lua_getfield(L, LUA_GLOBALSINDEX, LUA_STARVEJITLIBNAME);
+  if (lua_istable(L, -1)) {
+    if (g_sj_conflict_dlls[0] != '\0') {
       lua_pushstring(L, g_sj_conflict_dlls);
       lua_setfield(L, -2, "conflict_dlls");
     }
-    lua_pop(L, 1);
+#ifndef STARVEJIT_ORACLE_TRACE
+    if (g_profile && g_profile->is_client) {
+      lua_pushcfunction(L, l_sj_client_set_target_fps);
+      lua_setfield(L, -2, "set_target_fps");
+      lua_pushcfunction(L, l_sj_client_set_anim_tween);
+      lua_setfield(L, -2, "set_anim_tween");
+      lua_pushcfunction(L, l_sj_client_fps_status);
+      lua_setfield(L, -2, "client_fps_status");
+    }
+#endif
   }
+  lua_pop(L, 1);
   sj_dst_plugins_set_preload_cb(sj_win64_plugin_preload_cb);
   sj_dst_plugins_init(L, g_profile ? g_profile->is_client : 0, sj_plugin_log_cb);
 
@@ -716,6 +735,14 @@ static void sj_dst_lua_close(lua_State *L)
 
 static void sj_dst_set_gc_time_budget(float budget_sec)
 {
+  if (g_profile && g_profile->is_client && budget_sec > 0.0f) {
+    float scale = sj_dst_opt_win64_get_gc_budget_scale();
+    if (scale < 0.999f) {
+      budget_sec *= scale;
+      if (budget_sec < 0.00025f)
+        budget_sec = 0.00025f;
+    }
+  }
   g_dst_gc_budget_sec = budget_sec;
   g_dst_gc_budget_armed = 1;
 }

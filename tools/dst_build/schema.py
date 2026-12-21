@@ -30,6 +30,16 @@ class BuildBundle:
     def role_meta(self, role: str) -> Dict:
         return self.meta["roles"][role]
 
+    def client_render_bindings(self) -> Dict:
+        """Share the engine's AnimState identities with the client renderer."""
+        client = self.bindings["win64_client_exclusive"]
+        engine = self.bindings["win64_engine_profiles"]["windows_client"]
+        rvas = dict(client["rvas"])
+        rvas["vtbl_comp_animstate"] = engine["rm3"]["vtbl_comp_animstate"]
+        for name in ("fn_anim_set_paused", "fn_anim_set_dtmult", "fn_anim_set_frame"):
+            rvas[name] = engine["direct"][name]
+        return {**client, "rvas": rvas}
+
     def linux_comp_anchors(self) -> Dict[int, int]:
         raw = self.meta["roles"]["linux_server"]["comp_vtable_anchors"]
         return {hex_int(slot): hex_int(target) for slot, target in raw.items()}

@@ -453,6 +453,54 @@ class Setup(unittest.TestCase):
         self.assertNotIn("#time=1dc6a1234567890", after)
         self.assertEqual(after, REG)
 
+    def test_proton_uninstall_restores_prior_dll_and_preserves_user_files(self):
+        self.library()
+        dst = game(self.second)
+        reg = registry(self.second)
+        dll = dst / "bin64/dbghelp.dll"
+        dll.write_bytes(b"previous-third-party-dll")
+        keep = dst / "bin64/StarveJIT/user-notes.txt"
+        self.invoke("--proton", "--non-interactive", "--package", self.pkg)
+        keep.write_text("User data must survive uninstall")
+        self.assertTrue(dll.with_suffix(".dll.bak").is_file())
+        self.invoke("--proton", "--non-interactive", "--uninstall")
+        self.assertEqual(dll.read_bytes(), b"previous-third-party-dll")
+        self.assertFalse(dll.with_suffix(".dll.bak").exists())
+        self.assertTrue(keep.is_file())
+        self.assertEqual(keep.read_text(), "User data must survive uninstall")
+        self.assertEqual(reg.read_text(), REG)
+
+    def test_documentation_removal_and_windows_oneliner_contracts(self):
+        banned_phrases = (
+            "remove dbghelp.dll & StarveJIT/",
+            "delete **`dbghelp.dll`** and **`StarveJIT\\`**",
+            "delete [b]dbghelp.dll[/b] and [b]StarveJIT/[/b]",
+            "删除 **`dbghelp.dll`** 与 **`StarveJIT\\`**",
+            "删除 [b]dbghelp.dll[/b] 与 [b]StarveJIT/[/b]",
+            "刪除 [b]dbghelp.dll[/b] 與 [b]StarveJIT/[/b]",
+            "[b]StarveJIT/[/b] 폴더를 삭제",
+        )
+        doc_paths = [
+            REPO / "README.md",
+            REPO / "README.en.md",
+            REPO / "workshop/modmain.lua",
+            REPO / "workshop/README.txt",
+            REPO / "workshop/description_en.txt",
+            REPO / "workshop/description_zh.txt",
+            REPO / "workshop/description_zht.txt",
+            REPO / "workshop/description_ko.txt",
+        ]
+        for path in doc_paths:
+            txt = path.read_text(encoding="utf-8")
+            for phrase in banned_phrases:
+                self.assertNotIn(phrase, txt, f"{path} still contains unsafe manual deletion phrase: {phrase!r}")
+
+        for readme in (REPO / "README.md", REPO / "README.en.md"):
+            txt = readme.read_text(encoding="utf-8")
+            self.assertIn("-DstDir", txt, f"{readme} must document -DstDir single-target option for install.ps1")
+            self.assertIn("30..1000", txt, f"{readme} must document explicit FPS range 30..1000")
+            self.assertNotIn("75..1000", txt, f"{readme} still lists 75..1000 instead of 30..1000")
+
 
 if __name__ == "__main__":
     unittest.main()

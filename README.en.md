@@ -5,15 +5,18 @@
 <h1 align="center">StarveJIT</h1>
 
 <p align="center">
+  <a href="README.md"><b>简体中文文档</b></a> ｜ <b>English</b>
+</p>
+
+<p align="center">
   A performance engine replacement for <em>Don't Starve Together</em>, focused on high frame rates and broad mod compatibility.<br/>
-  <a href="README.md">简体中文</a> ·
   <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361">Steam Workshop</a> ·
   <a href="https://github.com/f1sherb0y/StarveJIT/releases/latest">Releases</a> ·
   <a href="https://www.bilibili.com/video/BV1GSyPzhEdj/">Bilibili Video</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-**StarveJIT v1.2.8** supports 64-bit DST builds **768736, 768513 and 765779**. Each platform package selects the matching game build at startup. Use the Windows package for the client, hosted worlds, Windows dedicated servers and Proton on Linux or Steam Deck. Use the Linux server package for native dedicated servers.
+**StarveJIT v1.2.9** supports 64-bit DST builds **768736, 768513 and 765779**. Each platform package selects the matching game build at startup. Use the Windows package for the client, hosted worlds, Windows dedicated servers and Proton on Linux or Steam Deck. Use the Linux server package for native dedicated servers.
 
 Keep your client and server on matching game versions. An unknown build runs with the game's original Lua runtime.
 
@@ -41,6 +44,7 @@ Tested builds (all default settings): Vanilla DST (Build 765779), HyperCore Serv
 
 ## Compatibility
 
+- **High-refresh FPS unlock & native C++ animation interpolation**: Built-in client frame-rate unlocker (Monitor VSync, menu presets 75–240 FPS, explicit 30–1000 FPS via env/Lua API, or Uncapped, with 60 reserved for stock pacing and 30 Hz world simulation kept 100% intact) paired with native C++ sub-frame skeletal/element animation tweening, configurable directly in the in-game mod settings.
 - **Encrypted & large mods**: Supports encrypted, obfuscated, and giant content mods (such as *Island Adventures*, *Dengxian*, *Functional Medal*, *Xuan'er*, and *Tropical Experience*) out of the box ([Tested Encrypted Mods List](docs/encrypted-mods.md#tested-encrypted-mods)).
 - **DontStarveLuaJIT2 plugin compatibility**: Client-side drop-in support for popular DLJ2 plugins (such as *Fast Loading*, *Chinese IME Compat*, *DST Animation Interpolation*, and *FmodLimit*; off by default on dedicated servers, configurable via `STARVEJIT_DST_PLUGINS=0|1`).
 - **Saves & worldgen**: Same world generation and save format as Vanilla; safe to install or remove at any time.
@@ -64,15 +68,18 @@ Tested builds (all default settings): Vanilla DST (Build 765779), HyperCore Serv
 
 A single installation accelerates both the 64-bit DST Client and local Self-Hosted worlds (Master + Caves).
 
-- **Install / Update** (quit DST first, then pick any method — **Methods 1 & 2 auto-detect your DST folder across all drives with zero path hunting**):
+- **Install / Update** (stop DST and any running local Windows Dedicated Server processes first, then pick any method — **Methods 1 & 2 auto-detect your DST folder across all drives with zero path hunting**):
   1. **PowerShell one-liner (Recommended, zero path hunting, no unzip)**: Press `Win + X` → **Terminal / PowerShell** and run (reuses local [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) files if subscribed; otherwise downloads & SHA-256-verifies the latest release from GitHub):
      ```powershell
      irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex
      ```
-  2. **Extract ZIP anywhere & double-click (zero path hunting)**: Download `StarveJIT-*-win64-dst.zip` from [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest), **extract it to your Desktop or Downloads folder**, and double-click **`install_windows.bat`** (automatically scans all drives and Steam libraries to locate DST).
-  3. **Open Workshop folder quickly via Steam UI (mouse-only)**: After subscribing to [StarveJIT on Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361), right-click **Don't Starve Together** in your Steam Library → **Manage → Browse local files**, click **`steamapps`** in the File Explorer address bar, open **`workshop\content\322330\3853257361\`**, and double-click **`install_windows.bat`** (or manually copy `dbghelp.dll` and the `StarveJIT\` folder from `bin64\` into `<DST>\bin64\`).
+     *(Scope note: Without `-DstDir`, the online PowerShell command updates **every** detected 64-bit DST installation on the machine — both the Client and any Windows Dedicated Server — so stop all affected client/server processes first. To target a single installation only, run: `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1))) -DstDir "C:\Path\To\Don't Starve Together"`.)*
+  2. **Extract ZIP anywhere & double-click (zero path hunting, single target)**: Download `StarveJIT-*-win64-dst.zip` from [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest), **extract it to your Desktop or Downloads folder**, and double-click **`install_windows.bat`** (scans all Steam libraries and prioritizes the Client).
+  3. **Open Workshop folder quickly via Steam UI (mouse-only)**: After subscribing to [StarveJIT on Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361), right-click **Don't Starve Together** in your Steam Library → **Manage → Browse local files**, click **`steamapps`** in the File Explorer address bar, open **`workshop\content\322330\3853257361\`**, and double-click **`install_windows.bat`**. *(For a manual install: back up any pre-existing `<DST>\bin64\dbghelp.dll` first, then copy `dbghelp.dll` and the three reporter files `StarveJITReporter.exe`, `dsn.txt`, `reporter.version` into `<DST>\bin64\` and `<DST>\bin64\StarveJIT\`.)*
   - Launch 64-bit DST and enable the companion mod to confirm the engine status on the main menu.
-- **Uninstall**: Quit DST and double-click **`uninstall_windows.bat`** — or right-click DST in Steam → **Manage → Browse local files**, open `bin64\`, and delete **`dbghelp.dll`** and **`StarveJIT\`**.
+- **Uninstall**:
+  - **If you installed with a script**: Quit DST (and any affected Dedicated Server processes) and run the matching uninstaller so backed-up DLLs (`dbghelp.dll.bak`) are restored and unrelated files are preserved — double-click **`uninstall_windows.bat`**, or run `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1))) -Uninstall` (add `-DstDir "C:\Path\To\Don't Starve Together"` to target a single folder).
+  - **If you installed manually**: Quit DST, remove only the `dbghelp.dll` and the three StarveJIT reporter files you copied, and restore any `dbghelp.dll` you backed up beforehand (do not delete `bin64\StarveJIT\` as a whole if other files exist inside it).
 - **Diagnostics & AV false positives**: If installation or startup fails, run `diagnose_windows.bat` to generate and upload a diagnostic report (or `diagnose_windows.bat --no-upload` to save locally only). Some antivirus tools may flag the unsigned `dbghelp.dll` proxy; verify the release SHA-256 checksums or build from source.
 
 ---
@@ -82,13 +89,13 @@ A single installation accelerates both the 64-bit DST Client and local Self-Host
 The 64-bit Windows Dedicated Server (`dontstarve_dedicated_server_nullrenderer_x64.exe`) uses the exact same Windows bundle (`StarveJIT-*-win64-dst.zip` or Workshop `3853257361\bin64\`).
 
 - **Install / Update** (stop all Master / Caves server processes first):
-  - **Manual copy (Recommended for SteamCMD / panel servers)**: Copy **`dbghelp.dll`** and the entire **`StarveJIT\`** folder from `StarveJIT-*-win64-dst.zip` (or Workshop `3853257361\bin64\`) into `<ServerDir>\bin64\` (next to `dontstarve_dedicated_server_nullrenderer_x64.exe`), then start your 64-bit server as usual.
-  - **Scripted install to a specific server folder**: Drag and drop `<ServerDir>` directly onto **`install_windows.bat`**, or run in a terminal:
+  - **Scripted install to a specific server folder (Recommended, backs up any prior DLL)**: Drag and drop `<ServerDir>` directly onto **`install_windows.bat`**, or run in a terminal:
     ```bat
     install_windows.bat "C:\Path\To\DSTServer"
     ```
-    *(Note: When both the DST Client and Dedicated Server are installed on the same PC, double-clicking `install_windows.bat` without an argument prioritizes the Client — pass or drag the server directory, or copy `dbghelp.dll` + `StarveJIT\` manually.)*
-- **Uninstall**: Stop the server, drag `<ServerDir>` onto `uninstall_windows.bat` (or run `uninstall_windows.bat "C:\Path\To\DSTServer"`), or delete `<ServerDir>\bin64\dbghelp.dll` and `<ServerDir>\bin64\StarveJIT\`.
+    *(Note: Double-clicking `install_windows.bat` without an argument updates one installation and prioritizes the Client, whereas the online PowerShell one-liner updates all detected Client and Server installations unless narrowed with `-DstDir "C:\Path\To\DSTServer"`.)*
+  - **Manual copy (for scriptless panel hosts)**: Back up any pre-existing `<ServerDir>\bin64\dbghelp.dll` first, then copy **`dbghelp.dll`** and the three reporter files under **`StarveJIT\`** from `StarveJIT-*-win64-dst.zip` (or Workshop `3853257361\bin64\`) into `<ServerDir>\bin64\` (next to `dontstarve_dedicated_server_nullrenderer_x64.exe`).
+- **Uninstall**: Stop the server. If installed via script, drag `<ServerDir>` onto `uninstall_windows.bat` (or run `uninstall_windows.bat "C:\Path\To\DSTServer"`) so any backup DLL is restored; only if you installed manually, remove the files you copied and restore any saved `dbghelp.dll` (do not blanket-delete unrelated files in `StarveJIT\`).
 
 ---
 
@@ -162,7 +169,9 @@ make test       # Run automated test suite
 Useful environment variables (Windows & Linux; see [docs/env-vars.md](docs/env-vars.md) for the full reference):
 - `STARVEJIT_DST_DISABLE=1` — bypass injection and run Vanilla without uninstalling
 - `STARVEJIT_DST_JIT=0` — disable JIT compilation (interpreter mode only)
-- `STARVEJIT_DST_OPT_ANIM_MESH_CACHE=1` — test animation caching on Windows or Proton. It is off by default. Check layered animations and translucent effects when evaluating it.
+- `STARVEJIT_DST_CLIENT_FPS=<mode>` — override client target FPS (`60` stock default / `auto` / `30..1000` / `uncapped`)
+- `STARVEJIT_DST_ANIM_TWEEN=auto|on|off` — control native C++ sub-frame animation interpolation
+- `STARVEJIT_DST_OPT_ANIM_MESH_CACHE=1` — test animation mesh caching on Windows or Proton (off by default)
 - `STARVEJIT_REPORTS=0` — disable crash reporting for this process (required during local dev/testing)
 
 Contributor & agent docs: [AGENTS.md](AGENTS.md) (architecture map, footguns & test matrix) · [REQUIREMENTS.md](REQUIREMENTS.md) · [docs/updating-dst-build.md](docs/updating-dst-build.md) · [docs/windows-crash-reporting.md](docs/windows-crash-reporting.md)

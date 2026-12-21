@@ -1,4 +1,4 @@
-StarveJIT v1.2.8 — Installation Guide / 安装说明
+StarveJIT v1.2.9 — Installation Guide / 安装说明
 
 故障上报默认开启。游戏或专服发生故障时，向 Sentry 发送未经隐私过滤的日志、Lua 局部变量、模组、硬件、运行数据，以及 Windows / Proton 小型转储或 Linux 调用栈。可能包含聊天、个人信息和内存片段。关闭可设置 STARVEJIT_REPORTS=0，Proton 启动选项使用 STARVEJIT_REPORTS=0 %command%。
 
@@ -13,10 +13,10 @@ https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md
 本模组包含适用于《饥荒联机版》（Build 768736 / 768513 / 765779，64位）的原生加速文件：
 
 1. Windows 客户端 / 自建房 / 专用服：
-   - 安装：双击运行 install_windows.bat
-   - 卸载：双击运行 uninstall_windows.bat
+   - 安装：双击运行 install_windows.bat（专服目录可直接拖到 install_windows.bat 上）
+   - 卸载：由脚本安装时请双击运行 uninstall_windows.bat 以恢复原备份 DLL 并保留无关文件
    - 安装或启动失败时，可双击 diagnose_windows.bat。它会自动向 Sentry 上传系统信息和日志，可能包含个人信息。上传成功后，请分享诊断编号。仅在本地保存报告请运行 diagnose_windows.bat --no-upload。
-   - （手动方式：将 bin64\dbghelp.dll 和 bin64\StarveJIT 目录复制到游戏根目录的 bin64\ 文件夹）
+   - （纯手动方式：复制前先备份目标 bin64\ 中已有的 dbghelp.dll（如有），再将 bin64\dbghelp.dll 及 bin64\StarveJIT 下的三个上报文件复制过去；手动移除时仅删除当初复制的文件并恢复备份，切勿整目录强删其他无关文件）
 
 2. Linux / Steam Deck (Proton) 客户端：
    - 需要 Bash 和 Python 3.8+。先用 Proton 启动游戏一次并退出。
@@ -37,10 +37,10 @@ This mod bundles StarveJIT native binaries for Don't Starve Together
 (Build 768736 / 768513 / 765779, 64-bit):
 
 1. Windows Client / Self-Hosted / Dedicated Server:
-   - Install:   Double-click install_windows.bat
-   - Uninstall: Double-click uninstall_windows.bat
+   - Install:   Double-click install_windows.bat (or drag a Dedicated Server folder onto install_windows.bat)
+   - Uninstall: If installed via script, run uninstall_windows.bat so any backed-up DLL is restored and unrelated files are kept
    - If installation or startup fails, double-click diagnose_windows.bat. It uploads system details and logs to Sentry automatically. These may contain personal data. Share the Report ID after a successful upload. To save a local report only, run diagnose_windows.bat --no-upload.
-   - (Manual: copy bin64\dbghelp.dll and the bin64\StarveJIT folder into <DST>\bin64\)
+   - (Manual: back up any pre-existing <DST>\bin64\dbghelp.dll first, then copy bin64\dbghelp.dll and the three reporter files under bin64\StarveJIT; to remove a manual copy, delete only the files you copied and restore any backup — never blanket-delete unrelated files)
 
 2. Linux / Steam Deck (Proton):
    - Requires Bash and Python 3.8+. Start DST once with Proton, then quit.

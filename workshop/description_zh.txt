@@ -1,7 +1,7 @@
 [h1]StarveJIT[/h1]
 
 面向《饥荒联机版》的高性能优化引擎——显著提升帧率与稳定性，兼容主流加密模组、超大型模组与常见 LuaJIT 插件生态。
-适配版本：[b]DST Build 768736 / 768513 / 765779（64位）[/b]（Windows 客户端及自建房 / Linux & Steam Deck / Linux 专用服务器）｜当前版本：[b]v1.2.8[/b]
+适配版本：[b]DST Build 768736 / 768513 / 765779（64位）[/b]（Windows 客户端及自建房 / Linux & Steam Deck / Linux 专用服务器）｜当前版本：[b]v1.2.9[/b]
 
 [h2]性能对比[/h2]
 测试场景：同屏常驻 1,504 个持续活跃实体（781 只多阵营无敌混战生物、50 座持续开火的眼球炮塔、38 台供电运行的投石机、375 只高频移动生物、50 座龙蝇火炉及浆果丛/花丛；无灭火、无冰冻、零减员）。生成后预热 10 秒，连续采集 20 秒纯稳态数据，同脚本各测 3 轮取中位数：
@@ -70,37 +70,37 @@
 
 [h2]兼容性[/h2]
 [list]
+[*]内置客户端高刷帧率解锁（跟随显示器垂直同步 / 75~240 帧 / 无上限，保持 30Hz 世界逻辑不变）与原生 C++ 骨骼/图层子帧动画补帧，可在模组配置中一键开关。
 [*]兼容加密/混淆模组与超大型内容模组，无需额外开关；实测可正常运行《岛屿冒险》《璇儿》《登仙》《能力勋章》《热带体验》《行为排队》《连锁采集》等模组。
 [*]原生兼容常见 DontStarveLuaJIT2 插件生态，客户端即装即用《快速加载》《中文输入法兼容》《DST动画补帧》《FmodLimit》等热门插件（专用服默认关闭，可通过环境变量开关）。
-[*][b]暂不兼容（请勿混装）：[/b]其他底层引擎/帧率注入器，包括 [b]DontStarveLuaJIT2[/b]、[b]HyperSmooth[/b]（Pure / Pro）、[b]HyperCore[/b]（使用 StarveJIT 前请先关闭对应模组并删除游戏 [b]bin64/[/b] 目录残留的 [b]dinput8.dll[/b]、[b]winmm.dll[/b]、[b]iphlpapi.dll[/b] 等代理文件，混装易导致 Hook 冲突、掉帧或闪退）；以及依赖特定原生内存布局的插件 [b]《无卡顿加载》[/b]（会自动安全跳过）。后续会逐步兼容。
+[*][b]暂不兼容（请勿混装）：[/b]其他底层引擎/帧率注入器，包括 [b]DontStarveLuaJIT2[/b]、[b]HyperSmooth[/b]（Pure / Pro）、[b]HyperCore[/b]（请先关闭对应模组并删除游戏 [b]bin64/[/b] 目录残留的 [b]dinput8.dll[/b]、[b]winmm.dll[/b]、[b]iphlpapi.dll[/b] 等文件）；以及插件 [b]《无卡顿加载》[/b]（会自动安全跳过）。
 [*]世界种子与存档格式和原版一致，随时安装或卸载不影响已有存档。
 [*]纯客户端伴生模组，联机队友无需订阅；单次安装同时作用于客户端和本地自建房（地上 + 洞穴）。
 [*]不修改游戏本体文件；游戏版本更新后若暂未适配，会自动回退至原版运行。
 [/list]
 
 [h2]安装与更新[/h2]
-订阅本模组并等待 Steam 下载完成，[b]先退出游戏[/b]，任选以下一种方式完成安装（[b]更新版本时退出游戏重新运行一次即可覆盖更新，无需先卸载[/b]）：
+订阅本模组并等待下载完成，[b]先退出游戏（及同机 Windows 专服进程）[/b]，任选一种方式安装（[b]更新版本时退出并重跑一次安装脚本即可覆盖，无需先卸载[/b]）：
 [olist]
-[*][b]一行命令自动安装（推荐，免找目录）：[/b]Windows 按 [b]Win + X[/b] 打开「终端 / PowerShell」，粘贴回车：
+[*][b]一行命令自动安装（推荐，免找目录）：[/b]Windows 按 [b]Win + X[/b] 打开「终端 / PowerShell」粘贴回车（默认更新本机所有检测到的 64 位客户端与专服，仅指定单目录可加 [b]-DstDir "路径"[/b]）：
 [b]irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex[/b]
-（Linux / Steam Deck Proton 运行：[b]curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --proton[/b]；脚本会自动定位游戏目录并直接复用已订阅的本地工坊文件。）
-[*][b]从 Steam 快捷跳转工坊目录安装（纯鼠标操作）：[/b]在 Steam 库右键《Don't Starve Together》→ [b]管理 → 浏览本地文件[/b]，点击资源管理器上方地址栏中的 [b]steamapps[/b] 退回上级，依次进入 [b]workshop\content\322330\3853257361\[/b]，Windows 双击 [b]install_windows.bat[/b]（Proton 运行 [b]bash install_proton.sh[/b]）。
-[*][b]独立压缩包双击即装（免找目录）：[/b]从 [url=https://github.com/f1sherb0y/StarveJIT/releases/latest]GitHub Releases[/url]（或游戏主菜单右下角点击 [b]StarveJIT[/b] →「备用下载」）下载 [b]StarveJIT-*-win64-dst.zip[/b]，解压到桌面任意位置双击 [b]install_windows.bat[/b] 自动识别游戏目录安装。
+（Linux / Steam Deck Proton 运行：[b]curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --proton[/b]；自动定位游戏目录并复用已订阅的本地工坊文件。）
+[*][b]从 Steam 快捷打开工坊目录（纯鼠标）：[/b]Steam 库右键《Don't Starve Together》→ [b]管理 → 浏览本地文件[/b]，点击地址栏 [b]steamapps[/b] 进入 [b]workshop\content\322330\3853257361\[/b]，Windows 双击 [b]install_windows.bat[/b]（Proton 运行 [b]bash install_proton.sh[/b]）。
+[*][b]独立压缩包安装：[/b]从 [url=https://github.com/f1sherb0y/StarveJIT/releases/latest]GitHub Releases[/url] 下载 [b]StarveJIT-*-win64-dst.zip[/b]，解压到任意位置双击 [b]install_windows.bat[/b]。
 [/olist]
 安装后打开 64 位游戏并启用本模组，即可在主菜单右下角确认引擎版本。
-手动安装：将工坊目录 [b]bin64/[/b]（或压缩包）中的 [b]dbghelp.dll[/b] 和整个 [b]StarveJIT/[/b] 目录复制到游戏根目录的 [b]bin64/[/b]。
-卸载：退出游戏后运行 [b]uninstall_windows.bat[/b]（Proton 运行 [b]bash uninstall_proton.sh[/b]）；或直接在 Steam 库右键游戏 → [b]管理 → 浏览本地文件[/b]，进入 [b]bin64/[/b] 删除 [b]dbghelp.dll[/b] 与 [b]StarveJIT/[/b]。
+卸载：由脚本安装时请退出游戏后运行对应卸载脚本（[b]uninstall_windows.bat[/b] / [b]install.ps1 -Uninstall[/b]，Proton 运行 [b]bash uninstall_proton.sh[/b]）以恢复备份 DLL 与注册表并保留无关文件；纯手动安装前请先备份已有 [b]dbghelp.dll[/b]，移除时仅删除当初手动复制的文件并恢复备份（切勿盲目删除其他无关文件）。
 
 [h2]故障上报与隐私说明[/h2]
 故障上报默认开启。游戏或专服发生故障时，向 Sentry 发送未经隐私过滤的日志、Lua 局部变量、模组、硬件、运行数据，以及 Windows / Proton 小型转储或 Linux 调用栈。可能包含聊天、个人信息和内存片段。关闭可设置 [b]STARVEJIT_REPORTS=0[/b]，Proton 启动选项使用 [b]STARVEJIT_REPORTS=0 %command%[/b]。
 详细说明与关闭方法：[url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
 
 [h2]更新日志[/h2]
-[b]v1.2.8[/b]　2026-12-19
+[b]v1.2.9[/b]　2026-12-20
 [list]
-[*]支持冬季盛宴 [b]DST Build 768736 / 768513（64位）[/b]（Windows 客户端、自建房地上+洞穴、Proton 及 Windows / Linux 专用服务器）。
-[*]修复 Windows 64 位嵌套回调（如 [b]pcall[/b] 内 [b]string.gsub[/b] 报错）异常捕获丢失问题，并验证地上与洞穴跨世界存档一致性。
-[*]对齐 Build 768513 的物理组件、动画组件、Transform 代理校验与重复网络变量诊断行为，重构多版本符号架构以加快后续游戏更新适配。
+[*]新增客户端高刷帧率解锁（垂直同步 / 75~240 帧 / 无上限，保持 30Hz 世界逻辑不变）与原生 C++ 骨骼/图层子帧动画补帧，支持动画插件自动避让移交。
+[*]新增简繁中文、英文、韩文多语言伴生模组配置与引擎更新能力检测提示。
+[*]同时支持 [b]DST Build 768736 / 768513 / 765779（64位）[/b] 客户端、自建房、Proton 与专用服务器。
 [/list]
 历史版本更新记录与详细技术说明请查看 [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url]。
 

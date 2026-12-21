@@ -1079,67 +1079,123 @@ static void test_anim_mesh_cache(void)
 }
 
 /* Simulate a plugin taking over after the loader has captured a Build.
-** Either patch may have a new owner, in which case neither may be changed. */
+** All active sites (DrawAnimFrame, child loop, and mesh_matrix) belong to one
+** atomic handoff: any foreign modification or VirtualProtect failure on any
+** site must refuse handoff without mutating the remaining owned sites. */
 static void test_mesh_plugin_handoff(void)
 {
   static const uint8_t original[] = {0x4c,0x89,0x4c,0x24,0x20,0x4c,0x89,0x44,0x24,0x18};
   static const uint8_t jump[] = {0xe9,1,2,3,4};
+  static const uint8_t mat_jump[] = {0xe9,5,6,7,8};
+  const uint8_t *mat_orig = sj_anim_tween_checks[SJ_CHECK_ANIM_TWEEN_MESH_MATRIX].sig;
   uintptr_t base = g_opt_exe_base, manager = (uintptr_t)mesh.buffer;
   draw_anim_frame_fn draw = g_orig_draw_anim_frame;
+  tween_mesh_matrix_fn orig_mat = g_orig_mesh_matrix;
   void *(*fast)(void *, void *, void *) = g_mesh_fast;
   void (*upload)(void *, void *, int, const float *) = g_mesh_upload;
   int advance = g_mesh_child_advance;
   LONG enabled = g_mesh_enabled, generation = g_mesh_generation;
+  LONG yielded_saved = g_tween_yielded;
   uint8_t redirect[sizeof(g_draw_redirect)], step[sizeof(g_child_step)];
+  uint8_t mat_redirect[sizeof(g_matrix_redirect)];
   uint8_t *image = VirtualAlloc(NULL, g_cli_rvas->size_of_image, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-  uint8_t *site, *child;
+  uint8_t *site, *child, *mat;
   DWORD old;
   MEMORY_BASIC_INFORMATION info;
   CHECK(image != NULL);
   if (!image) return;
   memcpy(redirect, g_draw_redirect, sizeof(redirect));
   memcpy(step, g_child_step, sizeof(step));
+  memcpy(mat_redirect, g_matrix_redirect, sizeof(mat_redirect));
   g_opt_exe_base = (uintptr_t)image;
   site = image + g_cli_rvas->draw_anim_frame;
   child = image + g_cli_rvas->mesh_child_loop;
+  mat = image + g_cli_rvas->mesh_matrix;
   memcpy(site, original, sizeof(original));
   memcpy(site, jump, sizeof(jump));
   memcpy(g_draw_redirect, jump, sizeof(jump));
   memcpy(child, sj_sig_mesh_child_loop, sizeof(sj_sig_mesh_child_loop));
   g_mesh_child_advance = sj_install_child_advance();
   CHECK(g_mesh_child_advance);
+  memcpy(mat, mat_orig, 16);
+  memcpy(mat, mat_jump, sizeof(mat_jump));
+  memcpy(g_matrix_redirect, mat_jump, sizeof(mat_jump));
+  g_orig_mesh_matrix = (tween_mesh_matrix_fn)(uintptr_t)1;
   g_orig_draw_anim_frame = mesh_original;
   g_mesh_fast = mesh_lookup;
   g_mesh_upload = mesh_upload;
   g_mesh_enabled = 1;
+  InterlockedExchange(&g_tween_yielded, 0);
   memset(mesh.build, 0, sizeof(mesh.build));
   memcpy(mesh.renderer + 0x1a8, &manager, sizeof(manager));
   mesh_capture();
   CHECK(g_source_bytes && !sj_mesh_fast_hook(mesh.build, mesh.frame, mesh.renderer));
+
+  /* 1. Foreign byte on any of draw, child, or matrix refuses the whole handoff. */
   site[4] ^= 1;
-  sj_dst_opt_win64_yield_draw_anim_frame();
-  CHECK(site[4] != jump[4] && !memcmp(child, g_child_step, sizeof(g_child_step)));
+  CHECK_EQ(sj_dst_opt_win64_yield_draw_anim_frame(), 0);
+  CHECK(site[4] != jump[4] && !memcmp(child, g_child_step, sizeof(g_child_step)) &&
+        !memcmp(mat, mat_jump, sizeof(mat_jump)) && g_tween_yielded == 0);
   site[4] ^= 1;
+
   child[3] ^= 1;
-  sj_dst_opt_win64_yield_draw_anim_frame();
-  CHECK(child[3] != g_child_step[3] && !memcmp(site, jump, sizeof(jump)));
+  CHECK_EQ(sj_dst_opt_win64_yield_draw_anim_frame(), 0);
+  CHECK(child[3] != g_child_step[3] && !memcmp(site, jump, sizeof(jump)) &&
+        !memcmp(mat, mat_jump, sizeof(mat_jump)) && g_tween_yielded == 0);
+  child[3] ^= 1;
+
+  mat[2] ^= 1;
+  CHECK_EQ(sj_dst_opt_win64_yield_draw_anim_frame(), 0);
+  CHECK(mat[2] != mat_jump[2] && !memcmp(site, jump, sizeof(jump)) &&
+        !memcmp(child, g_child_step, sizeof(g_child_step)) && g_tween_yielded == 0);
   CHECK(g_mesh_enabled && g_mesh_child_advance && g_source_bytes);
-  child[3] ^= 1;
+  mat[2] ^= 1;
+
+  /* 2. Simulated VirtualProtect failure on draw, child, or matrix leaves all 3
+        sites intact, rolls back page protections, and keeps yielded == 0. */
   CHECK(VirtualProtect(site, sizeof(jump), PAGE_EXECUTE_READ, &old));
-  sj_dst_opt_win64_yield_draw_anim_frame();
+  CHECK(VirtualProtect(mat, sizeof(mat_jump), PAGE_EXECUTE_READ, &old));
+  {
+    const void *fail_targets[3] = { site, child, mat };
+    size_t fi;
+    for (fi = 0; fi < 3; fi++) {
+      g_sj_test_handoff_fail_site = fail_targets[fi];
+      CHECK_EQ(sj_dst_opt_win64_yield_draw_anim_frame(), 0);
+      CHECK(!memcmp(site, jump, sizeof(jump)));
+      CHECK(!memcmp(child, g_child_step, sizeof(g_child_step)));
+      CHECK(!memcmp(mat, mat_jump, sizeof(mat_jump)));
+      CHECK(g_mesh_enabled && g_mesh_child_advance && g_source_bytes && g_tween_yielded == 0);
+      CHECK(VirtualQuery(site, &info, sizeof(info)) == sizeof(info));
+      CHECK_EQ(info.Protect, PAGE_EXECUTE_READ);
+      CHECK(VirtualQuery(mat, &info, sizeof(info)) == sizeof(info));
+      CHECK_EQ(info.Protect, PAGE_EXECUTE_READ);
+    }
+    g_sj_test_handoff_fail_site = NULL;
+  }
+
+  /* 3. Complete atomic handoff restores all 3 prologues and protections. */
+  CHECK_EQ(sj_dst_opt_win64_yield_draw_anim_frame(), 1);
   CHECK(VirtualQuery(site, &info, sizeof(info)) == sizeof(info));
+  CHECK_EQ(info.Protect, PAGE_EXECUTE_READ);
+  CHECK(VirtualQuery(mat, &info, sizeof(info)) == sizeof(info));
   CHECK_EQ(info.Protect, PAGE_EXECUTE_READ);
   CHECK(!memcmp(site, original, sizeof(original)));
   CHECK(!memcmp(child, sj_sig_mesh_child_loop, sizeof(sj_sig_mesh_child_loop)));
-  CHECK(!g_mesh_enabled && !g_mesh_child_advance && !g_source_bytes);
+  CHECK(!memcmp(mat, mat_orig, 16));
+  CHECK(!g_mesh_enabled && !g_mesh_child_advance && !g_source_bytes && g_tween_yielded == 1);
   CHECK(g_orig_draw_anim_frame == mesh_original);
   CHECK(sj_mesh_fast_hook(mesh.build, mesh.frame, mesh.renderer) == mesh.frame);
   mesh_capture();
   CHECK(!g_source_bytes);
-  sj_dst_opt_win64_yield_draw_anim_frame();
+  CHECK_EQ(sj_dst_opt_win64_yield_draw_anim_frame(), 1);
   CHECK_EQ(g_mesh_generation, generation + 1);
-  /* With only BoneTrim installed the child site is outside our ownership. */
+
+  /* 4. With only BoneTrim installed, child and matrix sites stay outside ownership. */
+  InterlockedExchange(&g_tween_yielded, 0);
+  g_orig_mesh_matrix = NULL;
+  g_matrix_redirect[0] = 0;
   CHECK(VirtualProtect(site, sizeof(jump), PAGE_READWRITE, &old));
+  CHECK(VirtualProtect(mat, sizeof(mat_jump), PAGE_READWRITE, &old));
   memcpy(site, jump, sizeof(jump));
   memcpy(g_draw_redirect, jump, sizeof(jump));
   /* The call sites share a page on 765779 but span two pages on 768513. */
@@ -1147,18 +1203,24 @@ static void test_mesh_plugin_handoff(void)
   CHECK_EQ(info.Protect, PAGE_READWRITE);
   CHECK(VirtualProtect(child, 1, PAGE_READWRITE, &old));
   child[0] = 0xcc;
-  sj_dst_opt_win64_yield_draw_anim_frame();
-  CHECK(!memcmp(site, original, sizeof(original)) && child[0] == 0xcc);
+  mat[0] = 0xcc;
+  CHECK_EQ(sj_dst_opt_win64_yield_draw_anim_frame(), 1);
+  CHECK(!memcmp(site, original, sizeof(original)) && child[0] == 0xcc && mat[0] == 0xcc);
   CHECK_EQ(g_mesh_generation, generation + 1);
+
+  g_sj_test_handoff_fail_site = NULL;
   g_mesh_generation = generation;
   g_mesh_enabled = enabled;
   g_mesh_child_advance = advance;
+  InterlockedExchange(&g_tween_yielded, yielded_saved);
   g_orig_draw_anim_frame = draw;
+  g_orig_mesh_matrix = orig_mat;
   g_mesh_fast = fast;
   g_mesh_upload = upload;
   g_opt_exe_base = base;
   memcpy(g_draw_redirect, redirect, sizeof(redirect));
   memcpy(g_child_step, step, sizeof(step));
+  memcpy(g_matrix_redirect, mat_redirect, sizeof(mat_redirect));
   CHECK(VirtualFree(image, 0, MEM_RELEASE));
 }
 

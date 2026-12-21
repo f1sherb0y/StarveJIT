@@ -2,6 +2,22 @@
 
 All notable changes to **StarveJIT** will be documented in this file.
 
+## [1.2.9] - 2026-12-20
+
+Built-in Win64 / Proton **Client High-Refresh FPS Unlock (Opt 9)** and **Native C++ Sub-Frame Animation Interpolation (Opt 10)**, multi-language Steam Workshop localization (`EN` / `ZH-CN` / `ZH-TW` / `KO`), scoped & atomic animation plugin handoff, and Workshop publisher / upgrade / removal safety hardening for **Don't Starve Together builds `768736`, `768513` and `765779` (64-bit)**.
+
+- **Upgrade note**: Recommended for all Windows and Proton client users — unlocks high-refresh display pacing (`Match Monitor VSync`, `30–1000 FPS`, `Uncapped`) and native C++ sub-frame skeletal/element animation tweening while keeping 30 Hz world simulation and saves 100% identical to Vanilla. Quit DST (and any local Windows Dedicated Server shards if using the online PowerShell installer) and re-run the installer (`install_windows.bat` / `install.ps1` or `bash install_proton.sh`) to update `<DST>/bin64/dbghelp.dll` in place.
+- **Win64 / Proton Client High-Refresh FPS Unlock & EGL VSync Control (Opt 9, `dst/opt/win64_client/sj_fps_tween_{kernels,win64}.h`, `dst/inject/sj_dst_inject_win64.c`)**:
+  - Added monitor-refresh VSync pacing (`auto` / `-1`), explicit `30–1000 FPS` targets, and `uncapped` (`0`, 1,000 FPS ceiling) with automatic 30 FPS throttling in Netbook Mode or when minimized, proportional `NetPace` & per-frame Lua GC slice scaling above 60 FPS, `EGLBoolean`-verified `eglSwapInterval` commit with bounded retries & surface-recreation re-application, and strict finite/integral Lua numeric validation.
+- **Native C++ Sub-Frame Skeletal/Element Animation Interpolation (Opt 10, `dst/opt/win64_client/sj_fps_tween_{kernels,win64}.h`, `dst/opt/win64_client/04_opt7_8_bloom_gles2_init.inc`)**:
+  - Added 32-bit FP32 polar-basis 2D affine bone/element interpolation across both the GPU `FastAnim` uniform path and the CPU per-element `mesh_matrix` path (including recursive child attachments, joint-socket sprite swaps, and `UniformCache=0` FP16 scratch fallback).
+  - Fixed a repeated hold when DST removes a cycle from the animation clock. The renderer follows animation speed, local and replicated pauses, world pause and `AnimateWhilePaused` across render passes. It handles seeks and off-screen gaps and retains the single-sweep matching path for frame-swapped sprites.
+  - Minimized windows throttle to 30 FPS without changing the graphics driver’s swap interval. Restoring the window applies pending VSync settings with a fresh retry budget and clears obsolete failures.
+  - The renderer hands control to `dst_animation_tween` or `workshop-3844633071`. Other plugins can use words such as “animation” in their names without disabling interpolation or the mesh cache.
+  - The client companion now refreshes the two storm overlays when a direct sandstorm-to-lunar-storm transition leaves the storm strength unchanged.
+- **Workshop Companion, Localization & Publisher Hardening (`workshop/`, `tools/release/publish_workshop.py`)**:
+  - Added full Simplified Chinese, Traditional Chinese, English, and Korean localization (`modinfo_{chs,cht}.lua`, third-party language-pack locale detection in `modmain.lua`, and localized Workshop descriptions), missing native capability detection when an older `dbghelp.dll` is loaded, safe scripted vs manual uninstall guidance, and metadata-preserving `--descriptions-only` / partial-failure reporting in `publish_workshop.py`.
+
 ## [1.2.8] - 2026-12-19
 
 Support for **Don't Starve Together builds `768736`, `768513` and `765779` (64-bit)** across Linux x86-64 Dedicated Server, Windows x86-64 Dedicated Server, Windows x86-64 Client / Self-Hosted, and Proton, centralized multi-build profile & static verification architecture (`dst/builds/<build>/` + `tools/dst_build/`), and Win64 SEH nested callback unwind & cross-shard save parity fixes.

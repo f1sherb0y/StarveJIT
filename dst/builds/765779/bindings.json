@@ -19647,6 +19647,8 @@
       "iat_glUniformMatrix4fv",
       "iat_glUniform1fv",
       "iat_glUseProgram",
+      "iat_eglSwapBuffers",
+      "iat_eglSwapInterval",
       "mesh_set_stencil",
       "mesh_can_upload",
       "mesh_resource",
@@ -19670,7 +19672,10 @@
       "mesh_shader",
       "mesh_bloom_shader",
       "mesh_tick",
-      "mesh_draws"
+      "mesh_draws",
+      "anim_release",
+      "anim_read_playback",
+      "vtbl_comp_animstate"
     ],
     "rvas": {
       "rm3_on_frame_packet": "0x393ad0",
@@ -19810,7 +19815,22 @@
       "mesh_bloom_shader": "0x5b3438",
       "mesh_tick": "0x67eac8",
       "mesh_draws": "0x6233b8",
-      "mesh_draw_counter": "0x0f3401"
+      "mesh_draw_counter": "0x0f3401",
+      "iat_eglSwapBuffers": "0x4bb4d8",
+      "iat_eglSwapInterval": "0x4bb4e0",
+      "game_set_netbook_mode": "0x009c50",
+      "game_frame_interval_store": "0x009c70",
+      "sim_game_ptr_load": "0x12de79",
+      "anim_render_get_frame": "0x0f40a2",
+      "anim_render_drawable_ptr": "0x0f4277",
+      "anim_def_get_frame_idx": "0x176530",
+      "anim_release": "0x0a4a90",
+      "anim_read_playback": "0x0a37d0",
+      "anim_while_paused": "0x09ce80",
+      "sim_pause_flags": "0x1085b3",
+      "anim_render_ui": "0x0fa140",
+      "sim_frame_step": "0x1085c5",
+      "anim_time_copy": "0x09eb60"
     },
     "signatures": {
       "sig_rm3_dtor": "40574883ec204889742440488d056edb",
@@ -19928,7 +19948,21 @@
       "renderbuffer_delete": "488d542438b901000000ff157c201400",
       "renderbuffer_primary_release": "8b93cc00000083faff7428488b8b80000000e8406337008b93cc000000488b8b10010000e8fe980100c783cc000000ffffffff8b93d000000083faff7428488b8b80000000e80d6337008b93d0000000488b8b10010000e8cb980100c783d0000000ffffffff",
       "mesh_child_loop": "e8b7f1ffff488bb424d0000000eb08488bb424d00000004881c320010000483b5f380f8574fcffff",
-      "mesh_draw_counter": "ff05b1ff5200440fb74c9f02440fb704"
+      "mesh_draw_counter": "ff05b1ff5200440fb74c9f02440fb704",
+      "game_set_netbook_mode": "4883ec288891d401000084d2740af30f",
+      "game_frame_interval_store": "f30f1181d001000084d2740af30f100d",
+      "sim_game_ptr_load": "488b0b488b89b800000085c00f95c2e8",
+      "anim_render_get_frame": "8b93c0000000488b8bb0000000f30f10",
+      "anim_render_drawable_ptr": "4c8b9b28010000498b4378488b482848",
+      "anim_def_get_frame_idx": "4883ec184c8bc18b493885c90f84d900",
+      "fn_anim_set_paused": "389199000000742c83b1a00000002044",
+      "fn_anim_set_dtmult": "f30f10412c0f2ec17a02740f8189a000",
+      "fn_anim_set_frame": "488b81f0000000448bca4c8bc14c8b90",
+      "anim_while_paused": "38913001000074108189a00000000001",
+      "sim_pause_flags": "807b4800750c807b49007506807b4a00",
+      "anim_render_ui": "0fb683280100008887c80000008b832c",
+      "sim_frame_step": "807b4e00742ef30f1083380200000f2f",
+      "anim_time_copy": "8b4128898218010000488b9120010000"
     },
     "vtable_checks": [
       [
@@ -19970,6 +20004,16 @@
         "renderbuffer_vtable",
         2,
         "renderbuffer_retire"
+      ],
+      [
+        "vtbl_comp_animstate",
+        0,
+        "anim_release"
+      ],
+      [
+        "vtbl_comp_animstate",
+        20,
+        "anim_read_playback"
       ]
     ],
     "iat_imports": {
@@ -20008,6 +20052,14 @@
       "iat_glUseProgram": {
         "dll": "libGLESv2.dll",
         "ordinal": 131
+      },
+      "iat_eglSwapBuffers": {
+        "dll": "libEGL.dll",
+        "ordinal": 32
+      },
+      "iat_eglSwapInterval": {
+        "dll": "libEGL.dll",
+        "ordinal": 22
       }
     },
     "render_checks": {
@@ -20093,6 +20145,27 @@
         "renderbuffer_retire_site",
         "renderbuffer_destruct",
         "renderbuffer_delete"
+      ],
+      "fps_unlock": [
+        "game_set_netbook_mode",
+        "game_frame_interval_store",
+        "sim_game_ptr_load"
+      ],
+      "anim_tween": [
+        "anim_render_get_frame",
+        "anim_render_drawable_ptr",
+        "anim_def_get_frame_idx",
+        "mesh_draw_caller",
+        "mesh_symbol",
+        "mesh_matrix",
+        "fn_anim_set_paused",
+        "fn_anim_set_dtmult",
+        "fn_anim_set_frame",
+        "anim_while_paused",
+        "sim_pause_flags",
+        "anim_render_ui",
+        "sim_frame_step",
+        "anim_time_copy"
       ]
     },
     "render_references": [

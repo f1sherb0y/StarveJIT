@@ -51,7 +51,10 @@ Boolean toggles generally treat `"0"` (or case-insensitive `0`/`false`/`off`/`no
 
 | Variable | Default | Description |
 |---|---|---|
-| `STARVEJIT_DST_CLIENT_NET_BUDGET_MS` | `5.0` | Per-frame millisecond budget for Client Opt 3 (`NetPace` packet-boundary pacing & `PhysDefer` 16-body Bullet wake slices). Set to `0` to disable Opt 3 pacing. Note: `CONSTRUCT..SERIALIZE` within a single packet always completes atomically regardless of budget. |
+| `STARVEJIT_DST_CLIENT_FPS` | unset (`60` or mod config) | Target client render/camera FPS (`60` / `default`, `auto` / `vsync` / `-1`, explicit `30..1000` such as `120`/`144`/`240`, or `uncapped` / `0` with a 1,000 FPS ceiling). When set in env, overrides Workshop mod configuration. Automatically scales `NetPace` and per-frame Lua GC slices above 60 FPS while keeping 30 Hz world simulation untouched. |
+| `STARVEJIT_DST_OPT_FPS_UNLOCK` | `1` (ON) | Set to `0` to disable Opt 9 (`libEGL.dll` `eglSwapBuffers` / `eglSwapInterval` IAT hook and `[cGame+0x1d0]` pacing). |
+| `STARVEJIT_DST_ANIM_TWEEN` | unset (`auto` or mod config) | `auto` / `2` blends when the effective pacing budget exceeds 60 FPS. `on` / `1` forces blending and `off` / `0` disables it. The renderer follows local and replicated animation pauses, playback speed and `AnimateWhilePaused`. It yields to the `dst_animation_tween` plugin or Workshop item `3844633071`. |
+| `STARVEJIT_DST_CLIENT_NET_BUDGET_MS` | `5.0` | Per-frame millisecond budget for Client Opt 3 (`NetPace` packet-boundary pacing & `PhysDefer` 16-body Bullet wake slices). Auto-scales by `60 / effective_fps` (floor `1.5 ms`) at >60 FPS unless explicitly set in env. Set to `0` to disable Opt 3 pacing. Note: `CONSTRUCT..SERIALIZE` within a single packet always completes atomically regardless of budget. |
 | `STARVEJIT_DST_OPT_BLOOM_CULL` | `1` (ON) | Set to `0` to disable Opt 7 bit-identical bloom occluder culling. |
 | `STARVEJIT_DST_OPT_UNIFORM_CACHE` | `1` (ON) | Set to `0` to disable Opt 8 GLES2 uniform value/hash cache and `fastanim_bones` trim. |
 | `STARVEJIT_DST_OPT_ANIM_MESH_CACHE` | `0` | Set to `1` to test the Windows / Proton animation mesh cache. Verify `AnimMeshCache=ON` and a first upload in the client log. Original triangle boundaries are retained. |

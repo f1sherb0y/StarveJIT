@@ -1,0 +1,108 @@
+[h1]StarveJIT[/h1]
+
+面向《饑荒聯機版》的高效能最佳化引擎——顯著提升幀率與穩定性，相容主流加密模組、超大型模組與常見 LuaJIT 外掛生態。
+適配版本：[b]DST Build 768736 / 768513 / 765779（64位元）[/b]（Windows 用戶端及自建房 / Linux & Steam Deck / Linux 專用伺服器）｜目前版本：[b]v1.2.9[/b]
+
+[h2]效能對比[/h2]
+測試場景：同畫面常駐 1,504 個持續活躍實體（781 隻多陣營無敵混戰生物、50 座持續開火的眼球砲塔、38 台供電運作的投石機、375 隻高頻移動生物、50 座龍蠅火爐及漿果叢/花叢；無滅火、無冰凍、零減員）。生成後預熱 10 秒，連續採集 20 秒純穩態資料，同腳本各測 3 輪取中位數：
+
+[table]
+[tr]
+    [th]指標[/th]
+    [th]原版[/th]
+    [th]HyperCore[/th]
+    [th]DontStarveLuaJIT2[/th]
+    [th]StarveJIT[/th]
+[/tr]
+[tr]
+    [td]伺服器幀率 (TPS)[/td]
+    [td]3.0 FPS[/td]
+    [td]3.4 FPS[/td]
+    [td]4.3 FPS[/td]
+    [td][b]31.7 FPS[/b][/td]
+[/tr]
+[tr]
+    [td]伺服器平均幀耗時[/td]
+    [td]332.7 ms[/td]
+    [td]295.6 ms[/td]
+    [td]233.8 ms[/td]
+    [td][b]31.6 ms[/b][/td]
+[/tr]
+[tr]
+    [td]伺服器 P99 耗時[/td]
+    [td]378.8 ms[/td]
+    [td]364.0 ms[/td]
+    [td]332.4 ms[/td]
+    [td][b]45.8 ms[/b][/td]
+[/tr]
+[tr]
+    [td]伺服器峰值耗時[/td]
+    [td]1000.0 ms[/td]
+    [td]765.3 ms[/td]
+    [td]365.8 ms[/td]
+    [td][b]49.2 ms[/b][/td]
+[/tr]
+[tr]
+    [td]伺服器 >100ms 幀佔比[/td]
+    [td]100% (61/61)[/td]
+    [td]100% (69/69)[/td]
+    [td]100% (87/87)[/td]
+    [td][b]0% (0/640)[/b][/td]
+[/tr]
+[tr]
+    [td]用戶端平均幀率[/td]
+    [td]45.9 FPS[/td]
+    [td]36.8 FPS[/td]
+    [td]45.5 FPS[/td]
+    [td][b]49.3 FPS[/b][/td]
+[/tr]
+[tr]
+    [td]用戶端 P99 / 峰值耗時[/td]
+    [td]33.7 / 46.1 ms[/td]
+    [td]42.0 / 53.1 ms[/td]
+    [td]32.7 / 38.9 ms[/td]
+    [td][b]27.2 / 29.5 ms[/b][/td]
+[/tr]
+[/table]
+
+測試平台：[b]ASUS TUF Gaming A14 (2025)[/b]｜CPU：AMD Ryzen AI 9 HX 370｜記憶體：32 GB｜顯示卡：NVIDIA GeForce RTX 4060 Laptop GPU（8 GB）。
+對比版本：原版 DST（Build 765779）、HyperCore Server v1.6.0-beta6 + HyperSmooth Pro v3.0.0、DontStarveLuaJIT2 v3.6.1、StarveJIT v1.0.0（均為預設設定）。
+
+[h2]相容性[/h2]
+[list]
+[*]內建用戶端高更新率幀率解鎖（跟隨顯示器垂直同步 / 75~240 幀 / 無上限，保持 30Hz 世界邏輯不變）與原生 C++ 骨骼/圖層子幀動畫補幀，可於模組設定中一鍵開關。
+[*]相容加密/混淆模組與超大型內容模組，無需額外開關；實測可正常執行《島嶼冒險》《璇兒》《登仙》《能力勳章》《熱帶體驗》《行為排隊》《連鎖採集》等模組。
+[*]原生相容常見 DontStarveLuaJIT2 外掛生態，用戶端即裝即用《快速載入》《中文輸入法相容》《DST動畫補幀》《FmodLimit》等熱門外掛（專用伺服器預設關閉，可透過環境變數開關）。
+[*][b]暫不相容（請勿混裝）：[/b]其他底層引擎/幀率注入器，包括 [b]DontStarveLuaJIT2[/b]、[b]HyperSmooth[/b]（Pure / Pro）、[b]HyperCore[/b]（使用 StarveJIT 前請先關閉對應模組並刪除遊戲 [b]bin64/[/b] 目錄殘留的 [b]dinput8.dll[/b]、[b]winmm.dll[/b]、[b]iphlpapi.dll[/b] 等代理檔案，混裝易導致 Hook 衝突、掉幀或閃退）；以及外掛 [b]《無卡頓載入》[/b]（會自動安全跳過）。
+[*]世界種子與存檔格式和原版一致，隨時安裝或移除皆不影響既有存檔。
+[*]純用戶端伴生模組，連線隊友無需訂閱；單次安裝同時作用於用戶端與本機自建房（地上 + 洞穴）。
+[*]不修改遊戲本體檔案；遊戲更新後若暫未適配，會自動回退至原版執行。
+[/list]
+
+[h2]安裝與更新[/h2]
+訂閱本模組並等待下載完成，[b]先結束遊戲（及同機 Windows 專服程序）[/b]，任選一種方式安裝（[b]更新版本時結束遊戲重新執行一次安裝腳本即可覆蓋，無需先移除[/b]）：
+[olist]
+[*][b]一行指令自動安裝（推薦，免找目錄）：[/b]Windows 按 [b]Win + X[/b] 開啟「終端機 / PowerShell」貼上執行（預設更新本機所有偵測到的 64 位元用戶端與專服，單一目錄可加 [b]-DstDir "路徑"[/b]）：
+[b]irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex[/b]
+（Linux / Steam Deck Proton 執行：[b]curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --proton[/b]；自動定位遊戲目錄並複用已訂閱的本機工作坊檔案。）
+[*][b]從 Steam 快捷開啟工作坊目錄（純滑鼠）：[/b]在 Steam 收藏庫右鍵《Don't Starve Together》→ [b]管理 → 瀏覽本機檔案[/b]，點擊網址列 [b]steamapps[/b] 進入 [b]workshop\content\322330\3853257361\[/b]，Windows 執行 [b]install_windows.bat[/b]（Proton 執行 [b]bash install_proton.sh[/b]）。
+[*][b]獨立壓縮檔安裝：[/b]從 [url=https://github.com/f1sherb0y/StarveJIT/releases/latest]GitHub Releases[/url] 下載 [b]StarveJIT-*-win64-dst.zip[/b]，解壓縮後執行 [b]install_windows.bat[/b]。
+[/olist]
+安裝後開啟 64 位元遊戲並啟用本模組，即可在主選單右下角確認引擎版本。
+移除：由腳本安裝時請結束遊戲後執行對應移除腳本（[b]uninstall_windows.bat[/b] / [b]install.ps1 -Uninstall[/b]，Proton 執行 [b]bash uninstall_proton.sh[/b]）以還原備份 DLL 與登錄設定並保留無關檔案；純手動安裝前請先備份既有 [b]dbghelp.dll[/b]，移除時僅刪除當初複製的檔案並還原備份（請勿刪除其他無關檔案）。
+
+[h2]故障上報與隱私說明[/h2]
+故障上報預設開啟。遊戲或專服發生故障時，向 Sentry 傳送未經隱私過濾的日誌、Lua 區域變數、模組、硬體、執行資料，以及 Windows / Proton 小型傾印或 Linux 呼叫堆疊，可能包含聊天、個人資訊與記憶體片段。關閉可設定 [b]STARVEJIT_REPORTS=0[/b]，Proton 啟動選項使用 [b]STARVEJIT_REPORTS=0 %command%[/b]。
+詳細說明與關閉方法：[url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
+
+[h2]更新日誌[/h2]
+[b]v1.2.9[/b]　2026-12-20
+[list]
+[*]新增用戶端高更新率幀率解鎖（垂直同步 / 75~240 幀 / 無上限，保持 30Hz 世界邏輯不變）與原生 C++ 骨骼/圖層子幀動畫補幀，支援動畫外掛自動移交。
+[*]新增繁簡中文、英文、韓文多語言伴生模組設定與引擎更新能力偵測提示。
+[*]同時支援 [b]DST Build 768736 / 768513 / 765779（64位元）[/b] 用戶端、自建房、Proton 與專用伺服器。
+[/list]
+歷史版本記錄請查看 [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url]｜專案原始碼與回報：[url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]
+
+[h2]致謝[/h2]
+基於 [url=https://luajit.org/]LuaJIT 2.1[/url] 建構。特別感謝程式碼貢獻者 [url=https://steamcommunity.com/profiles/76561199024158991]亞丹 (Noctice)[/url]（[url=https://space.bilibili.com/433998558]Bilibili[/url]）與 [url=https://github.com/bgColorGray]bgColorGray[/url]；致敬 [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3444078585]DontStarveLuaJIT2[/url]、[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3843479810]HyperCore[/url] / [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3843218492]HyperSmooth[/url] 等最佳化模組與社群外掛作者，以及每一位測試與回饋的玩家！

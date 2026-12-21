@@ -1717,6 +1717,7 @@ static void test_budget_zero_and_phys_defer_off(void)
 }
 
 #include "anim_mesh_tests.inc"
+#include "fps_tween_tests.inc"
 
 /* =========================================================================
 ** Test 11: Same-Frame Fallthrough After PHYSICS_WAKE Drain Finishes Within
@@ -1892,6 +1893,8 @@ int main(void)
   RUN_TEST(test_mesh_capacity);
   RUN_TEST(test_renderbuffer_release);
   RUN_TEST(test_mesh_plugin_handoff);
+  RUN_TEST(test_opt9_fps_unlock_and_egl_hooks);
+  RUN_TEST(test_opt10_anim_tween_cpu_fastanim_and_handoff);
 
   if (g_test_L) {
     sj_dst_opt_win64_on_lua_close(g_test_L);

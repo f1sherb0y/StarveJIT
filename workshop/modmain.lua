@@ -43,6 +43,12 @@ local function GetClientPlatformKind()
     return "win_or_proton"
 end
 
+local TARGET_FPS = GetModConfigData("target_fps")
+if type(TARGET_FPS) ~= "number" then TARGET_FPS = 60 end
+
+local ANIM_TWEEN = GetModConfigData("anim_tween")
+if type(ANIM_TWEEN) ~= "string" then ANIM_TWEEN = "auto" end
+
 local SHOW_MENU_BADGE = GetModConfigData("show_menu_badge")
 if SHOW_MENU_BADGE == nil then SHOW_MENU_BADGE = true end
 
@@ -52,20 +58,38 @@ if JIT_ENABLED == nil then JIT_ENABLED = true end
 local LOG_STATUS = GetModConfigData("log_status")
 if LOG_STATUS == nil then LOG_STATUS = true end
 
--- Detect UI language safely (EN / ZH / ZHT / KO to match modinfo.lua)
-local function GetLang()
-    local loc = G.LOC and G.LOC.GetLocaleCode and G.LOC.GetLocaleCode() or ""
-    if loc == "" then
-        loc = G.LanguageTranslator and G.LanguageTranslator.defaultlang or ""
+-- Detect UI language safely (EN / ZH / ZHT / KO to match modinfo.lua).
+-- Note: LOC.GetLocaleCode() returns "en" (not "") when DST's official language
+-- setting is left on English while a third-party Workshop language pack mod
+-- (such as Chinese++ Pro or Chinese Language Pack) loads a .po file into
+-- LanguageTranslator.defaultlang (e.g. "chs", "cht", "zh", "chinese").
+local function ClassifyLangCode(code)
+    if type(code) ~= "string" or code == "" then
+        return nil
     end
-    if loc == "zh" or loc == "zhr" then
-        return 2
-    elseif loc == "zht" then
+    local c = code:lower()
+    if c == "zht" or c == "cht" or c == "tc" or c == "tw" or c == "hk"
+        or c == "tchinese" or c == "zh_tw" or c == "zh-tw" then
         return 3
-    elseif loc == "ko" then
+    elseif c == "zh" or c == "zhr" or c == "zhs" or c == "chs" or c == "sc"
+        or c == "cn" or c == "chinese" or c == "schinese"
+        or c == "zh_cn" or c == "zh-cn" then
+        return 2
+    elseif c == "ko" or c == "kor" or c == "kr" or c == "korean" or c == "koreana" then
         return 4
+    elseif c == "en" or c == "eng" or c == "english" then
+        return 1
     end
-    return 1
+    return nil
+end
+
+local function GetLang()
+    local lt_lang = ClassifyLangCode(G.LanguageTranslator and G.LanguageTranslator.defaultlang)
+    local loc_lang = ClassifyLangCode(G.LOC and G.LOC.GetLocaleCode and G.LOC.GetLocaleCode())
+    if lt_lang and lt_lang ~= 1 then
+        return lt_lang
+    end
+    return loc_lang or lt_lang or 1
 end
 
 local function L(en, zh, zht, ko)
@@ -100,6 +124,42 @@ local function IsOlder(installed, target)
     return false
 end
 
+local function FormatFpsSummary(fps_st)
+    if type(fps_st) ~= "table" or not fps_st.fps_installed then
+        return nil
+    end
+    local fps_txt
+    if fps_st.target_fps == -1 then
+        fps_txt = string.format("Auto(%dHz)", G.tonumber(fps_st.monitor_hz) or 60)
+    elseif fps_st.target_fps == 0 then
+        fps_txt = "Uncapped"
+    else
+        fps_txt = tostring(fps_st.target_fps or 60)
+    end
+    local tw_txt
+    if fps_st.tween_yielded then
+        tw_txt = "Plugin"
+    elseif not fps_st.tween_installed then
+        tw_txt = "OFF"
+    elseif fps_st.tween_active then
+        tw_txt = "ON"
+    else
+        tw_txt = "Standby"
+    end
+    return string.format("FPS=%s, Tween=%s", fps_txt, tw_txt)
+end
+
+local function HasClientFpsCapabilities(sj)
+    return type(sj) == "table"
+        and type(sj.client_fps_status) == "function"
+        and type(sj.set_target_fps) == "function"
+        and type(sj.set_anim_tween) == "function"
+end
+
+local function WantsNonDefaultFpsOrTween()
+    return (TARGET_FPS ~= 60) or (ANIM_TWEEN == "on")
+end
+
 local function GetStatusSummary()
     local sj = GetStarveJIT()
     local app_build = rawget(G, "APP_VERSION") and tostring(rawget(G, "APP_VERSION")) or "unknown"
@@ -110,7 +170,10 @@ local function GetStatusSummary()
             version = nil,
             semver = nil,
             update_needed = false,
+            missing_fps_caps = false,
+            has_fps_api = false,
             conflict_dlls = nil,
+            fps_status = nil,
             os = nil,
             arch = nil,
             jit_on = false,
@@ -122,15 +185,34 @@ local function GetStatusSummary()
     local ok, jit_on = pcall(sj.status)
     local ver_str = tostring(sj.version or "StarveJIT")
     local semver = ParseSemver(ver_str)
-    local update_needed = IsOlder(semver, ParseSemver(COMPANION_VER))
+    local companion_semver = ParseSemver(COMPANION_VER)
+    local os_str = tostring(sj.os or "?")
+    local version_older = IsOlder(semver, companion_semver)
+    local engine_newer = IsOlder(companion_semver, semver)
+    local has_fps_api = HasClientFpsCapabilities(sj)
+    local missing_fps_caps = (not engine_newer)
+        and (os_str == "Windows")
+        and WantsNonDefaultFpsOrTween()
+        and (not has_fps_api)
+    local update_needed = (not engine_newer) and (version_older or missing_fps_caps)
     local conflict_dlls = type(sj.conflict_dlls) == "string" and sj.conflict_dlls ~= "" and sj.conflict_dlls or nil
+    local fps_status = nil
+    if type(sj.client_fps_status) == "function" then
+        local ok_fps, res = pcall(sj.client_fps_status)
+        if ok_fps and type(res) == "table" then
+            fps_status = res
+        end
+    end
     return {
         active = true,
         version = ver_str,
         semver = semver,
         update_needed = update_needed,
+        missing_fps_caps = missing_fps_caps,
+        has_fps_api = has_fps_api,
         conflict_dlls = conflict_dlls,
-        os = tostring(sj.os or "?"),
+        fps_status = fps_status,
+        os = os_str,
         arch = tostring(sj.arch or "?"),
         jit_on = ok and (jit_on == true) or false,
         app_build = app_build,
@@ -139,23 +221,39 @@ local function GetStatusSummary()
     }
 end
 
--- Apply configured JIT mode when StarveJIT is active.
--- StarveJIT initializes JIT ON unless disabled via STARVEJIT_DST_JIT=0;
--- only call sj.off() when "Interpreter Only" is selected so env overrides
--- are never clobbered back on.
+-- Apply configured JIT, target FPS, and animation interpolation modes when StarveJIT is active.
+-- Environment overrides (STARVEJIT_DST_JIT, STARVEJIT_DST_CLIENT_FPS, STARVEJIT_DST_ANIM_TWEEN)
+-- always take precedence over mod options.
 do
     local sj = GetStarveJIT()
-    if sj and (not JIT_ENABLED) and type(sj.off) == "function" then
-        pcall(sj.off)
+    if sj then
+        if (not JIT_ENABLED) and type(sj.off) == "function" then
+            pcall(sj.off)
+        end
+        if type(sj.set_target_fps) == "function" then
+            pcall(sj.set_target_fps, TARGET_FPS)
+        end
+        if type(sj.set_anim_tween) == "function" then
+            pcall(sj.set_anim_tween, ANIM_TWEEN)
+        end
     end
 
     if LOG_STATUS then
         local st = GetStatusSummary()
         if st.active then
+            local fps_info = FormatFpsSummary(st.fps_status)
+            local update_note = ""
+            if st.missing_fps_caps then
+                update_note = " [Update required: v" .. COMPANION_VER .. " — run installer to enable FPS unlock / animation interpolation]"
+            elseif st.update_needed then
+                update_note = " [Update available: v" .. COMPANION_VER .. "]"
+            end
             print(string.format(
-                "[StarveJIT] Active: %s (%s/%s, JIT=%s, DST build=%s, companion=%s)%s",
-                st.version, st.os, st.arch, st.jit_on and "ON" or "OFF", st.app_build, COMPANION_VER,
-                st.update_needed and (" [Update available: v" .. COMPANION_VER .. "]") or ""
+                "[StarveJIT] Active: %s (%s/%s, JIT=%s%s, DST build=%s, companion=%s)%s",
+                st.version, st.os, st.arch, st.jit_on and "ON" or "OFF",
+                fps_info and (", " .. fps_info) or "",
+                st.app_build, COMPANION_VER,
+                update_note
             ))
             if st.conflict_dlls then
                 print("[StarveJIT] WARNING: Conflicting proxy DLL(s) detected in bin64: " .. st.conflict_dlls)
@@ -169,13 +267,51 @@ do
     end
 end
 
+-- player_classified sends "stormlevel" only when the numeric intensity
+-- changes. A direct sand <-> lunar transfer can keep it at 7/7. Let the
+-- widgets handle normal fades, goggles and sound, and fix only a stale type.
+local storms = rawget(G, "STORM_TYPES")
+if storms and GetStarveJIT() and IsSupportedBuild(tostring(rawget(G, "APP_VERSION"))) then
+    AddClassPostConstruct("widgets/moonstormover", function(moon, owner)
+        if not (owner and owner.GetStormLevel) then return end
+        local task
+        local function CheckType()
+            local hud = owner.HUD
+            if not hud or hud.moonstormover ~= moon or not hud.sandover then return end
+            local sand = hud.sandover
+            local sandlevel = owner:GetStormLevel(storms.SANDSTORM)
+            local moonlevel = owner:GetStormLevel(storms.MOONSTORM)
+            if (sand.fadeto > 0 and moonlevel > 0) or (moon.fadeto > 0 and sandlevel > 0) then
+                local instant = G.TheFrontEnd:GetFadeLevel() >= 1
+                sand:FadeTo(sandlevel, instant)
+                moon:FadeTo(moonlevel, instant)
+            end
+        end
+        local function OnLevel()
+            if owner:GetStormLevel() > 0 then
+                -- Match the storm watcher's half-second boundary cadence.
+                -- Widget destruction also cancels this task and its listener.
+                if not task then task = moon.inst:DoPeriodicTask(.5, CheckType) end
+            elseif task then
+                task:Cancel()
+                task = nil
+            end
+        end
+        moon.inst:ListenForEvent("stormlevel", OnLevel, owner)
+        OnLevel()
+    end)
+end
+
 -- Expose a strict.lua-safe console helper: StarveJITStatus()
 rawset(G, "StarveJITStatus", function()
     local st = GetStatusSummary()
     if st.active then
+        local fps_info = FormatFpsSummary(st.fps_status)
         local msg = string.format(
-            "[StarveJIT] %s (%s/%s) | JIT: %s | DST Build: %s | Companion: %s",
-            st.version, st.os, st.arch, st.jit_on and "ON" or "OFF", st.app_build, COMPANION_VER
+            "[StarveJIT] %s (%s/%s) | JIT: %s%s | DST Build: %s | Companion: %s",
+            st.version, st.os, st.arch, st.jit_on and "ON" or "OFF",
+            fps_info and (" | " .. fps_info) or "",
+            st.app_build, COMPANION_VER
         )
         print(msg)
         return msg
@@ -310,13 +446,15 @@ if SHOW_MENU_BADGE then
                 primary_text = L("GitHub FAQ", "查看说明", "查看說明", "안내 보기")
                 primary_url = GITHUB_URL
             elseif cur.active and not cur.update_needed then
+                local fps_info = FormatFpsSummary(cur.fps_status)
+                local fps_line = fps_info and ("\n" .. fps_info) or ""
                 title = cur.version
                 body = string.format(L(
-                    "Engine active (%s / %s)\nClient JIT: %s   ·   DST build: %s\nWorkshop companion: v%s\n\nTo uninstall: quit DST and run uninstall_windows.bat (Proton: bash uninstall_proton.sh), or remove dbghelp.dll & StarveJIT/ from bin64/.",
-                    "引擎已生效（%s / %s）\n客户端 JIT：%s   ·   游戏版本：%s\n创意工坊伴生模组：v%s\n\n卸载：退出游戏运行 uninstall_windows.bat（Proton 运行 bash uninstall_proton.sh），或在 Steam「浏览本地文件」进入 bin64 删除 dbghelp.dll 与 StarveJIT 文件夹。",
-                    "引擎已生效（%s / %s）\n用戶端 JIT：%s   ·   遊戲版本：%s\n工作坊伴生模組：v%s\n\n移除：退出遊戲執行 uninstall_windows.bat（Proton 執行 bash uninstall_proton.sh），或於 Steam「瀏覽本機檔案」進入 bin64 刪除 dbghelp.dll 與 StarveJIT 資料夾。",
-                    "엔진 활성화 (%s / %s)\n클라이언트 JIT: %s   ·   DST 빌드: %s\n창작마당 보조 모드: v%s\n\n제거: 게임 종료 후 uninstall_windows.bat (Proton: bash uninstall_proton.sh) 실행 또는 bin64에서 dbghelp.dll 및 StarveJIT 폴더 삭제."
-                ), cur.os, cur.arch, cur.jit_on and "ON" or "OFF", cur.app_build, COMPANION_VER)
+                    "Engine active (%s / %s)\nClient JIT: %s   ·   DST build: %s\nWorkshop companion: v%s%s\n\nTo uninstall: quit DST and run the matching uninstaller (uninstall_windows.bat / install.ps1 -Uninstall on Windows; bash uninstall_proton.sh on Proton) to restore backups and Proton overrides. Only remove copied files manually if you installed manually (restore any backed-up dbghelp.dll and keep unrelated files).",
+                    "引擎已生效（%s / %s）\n客户端 JIT：%s   ·   游戏版本：%s\n创意工坊伴生模组：v%s%s\n\n卸载：退出游戏后请运行对应卸载脚本（Windows 运行 uninstall_windows.bat 或 install.ps1 -Uninstall；Proton 运行 bash uninstall_proton.sh）以恢复原备份与注册表设置；仅在当初纯手动复制安装时，才手动移除所复制文件并恢复备份（请勿盲目删除其他无关文件）。",
+                    "引擎已生效（%s / %s）\n用戶端 JIT：%s   ·   遊戲版本：%s\n工作坊伴生模組：v%s%s\n\n移除：結束遊戲後請執行對應移除腳本（Windows 執行 uninstall_windows.bat 或 install.ps1 -Uninstall；Proton 執行 bash uninstall_proton.sh）以還原原備份與登錄設定；僅於當初純手動複製安裝時，才手動移除所複製檔案並還原備份（請勿刪除其他無關檔案）。",
+                    "엔진 활성화 (%s / %s)\n클라이언트 JIT: %s   ·   DST 빌드: %s\n창작마당 보조 모드: v%s%s\n\n제거: 게임 종료 후 설치 방식에 맞는 제거 스크립트(Windows: uninstall_windows.bat 또는 install.ps1 -Uninstall, Proton: bash uninstall_proton.sh)를 실행해 백업 DLL과 Proton 설정을 복원하세요. 수동으로 복사해 설치한 경우에만 복사했던 파일만 제거하고 백업본을 복원하세요."
+                ), cur.os, cur.arch, cur.jit_on and "ON" or "OFF", cur.app_build, COMPANION_VER, fps_line)
                 primary_text = L("GitHub Page", "访问 GitHub", "前往 GitHub", "GitHub 페이지")
                 primary_url = GITHUB_URL
             elseif cur.plat_kind == "osx" then
@@ -416,6 +554,14 @@ if SHOW_MENU_BADGE then
                         "目前引擎：%s   ·   伴生模組：v%s",
                         "엔진: %s   ·   보조 모드: v%s"
                     ), cur.version, COMPANION_VER)
+                    if cur.missing_fps_caps then
+                        body = body .. "\n\n" .. L(
+                            "Your selected Frame Rate Limit / Animation Interpolation options require updating the installed StarveJIT native engine (Workshop updates do not automatically replace bin64/dbghelp.dll).",
+                            "您选择的帧率解锁 / 动画补帧选项需要更新游戏目录内的 StarveJIT 原生引擎后才能生效（Steam 更新工坊模组不会自动替换 bin64/dbghelp.dll）。",
+                            "您選擇的幀率解鎖 / 動畫補幀選項需要更新遊戲目錄內的 StarveJIT 原生引擎後才能生效（Steam 更新工作坊模組不會自動替換 bin64/dbghelp.dll）。",
+                            "선택하신 프레임 레이트 해제 / 애니메이션 보간 설정을 적용하려면 설치된 StarveJIT 네이티브 엔진(bin64/dbghelp.dll)을 업데이트해야 합니다."
+                        )
+                    end
                 else
                     title = L("StarveJIT Setup", "StarveJIT 安装 / 更新指引", "StarveJIT 安裝 / 更新指引", "StarveJIT 설치 / 업데이트 안내")
                     body = L(
@@ -503,7 +649,7 @@ if SHOW_MENU_BADGE then
                     ShowDialog(false)
                 end)
             end
-        elseif not st.active and st.plat_kind ~= "osx" and (st.build_match or st.plat_kind == "x32" or st.plat_kind == "linux_native") and not promptHandled then
+        elseif ((not st.active and st.plat_kind ~= "osx" and (st.build_match or st.plat_kind == "x32" or st.plat_kind == "linux_native")) or st.missing_fps_caps) and not promptHandled then
             OfferInstall(self, ShowDialog)
         end
         self.starvejit_badge = btn

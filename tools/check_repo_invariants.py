@@ -159,8 +159,12 @@ def check_versions(errors):
         ("CHANGELOG.md", r"(?m)^## \[(\d+\.\d+\.\d+)\]", True),
         ("REQUIREMENTS.md", r"\*\*StarveJIT (\d+\.\d+\.\d+) for DST build", True),
         ("workshop/README.txt", r"(?m)^StarveJIT v(\d+\.\d+\.\d+)", True),
+        ("workshop/modinfo_chs.lua", r"StarveJIT v(\d+\.\d+\.\d+)", True),
+        ("workshop/modinfo_cht.lua", r"StarveJIT v(\d+\.\d+\.\d+)", True),
         ("workshop/description_en.txt", r"\[b\]v(\d+\.\d+\.\d+)\b", True),
         ("workshop/description_zh.txt", r"\[b\]v(\d+\.\d+\.\d+)\b", True),
+        ("workshop/description_zht.txt", r"\[b\]v(\d+\.\d+\.\d+)\b", True),
+        ("workshop/description_ko.txt", r"\[b\]v(\d+\.\d+\.\d+)\b", True),
     ]
     for rel, pattern, required in checks:
         path = ROOT / rel
@@ -189,7 +193,12 @@ def check_versions(errors):
 def check_workshop_descriptions(errors):
     workshop_dir = ROOT / "workshop"
     desc_files = sorted(workshop_dir.glob("description_*.txt"))
-    required = {workshop_dir / "description_zh.txt", workshop_dir / "description_en.txt"}
+    required = {
+        workshop_dir / "description_zh.txt",
+        workshop_dir / "description_en.txt",
+        workshop_dir / "description_zht.txt",
+        workshop_dir / "description_ko.txt",
+    }
     for req in sorted(required):
         if not req.is_file():
             errors.append(f"Missing Workshop description file: {req.relative_to(ROOT)}")

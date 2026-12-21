@@ -406,10 +406,24 @@ def verify_win64_client_exclusive(
 ) -> Tuple[int, List[str]]:
     errors: List[str] = []
     checks = 0
-    cfg = bundle.bindings["win64_client_exclusive"]
+    cfg = bundle.client_render_bindings()
     rvas = {k: hex_int(v) for k, v in cfg["rvas"].items()}
     sigs = {k: bytes.fromhex(v.replace(" ", "")) for k, v in cfg["signatures"].items()}
 
+    # Check both ends of the simulation's time copy and the adjacent time
+    # and UI fields used to construct the renderer's snapshot.
+    layouts = bundle.meta["layouts"]
+    component = layouts["cAnimStateComponent"]["win64_msvc"]
+    drawable = layouts["cDrawableAnim"]["win64_msvc"]
+    for field, site, expected in (
+        ("cAnimStateComponent.time", rvas["anim_time_copy"] + 2, struct.pack("<B", hex_int(component["time"]))),
+        ("cDrawableAnim.time", rvas["anim_time_copy"] + 5, struct.pack("<I", hex_int(drawable["time"]))),
+        ("cDrawableAnim.time", rvas["anim_render_ui"] - 10, struct.pack("<I", hex_int(drawable["time"]))),
+        ("cDrawableAnim.ui", rvas["anim_render_ui"] + 3, struct.pack("<I", hex_int(drawable["ui"]))),
+    ):
+        if cli_img.read_rva(site, len(expected)) != expected:
+            errors.append(f"windows_client {field} offset disagrees with the copy at {site:#x}")
+        checks += 1
     eng_g_netmgr = hex_int(bundle.bindings["win64_engine_profiles"]["windows_client"]["g_netmgr"])
     if hex_int(cfg["g_netmgr"]) != eng_g_netmgr:
         errors.append(
@@ -919,7 +933,14 @@ def verify_struct_layouts(
             ("cAnimStateComponent.hidden_end", anim_win["hidden_end"], hex_int(wp["direct"]["fn_anim_hide"])),
             ("cAnimStateComponent.hidden_cap_vec_base", anim_win["hidden_cap"] - 0x18, hex_int(wp["direct"]["fn_anim_hide"])),
             ("cAnimStateComponent.sort_order", anim_win["sort_order"], hex_int(wp["direct"]["fn_anim_set_sortord"])),
+            ("cAnimStateComponent.paused", anim_win["paused"], hex_int(wp["direct"]["fn_anim_set_paused"])),
+            ("cAnimStateComponent.dt_multiplier", anim_win["dt_multiplier"], hex_int(wp["direct"]["fn_anim_set_dtmult"])),
+            ("cAnimStateComponent.drawable", anim_win["drawable"], hex_int(wp["direct"]["fn_anim_set_frame"])),
         ]
+        if role == "windows_client":
+            w_checks.append(("cAnimStateComponent.animate_while_paused",
+                             anim_win["animate_while_paused"],
+                             hex_int(bundle.bindings["win64_client_exclusive"]["rvas"]["anim_while_paused"])))
         if has_related:
             w_checks.extend(
                 [

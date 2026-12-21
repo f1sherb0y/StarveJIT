@@ -111,14 +111,19 @@ static float *sj_mat4_mul_win64(float *out, const float *a, const float *b)
 **     STARVEJIT_DST_JIT_FRAME_BUDGET).
 ** ========================================================================= */
 
+static void sj_fps_on_sim_update_gc(void *sim, lua_State *L);
+static void sj_playback_on_sim(const uint8_t *sim);
+
 static void sj_client_on_sim_update_gc(void *sim, lua_State *L)
 {
   sj_pace_reset_frame_budget();
   if (!sim)
     return;
+  sj_playback_on_sim(L ? (const uint8_t *)sim : NULL);
   if (L) {
     g_pace_sim = sim;
     g_pace_sim_L = L;
+    sj_fps_on_sim_update_gc(sim, L);
     if (g_opt3_ready && g_pace_join_complete && sj_is_pure_client() &&
         !sj_client_has_local_player()) {
       sj_pace_reset_join_state();
@@ -406,6 +411,7 @@ static inline void sj_set_fastanim_bone_count(int count)
 }
 
 #include "sj_anim_mesh_win64.h"
+#include "sj_fps_tween_win64.h"
 #undef SJ_CHECK_RENDER_GROUP
 
 /* The normal DrawAnimFrame callers ignore RAX. Only the verified child
@@ -421,6 +427,10 @@ static uintptr_t sj_draw_anim_frame_hook(
 {
   int prev = sj_get_fastanim_bone_count();
   int next = 0;
+  SjTweenScope *tw_scope = NULL;
+  int tw_active = 0;
+  const uint8_t *frame_call = frame;
+  uintptr_t a26_call = a26;
 
   /* Only the outer frame owns an AnimState. Recursive frames inherit
      the parent's float guard, and supply attachment transform + offset. */
@@ -443,13 +453,17 @@ static uintptr_t sj_draw_anim_frame_hook(
     ++g_mesh.skipped_colour_passes;
     return 0;
   }
+
+  tw_scope = sj_tween_push_scope(frame, a5, a8, a13, a14, a15, a25, a26);
+  tw_active = (tw_scope && tw_scope->active);
+
   int pass = SJ_MESH_NORMAL;
-  if (g_mesh_enabled && g_mesh_set_stencil && (uint32_t)a22 == 2 && a26 && !(uint8_t)a18 &&
+  if (!tw_active && g_mesh_enabled && g_mesh_set_stencil && (uint32_t)a22 == 2 && a26 && !(uint8_t)a18 &&
       frame && sj_mesh_fade_frame(sj_mesh_u32(frame, 0x20))) {
     if ((uint32_t)a21 == 7 && g_mesh_stencil) pass = SJ_MESH_STENCIL;
     if ((uint32_t)a21 == 6 && g_mesh_composite) pass = SJ_MESH_COMPOSITE;
   }
-  if (g_mesh_enabled && !a24 && !(uint8_t)a19 && !(uint8_t)a20 &&
+  if (!tw_active && g_mesh_enabled && !a24 && !(uint8_t)a19 && !(uint8_t)a20 &&
       ((uint32_t)a22 == 1 || pass != SJ_MESH_NORMAL) && a5 && a1 &&
       ((a26 && !a13 && !a14 && !sj_mesh_u32((const void *)(a5-0xb8), 0)) ||
        (!a26 && g_mesh_children && g_mesh_depth && g_mesh_depth < 8 &&
@@ -462,23 +476,31 @@ static uintptr_t sj_draw_anim_frame_hook(
                                     (uint8_t)a17, (uint32_t *)a23, &args);
     if (consumed) {
       if (scope) --g_mesh_depth;
+      if (tw_scope) sj_tween_pop_scope();
       return (consumed-1)*SJ_MESH_CHILD_BYTES;
     }
   }
 
-  if (frame) {
-    uint32_t n = *(const uint32_t *)(frame + 0x20);
+  if (tw_active && a24 != 0 && !g_orig_apply_uniforms) {
+    /* UniformCache disabled: pass FP16-encoded scratch AnimFrame preserving
+       exact (frame - a26) offset so FastAnim still interpolates cleanly. */
+    frame_call = sj_tween_prepare_scratch_fastanim(tw_scope, frame, a26, &a26_call);
+  }
+
+  if (frame_call) {
+    uint32_t n = *(const uint32_t *)(frame_call + 0x20);
     next = sj_fastanim_bone_vec4_count_from_n(n);
   }
   sj_set_fastanim_bone_count(next);
   g_mesh_family = scope && a7 && g_mesh_children ? &family : NULL;
-  g_orig_draw_anim_frame(a1, frame, a3, a4,
+  g_orig_draw_anim_frame(a1, frame_call, a3, a4,
                          a5, a6, a7, a8, a9, a10, a11, a12,
                          a13, a14, a15, a16, a17, a18, a19, a20,
-                         a21, a22, a23, a24, a25, a26);
+                         a21, a22, a23, a24, a25, a26_call);
   g_mesh_family = saved;
   sj_set_fastanim_bone_count(prev);
   if (scope) --g_mesh_depth;
+  if (tw_scope) sj_tween_pop_scope();
   return 0;
 }
 
@@ -651,7 +673,8 @@ static void sj_apply_uniform_list_opt(const void *shader, uint32_t gl_prog,
         if (count < 1) count = 1;
         if (hash == SJ_FASTANIM_BONES_HASH) {
           int32_t trimmed = sj_fastanim_trim_count(count, sj_get_fastanim_bone_count());
-          (*g_iat_glUniform4fv)(gl_loc, trimmed, data);
+          const float *bones_data = sj_tween_override_fastanim_bones(data, trimmed);
+          (*g_iat_glUniform4fv)(gl_loc, trimmed, bones_data);
         } else {
           byte_size = (size_t)count * 16U;
           if (byte_size > 64U ||
@@ -811,82 +834,177 @@ static int sj_install_opt8_uniform_cache(void)
   return 1;
 }
 
-/* Opt 8B and AnimMeshCache share one detour and can run independently. */
-static int sj_install_draw_anim(int trim, int mesh)
+/* Opt 8B, AnimMeshCache, and AnimTween share one DrawAnimFrame detour.
+   Install AnimMeshCache BEFORE AnimTween so sj_mesh_checks[] verifies the
+   pristine mesh_matrix prologue before AnimTween detours it. */
+static int sj_install_draw_anim(int trim, int mesh, int want_tween)
 {
   uintptr_t orig = 0;
+  int tween = 0;
   const uintptr_t draw = g_cli_rvas->draw_anim_frame;
   if (!sj_opt_verify_bytes(draw, sj_sig_draw_anim_frame, sizeof(sj_sig_draw_anim_frame), "DrawAnimFrame"))
     return 0;
   if (mesh) mesh = sj_mesh_install();
-  if (trim) g_fastanim_tls_idx = TlsAlloc();
-  if (!mesh && g_fastanim_tls_idx == TLS_OUT_OF_INDEXES) return 0;
+  if (want_tween)
+    tween = g_tween_installed ? 1 : sj_install_opt10_anim_tween();
+  if (trim && g_fastanim_tls_idx == TLS_OUT_OF_INDEXES)
+    g_fastanim_tls_idx = TlsAlloc();
+  if (!mesh && !tween && g_fastanim_tls_idx == TLS_OUT_OF_INDEXES) return 0;
   if (!sj_opt_install_detour(draw, sj_sig_draw_anim_frame, sizeof(sj_sig_draw_anim_frame),
                              sizeof(g_draw_redirect),
                              (uintptr_t)sj_draw_anim_frame_hook, &orig, "DrawAnimFrame")) {
-    if (g_fastanim_tls_idx != TLS_OUT_OF_INDEXES) TlsFree(g_fastanim_tls_idx);
+    if (trim && g_fastanim_tls_idx != TLS_OUT_OF_INDEXES) TlsFree(g_fastanim_tls_idx);
     g_fastanim_tls_idx = TLS_OUT_OF_INDEXES;
     return 0;
   }
   g_orig_draw_anim_frame = (draw_anim_frame_fn)orig;
   memcpy(g_draw_redirect, (const void *)(g_opt_exe_base + draw), sizeof(g_draw_redirect));
   g_mesh_enabled = mesh;
+  if (tween) {
+    g_tween_draw_hooked = 1;
+    if (mesh && g_orig_mesh_matrix &&
+        g_mesh_api.matrix == (void *)(g_opt_exe_base + g_cli_rvas->mesh_matrix)) {
+      g_mesh_api.matrix = (void (*)(void *, const uint8_t *, void *, void *, const void *))g_orig_mesh_matrix;
+    }
+  }
   if (mesh && g_mesh_siblings && !sj_opt_env_is_disabled("STARVEJIT_DST_ANIM_CHILD_ADVANCE")) {
     g_mesh_child_advance = sj_install_child_advance();
     if (g_opt_log)
       g_opt_log("AnimMeshCache child_advance=%s", g_mesh_child_advance ? "ON" : "SKIP");
   }
-  return g_fastanim_tls_idx != TLS_OUT_OF_INDEXES;
+  return trim && (g_fastanim_tls_idx != TLS_OUT_OF_INDEXES);
 }
 
 /* =========================================================================
-** Public Entrypoints (Client-Only Hooks: Opt 3, Opt 7, Opt 8)
+** Public Entrypoints (Client-Only Hooks: Opt 3, Opt 7, Opt 8, Opt 9, Opt 10)
 ** ========================================================================= */
 
-void sj_dst_opt_win64_yield_draw_anim_frame(void)
+#ifdef STARVEJIT_WIN64_CLI_UNIT_TEST
+static const void *g_sj_test_handoff_fail_site = NULL;
+#endif
+
+static BOOL sj_handoff_virtual_protect(void *addr, size_t len, DWORD new_prot, DWORD *old_prot)
 {
-  DWORD frame_prot, child_prot, ignored;
-  uint8_t *site, *child;
-  if (!g_opt_exe_base || !g_orig_draw_anim_frame || !g_draw_redirect[0])
-    return;
-  /* The child call must follow the new owner too. Check ownership of both
-  ** sites before changing either one. The sites share a page on 765779
-  ** but not 768513, so restore each protection in reverse order. */
-  site = (uint8_t *)(g_opt_exe_base + g_cli_rvas->draw_anim_frame);
-  child = (uint8_t *)(g_opt_exe_base + g_cli_rvas->mesh_child_loop);
-  if (memcmp(site, g_draw_redirect, sizeof(g_draw_redirect)) ||
-      (g_mesh_child_advance && memcmp(child, g_child_step, sizeof(g_child_step))))
-    return;
-  if (!VirtualProtect(site, sizeof(g_draw_redirect), PAGE_EXECUTE_READWRITE, &frame_prot)) {
-    if (g_opt_log) g_opt_log("DrawAnimFrame handoff failed (err=%lu)", GetLastError());
-    return;
+#ifdef STARVEJIT_WIN64_CLI_UNIT_TEST
+  if (g_sj_test_handoff_fail_site != NULL && addr == g_sj_test_handoff_fail_site) {
+    SetLastError(ERROR_ACCESS_DENIED);
+    return FALSE;
   }
-  if (g_mesh_child_advance) {
-    if (!VirtualProtect(child, sizeof(g_child_step), PAGE_EXECUTE_READWRITE, &child_prot)) {
-      if (g_opt_log) g_opt_log("Child animation handoff failed (err=%lu)", GetLastError());
-      if (!VirtualProtect(site, sizeof(g_draw_redirect), frame_prot, &ignored) && g_opt_log)
-        g_opt_log("DrawAnimFrame restore protection failed (err=%lu)", GetLastError());
-      return;
+#endif
+  return VirtualProtect(addr, len, new_prot, old_prot);
+}
+
+int sj_dst_opt_win64_yield_draw_anim_frame(void)
+{
+  typedef struct SjHandoffSite {
+    uint8_t       *addr;
+    const uint8_t *expected;
+    const uint8_t *orig_bytes;
+    size_t         len;
+    const char    *name;
+    DWORD          old_prot;
+  } SjHandoffSite;
+
+  SjHandoffSite sites[3];
+  size_t nsites = 0, i;
+  int has_draw, has_child, has_matrix;
+
+  if (!g_opt_exe_base || !g_cli_rvas)
+    return 0;
+
+  has_draw   = (g_orig_draw_anim_frame != NULL && g_draw_redirect[0] != 0);
+  has_child  = (has_draw && g_mesh_child_advance != 0);
+  has_matrix = (g_orig_mesh_matrix != NULL && g_matrix_redirect[0] != 0);
+
+  if (!has_draw && !has_child && !has_matrix)
+    return InterlockedCompareExchange(&g_tween_yielded, 0, 0) ? 1 : 0;
+
+  if (has_draw) {
+    sites[nsites].addr       = (uint8_t *)(g_opt_exe_base + g_cli_rvas->draw_anim_frame);
+    sites[nsites].expected   = g_draw_redirect;
+    sites[nsites].orig_bytes = sj_sig_draw_anim_frame;
+    sites[nsites].len        = sizeof(g_draw_redirect);
+    sites[nsites].name       = "DrawAnimFrame";
+    sites[nsites].old_prot   = 0;
+    nsites++;
+  }
+  if (has_child) {
+    sites[nsites].addr       = (uint8_t *)(g_opt_exe_base + g_cli_rvas->mesh_child_loop);
+    sites[nsites].expected   = g_child_step;
+    sites[nsites].orig_bytes = sj_sig_mesh_child_loop;
+    sites[nsites].len        = sizeof(g_child_step);
+    sites[nsites].name       = "ChildAnimLoop";
+    sites[nsites].old_prot   = 0;
+    nsites++;
+  }
+  if (has_matrix) {
+    sites[nsites].addr       = (uint8_t *)(g_opt_exe_base + g_cli_rvas->mesh_matrix);
+    sites[nsites].expected   = g_matrix_redirect;
+    sites[nsites].orig_bytes = sj_anim_tween_checks[SJ_CHECK_ANIM_TWEEN_MESH_MATRIX].sig;
+    sites[nsites].len        = sizeof(g_matrix_redirect);
+    sites[nsites].name       = "MeshMatrix";
+    sites[nsites].old_prot   = 0;
+    nsites++;
+  }
+
+  /* Phase 1: validate our redirect bytes on every owned site before changing
+     any page protection or instruction byte. */
+  for (i = 0; i < nsites; i++) {
+    if (memcmp(sites[i].addr, sites[i].expected, sites[i].len) != 0) {
+      if (g_opt_log)
+        g_opt_log("Renderer handoff refused: %s prologue modified externally", sites[i].name);
+      return 0;
     }
-    memcpy(child, sj_sig_mesh_child_loop, sizeof(g_child_step));
-    if (!FlushInstructionCache(GetCurrentProcess(), child, sizeof(g_child_step)) && g_opt_log)
-      g_opt_log("Child animation flush failed (err=%lu)", GetLastError());
-    if (!VirtualProtect(child, sizeof(g_child_step), child_prot, &ignored) && g_opt_log)
-      g_opt_log("Child animation restore protection failed (err=%lu)", GetLastError());
-    g_mesh_child_advance = 0;
   }
-  memcpy(site, sj_sig_draw_anim_frame, sizeof(g_draw_redirect));
-  if (!FlushInstructionCache(GetCurrentProcess(), site, sizeof(g_draw_redirect)) && g_opt_log)
-    g_opt_log("DrawAnimFrame flush failed (err=%lu)", GetLastError());
-  if (!VirtualProtect(site, sizeof(g_draw_redirect), frame_prot, &ignored) && g_opt_log)
-    g_opt_log("DrawAnimFrame restore protection failed (err=%lu)", GetLastError());
-  /* Keep the original trampoline valid for any draw already in flight. */
-  g_draw_redirect[0] = 0;
-  if (InterlockedExchange(&g_mesh_enabled, 0)) sj_mesh_clear_sources();
+
+  /* Phase 2: open RWX access on every owned site first; roll back in reverse
+     order (safe even when two sites share one 4 KB page) if any step fails. */
+  for (i = 0; i < nsites; i++) {
+    if (!sj_handoff_virtual_protect(sites[i].addr, sites[i].len,
+                                    PAGE_EXECUTE_READWRITE, &sites[i].old_prot)) {
+      if (g_opt_log)
+        g_opt_log("%s handoff failed (err=%lu)", sites[i].name, (unsigned long)GetLastError());
+      while (i > 0) {
+        DWORD ignored = 0;
+        i--;
+        if (!VirtualProtect(sites[i].addr, sites[i].len, sites[i].old_prot, &ignored) && g_opt_log)
+          g_opt_log("%s rollback protection failed (err=%lu)",
+                    sites[i].name, (unsigned long)GetLastError());
+      }
+      return 0;
+    }
+  }
+
+  /* Phase 3: restore original instruction bytes, flush icache, and restore
+     protections in reverse acquisition order before publishing state flags. */
+  for (i = nsites; i > 0; i--) {
+    SjHandoffSite *s = &sites[i - 1];
+    memcpy(s->addr, s->orig_bytes, s->len);
+    if (!FlushInstructionCache(GetCurrentProcess(), s->addr, s->len) && g_opt_log)
+      g_opt_log("%s flush failed (err=%lu)", s->name, (unsigned long)GetLastError());
+  }
+  for (i = nsites; i > 0; i--) {
+    DWORD ignored = 0;
+    SjHandoffSite *s = &sites[i - 1];
+    if (!VirtualProtect(s->addr, s->len, s->old_prot, &ignored) && g_opt_log)
+      g_opt_log("%s restore protection failed (err=%lu)", s->name, (unsigned long)GetLastError());
+  }
+
+  /* Keep the original trampolines valid for any draw already in flight. */
+  if (has_matrix)
+    g_matrix_redirect[0] = 0;
+  if (has_child)
+    g_mesh_child_advance = 0;
+  if (has_draw)
+    g_draw_redirect[0] = 0;
+  InterlockedExchange(&g_tween_yielded, 1);
+  if (InterlockedExchange(&g_mesh_enabled, 0))
+    sj_mesh_clear_sources();
   if (g_fastanim_tls_idx != TLS_OUT_OF_INDEXES)
     TlsSetValue(g_fastanim_tls_idx, (LPVOID)0);
   if (g_opt_log)
-    g_opt_log("Client BoneTrim/AnimMeshCache: yielded DrawAnimFrame for native plugin compatibility");
+    g_opt_log("Client BoneTrim/AnimMeshCache/AnimTween: yielded renderer hooks for native animation plugin");
+  return 1;
 }
 
 void sj_dst_opt_win64_on_lua_close(lua_State *L)
@@ -894,6 +1012,7 @@ void sj_dst_opt_win64_on_lua_close(lua_State *L)
   if (!g_opt_exe_base)
     return;
   if (L == NULL || g_pace_sim_L == L) {
+    sj_playback_on_sim(NULL);
     sj_pace_clear_sim_ref();
     sj_pace_reset_join_state();
     if (g_opt3_ready && g_pending.active) {
@@ -916,6 +1035,7 @@ static void sj_dst_opt_win64_install_with_rvas(uintptr_t exe_base,
   int opt3_pace = 0, opt3_phys_defer = 0;
   int opt7_bloom = 0;
   int opt8_uc = 0, opt8_bones = 0;
+  int opt9_fps = 0, opt10_tween = 0;
   int want_opt3, want_opt7, want_opt8;
   int want_mesh, want_release, release = 0;
   const char *budget_env;
@@ -941,36 +1061,47 @@ static void sj_dst_opt_win64_install_with_rvas(uintptr_t exe_base,
   want_mesh = sj_opt_env_is_enabled("STARVEJIT_DST_OPT_ANIM_MESH_CACHE");
 
   g_client_net_budget_ms = 5.0;
+  g_net_budget_base_ms = 5.0;
+  g_net_budget_env_explicit = 0;
   budget_env = getenv("STARVEJIT_DST_CLIENT_NET_BUDGET_MS");
   if (budget_env && budget_env[0] != '\0') {
     char *endp = NULL;
     double val = strtod(budget_env, &endp);
-    if (endp != budget_env && val > 0.0 && val < 10000.0)
+    g_net_budget_env_explicit = 1;
+    if (endp != budget_env && val > 0.0 && val < 10000.0) {
       g_client_net_budget_ms = val;
-    else
+      g_net_budget_base_ms = val;
+    } else {
       g_client_net_budget_ms = 0.0;
+      g_net_budget_base_ms = 0.0;
+    }
   }
   want_opt3 = (g_client_net_budget_ms > 0.0);
 
   want_release = sj_opt_env_is_enabled("STARVEJIT_DST_OPT_RENDERBUFFER_RELEASE");
   if (want_release)
     release = sj_install_renderbuffer_release();
-  if (want_opt3) {
+  if (want_opt3)
     opt3_pace = sj_install_opt3_net_pacing(&opt3_phys_defer);
-    if (opt3_pace)
-      sj_dst_opt_win64_server_set_sim_gc_cb(sj_client_on_sim_update_gc);
-  }
+  opt9_fps = sj_install_opt9_fps_unlock();
   if (want_opt7)
     opt7_bloom = sj_install_opt7_bloom_cull();
   if (want_opt8)
     opt8_uc = sj_install_opt8_uniform_cache();
-  if (opt8_uc || want_mesh)
-    opt8_bones = sj_install_draw_anim(opt8_uc, want_mesh);
+  opt8_bones = sj_install_draw_anim(opt8_uc, want_mesh, 1);
+  opt10_tween = (g_tween_installed && g_tween_draw_hooked);
+  if (opt3_pace || opt9_fps || opt10_tween)
+    sj_dst_opt_win64_server_set_sim_gc_cb(sj_client_on_sim_update_gc);
 
   sj_opt_seal_island();
 
   if (g_opt_log) {
     char pace_buf[48];
+    char fps_buf[32];
+    const char *tween_str = "SKIP";
+    int fmode = (int)InterlockedCompareExchange(&g_fps_target_mode, 0, 0);
+    int tmode = (int)InterlockedCompareExchange(&g_tween_mode, 0, 0);
+
     if (!want_opt3)
       snprintf(pace_buf, sizeof(pace_buf), "OFF");
     else if (opt3_pace)
@@ -979,13 +1110,29 @@ static void sj_dst_opt_win64_install_with_rvas(uintptr_t exe_base,
     else
       snprintf(pace_buf, sizeof(pace_buf), "SKIP");
 
-    g_opt_log("Client render/net opts: NetPace=%s BloomCull=%s UniformCache=%s%s AnimMeshCache=%s RenderbufferRelease=%s",
+    if (!opt9_fps)
+      snprintf(fps_buf, sizeof(fps_buf), "SKIP");
+    else if (fmode == SJ_FPS_MODE_AUTO)
+      snprintf(fps_buf, sizeof(fps_buf), "AUTO(%dHz)", g_fps_monitor_hz);
+    else if (fmode == SJ_FPS_MODE_UNCAPPED)
+      snprintf(fps_buf, sizeof(fps_buf), "UNCAPPED");
+    else
+      snprintf(fps_buf, sizeof(fps_buf), "%d", fmode);
+
+    if (g_tween_env_locked && tmode == SJ_TWEEN_MODE_OFF)
+      tween_str = "OFF";
+    else if (g_tween_installed && g_tween_draw_hooked)
+      tween_str = (tmode == SJ_TWEEN_MODE_ON) ? "ON" : "AUTO";
+
+    g_opt_log("Client render/net opts: NetPace=%s BloomCull=%s UniformCache=%s%s AnimMeshCache=%s RenderbufferRelease=%s FpsUnlock=%s AnimTween=%s",
               pace_buf,
               !want_opt7 ? "OFF" : (opt7_bloom ? "ON" : "SKIP"),
               !want_opt8 ? "OFF" : (opt8_uc    ? "ON" : "SKIP"),
               (want_opt8 && opt8_uc && opt8_bones) ? "+BoneTrim" : "",
               !want_mesh ? "OFF" : (g_mesh_enabled ? "ON" : "SKIP"),
-              !want_release ? "OFF" : (release ? "ON" : "SKIP"));
+              !want_release ? "OFF" : (release ? "ON" : "SKIP"),
+              fps_buf,
+              tween_str);
   }
 }
 

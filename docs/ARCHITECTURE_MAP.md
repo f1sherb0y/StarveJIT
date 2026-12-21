@@ -65,10 +65,11 @@ Client-Exclusive Hooks: `dst/opt/sj_dst_opt_win64.c` (`dst/opt/sj_dst_opt_win64.
 
 | Slice (`dst/opt/win64_client/...`) | Opts / Subsystems |
 |---|---|
-| `01_host_kernels.inc` | Host-runnable pure-C kernels (Bullet adj, **Opt 7** BloomCull, **Opt 8** UniformCache, **Opt 9A**) |
+| `01_host_kernels.inc`, `sj_fps_tween_kernels.h` | Host-runnable pure-C kernels (Bullet adj, **Opt 7** BloomCull, **Opt 8** UniformCache, **Opt 9A**, **Opt 9/10** FPS pacing & FP16/polar-affine tweening) |
 | `02_client_hooks_base.inc` | Generated version-specific client data, detour/trampoline patcher, shared Win64 client hook state |
 | `03_opt3_netpace.inc` | **Opt 3** (`OnFramePacket` atomic FIFO NetPace + `PhysDefer` frame-budgeted Bullet wake) |
-| `04_opt7_8_bloom_gles2_init.inc` | **Opt 7** (Bloom occluder culling), **Opt 8/8B** (GLES2 UniformCache + BoneTrim), `sj_dst_opt_win64_install()` |
+| `04_opt7_8_bloom_gles2_init.inc`, `sj_fps_tween_win64.h` | **Opt 7** (Bloom occluder culling), **Opt 8/8B** (GLES2 UniformCache + BoneTrim), **Opt 9** (FPS unlock + EGL VSync + adaptive budgets), **Opt 10** (C++ sub-frame animation tweening), `sj_dst_opt_win64_install()` |
+| `sj_anim_playback_win64.h` | **Opt 10** publishes pause and speed changes to the renderer and applies the world pause policy. |
 | `sj_anim_mesh_win64.h`, `sj_anim_mesh_gl_win64.h`, `sj_anim_stencil_win64.h` | Optional mesh cache, shader handling, child draws, stencil and opacity passes |
 
 ## 4. VM Core StarveJIT Subsystems (`vm/src/`)

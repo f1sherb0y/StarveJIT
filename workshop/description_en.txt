@@ -1,7 +1,7 @@
 [h1]StarveJIT[/h1]
 
 A high-performance engine replacement for [i]Don't Starve Together[/i] — dramatically higher frame rates, lower frame spikes, broad encrypted/giant mod compatibility, and drop-in LuaJIT plugin support.
-Supported builds: [b]DST Build 768736 / 768513 / 765779 (64-bit)[/b] (Windows Client & Self-Hosted / Linux & Steam Deck / Linux Dedicated Server) | Current version: [b]v1.2.8[/b]
+Supported builds: [b]DST Build 768736 / 768513 / 765779 (64-bit)[/b] (Windows Client & Self-Hosted / Linux & Steam Deck / Linux Dedicated Server) | Current version: [b]v1.2.9[/b]
 
 [h2]Performance Comparison[/h2]
 Sustained stress test: 1,504 persistent active entities on screen (781 invincible multi-faction fighting mobs, 50 continuously firing Houndius Shootius turrets, 38 powered Winona's Catapults, 375 active critters, and 50 Scaled Furnaces plus bushes/flowers — zero extinguishing, zero freezing, zero deaths). 10s warmup followed by 20s pure steady-state recording using the same probe script (median of 3 runs):
@@ -70,37 +70,37 @@ Tested builds (all default settings): Vanilla DST (Build 765779), HyperCore Serv
 
 [h2]Compatibility[/h2]
 [list]
-[*]Supports encrypted, obfuscated, and giant content mods (such as [i]Island Adventures[/i], [i]Xuan'er[/i], and [i]Tropical Experience[/i]) out of the box.
+[*]Built-in client high-refresh FPS unlock (Monitor VSync / 75–240 FPS / Uncapped while keeping 30 Hz game logic 100% intact) and native C++ sub-frame skeletal/element animation interpolation, configurable directly in mod settings.
+[*]Supports encrypted, obfuscated, and giant content mods (such as [i]Island Adventures[/i], [i]Xuan'er[/i], [i]Dengxian[/i], [i]Functional Medal[/i], and [i]Tropical Experience[/i]) out of the box.
 [*]Drop-in client compatibility with popular DontStarveLuaJIT2 plugins — including Fast Loading, Chinese IME Compat, DST Animation Interpolation, and FmodLimit (off by default on dedicated servers; configurable via [b]STARVEJIT_DST_PLUGINS=0|1[/b]).
-[*][b]Not currently compatible (do not co-install):[/b] other native engines or DLL injectors, including [b]DontStarveLuaJIT2[/b], [b]HyperSmooth[/b] (Pure / Pro), and [b]HyperCore[/b] (disable their companion mods and remove leftover proxy DLLs such as [b]dinput8.dll[/b], [b]winmm.dll[/b], and [b]iphlpapi.dll[/b] from your DST [b]bin64/[/b] folder to avoid hook conflicts, frame drops, or crashes); as well as the [b]Stutter-Free Loading[/b] plugin (automatically skipped safely). Broader compatibility will be added gradually.
+[*][b]Not currently compatible (do not co-install):[/b] other native engines or DLL injectors ([b]DontStarveLuaJIT2[/b], [b]HyperSmooth[/b], [b]HyperCore[/b] — disable their mods and remove leftover [b]dinput8.dll[/b], [b]winmm.dll[/b], or [b]iphlpapi.dll[/b] from [b]bin64/[/b]); as well as the [b]Stutter-Free Loading[/b] plugin (auto-skipped safely).
 [*]Same world generation and save format as Vanilla; safe to install or remove at any time.
 [*]Client-only companion mod — teammates do not need to subscribe. A single install covers both the Client and Self-Hosted worlds (Master + Caves).
 [*]Does not modify game executables; automatically falls back to Vanilla after game updates until a matching build is released.
 [/list]
 
 [h2]Install and Update[/h2]
-Subscribe, wait for Steam to finish downloading, [b]quit DST[/b], and pick whichever method is easiest ([b]to update after a release, simply quit DST and re-run the installer — no need to uninstall first[/b]):
+Subscribe, wait for Steam to finish downloading, [b]quit DST (and stop any local Windows Dedicated Server shards)[/b], and pick a method ([b]to update after a release, simply quit and re-run the installer — no need to uninstall first[/b]):
 [olist]
-[*][b]One-line auto installer (Recommended, zero path hunting):[/b] On Windows, press [b]Win + X[/b] → [b]Terminal / PowerShell[/b] and run:
+[*][b]One-line auto installer (Recommended, zero path hunting):[/b] On Windows, press [b]Win + X[/b] → [b]Terminal / PowerShell[/b] and run (updates all detected 64-bit DST Client & Server installs; pass [b]-DstDir "<path>"[/b] for a single folder):
 [b]irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex[/b]
-(On Linux / Steam Deck Proton, run: [b]curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --proton[/b] — automatically detects your DST folder and reuses your local subscribed Workshop files.)
-[*][b]Quick folder jump via Steam UI (mouse-only):[/b] Right-click [i]Don't Starve Together[/i] in your Steam Library → [b]Manage → Browse local files[/b], click [b]steamapps[/b] in the File Explorer address bar, open [b]workshop\content\322330\3853257361\[/b], and double-click [b]install_windows.bat[/b] on Windows (or run [b]bash install_proton.sh[/b] on Proton).
-[*][b]Standalone ZIP anywhere (zero path hunting):[/b] Download [b]StarveJIT-*-win64-dst.zip[/b] from [url=https://github.com/f1sherb0y/StarveJIT/releases/latest]GitHub Releases[/url], extract it to your Desktop or Downloads folder, and double-click [b]install_windows.bat[/b] (auto-detects your DST folder across all drives).
+(On Linux / Steam Deck Proton, run: [b]curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --proton[/b] — reuses your local subscribed Workshop files.)
+[*][b]Quick folder jump via Steam UI (mouse-only):[/b] Right-click [i]Don't Starve Together[/i] in Steam → [b]Manage → Browse local files[/b], click [b]steamapps[/b] in the address bar, open [b]workshop\content\322330\3853257361\[/b], and run [b]install_windows.bat[/b] (Proton: [b]bash install_proton.sh[/b]).
+[*][b]Standalone ZIP:[/b] Download [b]StarveJIT-*-win64-dst.zip[/b] from [url=https://github.com/f1sherb0y/StarveJIT/releases/latest]GitHub Releases[/url], extract anywhere, and run [b]install_windows.bat[/b].
 [/olist]
 Launch 64-bit DST and enable this companion mod to verify the engine version on the main menu.
-Manual install: copy [b]dbghelp.dll[/b] and the entire [b]StarveJIT/[/b] folder from [b]bin64/[/b] (or the ZIP) into your DST [b]bin64/[/b] folder.
-Uninstall: quit DST and run [b]uninstall_windows.bat[/b] (or [b]bash uninstall_proton.sh[/b]); or right-click DST in Steam → [b]Manage → Browse local files[/b], open [b]bin64/[/b], and delete [b]dbghelp.dll[/b] and [b]StarveJIT/[/b].
+Uninstall: if installed via script, quit DST and run the matching uninstaller ([b]uninstall_windows.bat[/b] / [b]install.ps1 -Uninstall[/b], or [b]bash uninstall_proton.sh[/b]) to restore backups and Proton overrides while keeping unrelated files. For manual installs, back up any prior [b]dbghelp.dll[/b] before copying, and remove only the files you copied (restoring your backup).
 
 [h2]Crash Reporting & Privacy[/h2]
 Crash reporting is on by default. Sentry receives unfiltered logs, Lua locals, mods, hardware, telemetry and Windows/Proton minidumps or Linux stacks on faults. These may include chat, personal data and memory fragments. Set [b]STARVEJIT_REPORTS=0[/b] to disable; on Proton, use [b]STARVEJIT_REPORTS=0 %command%[/b] in Steam Launch Options.
 Details & opt-out guide: [url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
 
 [h2]Recent Updates[/h2]
-[b]v1.2.8[/b] — 2026-12-19
+[b]v1.2.9[/b] — 2026-12-20
 [list]
-[*]Updated native runtime, engine optimizations, and verifiers for [b]DST builds 768513 and 768736 (Winter's Feast, 64-bit)[/b] across Windows Client, Self-Hosted worlds, Proton, and Windows/Linux Dedicated Servers.
-[*]Fixed Win64 callback SEH error unwinding (such as nested errors inside [b]string.gsub[/b] / [b]pcall[/b]) and verified Master + Caves cross-shard save parity.
-[*]Aligned Physics, AnimState, Transform proxy validation, and duplicate NetVar diagnostics with Build 768513 while centralizing multi-build profile metadata for faster game-update support.
+[*]Added built-in client high-refresh FPS unlock (Monitor VSync / 75–240 FPS / Uncapped, 30 Hz world logic unchanged) and native C++ sub-frame skeletal/element animation interpolation with automatic animation-plugin handoff.
+[*]Added multi-language companion UI & Workshop localization (EN / ZH-CN / ZH-TW / KO) and native update capability detection.
+[*]Supports [b]DST builds 768736, 768513 and 765779 (64-bit)[/b] across Windows Client, Self-Hosted worlds, Proton, and Dedicated Servers.
 [/list]
 For earlier releases and full technical details, see [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url].
 

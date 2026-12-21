@@ -89,6 +89,15 @@
 #define SJ_ANIM_WIN_OFF_HIDDEN_END         0x148u
 #define SJ_ANIM_WIN_OFF_HIDDEN_CAP         0x150u
 #define SJ_ANIM_WIN_OFF_SORT_ORDER         0x172u
+#define SJ_ANIM_WIN_OFF_PAUSED             0x099u
+#define SJ_ANIM_WIN_OFF_DT_MULTIPLIER      0x02cu
+#define SJ_ANIM_WIN_OFF_DRAWABLE           0x0f0u
+#define SJ_ANIM_WIN_OFF_ANIMATE_WHILE_PAUSED 0x130u
+#define SJ_ANIM_WIN_OFF_TIME               0x028u
+
+/* Typed ABI Layout: cDrawableAnim (Win64 MSVC x64) */
+#define SJ_DRAWABLE_ANIM_WIN_OFF_UI        0x128u
+#define SJ_DRAWABLE_ANIM_WIN_OFF_TIME      0x118u
 
 /* Zero-overhead inline typed accessors */
 static inline int sj_phys_lin_related_empty(const uint8_t *comp)
