@@ -55,8 +55,6 @@ fi
 
 WIN64_DLL="$ROOT_DIR/lib/win64/dbghelp.dll"
 source "$SCRIPT_DIR/stage_reporter.sh"
-check_windows_imports "$WIN64_DLL"
-python3 "$ROOT_DIR/tools/dst_build/cli.py" check-runtime --so "$LINUX_DST_SO" --dll "$WIN64_DLL"
 
 for req in "$WIN64_DLL" "$LINUX_VM_SO" "$LINUX_DST_SO"; do
     if [[ ! -f "$req" ]]; then
@@ -66,8 +64,13 @@ for req in "$WIN64_DLL" "$LINUX_VM_SO" "$LINUX_DST_SO"; do
     fi
 done
 
+STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/starvejit_workshop_XXXXXX")"
+trap 'rm -rf "$STAGE_DIR"' EXIT
+stage_runtime "$STAGE_DIR/bin64" "$STAGE_DIR/linux64" "$VERSION"
+
 rm -rf "$OUT_DIR"
-mkdir -p "$OUT_DIR/bin64" "$OUT_DIR/linux64"
+mkdir -p "$OUT_DIR"
+mv "$STAGE_DIR"/{bin64,linux64} "$OUT_DIR/"
 
 # Mod Lua entrypoints & metadata
 cp -f "$ROOT_DIR/workshop/modinfo.lua" "$OUT_DIR/modinfo.lua"
@@ -85,11 +88,7 @@ else
     echo "[package_workshop] Note: workshop/modicon.tex + modicon.xml not present yet (icon will use DST default until added)."
 fi
 
-# Bundled Win64 proxy DLL + native Windows & Proton installers
-cp -f "$WIN64_DLL" "$OUT_DIR/bin64/dbghelp.dll"
-version="$VERSION"
-stage_reporter "$OUT_DIR/bin64" "$version" win64
-stage_reporter "$OUT_DIR/linux64" "$version" linux
+# Native Windows & Proton installers
 cp -f "$ROOT_DIR/tools/install.ps1" "$OUT_DIR/install.ps1"
 install -m 755 "$ROOT_DIR/tools/install.sh" "$OUT_DIR/install_linux.sh"
 cp -f "$ROOT_DIR/dst/scripts/starvejit-dst-win64-install.bat" "$OUT_DIR/install_windows.bat"
@@ -99,9 +98,7 @@ cp -f "$ROOT_DIR/dst/scripts/starvejit-dst-win64-install" "$OUT_DIR/install_prot
 cp -f "$ROOT_DIR/dst/scripts/starvejit-dst-win64-uninstall" "$OUT_DIR/uninstall_proton.sh"
 chmod +x "$OUT_DIR/install_proton.sh" "$OUT_DIR/uninstall_proton.sh"
 
-# Bundled Linux x64 Dedicated Server libraries + launcher
-cp -f "$LINUX_VM_SO" "$OUT_DIR/linux64/libstarvejit.so"
-cp -f "$LINUX_DST_SO" "$OUT_DIR/linux64/libstarvejit_dst.so"
+# Linux x64 Dedicated Server launcher
 cp -f "$ROOT_DIR/dst/scripts/starvejit-dst-launch" "$OUT_DIR/linux64/starvejit-dst-launch"
 chmod +x "$OUT_DIR/linux64/starvejit-dst-launch"
 

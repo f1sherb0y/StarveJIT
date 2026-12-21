@@ -43,7 +43,7 @@ make dst && make dst-win64
 python3 tools/dst_build/cli.py matrix --dst-dir "$BINARIES" --json /tmp/dst-matrix.json
 ```
 
-For release artifacts, pass `--so /path/to/libstarvejit_dst.so --dll /path/to/dbghelp.dll`. The release and Workshop packagers both run `check-runtime` to compare the startup labels embedded in the selected binaries against the release list. This catches a stale `pgo_out` even if its StarveJIT version is current. Rebuild it before packaging. A successful static report still requires a gameplay run.
+For release builds, pass the symbolized inputs to the matrix with `--so /path/to/libstarvejit_dst.so --dll /path/to/dbghelp.dll`. The control-flow verifier needs their local symbols. Both packagers run `check-runtime` on the stripped copies to compare the embedded startup labels against the release list. This catches a stale `pgo_out` even if its StarveJIT version is current. Rebuild it before packaging. A successful static report still requires a gameplay run.
 
 ## Step 4. Exercise every server profile
 
@@ -83,7 +83,8 @@ Run builds **sequentially** (never run `make dst` and `make dst-win64` concurren
    - Run `tests/dst_gameplay/run_gameplay_suite.py` and `tests/dst_gameplay/check_character_swap.py`.
    - On live Win64 Client + Server, spawn a `>16`-entity `treasurechest`/`backpack` burst after join completion to verify `NetPace` atomic `CONSTRUCT..SERIALIZE` produces zero `container_classified.lua:10: assertion failed!` or `LUA ERROR`.
 4. **Release builds & packaging:**
-   - Run `tools/release/build_pgo.sh` (Linux PGO+LTO) and `make dst-win64`, then `make package-release` and `tools/release/package_workshop.sh --out dist/workshop/v<ver>/StarveJIT` (validates Win64 imports and generates `SHA256SUMS.txt`).
+   - Install the LLVM command-line tools. Run `tools/release/build_pgo.sh` (Linux PGO+LTO) and `make dst-win64`, then `make package-release` and `make package-workshop`. The packagers strip staged copies before generating checksums.
+   - Run `python3 tests/dst/check_release_packages.py dist/release/v<ver> dist/workshop/v<ver>/StarveJIT --linux-dir pgo_out`. Omit `--linux-dir pgo_out` for a standard build. Keep the original binaries and [export crash symbols using the packaged images](windows-crash-reporting.md#build-and-verify).
 
 ---
 

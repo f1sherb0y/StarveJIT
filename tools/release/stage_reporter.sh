@@ -1,4 +1,4 @@
-# Sourced by both packagers. Never ship a fixture executable or a partial helper.
+# Shared by the GitHub and Workshop packagers. Keep symbolized build inputs intact.
 check_windows_imports() {
     local file="$1" imports
     imports="$("${WIN64_OBJDUMP:-x86_64-w64-mingw32-objdump}" -p "$file" |
@@ -26,8 +26,24 @@ stage_reporter() {
         echo "Invalid $platform reporter for $version. Build the production reporter before packaging." >&2
         return 1
     fi
-    if [[ "$platform" == win64 ]]; then check_windows_imports "$source_dir/$exe" || return 1; fi
     mkdir -p "$target/StarveJIT"
-    install -m 755 "$source_dir/$exe" "$target/StarveJIT/"
+    llvm-strip --strip-all -o "$target/StarveJIT/$exe" "$source_dir/$exe"
+    chmod 755 "$target/StarveJIT/$exe"
+    if [[ "$platform" == win64 ]]; then check_windows_imports "$target/StarveJIT/$exe" || return 1; fi
     install -m 644 "$source_dir"/{dsn.txt,reporter.version} "$target/StarveJIT/"
+}
+
+stage_runtime() {
+    local win="$1" linux="$2" version="$3"
+    mkdir -p "$win" "$linux"
+
+    llvm-strip --strip-all -o "$win/dbghelp.dll" "$WIN64_DLL"
+    check_windows_imports "$win/dbghelp.dll"
+    llvm-strip --strip-all -o "$linux/libstarvejit.so" "$LINUX_VM_SO"
+    llvm-strip --strip-all -o "$linux/libstarvejit_dst.so" "$LINUX_DST_SO"
+    python3 "$ROOT_DIR/tools/dst_build/cli.py" check-runtime \
+        --so "$linux/libstarvejit_dst.so" --dll "$win/dbghelp.dll"
+
+    stage_reporter "$win" "$version" win64
+    stage_reporter "$linux" "$version" linux
 }

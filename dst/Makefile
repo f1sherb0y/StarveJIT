@@ -157,8 +157,8 @@ CXX ?= g++
 WIN64_CXX ?= x86_64-w64-mingw32-g++
 REPORT_DIR := $(ROOT)/build/reporter
 REPORT_COMMON := reporter/monitor.cpp reporter/report.cpp reporter/log.cpp reporter/transport.cpp
-REPORT_DEPS := reporter/report.hpp reporter/monitor.hpp reporter/transport.hpp telemetry/sj_telemetry.h $(ROOT)/workshop/modinfo.lua
-REPORT_FLAGS := -std=c++17 -O2 -Wall -Wextra -DSJ_RELEASE=\"$(SJ_VERSION)\"
+REPORT_DEPS := Makefile reporter/report.hpp reporter/monitor.hpp reporter/transport.hpp telemetry/sj_telemetry.h $(ROOT)/workshop/modinfo.lua
+REPORT_FLAGS := -std=c++17 -Os -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -DSJ_RELEASE=\"$(SJ_VERSION)\"
 REPORT_WIN_FLAGS := -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN -static -static-libgcc -static-libstdc++
 REPORT_WIN_LIBS := -lwinhttp -lole32 -lpsapi -luser32 -ladvapi32
 

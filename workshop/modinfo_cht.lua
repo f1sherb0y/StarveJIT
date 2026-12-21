@@ -1,7 +1,7 @@
 -- Traditional Chinese modinfo overlay for Chinese++ / Chinese Language Pack mods
 -- when DST's official language setting is left on English (locale == "en").
 description = [[
-StarveJIT v1.2.9 —— 《饑荒聯機版》（Build 768736 / 768513 / 765779，64位元）效能最佳化引擎。
+StarveJIT v1.2.10 —— 《饑荒聯機版》（Build 768736 / 768513 / 765779，64位元）效能最佳化引擎。
 
 故障上報預設開啟。故障時向 Sentry 傳送未過濾的日誌、Lua 區域變數、模組、硬體、執行資料，以及 Windows / Proton 小型傾印或 Linux 呼叫堆疊，可能包含個人資訊。設定 STARVEJIT_REPORTS=0 關閉。Proton 啟動選項設為 STARVEJIT_REPORTS=0 %command%。
 

@@ -1,7 +1,7 @@
 [h1]StarveJIT[/h1]
 
 [i]Don't Starve Together[/i]를 위한 고성능 최적화 엔진 — 프레임 레이트와 안정성을 크게 높이고, 암호화/대형 콘텐츠 모드 및 주요 LuaJIT 플러그인과 폭넓게 호환됩니다.
-지원 빌드: [b]DST Build 768736 / 768513 / 765779 (64-bit)[/b] (Windows 클라이언트 및 로컬 호스트 / Linux & Steam Deck / Linux 전용 서버) | 현재 버전: [b]v1.2.9[/b]
+지원 빌드: [b]DST Build 768736 / 768513 / 765779 (64-bit)[/b] (Windows 클라이언트 및 로컬 호스트 / Linux & Steam Deck / Linux 전용 서버) | 현재 버전: [b]v1.2.10[/b]
 
 [h2]성능 비교[/h2]
 지속 부하 테스트: 화면 내 상시 활성 엔티티 1,504개 (무적 다진영 전투 생물 781마리, 연속 발사 하운디우스 슈티우스 50기, 동력 공급 투석기 38기, 이동 생물 375마리, 용파리 화로 50기 및 수풀/꽃 — 소화·빙결·사망 없음). 10초 워밍업 후 동일 스크립트로 20초 정상 상태 측정 (3회 중앙값):
@@ -94,12 +94,8 @@
 오류 보고는 기본적으로 활성화됩니다. 오류 발생 시 필터링되지 않은 로그, Lua 지역 변수, 모드, 하드웨어, 텔레메트리 및 Windows / Proton 미니덤프 또는 Linux 호출 스택이 Sentry로 전송되며 채팅이나 개인정보가 포함될 수 있습니다. 비활성화하려면 [b]STARVEJIT_REPORTS=0[/b] (Proton 시작 옵션: [b]STARVEJIT_REPORTS=0 %command%[/b])을 설정하세요. 자세한 안내: [url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
 
 [h2]최근 업데이트[/h2]
-[b]v1.2.9[/b] — 2026-12-20
-[list]
-[*]클라이언트 고주사율 FPS 제한 해제 (모니터 VSync / 75~240 FPS / 무제한, 30Hz 게임 시뮬레이션 유지) 및 네이티브 C++ 서브프레임 애니메이션 보간 추가 (외부 애니메이션 플러그인 자동 인계).
-[*]한국어·중국어(간체/번체)·영어 다국어 설정 및 네이티브 엔진 업데이트 감지 안내 추가.
-[*][b]DST Build 768736 / 768513 / 765779 (64-bit)[/b] 클라이언트, 로컬 호스트, Proton 및 전용 서버 동시 지원.
-[/list]
+[b]v1.2.10[/b] — 2026-12-21
+창작마당 패키지 용량을 약 37% 줄였습니다. 기존 기능과 충돌 보고 기능을 유지하며 Linux 전용 서버는 계속 glibc 2.29를 지원합니다. 게임을 종료한 후 설치 프로그램을 다시 실행해 주세요.
 전체 변경 내역: [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url] | 소스 코드 및 문의: [url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]
 
 [h2]감사의 글[/h2]

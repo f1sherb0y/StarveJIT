@@ -85,12 +85,17 @@ The PGO/LTO build stages the matching Linux helper under `<output>/StarveJIT`. A
 
 The standalone targets are `make reporter-linux` and `make reporter-win64`. Packagers take matching production directories from `lib/StarveJIT` and `lib/win64/StarveJIT` or the overrides `SJ_REPORTER_LINUX_DIR` and `SJ_REPORTER_DIR`. Keep the whole StarveJIT directory next to the installed DLL or Linux libraries. A public client DSN is staged as `dsn.txt`. Only when absent will the reporter use `SENTRY_DSN`. Never use an auth token as a project DSN. HTTPS is required except for a development receiver on 127.0.0.1. The test build rejects all other destinations.
 
-Generate one Breakpad symbol file per matching DLL or ELF build with LLVM tools. Preserve the original unstripped binaries. Stripped shared objects may expose only dynamic symbols.
+Both packagers use `llvm-strip` on private copies of the runtime and reporters before calculating checksums. Archive the original binaries from `lib/` or the selected PGO directory with the release symbols. Run static verification against those originals.
+
+For Breakpad export, read the function names from the original binary and pass the distributed copy as `--image`. The Windows code ID includes the loaded image size, which can change when debug sections are removed. The exporter checks that both files have the same debug ID and image base. The examples use the Workshop package because its native files match the GitHub archives.
 
 ```sh
-python3 tools/release/reporter_symbols.py lib/win64/dbghelp.dll build/dbghelp.sym
-python3 tools/release/reporter_symbols.py lib/libstarvejit.so build/starvejit.sym
-python3 tools/release/reporter_symbols.py lib/libstarvejit_dst.so build/starvejit_dst.sym
+version=$(awk -F'"' '/^version = / {print $2; exit}' workshop/modinfo.lua)
+pkg="dist/workshop/v$version/StarveJIT"
+linux=lib  # Set to pgo_out or the selected --pgo-dir for an optimized release.
+python3 tools/release/reporter_symbols.py lib/win64/dbghelp.dll build/dbghelp.sym --image "$pkg/bin64/dbghelp.dll"
+python3 tools/release/reporter_symbols.py "$linux/libstarvejit.so" build/starvejit.sym --image "$pkg/linux64/libstarvejit.so"
+python3 tools/release/reporter_symbols.py "$linux/libstarvejit_dst.so" build/starvejit_dst.sym --image "$pkg/linux64/libstarvejit_dst.so"
 ```
 
 The integration suite uses disposable child processes and an isolated `127.0.0.1` loopback HTTP receiver. Never distribute fixture builds, and **never run `diagnose_windows.bat` during development without `--no-upload` or a `127.0.0.1` `SENTRY_DSN`**.

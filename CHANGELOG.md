@@ -2,6 +2,13 @@
 
 All notable changes to **StarveJIT** will be documented in this file.
 
+## [1.2.10] - 2026-12-21
+
+- Reduced the unpacked Workshop bundle from 12.39 MB to about 7.8 MB. The Windows and Linux crash reporters use size-optimized builds, and packaging strips private symbols from distribution copies.
+- Kept the 1.2.9 gameplay features, crash reporting controls and support for DST builds `768736`, `768513` and `765779`. The Linux server release continues to target glibc 2.29.
+- Added package checks for runtime sections, unwind data, imports, crash identifiers and matching native files across GitHub and Steam. The Breakpad exporter accepts `--image` to match symbols to the shipped binary.
+- To update an existing installation, quit DST, stop any local dedicated servers and rerun the installer after downloading the new files.
+
 ## [1.2.9] - 2026-12-20
 
 Built-in Win64 / Proton **Client High-Refresh FPS Unlock (Opt 9)** and **Native C++ Sub-Frame Animation Interpolation (Opt 10)**, multi-language Steam Workshop localization (`EN` / `ZH-CN` / `ZH-TW` / `KO`), scoped & atomic animation plugin handoff, and Workshop publisher / upgrade / removal safety hardening for **Don't Starve Together builds `768736`, `768513` and `765779` (64-bit)**.

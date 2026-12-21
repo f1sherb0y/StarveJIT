@@ -69,8 +69,6 @@ fi
 
 WIN64_DLL="$ROOT_DIR/lib/win64/dbghelp.dll"
 source "$SCRIPT_DIR/stage_reporter.sh"
-check_windows_imports "$WIN64_DLL"
-python3 "$ROOT_DIR/tools/dst_build/cli.py" check-runtime --so "$LINUX_DST_SO" --dll "$WIN64_DLL"
 WIN64_EXE="$ROOT_DIR/bin/starvejit.exe"
 check_windows_imports "$WIN64_EXE"
 
@@ -85,15 +83,16 @@ done
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/starvejit_release_XXXXXX")"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 
+W_NAME="StarveJIT-${VERSION}-win64-dst"
+W_DIR="$STAGE_DIR/$W_NAME"
+L_NAME="StarveJIT-${VERSION}-linux-x64-dst-server"
+L_DIR="$STAGE_DIR/$L_NAME"
+stage_runtime "$W_DIR" "$L_DIR" "${VERSION#v}"
+
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
 # 1. Windows x64 DST Client + Hosted/Dedicated Server + Proton bundle (.zip)
-W_NAME="StarveJIT-${VERSION}-win64-dst"
-W_DIR="$STAGE_DIR/$W_NAME"
-mkdir -p "$W_DIR"
-cp -f "$WIN64_DLL" "$W_DIR/dbghelp.dll"
-stage_reporter "$W_DIR" "${VERSION#v}" win64
 cp -f "$ROOT_DIR/tools/install.ps1" "$W_DIR/install.ps1"
 install -m 755 "$ROOT_DIR/tools/install.sh" "$W_DIR/install_linux.sh"
 cp -f "$ROOT_DIR/dst/scripts/starvejit-dst-win64-install.bat" "$W_DIR/install_windows.bat"
@@ -164,13 +163,7 @@ with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslev
 PY
 
 # 2. Linux x64 DST Dedicated Server bundle (.tar.gz)
-L_NAME="StarveJIT-${VERSION}-linux-x64-dst-server"
-L_DIR="$STAGE_DIR/$L_NAME"
-mkdir -p "$L_DIR"
-stage_reporter "$L_DIR" "${VERSION#v}" linux
 install -m 755 "$ROOT_DIR/tools/install.sh" "$L_DIR/install_linux.sh"
-cp -f "$LINUX_VM_SO" "$L_DIR/libstarvejit.so"
-cp -f "$LINUX_DST_SO" "$L_DIR/libstarvejit_dst.so"
 cp -f "$ROOT_DIR/dst/scripts/starvejit-dst-launch" "$L_DIR/starvejit-dst-launch"
 chmod +x "$L_DIR/starvejit-dst-launch"
 cat > "$L_DIR/README.txt" <<EOF
@@ -219,7 +212,7 @@ chmod +x "$T_DIR/tools/sjprof.py"
 cp -R "$ROOT_DIR/tools/sjprof_lib" "$T_DIR/tools/sjprof_lib"
 find "$T_DIR/tools/sjprof_lib" -type d -name '__pycache__' -prune -exec rm -rf {} +
 find "$T_DIR/tools/sjprof_lib" -type f -name '*.py[co]' -delete
-cp -f "$LINUX_VM_SO" "$T_DIR/lib/libstarvejit.so"
+cp -f "$L_DIR/libstarvejit.so" "$T_DIR/lib/libstarvejit.so"
 cp -f "$ROOT_DIR/LICENSE" "$T_DIR/LICENSE"
 tar -C "$STAGE_DIR" -czf "$OUT_DIR/${T_NAME}.tar.gz" "$T_NAME"
 
