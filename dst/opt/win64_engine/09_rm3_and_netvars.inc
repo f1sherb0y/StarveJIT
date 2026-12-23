@@ -1181,7 +1181,7 @@ static void sj_srv_em_update_fast(void *em_ptr, float dt)
   if (mode != 1u && mode != 2u) {
     uint8_t **lb = *(uint8_t ***)(em + 0x40);
     uint8_t **le = *(uint8_t ***)(em + 0x48);
-    em[0x268] = 0;
+    em[SJ_EM_WIN_OFF_SLEEP_ON] = 0;
     for (; lb < le; lb++) {
       uint8_t *list = *lb;
       if (list[0x50] != 0u) {
@@ -1215,7 +1215,7 @@ static void sj_srv_em_update_fast(void *em_ptr, float dt)
         }
       }
     }
-    em[0x268] = 1;
+    em[SJ_EM_WIN_OFF_SLEEP_ON] = 1;
   }
   ((flush_fn_t)(g_srv_base + g_srv_rvas->core.em_flush_pending))(em);
 }
@@ -1249,7 +1249,7 @@ static void sj_srv_em_wallupdate_fast(void *em_ptr, float dt)
   } else {
     uint8_t **lb = *(uint8_t ***)(em + 0xc0);
     uint8_t **le = *(uint8_t ***)(em + 0xc8);
-    em[0x268] = 0;
+    em[SJ_EM_WIN_OFF_SLEEP_ON] = 0;
     for (; lb < le; lb++) {
       uint8_t *list = *lb;
       void **cb = list[0x50] ? *(void ***)(list + 0x30) : *(void ***)(list + 0x10);
@@ -1264,7 +1264,7 @@ static void sj_srv_em_wallupdate_fast(void *em_ptr, float dt)
         }
       }
     }
-    em[0x268] = 1;
+    em[SJ_EM_WIN_OFF_SLEEP_ON] = 1;
   }
 }
 

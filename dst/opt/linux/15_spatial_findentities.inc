@@ -192,15 +192,7 @@ static int install_opt_find_entities(void)
     static const uint8_t p_sfe_create[16] = {
       0x48,0x8b,0x74,0x24,0x38,0x31,0xd2,0x48,0x89,0xef,0x48,0x2b,0x74,0x24,0x30,0x41
     };
-#if SJ_DST_TARGET_BUILD_NUM >= 768513
-    static const uint8_t p_sfe_after[12] = {
-      0x48,0x89,0xef,0x44,0x89,0xe6,0xe8,0xf3,0x03,0x25,0x00,0x48
-    };
-#else
-    static const uint8_t p_sfe_after[12] = {
-      0x48,0x89,0xef,0x44,0x89,0xe6,0xe8,0x83,0x18,0x25,0x00,0x48
-    };
-#endif
+    static const uint8_t p_sfe_after[12] = { SJ_LIN_SIG_SIM_FIND_ENT_AFTER };
     if (opt_verify_bytes(DST_OFF_SIM_FIND_ENT_CREATE, p_sfe_create, sizeof(p_sfe_create), "sim_find_ent_create") &&
         opt_verify_bytes(DST_OFF_SIM_FIND_ENT_AFTER, p_sfe_after, sizeof(p_sfe_after), "sim_find_ent_after")) {
       uint8_t *stub = opt_tramp_alloc(48);
@@ -1263,7 +1255,7 @@ static int sj_sim_proxy_find_entities_impl(void *sim_proxy, lua_State *L, int ar
   em = *(uint8_t **)(sim + 0xa0);
   if (!em)
     return arg_off ? -1 : g_orig_sim_proxy_find_ent(sim_proxy, L);
-  sh = *(uint8_t **)(em + 0x1b0);
+  sh = *(uint8_t **)(em + SJ_EM_LIN_OFF_SPATIAL_HASH);
   if (!sh)
     return arg_off ? -1 : g_orig_sim_proxy_find_ent(sim_proxy, L);
 
@@ -1509,7 +1501,7 @@ static void sj_ent_upd_cached_pos_hook_r31(void *ent_ptr)
             *(const uint32_t *)(e + 0x1f0) != old_z)) {
     const uint8_t *sim = *(const uint8_t *const *)(e + 0xc8);
     const uint8_t *em  = sim ? *(const uint8_t *const *)(sim + 0xa0) : NULL;
-    const uint8_t *sh  = em  ? *(const uint8_t *const *)(em  + 0x1b0) : NULL;
+    const uint8_t *sh  = em  ? *(const uint8_t *const *)(em  + SJ_EM_LIN_OFF_SPATIAL_HASH) : NULL;
     sj_fe_inval_pos_cells_r34(e, sh, old_x, old_zf,
                               *(const float *)(e + 0x1e8),
                               *(const float *)(e + 0x1f0));
@@ -2754,21 +2746,13 @@ static void sj_phys_world_update_hook(void *world, float dt)
 
 static int ensure_phys_world_update_hooked(void)
 {
-#if SJ_DST_TARGET_BUILD_NUM >= 768513
-  static const uint8_t p_wupd[16] = {
-    0xf3,0x0f,0x1e,0xfa,0x53,0x48,0x83,0xec,0x10,0x0f,0x2f,0x05,0xe4,0x0d,0x28,0x00
-  };
-#else
-  static const uint8_t p_wupd[16] = {
-    0xf3,0x0f,0x1e,0xfa,0x53,0x48,0x83,0xec,0x10,0x0f,0x2f,0x05,0x44,0x26,0x28,0x00
-  };
-#endif
+  static const uint8_t p_wupd[16] = { SJ_LIN_SIG_PHYS_WORLD_UPD };
   void *o_wupd = NULL;
   if (g_phys_world_upd_hooked)
     return 1;
   if (!opt_verify_bytes(DST_OFF_PHYS_WORLD_UPDATE, p_wupd, sizeof(p_wupd), "phys_world_upd"))
     return 0;
-  if (!opt_install_callorig(DST_OFF_PHYS_WORLD_UPDATE, p_wupd, 5,
+  if (!opt_install_callorig(DST_OFF_PHYS_WORLD_UPDATE, p_wupd, SJ_LIN_STOLEN_PHYS_WORLD_UPD,
                             (void *)sj_phys_world_update_hook, &o_wupd,
                             "phys_world_upd"))
     return 0;

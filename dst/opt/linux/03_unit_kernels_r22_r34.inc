@@ -1606,12 +1606,21 @@ SJ_OPT_API int sj_em_update_pos_can_fast_r27(const uint8_t *ent,
   /* If entity has map/ocean node (+0x1d0) and is active (+0x1ac == 0), stock updates it. */
   if (*(const void *const *)(ent + 0x1d0) != NULL && ent[0x1ac] == 0u)
     return 0;
-  /* If em wake-blast enabled (+0x220 != 0) and dist_sq > 1.0f (or NaN), fall back. */
+  /* If em wake-blast enabled (SJ_EM_LIN_OFF_SLEEP_ON != 0) and dist_sq > 1.0f (or NaN),
+     or in 768999+ deferred sleep mode (SJ_EM_LIN_OFF_SLEEP_ON == 0) and dist_sq > 1.6e10f,
+     fall back to stock UpdateEntityPosition. */
   if (em_wake_enabled != 0u) {
     dist_sq = dx * dx + dy * dy + dz * dz;
     if (!(dist_sq <= 1.0f))
       return 0;
   }
+#if SJ_DST_CONTRACT_EM_DEFERRED_POS_SLEEP
+  else {
+    dist_sq = dx * dx + dy * dy + dz * dz;
+    if (!(dist_sq <= 16000000000.0f))
+      return 0;
+  }
+#endif
   /* Inline sorted binary search for DST_TAG_HASH_PLATFORM_WALK (0x383225a1) in ent+0x120. */
   n = *(const uint32_t *)(ent + 0x160);
   if (n > 0u) {

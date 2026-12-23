@@ -54,7 +54,9 @@
     "transform_wrappers_validate_proxy": true,
     "phys_setshape_checks_related_list": true,
     "linux_phys_setshape_dup_len": 46,
-    "win64_phys_setshape_dup_len": 46
+    "win64_phys_setshape_dup_len": 46,
+    "em_deferred_pos_sleep": false,
+    "addcomp_reuses_existing_proxy": false
   },
   "layouts": {
     "cPhysicsComponent": {
@@ -134,6 +136,26 @@
       "win64_msvc": {
         "ui": "0x164",
         "time": "0x154"
+      }
+    },
+    "cEntityManager": {
+      "linux_x64": {
+        "complist_begin": "0x110",
+        "complist_end": "0x118",
+        "factory_mutex": "0x130",
+        "factories_begin": "0x160",
+        "factories_end": "0x168",
+        "ent_chunks": "0x180",
+        "ent_chunk_cnt": "0x190",
+        "spatial_hash": "0x1b0",
+        "awake_spatial_hash": "0x1b8",
+        "sleep_on": "0x220",
+        "sleep_dirty": "0x221"
+      },
+      "win64_msvc": {
+        "spatial_hash": "0x208",
+        "sleep_on": "0x268",
+        "sleep_dirty": "0x269"
       }
     }
   },

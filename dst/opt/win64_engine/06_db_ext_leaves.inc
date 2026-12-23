@@ -1535,7 +1535,7 @@ static int32_t sj_srv_dir_ent_set_parent_r28(void *self_proxy, void *parent_prox
   has_platform      = (*(void *const *)(ent + 0xc8) != NULL) ? 1 : 0;
   has_plat_children = (*(void *const *)(ent + 0xb0) != *(void *const *)(ent + 0xb8)) ? 1 : 0;
   has_children      = (*(void *const *)(ent + 0x88) != *(void *const *)(ent + 0x90)) ? 1 : 0;
-  em_sleep_on       = em ? (em[0x268] != 0u) : 1;
+  em_sleep_on       = em ? (em[SJ_EM_WIN_OFF_SLEEP_ON] != 0u) : 1;
   same_spawn_tick   = (!sim || *(const uint32_t *)(ent + 0x12c) == *(const uint32_t *)(sim + 0x80)) ? 1 : 0;
   dec = sj_srv_setparent_decide_v3(ent, *(void *const *)(ent + 0xa0), parent_ent,
                                    ent[0x20c], has_platform, has_plat_children,
@@ -1884,11 +1884,7 @@ static int sj_srv_verify_direct_bridge(void)
   static const uint8_t sig_hs_ct[8]    = {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b};
   static const uint8_t sig_s_prm[8]    = {0x40, 0x55, 0x41, 0x54, 0x41, 0x55, 0x48, 0x83};
   static const uint8_t sig_a_csb[8]    = {0x48, 0x83, 0xec, 0x48, 0x48, 0x83, 0xb9, 0x50};
-#if SJ_DST_TARGET_BUILD_NUM >= 768513
-  static const uint8_t sig_e_ret[8]    = {0x48, 0x89, 0x5c, 0x24, 0x20, 0x55, 0x56, 0x57};
-#else
-  static const uint8_t sig_e_ret[8]    = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83};
-#endif
+  static const uint8_t sig_e_ret[8]    = { SJ_WIN_SIG_DB_ENT_RETIRE };
   static const uint8_t sig_nm_ge[8]    = {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b};
   static const uint8_t sig_em_ce[8]    = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x74};
   static const uint8_t sig_k_alc[8]    = {0x48, 0x83, 0xec, 0x48, 0x33, 0xc0, 0x48, 0x8b};

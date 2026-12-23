@@ -399,6 +399,7 @@ def run_check_c(
     base_lua_sinks: Dict[int, str],
     use_cli_rva: bool = False,
     allowlist: Optional[Dict[Tuple[str, str, str], Tuple[Set[int], str]]] = None,
+    em_sleep_on_offset: Optional[int] = None,
 ) -> List[CheckCFinding]:
     """
     Transitive Lua re-entry BFS (direct + component-vtable devirtualization) from
@@ -796,7 +797,14 @@ def run_check_c(
             # Conjunctive cPhysicsWaker leaf guard (phys->mWaker +0x20 and waker->mEnabled).
             waker_guard_offs = {0x20, 0x50} if bin_img.abi == "win64" else {0x20, 0x68}
             # Conjunctive sleep-manager leaf guard (ent->mInWorld + em->mSleepEnabled).
-            sleep_guard_offs = {0x1C9, 0x268} if bin_img.abi == "win64" else {0x1B1, 0x220}
+            sleep_on_off = (
+                em_sleep_on_offset
+                if em_sleep_on_offset is not None
+                else (0x268 if bin_img.abi == "win64" else 0x220)
+            )
+            sleep_guard_offs = (
+                {0x1C9, sleep_on_off} if bin_img.abi == "win64" else {0x1B1, sleep_on_off}
+            )
 
             # First-order path-condition coverage:
             #   Along ONE path P (v0 -> v1 -> ... -> sink), all guards are CONJUNCTIVE (AND):

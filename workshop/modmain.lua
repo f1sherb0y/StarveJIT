@@ -11,7 +11,7 @@ local tostring = G.tostring
 local type = G.type
 
 -- BEGIN GENERATED DST PROFILES
-local SUPPORTED_DST_BUILDS = { "768736", "768513", "765779" }
+local SUPPORTED_DST_BUILDS = { "768999", "768736", "768513", "765779" }
 -- END GENERATED DST PROFILES
 local TARGET_DST_BUILD = G.table.concat(SUPPORTED_DST_BUILDS, ", ")
 local function IsSupportedBuild(version)

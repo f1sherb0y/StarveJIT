@@ -224,7 +224,7 @@ static void test_retire_phys_waker_linux(void)
 
 static void test_setpos_platform_children_linux(void)
 {
-  uint8_t tr[0x80], ent[0x240], child_ent[0x240], sim[0x100], em[0x240];
+  uint8_t tr[0x80], ent[0x240], child_ent[0x240], sim[0x100], em[0x2c0];
   void *plat_kids[2], *ent_kids[2], *grand_kids[2];
 
   /* Pure kernel v2 */
@@ -245,7 +245,7 @@ static void test_setpos_platform_children_linux(void)
   *(void **)(ent + 0xc8) = sim;
   *(void **)(sim + 0xa0) = em;
   ent[0x1b1] = 1; /* registered */
-  em[0x220]  = 0; /* sleep off: platform children STILL trigger OnPhysicsSleep! */
+  em[SJ_EM_LIN_OFF_SLEEP_ON] = 0; /* sleep off: platform children STILL trigger OnPhysicsSleep! */
   *(float *)(tr + 0x50) = 5.0f;
 
   plat_kids[0] = child_ent;
@@ -283,7 +283,7 @@ static void test_setpos_platform_children_linux(void)
 
 static void test_setparent_4_misses_linux(void)
 {
-  uint8_t ent[0x240], parent_ent[0x240], child_ent[0x240], sim[0x100], em[0x240];
+  uint8_t ent[0x240], parent_ent[0x240], child_ent[0x240], sim[0x100], em[0x2c0];
   void *plat_kids[2], *ent_kids[2];
   memset(ent, 0, sizeof(ent));
   memset(parent_ent, 0, sizeof(parent_ent));
@@ -328,7 +328,7 @@ static void test_setparent_4_misses_linux(void)
   *(uint32_t *)(sim + 0xa8) = 500u; /* current_tick */
   *(uint32_t *)(ent + 0xfc) = 499u; /* spawn_tick != current_tick */
   ent[0x1b1] = 1; /* in_spatial_hash */
-  em[0x220]  = 1; /* sleep enabled */
+  em[SJ_EM_LIN_OFF_SLEEP_ON] = 1; /* sleep enabled */
 
   /* Miss 1: ent+0xa8 != NULL (mPlatform) */
   *(void **)(ent + 0xa8) = child_ent;
@@ -539,7 +539,7 @@ static int w12_lin_luna_retire_cfunc(lua_State *L)
 static void test_wave12_starvejit_2r_and_setpos_linux(void)
 {
   uint8_t proxy[0x20], ent[0x240], sim[0x100], gs[0x60];
-  uint8_t tr[0x100], em[0x260];
+  uint8_t tr[0x100], em[0x2c0];
 
   /* 1. Verify Linux sj_setpos_safe uses mWorldPos (+0x50..0x58), NOT mLocalPos (+0x38..0x40) */
   memset(tr, 0, sizeof(tr));
@@ -550,7 +550,7 @@ static void test_wave12_starvejit_2r_and_setpos_linux(void)
   *(void **)(ent + 0xc8) = sim;
   *(void **)(sim + 0xa0) = em;
   ent[0x1b1] = 1u; /* registered */
-  em[0x220]  = 1u; /* sleep enabled */
+  em[SJ_EM_LIN_OFF_SLEEP_ON] = 1u; /* sleep enabled */
   *(float *)(tr + 0x38) = 10.0f;  *(float *)(tr + 0x40) = 20.0f;
   *(float *)(tr + 0x50) = 100.0f; *(float *)(tr + 0x58) = 200.0f;
   CHECK(sj_opt_ut_setpos_check_leaf_safe(tr, NULL, 10.1f, 0.0f, 20.1f) == 0,

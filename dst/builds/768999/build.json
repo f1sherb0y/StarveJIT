@@ -1,0 +1,182 @@
+{
+  "build": "768999",
+  "roles": {
+    "linux_server": {
+      "binary_name": "dontstarve_dedicated_server_nullrenderer_x64",
+      "size_bytes": 5470496,
+      "sha256": "41e08e03ebc7e14dfb0f14c0460e3ba56fe6e4c9383055db5db7a3c77ae7e5d9",
+      "gnu_build_id": "4a44440eb7f982022a0ca40352427f74ff442ea2",
+      "rodata_rva": "0x442000",
+      "rodata_size": "0x0d7520",
+      "comp_vtable_anchors": {
+        "0x70": "0x06f700",
+        "0x78": "0x06f710",
+        "0x80": "0x06f720",
+        "0x88": "0x06f740"
+      },
+      "expected_comp_vtables": 43,
+      "expected_sleep_vtables": 3
+    },
+    "windows_server": {
+      "binary_name": "dontstarve_dedicated_server_nullrenderer_x64.exe",
+      "size_bytes": 6590288,
+      "sha256": "cc3e603708299b9ad98ca4bacc4efc3eacc2c0c6d847b5f9f576cbd699c41fab",
+      "timestamp": "0x6b29dc1e",
+      "size_of_image": "0x006de000",
+      "entry_point": "0x4412bc",
+      "rdata_rva": "0x44e000",
+      "rdata_size": "0x0ce177",
+      "expected_comp_vtables": 45,
+      "expected_sleep_vtables": 3,
+      "alt_sha256": [
+        "c6c5c4af436d1772a2e3a0405258ded3690e31c8c31a96657a77b03013bbf4ce"
+      ]
+    },
+    "windows_client": {
+      "binary_name": "dontstarve_steam_x64.exe",
+      "size_bytes": 7239504,
+      "sha256": "863efbabdb4d509c47c038c178ea93e82a620161a5a659b6f5b68134fdf26cf7",
+      "timestamp": "0x6b29dc29",
+      "size_of_image": "0x0077e000",
+      "entry_point": "0x4b466c",
+      "rdata_rva": "0x4c2000",
+      "rdata_size": "0x0f18ef",
+      "expected_comp_vtables": 62,
+      "expected_sleep_vtables": 3
+    }
+  },
+  "scripts_bundles": {
+    "scripts_zip_sha256": [
+      "7b96e869ea7cd8d3850a7822a36a9acb7ad5696b960422280480b6f82ad8a892",
+      "fd918a5b4055b30a0e1da3872f67141b3a56983e242ee21e9485411313318125"
+    ]
+  },
+  "contracts": {
+    "anim_find_has_log_flag": true,
+    "linux_register_netvar_returns_bool": true,
+    "transform_wrappers_validate_proxy": true,
+    "phys_setshape_checks_related_list": true,
+    "linux_phys_setshape_dup_len": 46,
+    "win64_phys_setshape_dup_len": 46,
+    "em_deferred_pos_sleep": true,
+    "addcomp_reuses_existing_proxy": true
+  },
+  "layouts": {
+    "cPhysicsComponent": {
+      "linux_x64": {
+        "owner_ent": "0x18",
+        "waker": "0x58",
+        "related_begin": "0x28",
+        "related_end": "0x30",
+        "transform": "0x60",
+        "radius": "0x68",
+        "mass": "0x6c",
+        "height": "0x70",
+        "world": "0x78",
+        "motor_x": "0x8c",
+        "motor_y": "0x90",
+        "motor_z": "0x94",
+        "body": "0xb0",
+        "shape": "0xc0",
+        "sec_world_obj": "0xc8",
+        "motion_state": "0xd0",
+        "active": "0xdc",
+        "keep_on_sleep": "0xdd",
+        "wake_cnt": "0xde",
+        "cmask": "0xe4",
+        "local_cmask": "0xe6",
+        "cgroup": "0xe8",
+        "prior_rep_flags": "0xea",
+        "dirty_rep_flags": "0xec"
+      },
+      "win64_msvc": {
+        "owner_ent": "0x18",
+        "waker": "0x60",
+        "related_begin": "0x30",
+        "related_end": "0x38",
+        "transform": "0x68",
+        "radius": "0x70",
+        "mass": "0x74",
+        "height": "0x78",
+        "world": "0x80",
+        "motor_x": "0x94",
+        "motor_y": "0x98",
+        "motor_z": "0x9c",
+        "body": "0xb8",
+        "shape": "0xc8",
+        "sec_world_obj": "0xd0",
+        "motion_state": "0xd8",
+        "active": "0xe4",
+        "keep_on_sleep": "0xe5",
+        "wake_cnt": "0xe6",
+        "cmask": "0xec",
+        "local_cmask": "0xee",
+        "cgroup": "0xf0",
+        "prior_rep_flags": "0xf2",
+        "dirty_rep_flags": "0xf4"
+      }
+    },
+    "cAnimStateComponent": {
+      "linux_x64": {
+        "hidden_begin": "0x170",
+        "hidden_end": "0x178",
+        "hidden_cap": "0x180",
+        "sort_order": "0x1ba"
+      },
+      "win64_msvc": {
+        "hidden_begin": "0x180",
+        "hidden_end": "0x188",
+        "hidden_cap": "0x190",
+        "sort_order": "0x1b2",
+        "paused": "0x099",
+        "dt_multiplier": "0x02c",
+        "drawable": "0x0f0",
+        "animate_while_paused": "0x130",
+        "time": "0x028"
+      }
+    },
+    "cDrawableAnim": {
+      "win64_msvc": {
+        "ui": "0x164",
+        "time": "0x154"
+      }
+    },
+    "cEntityManager": {
+      "linux_x64": {
+        "complist_begin": "0x128",
+        "complist_end": "0x130",
+        "factory_mutex": "0x148",
+        "factories_begin": "0x178",
+        "factories_end": "0x180",
+        "ent_chunks": "0x198",
+        "ent_chunk_cnt": "0x1a8",
+        "spatial_hash": "0x1c8",
+        "awake_spatial_hash": "0x1d0",
+        "sleep_on": "0x238",
+        "sleep_dirty": "0x239"
+      },
+      "win64_msvc": {
+        "spatial_hash": "0x228",
+        "sleep_on": "0x288",
+        "sleep_dirty": "0x289"
+      }
+    }
+  },
+  "check_c_allowlist": [
+    {
+      "role": "linux_server",
+      "wrapper_fn": "sj_dir_ent_add_comp_r28_common",
+      "rva_name": "DST_OFF_ENT_ATTACH_COMP",
+      "allowed_vcall_targets": [
+        "0x1504e0"
+      ],
+      "reason": "Benign component-vtable over-approximation: [vcall+0x90]->0x1504e0 is cUITransform::OnAddedToEntity (TypeID 0xd74dae38), unreachable because g_addcomp_slots[] only allocates verified non-UI component types.",
+      "receiver_exclusion_proof": {
+        "excluded_class": "cUITransform",
+        "excluded_type_id": "0xd74dae38",
+        "vtable_get_type_id_slot": "0x38",
+        "vtable_on_added_slot": "0x90"
+      }
+    }
+  ]
+}

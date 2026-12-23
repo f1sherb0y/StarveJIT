@@ -268,7 +268,7 @@ static void *sj_get_entity_by_guid(void *mgr, uint32_t guid)
 
 static int install_opt_guid(void)
 {
-  static const uint8_t p_guid[12] = { 0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0xb9,0xc4, 0x00,0x00,0x00,0x48 };
+  static const uint8_t p_guid[12] = { SJ_LIN_SIG_GET_ENT_BY_GUID };
   return opt_install_dropin(DST_OFF_GET_ENT_BY_GUID, p_guid, sizeof(p_guid),
                             (void *)sj_get_entity_by_guid, "get_entity_by_guid");
 }

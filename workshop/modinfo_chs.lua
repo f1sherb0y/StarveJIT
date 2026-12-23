@@ -1,7 +1,7 @@
 -- Simplified Chinese modinfo overlay for Chinese++ / Chinese Language Pack mods
 -- when DST's official language setting is left on English (locale == "en").
 description = [[
-StarveJIT v1.2.11 —— 《饥荒联机版》（Build 768736 / 768513 / 765779，64位）性能优化引擎。
+StarveJIT v1.2.12 —— 《饥荒联机版》（Build 768999 / 768736 / 768513 / 765779，64位）性能优化引擎。
 
 故障上报默认开启。游戏或专服发生故障时，向 Sentry 发送未经隐私过滤的日志、Lua 局部变量、模组、硬件、运行数据，以及 Windows / Proton 小型转储或 Linux 调用栈。可能包含聊天、个人信息和内存片段。关闭可设置 STARVEJIT_REPORTS=0，Proton 启动选项使用 STARVEJIT_REPORTS=0 %command%。
 

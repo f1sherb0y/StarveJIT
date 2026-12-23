@@ -114,7 +114,7 @@ static int sb_mock_jit_thunk(lua_State *L)
 static void test_stream_b_follower_abi_and_phys_opt64a(void)
 {
   SjSrvUtPhysMockFns mf;
-  uint8_t proxy[0x30], comp[0x120], tr[0x80], ent[0x200], sim[0x100], em[0x280], body[0x120];
+  uint8_t proxy[0x30], comp[0x120], tr[0x80], ent[0x200], sim[0x100], em[0x2c0], body[0x120];
   uint8_t parent_dummy[0x40];
 
   printf("[35] Testing STARVEJIT-N (Follower::SetOffset ABI) & STARVEJIT-G (Opt 64A Physics)...\n");
@@ -155,7 +155,7 @@ static void test_stream_b_follower_abi_and_phys_opt64a(void)
   *(void **)(ent + 0xf0)  = sim;
   *(void **)(sim + 0x78)  = em;
   ent[0x1c9] = 1;  /* registered */
-  em[0x268]  = 1;  /* sleep enabled */
+  em[SJ_EM_WIN_OFF_SLEEP_ON] = 1;  /* sleep enabled */
   *(float *)(tr + 0x38) = 10.0f;
   *(float *)(tr + 0x3c) = 0.0f;
   *(float *)(tr + 0x40) = 20.0f;
@@ -172,7 +172,7 @@ static void test_stream_b_follower_abi_and_phys_opt64a(void)
         "Teleport invokes SetPos + ClearHistory with exact coords");
 
   /* Non-finite coordinates MUST deopt cleanly even when em_sleep_on == 0 */
-  em[0x268] = 0;
+  em[SJ_EM_WIN_OFF_SLEEP_ON] = 0;
   {
     double nan_v = 0.0 / 0.0;
     double pinf_v = 1.0 / 0.0;
@@ -988,7 +988,7 @@ static void test_starvejit_n_fol_stop_and_starvejit_31_guards(void)
   void *comp_arr[4];
   uint8_t proxy[0x30], parent_proxy[0x30], comp[0x120], tr[0x80];
   uint8_t ent[0x240], parent_ent[0x240], child_ent[0x240];
-  uint8_t sim[0x100], em[0x280], gs[0x40], body[0x120];
+  uint8_t sim[0x100], em[0x2c0], gs[0x40], body[0x120];
   void *plat_kids[2];
   void *ent_kids[2];
   void *grand_kids[2];
@@ -1178,7 +1178,7 @@ static void test_starvejit_n_fol_stop_and_starvejit_31_guards(void)
   *(void **)(ent + 0xf0) = sim;
   *(void **)(sim + 0x78) = em;
   ent[0x1c9] = 1; /* registered */
-  em[0x268]  = 0; /* sleep disabled: platform children STILL trigger OnPhysicsSleep! */
+  em[SJ_EM_WIN_OFF_SLEEP_ON] = 0; /* sleep disabled: platform children STILL trigger OnPhysicsSleep! */
   *(float *)(tr + 0x38) = 1.0f;
   *(float *)(tr + 0x50) = 1.0f;
 
@@ -1280,7 +1280,7 @@ static void test_starvejit_n_fol_stop_and_starvejit_31_guards(void)
   *(uint32_t *)(parent_proxy + 0x10) = 20u;
   *(uint32_t *)(parent_proxy + 0x14) = 100u;
   ent[0x1c9] = 1; /* in_spatial_hash */
-  em[0x268]  = 1; /* sleep enabled */
+  em[SJ_EM_WIN_OFF_SLEEP_ON] = 1; /* sleep enabled */
 
   g_s31_ent_setparent_calls = 0;
   /* Miss 1: ent+0xc8 != NULL (on platform) -> bail (-1) */

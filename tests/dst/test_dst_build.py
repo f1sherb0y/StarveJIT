@@ -16,13 +16,37 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.dst_build.codegen import check_active_build_drift, generate_profiles, render_win64_client_inc  # noqa: E402
+from tools.dst_build.codegen import (  # noqa: E402
+    check_active_build_drift,
+    generate_profiles,
+    render_meta_inc,
+    render_win64_client_inc,
+)
 from tools.dst_build.compare_builds import compare_build_bundles  # noqa: E402
 from tools.dst_build.pe_elf import PE64Image  # noqa: E402
-from tools.dst_build.schema import (  # noqa: E402
-    discover_binary_triple, find_supported_build, get_supported_build_ids, load_active_build, load_build,
+from tools.dst_build.port import port_dst_build  # noqa: E402
+from tools.dst_build.prologues import (  # noqa: E402
+    LINUX_PROLOGUE_SPECS,
+    WIN64_PROLOGUE_SPECS,
+    compute_safe_stolen_len,
+    verify_stolen_window,
 )
-from tools.dst_build.verify_all import _waker_loads, verify_runtime_profiles, verify_win64_client_exclusive  # noqa: E402
+from tools.dst_build.schema import (  # noqa: E402
+    discover_binary_triple,
+    find_supported_build,
+    get_supported_build_ids,
+    list_known_builds,
+    load_active_build,
+    load_build,
+)
+from tools.dst_build.verify_all import (  # noqa: E402
+    _waker_loads,
+    extract_c_int_defines,
+    parse_c_byte_list,
+    preprocess_sj_conditionals,
+    verify_runtime_profiles,
+    verify_win64_client_exclusive,
+)
 
 
 class DstBuildToolTests(TestCase):
@@ -222,6 +246,154 @@ class DstBuildToolTests(TestCase):
 
         with patch("tools.dst_build.verify_all._fn_ops", side_effect=fake_ops_win):
             self.assertEqual(_waker_loads(Path("win"), 0x9C3B0, 0x140000000), {0x60})
+
+    def test_compare_768736_to_768999_reports_em_layout_and_contracts(self) -> None:
+        old_b = load_build("768736", repo=ROOT)
+        new_b = load_build("768999", repo=ROOT)
+        diff = compare_build_bundles(old_b, new_b)
+        by_key = {(d["class"], d["abi"], d["field"]): d for d in diff["layout_diffs"]}
+        self.assertEqual(by_key[("cEntityManager", "linux_x64", "sleep_on")]["delta"], 0x18)
+        self.assertEqual(by_key[("cEntityManager", "win64_msvc", "sleep_on")]["delta"], 0x20)
+        self.assertEqual(diff["contract_diffs"]["em_deferred_pos_sleep"], (False, True))
+        self.assertEqual(diff["contract_diffs"]["addcomp_reuses_existing_proxy"], (False, True))
+        self.assertEqual(
+            diff["symbol_key_diffs"]["linux_engine_rvas"]["removed"],
+            ["DST_OFF_ENT_GETCOMP_BY_ID"],
+        )
+
+    def test_zero_hardcoded_build_num_conditionals_in_dst_opt(self) -> None:
+        offenders = []
+        for path in sorted((ROOT / "dst/opt").rglob("*")):
+            if path.is_file() and path.suffix in (".c", ".h", ".inc"):
+                if "SJ_DST_TARGET_BUILD_NUM" in path.read_text(encoding="utf-8"):
+                    offenders.append(str(path.relative_to(ROOT)))
+        self.assertEqual(
+            offenders,
+            [],
+            f"Use generated SJ_LIN_SIG_*/SJ_WIN_SIG_*/SJ_DST_CONTRACT_* instead of SJ_DST_TARGET_BUILD_NUM in: {offenders}",
+        )
+
+    def test_all_checked_in_builds_define_verified_prologues(self) -> None:
+        lin_names = {sp.name for sp in LINUX_PROLOGUE_SPECS}
+        win_names = {sp.name for sp in WIN64_PROLOGUE_SPECS}
+        for bid in list_known_builds(ROOT):
+            bundle = load_build(bid, repo=ROOT)
+            prols = bundle.bindings.get("prologues", {})
+            self.assertEqual(set(prols.get("linux", {}).keys()), lin_names, bid)
+            self.assertEqual(set(prols.get("win64", {}).keys()), win_names, bid)
+            rendered = render_meta_inc(bundle)
+            self.assertEqual(rendered, (bundle.build_dir / "meta.inc").read_text(encoding="utf-8"), bid)
+            self.assertIn("#define SJ_LIN_SIG_EM_UPD_ENT_POS", rendered)
+            self.assertIn("#define SJ_LIN_STOLEN_EM_UPD_ENT_POS", rendered)
+            self.assertIn("#define SJ_WIN_SIG_EM_UPD_ENT_POS", rendered)
+            self.assertIn("#define SJ_WIN_STOLEN_EM_UPD_ENT_POS", rendered)
+
+    def test_stolen_window_verifier_rejects_mid_insn_rip_rel_and_branches(self) -> None:
+        # Clean SysV prologue after 4B endbr64 at 0x1004: push rbp (1); mov rax,rsi (3); push rbx (1); sub rsp,0x38 (4)
+        clean_insns = [
+            (0x1000, 4, "endbr64"),
+            (0x1004, 1, "push rbp"),
+            (0x1005, 3, "mov rax,rsi"),
+            (0x1008, 1, "push rbx"),
+            (0x1009, 4, "sub rsp,0x38"),
+            (0x100D, 7, "lea rdx,[rip+0x12345]"),
+        ]
+        st, err = compute_safe_stolen_len(clean_insns, 0x1004, 5, 12)
+        self.assertIsNone(err)
+        self.assertEqual(st, 5)
+        self.assertIsNone(verify_stolen_window(clean_insns, 0x1004, 5))
+        self.assertIsNone(verify_stolen_window(clean_insns, 0x1004, 9))
+        # Slicing mid-instruction (7B cuts inside `sub rsp,0x38`) must fail
+        self.assertIn("slices mid-instruction", verify_stolen_window(clean_insns, 0x1004, 7) or "")
+        # Including RIP-relative `lea rdx,[rip+...]` (16B) must fail
+        self.assertIn("unrelocatable instruction", verify_stolen_window(clean_insns, 0x1004, 16) or "")
+
+        # Branch inside first 5B must fail compute_safe_stolen_len
+        branch_insns = [
+            (0x2000, 3, "test rdx,rdx"),
+            (0x2003, 2, "je 0x2020"),
+            (0x2005, 4, "sub rsp,0x20"),
+        ]
+        st_b, err_b = compute_safe_stolen_len(branch_insns, 0x2000, 5, 12)
+        self.assertIsNone(st_b)
+        self.assertIn("unrelocatable instruction", err_b or "")
+
+        # Register-indirect vtable thunk (`mov rax,[rcx]; jmp QWORD PTR [rax+0x30]`) is PC-independent (safe),
+        # whereas RIP-indirect `jmp QWORD PTR [rip+0x1234]` is PC-relative (unsafe).
+        vthunk_insns = [
+            (0x3000, 3, "mov rax,QWORD PTR [rcx]"),
+            (0x3003, 3, "jmp QWORD PTR [rax+0x30]"),
+        ]
+        self.assertIsNone(verify_stolen_window(vthunk_insns, 0x3000, 6))
+        rip_jmp_insns = [(0x3000, 6, "jmp QWORD PTR [rip+0x1234]")]
+        self.assertIn("unrelocatable instruction", verify_stolen_window(rip_jmp_insns, 0x3000, 6) or "")
+
+    def test_preprocess_sj_conditionals_expands_sig_macros_and_stolen_lens(self) -> None:
+        sample = (
+            "#define SJ_LIN_SIG_FOO 0xf3, 0x0f, 0x1e, 0xfa, 0x55\n"
+            "#define SJ_LIN_STOLEN_FOO 6\n"
+            "static const uint8_t p_foo[5] = { SJ_LIN_SIG_FOO };\n"
+        )
+        defs = extract_c_int_defines(sample)
+        self.assertEqual(defs["SJ_LIN_STOLEN_FOO"], 6)
+        expanded = preprocess_sj_conditionals(sample, defs)
+        self.assertIn("{ 0xf3, 0x0f, 0x1e, 0xfa, 0x55 }", expanded)
+        m_list = expanded.split("{", 1)[1].split("}", 1)[0]
+        self.assertEqual(parse_c_byte_list(m_list, defs), b"\xf3\x0f\x1e\xfa\x55")
+
+    def test_port_end_to_end_on_available_dst_triples(self) -> None:
+        cand_roots = [
+            os.environ.get("STARVEJIT_DST_BUILDS_DIR", ""),
+            "/mnt/data/starvejit-768999-work/builds",
+            "/tmp/starvejit-pr.3ViahEpG/builds",
+        ]
+        builds_dir = next((Path(p) for p in cand_roots if p and Path(p).is_dir()), None)
+        if builds_dir is None or not all((builds_dir / b).is_dir() for b in ("768513", "768736", "768999")):
+            self.skipTest("Local 3-role DST binary sets (768513/768736/768999) not present")
+
+        p513 = discover_binary_triple(dst_dir=builds_dir / "768513")
+        p736 = discover_binary_triple(dst_dir=builds_dir / "768736")
+        p999 = discover_binary_triple(dst_dir=builds_dir / "768999")
+        if not all(p.is_file() for d in (p513, p736, p999) for p in d.values()):
+            self.skipTest("Incomplete 3-role binaries in local staging dir")
+
+        with tempfile.TemporaryDirectory() as td:
+            tdir = Path(td)
+            # 1. Stale/mixed target binary must be rejected immediately
+            with self.assertRaisesRegex(ValueError, "Stale/mixed target binary rejected"):
+                port_dst_build(
+                    "768736",
+                    "768999",
+                    p736,
+                    {**p999, "linux_server": p513["linux_server"]},
+                    repo=ROOT,
+                    out_dir=tdir / "bad_mix",
+                )
+
+            # 2. Routine maintenance build (768513 -> 768736): 0 semantic diffs -> ready_ok=True directly
+            ok_736, _, rep_736 = port_dst_build(
+                "768513", "768736", p513, p736, repo=ROOT, out_dir=tdir / "out_768736"
+            )
+            self.assertTrue(ok_736, rep_736)
+            self.assertEqual(rep_736["unresolved_rvas"], [])
+            self.assertEqual(rep_736["verification_errors"], [])
+            self.assertEqual(rep_736["critical_semantic_changes"], [])
+
+            # 3. Engine-layout & contract-changing build (768736 -> 768999):
+            #    0 unresolved RVAs & 0 verification errors, auto-detects contracts + layout shifts,
+            #    blocks unreviewed activation (`ready_ok=False`), and succeeds with allow_semantic_diffs=True.
+            ok_999_blocked, bun_999, rep_999 = port_dst_build(
+                "768736", "768999", p736, p999, repo=ROOT, out_dir=tdir / "out_768999"
+            )
+            self.assertFalse(ok_999_blocked)
+            self.assertEqual(rep_999["unresolved_rvas"], [])
+            self.assertEqual(rep_999["layout_warnings"], [])
+            self.assertEqual(rep_999["verification_errors"], [])
+            self.assertGreater(len(rep_999["critical_semantic_changes"]), 0)
+            self.assertTrue(bun_999.meta["contracts"]["em_deferred_pos_sleep"])
+            self.assertTrue(bun_999.meta["contracts"]["addcomp_reuses_existing_proxy"])
+            self.assertEqual(bun_999.meta["layouts"]["cEntityManager"]["linux_x64"]["sleep_on"], "0x238")
+            self.assertEqual(bun_999.meta["layouts"]["cEntityManager"]["win64_msvc"]["sleep_on"], "0x288")
 
 
 if __name__ == "__main__":

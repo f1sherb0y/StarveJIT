@@ -261,11 +261,11 @@ static void sj_post_update_components(void *mgr, const SjPtrVec *filter)
   void *follower_pu_fn = (void *)(g_opt_pie + DST_OFF_FOLLOWER_POSTUPDATE);
   void **pool_it;
 
-  m[0x220] = 0;
+  m[SJ_EM_LIN_OFF_SLEEP_ON] = 0;
 
   pool_it = *(void ***)(m + 0x78);
   if (pool_it == *(void ***)(m + 0x80)) {
-    m[0x220] = 1;
+    m[SJ_EM_LIN_OFF_SLEEP_ON] = 1;
     return;
   }
 
@@ -283,7 +283,7 @@ static void sj_post_update_components(void *mgr, const SjPtrVec *filter)
     fend = filter->end;
     fcnt = (fbegin && fend > fbegin) ? (size_t)(fend - fbegin) : 0u;
     if (fcnt == 0u) {
-      m[0x220] = 1;
+      m[SJ_EM_LIN_OFF_SLEEP_ON] = 1;
       return;
     }
     /* Opt 75B-2: O(K) entity-driven PostUpdateComponents when filter is small
@@ -328,7 +328,7 @@ static void sj_post_update_components(void *mgr, const SjPtrVec *filter)
           g_prof_empu.pu_calls++;
           g_prof_empu.pu_filter_cnt += (uint32_t)fcnt;
         }
-        m[0x220] = 1;
+        m[SJ_EM_LIN_OFF_SLEEP_ON] = 1;
         return;
       }
       if (sj_postupdate_should_use_ent_driven_r34(fcnt, total_pool_ents,
@@ -401,7 +401,7 @@ static void sj_post_update_components(void *mgr, const SjPtrVec *filter)
           }
           if (__builtin_expect(pu_t0 != 0, 0))
             g_prof_empu.ns_pu_comps += sj_prof_now_ns() - pu_t0;
-          m[0x220] = 1;
+          m[SJ_EM_LIN_OFF_SLEEP_ON] = 1;
           return;
         }
       }
@@ -410,7 +410,7 @@ static void sj_post_update_components(void *mgr, const SjPtrVec *filter)
                                &ht, &ht_mask, &ht_heap, &has_null,
                                &fbegin, &fend, &fcnt);
     if (fcnt == 0) {
-      m[0x220] = 1;
+      m[SJ_EM_LIN_OFF_SLEEP_ON] = 1;
       return;
     }
   }
@@ -553,7 +553,7 @@ static void sj_post_update_components(void *mgr, const SjPtrVec *filter)
   }
 
   if (ht_heap) free(ht);
-  m[0x220] = 1;
+  m[SJ_EM_LIN_OFF_SLEEP_ON] = 1;
 }
 
 static int install_opt_postupdate(void)
@@ -575,21 +575,8 @@ static int install_opt_empu_headless(int ok_pu)
   static const uint8_t p_foll_pu[16] = {
     0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x41,0x54,0x55,0x53,0x48,0x83,0xec,0x78,0x64,0x48
   };
-#if SJ_DST_TARGET_BUILD_NUM >= 768513
-  static const uint8_t p_getst[11] = {
-    0xf3,0x0f,0x1e,0xfa, 0xf2,0xff,0x25,0x85,0x64,0x4e,0x00
-  };
-  static const uint8_t p_rel[11] = {
-    0xf3,0x0f,0x1e,0xfa, 0xf2,0xff,0x25,0x3d,0x6d,0x4e,0x00
-  };
-#else
-  static const uint8_t p_getst[11] = {
-    0xf3,0x0f,0x1e,0xfa, 0xf2,0xff,0x25,0x9d,0x34,0x4e,0x00
-  };
-  static const uint8_t p_rel[11] = {
-    0xf3,0x0f,0x1e,0xfa, 0xf2,0xff,0x25,0x4d,0x3d,0x4e,0x00
-  };
-#endif
+  static const uint8_t p_getst[11] = { SJ_LIN_SIG_FMOD_GETSTATE_PLT };
+  static const uint8_t p_rel[11] = { SJ_LIN_SIG_FMOD_RELEASE_PLT };
   void *o_snd = NULL;
 
   if (!opt_verify_bytes(DST_OFF_FOLLOWER_POSTUPDATE, p_foll_pu, sizeof(p_foll_pu), "follower_pu") ||

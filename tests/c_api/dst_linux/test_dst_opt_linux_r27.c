@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "sj_dst_opt_linux.h"
+#include "builds/active_meta.inc"
 
 static void test_70a1_predict_unconstrained(void)
 {
@@ -95,9 +96,14 @@ static void test_70a3_update_ent_pos_guard(void)
   assert(sj_em_update_pos_can_fast_r27(ent, 1u, 0.2f, 0.0f, -0.3f) == 1);
   assert(sj_em_update_pos_can_fast_r27(ent, 1u, 1.0f, 0.0f, 0.0f) == 1);
 
-  /* dist_sq > 1.0f with wake enabled -> must fall back; with wake disabled -> fast! */
+  /* dist_sq > 1.0f with wake enabled -> must fall back; with wake disabled -> fast (up to 1.6e10f in 768999+)! */
   assert(sj_em_update_pos_can_fast_r27(ent, 1u, 1.01f, 0.0f, 0.0f) == 0);
   assert(sj_em_update_pos_can_fast_r27(ent, 0u, 10.0f, 0.0f, 0.0f) == 1);
+  assert(sj_em_update_pos_can_fast_r27(ent, 0u, 120000.0f, 0.0f, 0.0f) == 1);
+#if SJ_DST_CONTRACT_EM_DEFERRED_POS_SLEEP
+  assert(sj_em_update_pos_can_fast_r27(ent, 0u, 130000.0f, 0.0f, 0.0f) == 0);
+  assert(sj_em_update_pos_can_fast_r27(ent, 0u, NAN, 0.0f, 0.0f) == 0);
+#endif
   assert(sj_em_update_pos_can_fast_r27(ent, 1u, NAN, 0.0f, 0.0f) == 0);
 
   /* Has children (+0x70 != +0x78) -> fall back. */

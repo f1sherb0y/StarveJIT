@@ -202,18 +202,10 @@ static int install_opt_phys_setshape_fast(void)
        mov rdi, [rbp+0x88]; mov rax, [rdi]; call [rax+0x40];
        mov rdi, [rbp+0x78]; movss xmm0, [rsp+0x4]; mov rsi, r12; call 0x36ebe0;
        mov rdi, [rbp+0x78]; call 0x36ed70 */
-#if SJ_DST_LINUX_PHYS_SETSHAPE_DUP_LEN == 46u
-  static const uint8_t p_dup_setshape[46] = {
-    0x48,0x8b,0xbd,(uint8_t)SJ_PHYS_LIN_OFF_SHAPE,0x00,0x00,0x00,
-    0x48,0x8b,0x07,
-    0xff,0x50,0x40,
-    0xf3,0x0f,0x10,0x44,0x24,0x04,
-    0x48,0x8b,0xbd,(uint8_t)SJ_PHYS_LIN_OFF_BODY,0x00,0x00,0x00,
-    0x4c,0x89,0xe6,
-    0xe8,0xd1,0x42,0x24,0x00,
-    0x48,0x8b,0xbd,(uint8_t)SJ_PHYS_LIN_OFF_BODY,0x00,0x00,0x00,
-    0xe8,0x55,0x44,0x24,0x00
+  static const uint8_t p_dup_setshape[SJ_DST_LINUX_PHYS_SETSHAPE_DUP_LEN] = {
+    SJ_LIN_SIG_PHYS_SETSHAPE_DUP
   };
+#if SJ_DST_LINUX_PHYS_SETSHAPE_DUP_LEN == 46u
   static const uint8_t r_flags_setshape[46] = {
     0x48,0x8b,0xbd,(uint8_t)SJ_PHYS_LIN_OFF_BODY,0x00,0x00,0x00,
     0x8b,0x87,0xe0,0x00,0x00,0x00,
@@ -228,17 +220,6 @@ static int install_opt_phys_setshape_fast(void)
     0x90,0x90,0x90,0x90
   };
 #else
-  static const uint8_t p_dup_setshape[40] = {
-    0x48,0x8b,0xbd,0x88,0x00,0x00,0x00,
-    0x48,0x8b,0x07,
-    0xff,0x50,0x40,
-    0x48,0x8b,0x7d,0x78,
-    0xf3,0x0f,0x10,0x44,0x24,0x04,
-    0x4c,0x89,0xe6,
-    0xe8,0xc6,0x45,0x24,0x00,
-    0x48,0x8b,0x7d,0x78,
-    0xe8,0x4d,0x47,0x24,0x00
-  };
   static const uint8_t r_flags_setshape[40] = {
     0x48,0x8b,0x7d,0x78,
     0x8b,0x87,0xe0,0x00,0x00,0x00,
@@ -474,12 +455,12 @@ static void sj_em_update_entity_pos_hook(void *em, void *ent,
   dz = new_pos[2] - old_pos[2];
   if (fabsf(dx) <= k_eps && fabsf(dy) <= k_eps && fabsf(dz) <= k_eps)
     return;
-  sj_fe_inval_pos_cells_r34(e, *(const uint8_t *const *)(m + 0x1b0),
+  sj_fe_inval_pos_cells_r34(e, *(const uint8_t *const *)(m + SJ_EM_LIN_OFF_SPATIAL_HASH),
                             old_pos[0], old_pos[2], new_pos[0], new_pos[2]);
 
   if (g_orig_sh_update_pos &&
-      sj_em_update_pos_can_fast_r27(e, m[0x220], dx, dy, dz)) {
-    void *sh = *(void **)(m + 0x1b0);
+      sj_em_update_pos_can_fast_r27(e, m[SJ_EM_LIN_OFF_SLEEP_ON], dx, dy, dz)) {
+    void *sh = *(void **)(m + SJ_EM_LIN_OFF_SPATIAL_HASH);
     if (sh) {
       float xz[2];
       xz[0] = *(const float *)(e + 0x1e8);
@@ -494,7 +475,12 @@ static void sj_em_update_entity_pos_hook(void *em, void *ent,
       *(const void *const *)(e + 0x70) != *(const void *const *)(e + 0x78) &&
       *(const void *const *)(e + 0x90) == *(const void *const *)(e + 0x98) &&
       !(*(const void *const *)(e + 0x1d0) != NULL && e[0x1ac] == 0u) &&
-      (m[0x220] == 0u || (dx * dx + dy * dy + dz * dz <= 1.0f)) &&
+#if SJ_DST_CONTRACT_EM_DEFERRED_POS_SLEEP
+      (dx * dx + dy * dy + dz * dz <=
+       (m[SJ_EM_LIN_OFF_SLEEP_ON] != 0u ? 1.0f : 16000000000.0f)) &&
+#else
+      (m[SJ_EM_LIN_OFF_SLEEP_ON] == 0u || (dx * dx + dy * dy + dz * dz <= 1.0f)) &&
+#endif
       sj_ent_children_all_classified_r31(e)) {
     int root_has_pw = 0;
     uint32_t rn = *(const uint32_t *)(e + 0x160);
@@ -514,7 +500,7 @@ static void sj_em_update_entity_pos_hook(void *em, void *ent,
       }
     }
     if (!root_has_pw) {
-      void *sh = *(void **)(m + 0x1b0);
+      void *sh = *(void **)(m + SJ_EM_LIN_OFF_SPATIAL_HASH);
       if (sh) {
         float xz[2];
         void **cbeg = *(void ***)(e + 0x70);
@@ -602,10 +588,7 @@ static void sj_bt_dbvt_cleanup_pairs_r27(uint8_t *bp, uint8_t *pc_arr,
 static int install_opt_bt_phys_r27(void)
 {
   static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
-  /* 70A-3: 0x1bb060: endbr64; push r12 (2B); push rbp (1B); push rbx (1B); sub rsp, 0x20 (4B) -> 8B stolen */
-  static const uint8_t p_upd_epos[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x55,0x53,0x48,0x83,0xec,0x20, 0x64,0x48,0x8b,0x04
-  };
+  static const uint8_t p_upd_epos[16] = { SJ_LIN_SIG_EM_UPD_ENT_POS };
   /* 70A-4: 0x3949d2: xor r13d, r13d (3B); nopl (%rax) (3B); mov 0x114(%rbp), %eax (6B); add %r13d, %eax (3B) */
   static const uint8_t p_dbvt_clean[15] = {
     0x45,0x31,0xed, 0x0f,0x1f,0x00,
@@ -625,9 +608,9 @@ static int install_opt_bt_phys_r27(void)
     ok |= 1;
   }
 
-  /* 70A-3: Hook cEntityManager::UpdateEntityPosition (0x1bb060). */
+  /* 70A-3: Hook cEntityManager::UpdateEntityPosition. */
   orig = NULL;
-  if (opt_install_callorig(DST_OFF_EM_UPDATE_ENT_POS_FN, p_upd_epos, 8,
+  if (opt_install_callorig(DST_OFF_EM_UPDATE_ENT_POS_FN, p_upd_epos, SJ_LIN_STOLEN_EM_UPD_ENT_POS,
                            (void *)sj_em_update_entity_pos_hook, &orig,
                            "em_upd_ent_pos_70a")) {
     g_orig_em_update_ent_pos = (em_update_ent_pos_fn)orig;
@@ -782,23 +765,7 @@ static int install_opt_wake_hooks(int with_sleep)
   static const uint8_t p_sleep[9] = {
     0x48,0x8d,0x15, SJ_REL32_BYTES(DST_OFF_STR_ON_ENTITY_SLEEP, DST_OFF_ENT_SLEEP_BRANCH + 7UL), 0xeb,0x35
   };
-#if SJ_DST_TARGET_BUILD_NUM >= 768513
-  static const uint8_t p_wake[31] = {
-    0x48,0x8d,0x15, SJ_REL32_BYTES(DST_OFF_STR_ON_ENTITY_WAKE, DST_OFF_ENT_WAKE_BRANCH + 7UL),
-    0x48,0x8b,0x83,0xc8,0x00,0x00,0x00,
-    0xbe,0xee,0xd8,0xff,0xff,
-    0x48,0x8b,0xb8,0xd8,0x00,0x00,0x00,
-    0xe8,0x9a,0x55,0x27,0x00
-  };
-#else
-  static const uint8_t p_wake[31] = {
-    0x48,0x8d,0x15, SJ_REL32_BYTES(DST_OFF_STR_ON_ENTITY_WAKE, DST_OFF_ENT_WAKE_BRANCH + 7UL),
-    0x48,0x8b,0x83,0xc8,0x00,0x00,0x00,
-    0xbe,0xee,0xd8,0xff,0xff,
-    0x48,0x8b,0xb8,0xd8,0x00,0x00,0x00,
-    0xe8,0x7a,0x64,0x27,0x00
-  };
-#endif
+  static const uint8_t p_wake[31] = { SJ_LIN_SIG_ENT_WAKE_BRANCH };
   if (!opt_verify_bytes(DST_OFF_ENT_SETSLEEP_RET, p_ret, sizeof(p_ret), "ent_setsleep_ret") ||
       !opt_verify_bytes(DST_OFF_ENT_WAKE_BRANCH, p_wake, sizeof(p_wake), "ent_wake_branch"))
     return 0;

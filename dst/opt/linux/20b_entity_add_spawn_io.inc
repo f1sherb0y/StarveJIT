@@ -174,8 +174,8 @@ static void sj_addcomp_ensure_lua_refs(lua_State *L, int slot_idx, const char *c
 static void *sj_find_comp_complist(uint8_t *mgr, uint32_t type_id)
 {
   /* Binary search mgr->mComponentLists ([mgr+0x110..+0x118], cComponentList* with u32 id at +0x00). */
-  void *const *beg = *(void *const *const *)(mgr + 0x110);
-  void *const *end = *(void *const *const *)(mgr + 0x118);
+  void *const *beg = *(void *const *const *)(mgr + SJ_EM_LIN_OFF_COMPLIST_BEGIN);
+  void *const *end = *(void *const *const *)(mgr + SJ_EM_LIN_OFF_COMPLIST_END);
   size_t lo = 0, hi = (size_t)(end - beg);
   while (lo < hi) {
     size_t mid = lo + ((hi - lo) >> 1);
@@ -213,7 +213,9 @@ static int sj_ent_add_comp_fast(lua_State *L, int slot_idx)
   typedef void *(*factory_create_fn)(void *factory);
   typedef void (*attach_comp_fn)(void *mgr, void *ent, void *comp);
   typedef void (*complist_push_fn)(void *vec, void **pos, void **elem);
+#if !SJ_DST_CONTRACT_ADDCOMP_REUSES_PROXY
   typedef void *(*getcomp_by_id_fn)(void *mgr, void *ent, uint32_t type_id);
+#endif
 
   SjAddCompSlot *sl = &g_addcomp_slots[slot_idx];
   ent_addnet_lua_fn orig_fn = g_orig_ent_add_comp[slot_idx];
@@ -285,7 +287,16 @@ static int sj_ent_add_comp_fast(lua_State *L, int slot_idx)
     comp = *(uint8_t **)(ent + 0x1d0);
   } else if (*(void *const *)(ent + 0xd0) == *(void *const *)(ent + 0xd8)) {
     comp = NULL;
-  } else if (g_opt_addcomp_v2) {
+  }
+#if !SJ_DST_CONTRACT_ADDCOMP_REUSES_PROXY
+  else if (!g_opt_addcomp_v2) {
+    uint8_t *ent_sim = *(uint8_t **)(ent + 0xc8);
+    void *mgr = *(void **)(ent_sim + 0xa0);
+    comp = (uint8_t *)((getcomp_by_id_fn)(g_opt_pie + DST_OFF_ENT_GETCOMP_BY_ID))(
+        mgr, ent, sl->type_id);
+  }
+#endif
+  else {
     typedef uint32_t (*comp_tid_vfn)(const void *c);
     void *const *cbeg = *(void *const *const *)(ent + 0xd0);
     void *const *cend = *(void *const *const *)(ent + 0xd8);
@@ -302,12 +313,38 @@ static int sj_ent_add_comp_fast(lua_State *L, int slot_idx)
         break;
       }
     }
-  } else {
-    uint8_t *ent_sim = *(uint8_t **)(ent + 0xc8);
-    void *mgr = *(void **)(ent_sim + 0xa0);
-    comp = (uint8_t *)((getcomp_by_id_fn)(g_opt_pie + DST_OFF_ENT_GETCOMP_BY_ID))(
-        mgr, ent, sl->type_id);
   }
+
+#if SJ_DST_CONTRACT_ADDCOMP_REUSES_PROXY
+  if (comp) {
+    /* DST 768999+: Duplicate Entity:Add* returns existing Ents[guid][comp_cn]
+       without allocating a new cComponentProxy / userdata or mutating Ents[guid]. */
+    guid = *(const uint32_t *)(ent + 0x08);
+    ents = sj_current_plain_ents(L, g_ents_key_ref);
+    if (ents && L->top < tvref(L->maxstack)) {
+      cTValue *inst_tv = sj_lj_tab_getu32_fast(ents, guid);
+      GCstr *name = sj_binding_key(L, g_addcomp_name_refs[slot_idx], comp_cn);
+      if (name && inst_tv && tvistab(inst_tv)) {
+        GCtab *inst_tab = tabV(inst_tv);
+        cTValue *existing = sj_lj_tab_getstr_fast(inst_tab, name);
+        if (existing && !tvisnil(existing)) {
+          *L->top++ = *existing;
+          return 1;
+        }
+        if (tabref(inst_tab->metatable) == NULL) {
+          setnilV(L->top++);
+          return 1;
+        }
+      }
+    }
+    lua_getfield(L, LUA_GLOBALSINDEX, "Ents");
+    lua_pushnumber(L, (lua_Number)guid);
+    lua_gettable(L, -2);
+    lua_pushstring(L, comp_cn);
+    lua_gettable(L, -2);
+    return 1;
+  }
+#endif
 
   if (!comp) {
     uint8_t *ent_sim = *(uint8_t **)(ent + 0xc8);
@@ -315,9 +352,9 @@ static int sj_ent_add_comp_fast(lua_State *L, int slot_idx)
     void *factory, *clist;
 
     if (mgr != sl->cached_mgr || !sl->cached_factory || !sl->cached_complist) {
-      ((mutex_fn)(g_opt_pie + DST_OFF_MUTEX_LOCK))(mgr + 0x130);
+      ((mutex_fn)(g_opt_pie + DST_OFF_MUTEX_LOCK))(mgr + SJ_EM_LIN_OFF_FACTORY_MUTEX);
       factory = sj_find_comp_factory(mgr, sl->type_id);
-      ((mutex_fn)(g_opt_pie + DST_OFF_MUTEX_UNLOCK))(mgr + 0x130);
+      ((mutex_fn)(g_opt_pie + DST_OFF_MUTEX_UNLOCK))(mgr + SJ_EM_LIN_OFF_FACTORY_MUTEX);
       clist = sj_find_comp_complist(mgr, sl->type_id);
       if (!factory || !clist) {
         /* First Add* on this EntityManager: let stock create cComponentList once. */
@@ -333,12 +370,12 @@ static int sj_ent_add_comp_fast(lua_State *L, int slot_idx)
 
     if (g_opt_r28_71a && g_opt_main_tid_valid &&
         pthread_equal(pthread_self(), g_opt_main_tid)) {
-      /* Opt 71A-Part1/2: Audited main-thread-only cEntityManager mFactoryMutex (mgr+0x130). */
+      /* Opt 71A-Part1/2: Audited main-thread-only cEntityManager mFactoryMutex (mgr+SJ_EM_LIN_OFF_FACTORY_MUTEX). */
       comp = (uint8_t *)((factory_create_fn)(*(void *const *const *)factory)[0x10 / 8])(factory);
     } else {
-      ((mutex_fn)(g_opt_pie + DST_OFF_MUTEX_LOCK))(mgr + 0x130);
+      ((mutex_fn)(g_opt_pie + DST_OFF_MUTEX_LOCK))(mgr + SJ_EM_LIN_OFF_FACTORY_MUTEX);
       comp = (uint8_t *)((factory_create_fn)(*(void *const *const *)factory)[0x10 / 8])(factory);
-      ((mutex_fn)(g_opt_pie + DST_OFF_MUTEX_UNLOCK))(mgr + 0x130);
+      ((mutex_fn)(g_opt_pie + DST_OFF_MUTEX_UNLOCK))(mgr + SJ_EM_LIN_OFF_FACTORY_MUTEX);
     }
     if (!comp)
       return orig_fn(L);
@@ -581,6 +618,17 @@ static void *sj_dir_ent_add_comp_r28_common(void *proxy_ptr, lua_State *L, int s
     }
   }
 
+#if SJ_DST_CONTRACT_ADDCOMP_REUSES_PROXY
+  if (comp) {
+    /* DST 768999+: Reuse existing Ents[guid][comp_cn] userdata if raw-present;
+       otherwise deopt cleanly to sj_ent_add_comp_fast before any allocation/rehash. */
+    cTValue *existing = sj_lj_tab_getstr_fast(inst_tab, comp_gstr);
+    if (existing && tvisudata(existing))
+      return udataV(existing);
+    return NULL;
+  }
+#endif
+
   /* Pre-allocate cproxy + GCudata* BEFORE allocating/attaching C++ component! */
   use_slab = g_opt_spawn_entity_v2 &&
       ((slot_idx < 5) ? g_slab_cproxy_active : g_slab_cproxy_r18_active);
@@ -624,9 +672,9 @@ static void *sj_dir_ent_add_comp_r28_common(void *proxy_ptr, lua_State *L, int s
     if (g_opt_main_tid_valid && pthread_equal(pthread_self(), g_opt_main_tid)) {
       comp = (uint8_t *)((factory_create_fn)(*(void *const *const *)factory)[0x10 / 8])(factory);
     } else {
-      ((mutex_fn)(g_opt_pie + DST_OFF_MUTEX_LOCK))(mgr + 0x130);
+      ((mutex_fn)(g_opt_pie + DST_OFF_MUTEX_LOCK))(mgr + SJ_EM_LIN_OFF_FACTORY_MUTEX);
       comp = (uint8_t *)((factory_create_fn)(*(void *const *const *)factory)[0x10 / 8])(factory);
-      ((mutex_fn)(g_opt_pie + DST_OFF_MUTEX_UNLOCK))(mgr + 0x130);
+      ((mutex_fn)(g_opt_pie + DST_OFF_MUTEX_UNLOCK))(mgr + SJ_EM_LIN_OFF_FACTORY_MUTEX);
     }
     if (!comp) {
       if (need_rehash_committed) {
@@ -819,9 +867,11 @@ static int install_opt_anim_tag_addcomp(void)
   static const uint8_t p_addcomp[16] = {
     0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0xbe,0x01,0x00,0x00,0x00, 0x41,0x56,0x41,0x55,0x41
   };
+#if !SJ_DST_CONTRACT_ADDCOMP_REUSES_PROXY
   static const uint8_t p_getcomp[8] = {
     0xf3,0x0f,0x1e,0xfa, 0x55,0x53,0x48,0x89
   };
+#endif
   static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
   static ent_addnet_lua_fn const k_hooks[8] = {
     sj_ent_add_transform_hook,
@@ -838,7 +888,9 @@ static int install_opt_anim_tag_addcomp(void)
 
   if (!ensure_em_dtor_hooked() ||
       !ensure_em_clear_hooked() ||
+#if !SJ_DST_CONTRACT_ADDCOMP_REUSES_PROXY
       !opt_verify_bytes(DST_OFF_ENT_GETCOMP_BY_ID, p_getcomp, sizeof(p_getcomp), "ent_getcomp_by_id") ||
+#endif
       !opt_verify_bytes(DST_OFF_ENT_ATTACH_COMP, endbr64, 4, "ent_attach_comp_r9") ||
       !opt_verify_bytes(DST_OFF_ENT_COMPLIST_PUSH, endbr64, 4, "ent_complist_push_r9") ||
       !opt_verify_bytes(DST_OFF_MUTEX_LOCK, endbr64, 4, "mutex_lock_r9") ||
@@ -1430,7 +1482,7 @@ static void *sj_dir_sim_find_entities(void *sim_proxy, lua_State *L,
 
   sim = *(uint8_t **)sim_proxy;
   em  = sim ? *(uint8_t **)(sim + 0xa0) : NULL;
-  sh  = em  ? *(uint8_t **)(em + 0x1b0) : NULL;
+  sh  = em  ? *(uint8_t **)(em + SJ_EM_LIN_OFF_SPATIAL_HASH) : NULL;
   if (!sh)
     return NULL;
 
@@ -1590,7 +1642,7 @@ static void *sj_dir_sim_find_entities_reg(void *sim_proxy, lua_State *L,
   reg_id = sj_find_ent_reg_id_from_double(reg_d);
 
   if (reg_id < *(const uint16_t *)(g_opt_pie + DST_OFF_FIND_TAG_REG_COUNT)) {
-    const uint8_t *sh = *(const uint8_t *const *)(em + 0x1b0);
+    const uint8_t *sh = *(const uint8_t *const *)(em + SJ_EM_LIN_OFF_SPATIAL_HASH);
     const uint8_t *clock = *(const uint8_t *const *)(em + 0x10);
     if (sh && clock) {
       float seconds = (float)*(const uint32_t *)(clock + 0xb8) * SJ_FU_TICK_DT
@@ -1864,19 +1916,7 @@ static int install_opt_spawn_r26(void)
   static const uint8_t p_tm_new[5] = {
     0xe8, SJ_REL32_BYTES(DST_OFF_OP_NEW, DST_OFF_PHYS_TMOTION_NEW_CALL + 5UL)
   };
-#if SJ_DST_TARGET_BUILD_NUM >= 768513
-  static const uint8_t p_anim_find[16] = {
-    0xe8,0xf4,0x91,0x09,0x00,
-    0x49,0x8b,0xaf,0xd0,0x00,0x00,0x00,
-    0x89,0x44,0x24,0x0c
-  };
-#else
-  static const uint8_t p_anim_find[16] = {
-    0xe8,0xa4,0x73,0x09,0x00,
-    0x49,0x8b,0xaf,0xd0,0x00,0x00,0x00,
-    0x89,0x44,0x24,0x0c
-  };
-#endif
+  static const uint8_t p_anim_find[16] = { SJ_LIN_SIG_ANIM_ONATTACH_FIND };
   void *old_tm_dtor = NULL;
   int ok = 0;
 

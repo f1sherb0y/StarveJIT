@@ -34,6 +34,8 @@ def render_meta_inc(bundle: BuildBundle) -> str:
     phys_win = bundle.meta["layouts"]["cPhysicsComponent"]["win64_msvc"]
     anim_lin = bundle.meta["layouts"]["cAnimStateComponent"]["linux_x64"]
     anim_win = bundle.meta["layouts"]["cAnimStateComponent"]["win64_msvc"]
+    em_lin = bundle.meta["layouts"]["cEntityManager"]["linux_x64"]
+    em_win = bundle.meta["layouts"]["cEntityManager"]["win64_msvc"]
 
     lines: List[str] = [
         GENERATED_BANNER,
@@ -56,6 +58,8 @@ def render_meta_inc(bundle: BuildBundle) -> str:
         f"#define SJ_DST_CONTRACT_LINUX_REG_NV_RETURNS_BOOL   {int(bool(contracts['linux_register_netvar_returns_bool']))}\n",
         f"#define SJ_DST_CONTRACT_TRANSFORM_VALIDATE_PROXY    {int(bool(contracts['transform_wrappers_validate_proxy']))}\n",
         f"#define SJ_DST_CONTRACT_PHYS_SETSHAPE_RELATED_GUARD {int(bool(contracts['phys_setshape_checks_related_list']))}\n",
+        f"#define SJ_DST_CONTRACT_EM_DEFERRED_POS_SLEEP       {int(bool(contracts['em_deferred_pos_sleep']))}\n",
+        f"#define SJ_DST_CONTRACT_ADDCOMP_REUSES_PROXY        {int(bool(contracts['addcomp_reuses_existing_proxy']))}\n",
         f"#define SJ_DST_LINUX_PHYS_SETSHAPE_DUP_LEN          {int(contracts['linux_phys_setshape_dup_len'])}u\n",
         f"#define SJ_DST_WIN64_PHYS_SETSHAPE_DUP_LEN          {int(contracts['win64_phys_setshape_dup_len'])}u\n\n",
         "/* Typed ABI Layout: cPhysicsComponent (Linux x86-64 SysV) */\n",
@@ -74,6 +78,28 @@ def render_meta_inc(bundle: BuildBundle) -> str:
     lines.append("\n/* Typed ABI Layout: cDrawableAnim (Win64 MSVC x64) */\n")
     for k, v in bundle.meta["layouts"]["cDrawableAnim"]["win64_msvc"].items():
         lines.append(f"#define SJ_DRAWABLE_ANIM_WIN_OFF_{k.upper():<9} {_fmt_hex(hex_int(v), 3, 'u')}\n")
+    lines.append("\n/* Typed ABI Layout: cEntityManager (Linux x86-64 SysV) */\n")
+    for k, v in em_lin.items():
+        lines.append(f"#define SJ_EM_LIN_OFF_{k.upper():<20} {_fmt_hex(hex_int(v), 3, 'u')}\n")
+    lines.append("\n/* Typed ABI Layout: cEntityManager (Win64 MSVC x64) */\n")
+    for k, v in em_win.items():
+        lines.append(f"#define SJ_EM_WIN_OFF_{k.upper():<20} {_fmt_hex(hex_int(v), 3, 'u')}\n")
+
+    prologues = bundle.bindings.get("prologues", {}) if bundle.bindings else {}
+    if prologues.get("linux"):
+        lines.append("\n/* Disassembler-Verified Linux Hook Prologues & Stolen Lengths */\n")
+        for k, spec in prologues["linux"].items():
+            b_str = ", ".join(f"0x{x:02x}" for x in bytes.fromhex(spec["sig"]))
+            lines.append(f"#define SJ_LIN_SIG_{k:<24} {b_str}\n")
+            if "stolen_len" in spec:
+                lines.append(f"#define SJ_LIN_STOLEN_{k:<21} {int(spec['stolen_len'])}\n")
+    if prologues.get("win64"):
+        lines.append("\n/* Disassembler-Verified Win64 Hook Prologues & Stolen Lengths */\n")
+        for k, spec in prologues["win64"].items():
+            b_str = ", ".join(f"0x{x:02x}" for x in bytes.fromhex(spec["sig"]))
+            lines.append(f"#define SJ_WIN_SIG_{k:<24} {b_str}\n")
+            if "stolen_len" in spec:
+                lines.append(f"#define SJ_WIN_STOLEN_{k:<21} {int(spec['stolen_len'])}\n")
 
     lines.extend(
         [

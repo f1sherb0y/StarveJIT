@@ -35,9 +35,9 @@ static inline void sj_bt_sync_setpos_fast_r29(uint8_t *tr, uint8_t *ent,
       *(float *)(ent + 0x1e8) = pos[0];
       *(float *)(ent + 0x1ec) = pos[1];
       *(float *)(ent + 0x1f0) = pos[2];
-      sj_fe_inval_pos_cells_r34(ent, *(const uint8_t *const *)(em + 0x1b0),
+      sj_fe_inval_pos_cells_r34(ent, *(const uint8_t *const *)(em + SJ_EM_LIN_OFF_SPATIAL_HASH),
                                 old_ex, old_ez, pos[0], pos[2]);
-      em[0x221] = 1u;
+      em[SJ_EM_LIN_OFF_SLEEP_DIRTY] = 1u;
       if (listener)
         ((tr_listener_fn)(g_opt_pie + DST_OFF_TRANSFORM_SET_LISTENER))(listener, (const float *)(tr + 0x90));
       ((em_upd_pos_fn)(g_opt_pie + DST_OFF_EM_UPDATE_ENT_POS_FN))(em, ent, old_wpos, (const float *)(tr + 0x50));
@@ -172,15 +172,7 @@ static int install_opt_bullet_mt(int ok_bullet_narrow, int num_threads,
   static const uint8_t p_near[8] = {
     0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56
   };
-#if SJ_DST_TARGET_BUILD_NUM >= 768513
-  static const uint8_t p_mres[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x8d,0x05,0x05
-  };
-#else
-  static const uint8_t p_mres[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x8d,0x05,0x35
-  };
-#endif
+  static const uint8_t p_mres[8] = { SJ_LIN_SIG_BT_MRES_CTOR };
   /* 0x3829b0: endbr64; push r15 (6B stolen) */
   static const uint8_t p_bpi[16] = {
     0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x49,0x89,0xf4,0x55
@@ -188,21 +180,8 @@ static int install_opt_bullet_mt(int ok_bullet_narrow, int num_threads,
   static const uint8_t p_bi[8] = {
     0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x49,0x89
   };
-#if SJ_DST_TARGET_BUILD_NUM >= 768513
-  static const uint8_t p_sctor[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x8d,0x05,0x0d
-  };
-  static const uint8_t p_sdtor[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x8d,0x05,0x4d
-  };
-#else
-  static const uint8_t p_sctor[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x8d,0x05,0x3d
-  };
-  static const uint8_t p_sdtor[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x8d,0x05,0x7d
-  };
-#endif
+  static const uint8_t p_sctor[8] = { SJ_LIN_SIG_BT_SOLVER_CTOR };
+  static const uint8_t p_sdtor[8] = { SJ_LIN_SIG_BT_SOLVER_DTOR };
   static const uint8_t p_sg[8] = {
     0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x49,0x89
   };
@@ -1083,15 +1062,7 @@ static int install_opt_phys_mask_inplace_r30(void)
   static const uint8_t p_mask[13] = {
     0xf3,0x0f,0x1e,0xfa, 0x66,0x39,0xb7,(uint8_t)SJ_PHYS_LIN_OFF_CMASK,0x00,0x00,0x00, 0x74,0x73
   };
-#if SJ_DST_TARGET_BUILD_NUM >= 768513
-  static const uint8_t p_coll[13] = {
-    0xf3,0x0f,0x1e,0xfa, 0x66,0x39,0xb7,(uint8_t)SJ_PHYS_LIN_OFF_LOCAL_CMASK,0x00,0x00,0x00, 0x74,0x6b
-  };
-#else
-  static const uint8_t p_coll[13] = {
-    0xf3,0x0f,0x1e,0xfa, 0x66,0x39,0xb7,(uint8_t)SJ_PHYS_LIN_OFF_LOCAL_CMASK,0x00,0x00,0x00, 0x74,0x63
-  };
-#endif
+  static const uint8_t p_coll[13] = { SJ_LIN_SIG_PHYS_SETCOLLIDES_MASK };
   static const uint8_t p_grp[13] = {
     0xf3,0x0f,0x1e,0xfa, 0x66,0x39,0xb7,(uint8_t)SJ_PHYS_LIN_OFF_CGROUP,0x00,0x00,0x00, 0x74,0x73
   };

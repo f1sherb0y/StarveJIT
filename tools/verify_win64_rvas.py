@@ -35,6 +35,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from tools.dst_build.pe_elf import PE64Image as _DstPE64Image  # noqa: E402
+from tools.dst_build.prologues import disassemble_windows_batch, verify_stolen_window  # noqa: E402
 from tools.dst_build.schema import (  # noqa: E402
     discover_binary_triple,
     find_supported_build,
@@ -480,6 +481,34 @@ def parse_srv_c_metadata(srv_c_path, header_path, bundle=None):
     return refs, signatures, methods
 
 
+def parse_srv_detour_stolen_lens(srv_c_path, bundle=None):
+    """Extract `(field, stolen_len)` for every `sj_srv_install_detour*` call in Win64 engine C."""
+    meta_src = (
+        (bundle.build_dir / "meta.inc").read_text(encoding="utf-8")
+        if bundle is not None
+        else read_c_with_includes(os.path.join(REPO_ROOT, "dst", "builds", "active_meta.inc"))
+    )
+    raw_src = re.sub(
+        r"/\*.*?\*/|//[^\n]*",
+        "",
+        meta_src + "\n" + read_c_with_includes(srv_c_path, bundle=bundle),
+        flags=re.S,
+    )
+    sj_defs = extract_c_int_defines(raw_src)
+    src = preprocess_sj_conditionals(raw_src, sj_defs)
+    out = []
+    for m in re.finditer(
+        r"sj_srv_install_detour(?:_masked)?\(\s*"
+        r"g_srv_rvas->(\w+\.\w+)\s*,\s*sig_\w+\s*,\s*(?:mask_\w+\s*,\s*)?"
+        r"(?:sizeof\(\w+\)|\d+)\s*,\s*(\d+|SJ_WIN_STOLEN_\w+)",
+        src,
+    ):
+        fld, st_tok = m.groups()
+        st = int(st_tok) if st_tok.isdigit() else int(sj_defs[st_tok])
+        out.append((fld, st))
+    return out
+
+
 def parse_inject_c_metadata(inj_c_path, bundle=None):
     """Read stdlib RVA references and prologue signatures from sj_dst_inject_win64.c."""
     src = re.sub(r"/\*.*?\*/|//[^\n]*", "", read_c_with_includes(inj_c_path, bundle=bundle), flags=re.S)
@@ -704,6 +733,22 @@ def main():
     for field, expected in CLIENT_ASSERT_PROLOGUES.items():
         if cli.read_rva(cli_s[field], len(expected)) != expected:
             fail(f"Client KLEI_ASSERT prologue mismatch on {field}")
+
+    # Verify exact instruction boundaries & relocation safety on all Win64 detour stolen windows
+    detour_stolen = parse_srv_detour_stolen_lens(args.server_c, bundle=bundle)
+    if detour_stolen:
+        srv_dis = disassemble_windows_batch(
+            os.path.abspath(args.server), srv.img_base, [(srv_s[f], st + 12) for f, st in detour_stolen]
+        )
+        cli_dis = disassemble_windows_batch(
+            os.path.abspath(args.client), cli.img_base, [(cli_s[f], st + 12) for f, st in detour_stolen]
+        )
+        for fld, st in detour_stolen:
+            for rlbl, rmap, dmap in (("server", srv_s, srv_dis), ("client", cli_s, cli_dis)):
+                rva = rmap[fld]
+                verr = verify_stolen_window(dmap.get(rva, []), rva, st)
+                if verr is not None:
+                    fail(f"{rlbl} detour {fld} (0x{rva:x}) stolen_len={st}: {verr}")
 
     # Verify all 10 mid-function patch sites explicitly
     mid_ok = 0

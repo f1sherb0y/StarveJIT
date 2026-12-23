@@ -5,7 +5,7 @@
 #include "sj_dst_opt_win64_server.c"
 #include <assert.h>
 #define N 1504
-static uint8_t ent[N][0x220], sim[0x100], em[0x240], sh[0x50];
+static uint8_t ent[N][0x220], sim[0x100], em[0x2c0], sh[0x50];
 static void *ents[N], *proxy = sim;
 static SjMsvcSpatialCell cell;
 static void tags(SjMsvcTagSet *t) { memset(t, 0, sizeof(*t)); }
@@ -27,7 +27,7 @@ int main(void) {
   lua_State *L = luaL_newstate();
   luaL_openlibs(L);
   *(void **)(sim + 0x78) = em;
-  *(void **)(em + 0x208) = sh;
+  *(void **)(em + SJ_EM_WIN_OFF_SPATIAL_HASH) = sh;
   *(SjMsvcSpatialCell **)(sh + 8) = &cell;
   *(SjMsvcSpatialCell **)(sh + 16) = &cell + 1;
   *(float *)(sh + 0x38) = 10;
@@ -46,7 +46,7 @@ int main(void) {
   lua_setglobal(L, "Ents");
   for (int cached = 0; cached < 3; ++cached)
     for (int fallback = 0; fallback < 2; fallback++) {
-      *(void **)(em + 0x208) = fallback ? NULL : sh;
+      *(void **)(em + SJ_EM_WIN_OFF_SPATIAL_HASH) = fallback ? NULL : sh;
       printf("fallback=%d ", fallback);
       lua_settop(L, 0);
       if (cached)

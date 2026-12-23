@@ -1122,7 +1122,7 @@ static inline int sj_srv_setpos_safe(const uint8_t *tr, const uint8_t *phys,
     has_plat_children = 1;
   sim = *(const uint8_t *const *)(ent + 0xf0);
   em  = sim ? *(const uint8_t *const *)(sim + 0x78) : NULL;
-  em_sleep = em ? (em[0x268] != 0) : 1;
+  em_sleep = em ? (em[SJ_EM_WIN_OFF_SLEEP_ON] != 0) : 1;
   has_parent = (*(void *const *)(ent + 0xa0) != NULL);
   /* STARVEJIT-63: cTransformComponent::SetPosition snapshots mWorldPos (+0x50..0x58),
      NOT mLocalPos (+0x38..0x40), before UpdateEntityPosition -> TrySleepEntity. */

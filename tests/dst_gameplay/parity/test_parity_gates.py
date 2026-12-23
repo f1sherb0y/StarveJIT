@@ -229,7 +229,7 @@ class ParityGateNegativeTests(unittest.TestCase):
 
     def test_independent_probe_count_gate_rejects_missing_contract_or_cases_line(self) -> None:
         self.assertEqual(EXPECTED_CASES_COUNT, 3164)
-        self.assertEqual(EXPECTED_CONTRACT_COUNT, 14)
+        self.assertEqual(EXPECTED_CONTRACT_COUNT, 15)
 
         cases_block = ["MODE=jit"] + [
             f"grp/item_{i}={i}" for i in range(1, EXPECTED_CASES_COUNT + 1)

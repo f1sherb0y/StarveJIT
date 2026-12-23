@@ -935,7 +935,7 @@ static void sj_comp_add_to_awake_hook(void *mgr, void *comp_ptr)
   if (g_opt_empu_emwu_r30 && g_flush_wake_batch != NULL && mgr) {
     const uint8_t *ent = *(const uint8_t *const *)(comp + 0x18);
     if (ent && sj_empu_should_defer_add_awake_r30(
-            ((const uint8_t *)mgr)[0x220] == 0u ? 1 : 0,
+            ((const uint8_t *)mgr)[SJ_EM_LIN_OFF_SLEEP_ON] == 0u ? 1 : 0,
             g_opt_empu_v6_phase_b_ok,
             ent[0x1aa]))
       return;
@@ -1246,8 +1246,8 @@ static void sj_pd_remove_from_sh(uint8_t *sh, void *key,
 static void *sj_find_comp_factory(uint8_t *mgr, uint32_t type_id)
 {
   /* Binary search mgr->mFactories ([mgr+0x160..+0x168], 24-byte entries: u32 id, pad, ptr, factory*). */
-  const uint8_t *beg = *(const uint8_t *const *)(mgr + 0x160);
-  const uint8_t *end = *(const uint8_t *const *)(mgr + 0x168);
+  const uint8_t *beg = *(const uint8_t *const *)(mgr + SJ_EM_LIN_OFF_FACTORIES_BEGIN);
+  const uint8_t *end = *(const uint8_t *const *)(mgr + SJ_EM_LIN_OFF_FACTORIES_END);
   size_t lo = 0, hi = (size_t)(end - beg) / 24u;
   while (lo < hi) {
     size_t mid = lo + ((hi - lo) >> 1);
@@ -1602,10 +1602,10 @@ SJ_OPT_API int sj_em_phase_d_dispatch(void *mgr, void (*notify)(void *, uint32_t
       ent = (uint8_t *)pend_beg[i];
       if (!ent) continue;
 
-      /* 1a. Remove scene node from awake SpatialHash [m+0x1b8] if awake. */
+      /* 1a. Remove scene node from awake SpatialHash [m+SJ_EM_LIN_OFF_AWAKE_SPATIAL_HASH] if awake. */
       scene_node = *(void **)(ent + 0x1d0);
       if (scene_node && ent[0x1ac] == 0) {
-        uint8_t *sh_awake = *(uint8_t **)(m + 0x1b8);
+        uint8_t *sh_awake = *(uint8_t **)(m + SJ_EM_LIN_OFF_AWAKE_SPATIAL_HASH);
         if (sh_awake)
           sj_pd_remove_from_sh(sh_awake, scene_node,
                                DST_OFF_SH_FIND_CELL_NODE, DST_OFF_VEC_ERASE_NODE);
@@ -1623,9 +1623,9 @@ SJ_OPT_API int sj_em_phase_d_dispatch(void *mgr, void (*notify)(void *, uint32_t
         }
       }
 
-      /* 1d. Remove ent from main SpatialHash [m+0x1b0]. */
+      /* 1d. Remove ent from main SpatialHash [m+SJ_EM_LIN_OFF_SPATIAL_HASH]. */
       {
-        uint8_t *sh_main = *(uint8_t **)(m + 0x1b0);
+        uint8_t *sh_main = *(uint8_t **)(m + SJ_EM_LIN_OFF_SPATIAL_HASH);
         if (sh_main)
           sj_pd_remove_from_sh(sh_main, ent,
                                DST_OFF_SH_FIND_CELL_ENT, DST_OFF_VEC_ERASE_ENT);
@@ -1964,15 +1964,15 @@ SJ_OPT_API int sj_em_phase_d_dispatch(void *mgr, void (*notify)(void *, uint32_t
               uint64_t ft0 = __builtin_expect(pd_t0 != 0, 0) ? sj_prof_now_ns() : 0;
             if (g_opt_empu_v2) {
               /* Opt 51B: Hoist mFactoryMutex outside the component free loop. */
-              mtx_lock(m + 0x130);
+              mtx_lock(m + SJ_EM_LIN_OFF_FACTORY_MUTEX);
               for (t = 0; t < tf_cnt; t++)
                 free_fn(alloc, to_free[t]);
-              mtx_unlock(m + 0x130);
+              mtx_unlock(m + SJ_EM_LIN_OFF_FACTORY_MUTEX);
             } else {
               for (t = 0; t < tf_cnt; t++) {
-                mtx_lock(m + 0x130);
+                mtx_lock(m + SJ_EM_LIN_OFF_FACTORY_MUTEX);
                 free_fn(alloc, to_free[t]);
-                mtx_unlock(m + 0x130);
+                mtx_unlock(m + SJ_EM_LIN_OFF_FACTORY_MUTEX);
               }
             }
             if (__builtin_expect(ft0 != 0, 0)) {
@@ -2206,8 +2206,8 @@ static int install_opt_empu_v7(void)
   /* 70B-1: 0x1b9e47..0x1b9e74 (45B): dead O(chunks) linked-list walk inside
      cEntityManager::PostUpdate Phase D Loop 2 (%rcx/%rdx dead at 0x1b9e74). */
   static const uint8_t p_pd_loop2[45] = {
-    0x41,0x8b,0x8e,0x90,0x01,0x00,0x00, /* mov 0x190(%r14), %ecx */
-    0x49,0x8b,0x96,0x80,0x01,0x00,0x00, /* mov 0x180(%r14), %rdx */
+    0x41,0x8b,0x8e,(uint8_t)SJ_EM_LIN_OFF_ENT_CHUNK_CNT,(uint8_t)(SJ_EM_LIN_OFF_ENT_CHUNK_CNT >> 8),0x00,0x00, /* mov ent_chunk_cnt(%r14), %ecx */
+    0x49,0x8b,0x96,(uint8_t)SJ_EM_LIN_OFF_ENT_CHUNKS,(uint8_t)(SJ_EM_LIN_OFF_ENT_CHUNKS >> 8),0x00,0x00,       /* mov ent_chunks(%r14), %rdx */
     0x48,0xc1,0xe1,0x09,                /* shl $9, %rcx */
     0xeb,0x09,                          /* jmp +9 (0x1b9e64) */
     0x0f,0x1f,0x44,0x00,0x00,           /* nopl 0x0(%rax,%rax,1) */
@@ -2256,8 +2256,8 @@ static int install_opt_empu_v7(void)
 static int install_opt_empu_pd_rm3_r31(void)
 {
   static const uint8_t p_pd_loop2[45] = {
-    0x41,0x8b,0x8e,0x90,0x01,0x00,0x00,
-    0x49,0x8b,0x96,0x80,0x01,0x00,0x00,
+    0x41,0x8b,0x8e,(uint8_t)SJ_EM_LIN_OFF_ENT_CHUNK_CNT,(uint8_t)(SJ_EM_LIN_OFF_ENT_CHUNK_CNT >> 8),0x00,0x00,
+    0x49,0x8b,0x96,(uint8_t)SJ_EM_LIN_OFF_ENT_CHUNKS,(uint8_t)(SJ_EM_LIN_OFF_ENT_CHUNKS >> 8),0x00,0x00,
     0x48,0xc1,0xe1,0x09,
     0xeb,0x09,
     0x0f,0x1f,0x44,0x00,0x00,
@@ -2329,8 +2329,10 @@ static int install_opt_empu_rm3_r31(void)
   stub[4] = 0x00; stub[5] = 0x00; stub[6] = 0x00;
   /* 7..8: jne slow (54 - 9 = 0x2d) */
   stub[7] = 0x75; stub[8] = 0x2d;
-  /* 9..15: cmpb $0x0, 0x220(%rbp) [mgr->mFlushingDone == 0?] */
-  stub[9] = 0x80; stub[10] = 0xbd; stub[11] = 0x20; stub[12] = 0x02;
+  /* 9..15: cmpb $0x0, SJ_EM_LIN_OFF_SLEEP_ON(%rbp) [mgr->mFlushingDone == 0?] */
+  stub[9] = 0x80; stub[10] = 0xbd;
+  stub[11] = (uint8_t)SJ_EM_LIN_OFF_SLEEP_ON;
+  stub[12] = (uint8_t)(SJ_EM_LIN_OFF_SLEEP_ON >> 8);
   stub[13] = 0x00; stub[14] = 0x00; stub[15] = 0x00;
   /* 16..17: jne slow (54 - 18 = 0x24) */
   stub[16] = 0x75; stub[17] = 0x24;

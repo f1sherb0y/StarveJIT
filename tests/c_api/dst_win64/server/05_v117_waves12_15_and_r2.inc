@@ -227,7 +227,7 @@ static void w12_mock_fol_pu(void *c) { (void)c; }
 static void test_wave12_setpos_mworldpos_and_retire_uaf(void)
 {
   SjSrvUtPhysMockFns mf;
-  uint8_t proxy[0x30], tr[0x200], phys_comp[0x120], ent[0x240], sim[0x100], em[0x280], gs[0x40];
+  uint8_t proxy[0x30], tr[0x200], phys_comp[0x120], ent[0x240], sim[0x100], em[0x2c0], gs[0x40];
 
   printf("[39] Testing Wave 12 fixes (STARVEJIT-63 mWorldPos + STARVEJIT-2R Retire/Opt30)...\n");
 
@@ -249,7 +249,7 @@ static void test_wave12_setpos_mworldpos_and_retire_uaf(void)
   *(void **)(ent + 0xf0) = sim;
   *(void **)(sim + 0x78) = em;
   ent[0x1c9] = 1u; /* registered in SpatialHash */
-  em[0x268]  = 1u; /* sleep checks enabled */
+  em[SJ_EM_WIN_OFF_SLEEP_ON] = 1u; /* sleep checks enabled */
   /* Divergent mLocalPos (10, 0, 20) vs mWorldPos (100, 0, 200) */
   *(float *)(tr + 0x38) = 10.0f;  *(float *)(tr + 0x3c) = 0.0f; *(float *)(tr + 0x40) = 20.0f;
   *(float *)(tr + 0x50) = 100.0f; *(float *)(tr + 0x54) = 0.0f; *(float *)(tr + 0x58) = 200.0f;
@@ -403,7 +403,7 @@ static void test_wave12_setpos_mworldpos_and_retire_uaf(void)
     void *se_arr[64];
     uint8_t pool_se[0x60];
     void *pools[1] = { pool_se };
-    uint8_t mgr[0x280];
+    uint8_t mgr[0x2c0];
     uint8_t freed_ent[0x240], live_ent[0x240];
     void *live_comps[1] = { se_comp_obj };
     void *filter_ents[2] = { freed_ent, live_ent };
@@ -438,7 +438,7 @@ static void test_wave12_setpos_mworldpos_and_retire_uaf(void)
     sj_srv_ut_call_post_update_components(mgr, &filter_vec,
                                           (void *)w12_mock_noop_pu, se_vtbl, fol_vtbl);
     CHECK(g_w12_se_pu_calls == 1 && g_w12_se_pu_last_comp == (void *)se_comp_obj &&
-          mgr[0x268] == 1u,
+          mgr[SJ_EM_WIN_OFF_SLEEP_ON] == 1u,
           "STARVEJIT-2R Opt 30: skips mGUID==0xffffffff filter entry & updates live entity");
   }
 
@@ -735,7 +735,7 @@ static void test_wave15_p0_and_soundness_fixes(void)
     lua_State *L = luaL_newstate();
     CHECK(L != NULL, "luaL_newstate for A-07/A-14 FindEntities_Registered test");
     if (L) {
-      uint8_t fake_em[0x10], fake_sim[0x100], fake_proxy[0x20];
+      uint8_t fake_em[0x2c0], fake_sim[0x100], fake_proxy[0x20];
       memset(fake_em, 0, sizeof(fake_em));
       memset(fake_sim, 0, sizeof(fake_sim));
       memset(fake_proxy, 0, sizeof(fake_proxy));
@@ -886,7 +886,7 @@ static void test_round2_track2a_win64(void)
     lua_State *L = luaL_newstate();
     CHECK(L != NULL, "luaL_newstate for 2A-08 test");
     if (L) {
-      uint8_t fake_em[0x10], fake_sim[0x100], fake_proxy[0x20];
+      uint8_t fake_em[0x2c0], fake_sim[0x100], fake_proxy[0x20];
       uint64_t a0 = 0, f0 = 0, a1 = 0, f1 = 0, a2 = 0, f2 = 0;
       int i, rc;
 
@@ -1131,7 +1131,7 @@ static void test_round3_dst_engine_win64(void)
     lua_State *L = luaL_newstate();
     CHECK(L != NULL, "luaL_newstate for P1-8 Win64 test");
     if (L) {
-      uint8_t fake_em[0x240], fake_sim[0x100], fake_proxy[0x20], fake_sh[0x80];
+      uint8_t fake_em[0x2c0], fake_sim[0x100], fake_proxy[0x20], fake_sh[0x80];
       uint8_t single_ent[0x220];
       static void *big_fe_ptrs[2100];
       SjMsvcSpatialCell cell;
@@ -1157,7 +1157,7 @@ static void test_round3_dst_engine_win64(void)
       *(const SjMsvcSpatialCell **)(fake_sh + 0x08) = &cell;
       *(const SjMsvcSpatialCell **)(fake_sh + 0x10) = &cell + 1;
       *(float *)(fake_sh + 0x38) = 8.0f;
-      *(void **)(fake_em + 0x208) = fake_sh;
+      *(void **)(fake_em + SJ_EM_WIN_OFF_SPATIAL_HASH) = fake_sh;
       *(void **)(fake_sim + 0x78) = fake_em;
       *(void **)(fake_proxy + 0x00) = fake_sim;
 
@@ -1431,7 +1431,7 @@ static void test_round6_dst_engine_win64(void)
   static int sim_tag = 0;
   static W12LunaReg sim_spawn_reg;
   uint8_t sim[0x200], sim_state[0x40], sim_proxy[0x10];
-  uint8_t em[0x40], ent[0x200], nc[0x80], nm[0x320];
+  uint8_t em[0x2c0], ent[0x200], nc[0x80], nm[0x320];
   void *nm_global_slot = nm;
   int err_ref;
   uint8_t *ud;
@@ -1592,6 +1592,24 @@ static void test_round6_dst_engine_win64(void)
     CHECK(sj_srv_ut_dir_tr_get_rot(tr_proxy, &out1, &deg2rad) == -1 &&
           *(void **)(tr_proxy + 0x08) == (void *)tr_comp,
           "Build 768513+ Transform:GetRotation validates stale proxy cleanly without mutating proxy->comp");
+#endif
+  }
+
+  /* Build 768999+ deferred sleep UpdateEntityPosition 1.6e10f threshold guard */
+  {
+    uint8_t pos_ent[0x240];
+    memset(pos_ent, 0, sizeof(pos_ent));
+    CHECK(sj_srv_em_update_pos_can_fast(pos_ent, 1u, 0.5f, 0.0f, 0.0f) == 1,
+          "sj_srv_em_update_pos_can_fast accepts dist_sq <= 1.0f when sleep enabled");
+    CHECK(sj_srv_em_update_pos_can_fast(pos_ent, 1u, 1.1f, 0.0f, 0.0f) == 0,
+          "sj_srv_em_update_pos_can_fast rejects dist_sq > 1.0f when sleep enabled");
+    CHECK(sj_srv_em_update_pos_can_fast(pos_ent, 0u, 120000.0f, 0.0f, 0.0f) == 1,
+          "sj_srv_em_update_pos_can_fast accepts dist_sq <= 1.6e10f when sleep disabled");
+#if SJ_DST_CONTRACT_EM_DEFERRED_POS_SLEEP
+    CHECK(sj_srv_em_update_pos_can_fast(pos_ent, 0u, 130000.0f, 0.0f, 0.0f) == 0,
+          "Build 768999+ sj_srv_em_update_pos_can_fast rejects dist_sq > 1.6e10f when sleep disabled");
+    CHECK(sj_srv_em_update_pos_can_fast(pos_ent, 0u, (float)(0.0 / 0.0), 0.0f, 0.0f) == 0,
+          "Build 768999+ sj_srv_em_update_pos_can_fast rejects NaN delta when sleep disabled");
 #endif
   }
 }

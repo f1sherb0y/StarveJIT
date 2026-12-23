@@ -163,10 +163,10 @@ static void sj_srv_post_update_components(void *mgr, const SjMsvcPtrVec *filter)
   void **fend = NULL;
   size_t fcnt = 0;
 
-  m[0x268] = 0;
+  m[SJ_EM_WIN_OFF_SLEEP_ON] = 0;
   pool_it = *(void ***)(m + 0xa0);
   if (pool_it == *(void ***)(m + 0xa8)) {
-    m[0x268] = 1;
+    m[SJ_EM_WIN_OFF_SLEEP_ON] = 1;
     return;
   }
 
@@ -176,7 +176,7 @@ static void sj_srv_post_update_components(void *mgr, const SjMsvcPtrVec *filter)
     void **fe0 = filter->end;
     size_t fn0 = (fe0 > fb0) ? (size_t)(fe0 - fb0) : 0u;
     if (fn0 == 0u) {
-      m[0x268] = 1;
+      m[SJ_EM_WIN_OFF_SLEEP_ON] = 1;
       return;
     }
     if (g_srv_pu_ent_driven_ok && fn0 <= 64u) {
@@ -228,7 +228,7 @@ static void sj_srv_post_update_components(void *mgr, const SjMsvcPtrVec *filter)
             if (fcnt == 0u) break;
           }
         }
-        m[0x268] = 1;
+        m[SJ_EM_WIN_OFF_SLEEP_ON] = 1;
         return;
       }
     }
@@ -237,7 +237,7 @@ static void sj_srv_post_update_components(void *mgr, const SjMsvcPtrVec *filter)
                            &ht, &ht_mask, &ht_heap, &has_null,
                            &fbegin, &fend, &fcnt);
     if (fcnt == 0) {
-      m[0x268] = 1;
+      m[SJ_EM_WIN_OFF_SLEEP_ON] = 1;
       return;
     }
   }
@@ -315,7 +315,7 @@ static void sj_srv_post_update_components(void *mgr, const SjMsvcPtrVec *filter)
 
   if (ht_heap)
     free(ht);
-  m[0x268] = 1;
+  m[SJ_EM_WIN_OFF_SLEEP_ON] = 1;
 }
 
 static int sj_srv_install_opt5_postupdate(void)
@@ -1430,7 +1430,7 @@ static int sj_srv_sim_find_entities_impl(void *sim_proxy, lua_State *L, int arg_
       if (n_oneof < 0) parse_ok = 0;
     }
     if (parse_ok) {
-      const uint8_t *sh = *(const uint8_t *const *)((const uint8_t *)em + 0x208);
+      const uint8_t *sh = *(const uint8_t *const *)((const uint8_t *)em + SJ_EM_WIN_OFF_SPATIAL_HASH);
       if (sh) {
         float qx = (float)numberVnum(&base[arg_base + 0]);
         float qy = (float)numberVnum(&base[arg_base + 1]);
@@ -1694,7 +1694,7 @@ static void *sj_srv_dir_sim_find_entities(void *sim_proxy, lua_State *L,
     return NULL;
   sim = *(void **)sim_proxy;
   em  = sim ? *(void **)((uint8_t *)sim + 0x78) : NULL;
-  sh  = em  ? *(const uint8_t *const *)((const uint8_t *)em + 0x208) : NULL;
+  sh  = em  ? *(const uint8_t *const *)((const uint8_t *)em + SJ_EM_WIN_OFF_SPATIAL_HASH) : NULL;
   if (!sh)
     return NULL;
 

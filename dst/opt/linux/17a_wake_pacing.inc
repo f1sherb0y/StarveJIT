@@ -1124,7 +1124,7 @@ static void sj_em_update_hook(void *mgr, float dt)
   st = *(const uint32_t *)(sim_state + 0x38);
   if (st == 1u || st == 2u) {
     /* Pause/loading mode (0x1b2614..0x1b26ea): [m+0x90..0x98], vtbl[0x30] (40/42 noop!). */
-    m[0x220] = 0u;
+    m[SJ_EM_LIN_OFF_SLEEP_ON] = 0u;
     cl_it  = *(void ***)(m + 0x90);
     cl_end = *(void ***)(m + 0x98);
     noop_fn = (void *)(g_opt_pie + DST_OFF_COMP_UPD2_NOOP);
@@ -1150,7 +1150,7 @@ static void sj_em_update_hook(void *mgr, float dt)
     }
   }
   if (st == 1u || st == 2u)
-    m[0x220] = 1u;
+    m[SJ_EM_LIN_OFF_SLEEP_ON] = 1u;
 }
 
 static void sj_em_wall_update_hook(void *mgr, float dt)
@@ -1169,7 +1169,7 @@ static void sj_em_wall_update_hook(void *mgr, float dt)
         void **cl_end = *(void ***)(m + 0x38);
         void *noop_w = (void *)(g_opt_pie + DST_OFF_COMP_WALLUPD_NOOP);
         void *tr_w   = (void *)(g_opt_pie + DST_OFF_TRANSFORM_WALLUPD_FN);
-        m[0x220] = 0u;
+        m[SJ_EM_LIN_OFF_SLEEP_ON] = 0u;
         for (; cl_it < cl_end; cl_it++) {
           uint8_t *cl = (uint8_t *)(*cl_it);
           void **beg, **end;
@@ -1197,7 +1197,7 @@ static void sj_em_wall_update_hook(void *mgr, float dt)
             ((comp_wupd_fn)fn)(c, dt);
           }
         }
-        m[0x220] = 1u;
+        m[SJ_EM_LIN_OFF_SLEEP_ON] = 1u;
       }
       ((check_slp_fn)(g_opt_pie + DST_OFF_EM_CHECK_SLEEPERS))(mgr);
       return;
@@ -1208,13 +1208,8 @@ static void sj_em_wall_update_hook(void *mgr, float dt)
 
 static int install_opt_em_update_r19(void)
 {
-  /* 0x1b25b0: endbr64; push r14 (2B); mov ecx, 0x230 (5B) -> 7B stolen */
-  static const uint8_t p_emu[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x56, 0xb9,0x30,0x02,0x00,0x00, 0x48,0x8d,0x15,0xde,0x6e
-  };
-  static const uint8_t p_wall[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57, 0xb9,0x51,0x01,0x00,0x00, 0x48,0x8d,0x15,0x8e,0x21
-  };
+  static const uint8_t p_emu[16] = { SJ_LIN_SIG_EM_UPDATE };
+  static const uint8_t p_wall[16] = { SJ_LIN_SIG_EM_WALL_UPDATE };
   static const uint8_t p_noop[5] = { 0xf3,0x0f,0x1e,0xfa, 0xc3 };
   static const uint8_t endbr64[4] = { 0xf3,0x0f,0x1e,0xfa };
   void *o_emu = NULL;
@@ -1222,7 +1217,7 @@ static int install_opt_em_update_r19(void)
 
   if (opt_verify_bytes(DST_OFF_COMP_UPD_NOOP, p_noop, sizeof(p_noop), "comp_upd_noop") &&
       opt_verify_bytes(DST_OFF_COMP_UPD2_NOOP, p_noop, sizeof(p_noop), "comp_upd2_noop") &&
-      opt_install_callorig(DST_OFF_EM_UPDATE, p_emu, 7,
+      opt_install_callorig(DST_OFF_EM_UPDATE, p_emu, SJ_LIN_STOLEN_EM_UPDATE,
                            (void *)sj_em_update_hook, &o_emu, "em_update_r19")) {
     g_orig_em_update = (em_update_fn)o_emu;
     ok |= 1;
@@ -1232,7 +1227,7 @@ static int install_opt_em_update_r19(void)
       opt_verify_bytes(DST_OFF_EM_CHECK_SLEEPERS, endbr64, 4, "em_check_slp_r19")) {
     if (!g_orig_em_wall_update) {
       void *o_wall = NULL;
-      if (opt_install_callorig(DST_OFF_EM_WALL_UPDATE, p_wall, 7,
+      if (opt_install_callorig(DST_OFF_EM_WALL_UPDATE, p_wall, SJ_LIN_STOLEN_EM_WALL_UPDATE,
                                (void *)sj_em_wall_update_hook, &o_wall, "em_wall_upd_r19")) {
         g_orig_em_wall_update = (em_wall_update_fn)o_wall;
       }

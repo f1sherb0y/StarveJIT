@@ -211,6 +211,34 @@ do
     no_net:Remove()
 end
 
+-- 4b. Duplicate Entity:Add* proxy reuse / replacement parity (cold + hot Direct-Bridge + non-udata slot)
+do
+    local d = CreateEntity()
+    d.persists = false
+    local t1 = d.entity:AddTransform()
+    local t2 = d.entity:AddTransform()
+    local n1 = d.entity:AddNetwork()
+    local n2 = d.entity:AddNetwork()
+    local a1 = d.entity:AddAnimState()
+    local a2 = d.entity:AddAnimState()
+    local f1 = d.entity:AddFollower()
+    local f2 = d.entity:AddFollower()
+    local hot_t, hot_n
+    for i = 1, 300 do
+        hot_t = d.entity:AddTransform()
+        hot_n = d.entity:AddNetwork()
+    end
+    d.Transform = "custom_slot"
+    local after_custom
+    for i = 1, 200 do
+        after_custom = d.entity:AddTransform()
+    end
+    record("dup_addcomp_proxy", string.format("%s/%s/%s/%s/%s/%s/%s",
+        tostring(t1 == t2), tostring(n1 == n2), tostring(a1 == a2), tostring(f1 == f2),
+        tostring(hot_t == t2), tostring(hot_n == n2), type(after_custom)))
+    d:Remove()
+end
+
 -- 5. Invalidated Transform proxy validation after JIT trace warmup + full post-tick C++ retirement
 local tr_victim = make_ent()
 local tr_stale_handle = tr_victim.Transform

@@ -293,9 +293,11 @@ def verify_triple_identities(
             )
             continue
         if check_sha256:
-            if not rm.get("sha256"):
+            allowed_shas = [rm["sha256"].lower()] if rm.get("sha256") else []
+            allowed_shas.extend(s.lower() for s in rm.get("alt_sha256", ()))
+            if not allowed_shas:
                 errors.append(f"{role} missing SHA-256 in profile {bundle.build_id}")
-            elif img.sha256.lower() != rm["sha256"].lower():
+            elif img.sha256.lower() not in allowed_shas:
                 errors.append(
                     f"{role} SHA-256 mismatch: got {img.sha256} != expected {rm['sha256']} ({path})"
                 )

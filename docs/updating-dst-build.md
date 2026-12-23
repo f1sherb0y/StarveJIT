@@ -15,22 +15,41 @@ Obtain the three official 64-bit executables from the **exact same DST build** (
 
 ---
 
-## Step 2: Populate Authoritative Build Data & Generate C Slices (`dst/builds/<build>/`)
+## Step 2: Auto-Port & Audit Candidate Profile (`cli.py port`)
 
-All per-build binary identities, typed ABI struct layouts (`cPhysicsComponent`, `cAnimStateComponent`, etc.), calling/callback contracts (`SJ_DST_CONTRACT_*`), Lua 5.1 C-API / oracle hook tables, 33 `Luna<T>` registration tables, Linux PIE RVAs, Dual-Profile Win64 RVAs, and Win64 Client-exclusive RVAs are centralized in:
+All per-build binary identities, typed ABI struct layouts (`cPhysicsComponent`, `cAnimStateComponent`, `cDrawableAnim`, `cEntityManager`), calling/callback contracts (`SJ_DST_CONTRACT_*`), disassembler-verified hook prologues & `callorig`/`detour` stolen lengths (`SJ_LIN_SIG_*`, `SJ_LIN_STOLEN_*`, `SJ_WIN_SIG_*`, `SJ_WIN_STOLEN_*`), Lua 5.1 C-API / oracle hook tables, 33 `Luna<T>` registration tables, Linux PIE RVAs, Dual-Profile Win64 RVAs, and Win64 Client-exclusive RVAs are centralized in:
 - `dst/builds/<build>/build.json`
 - `dst/builds/<build>/bindings.json`
 
-1. Populate `dst/builds/<build>/{build,bindings}.json` from binary ground truth (never assume a uniform RVA displacement; audit every changed function body, typed ABI field offset, and calling convention).
-2. Generate the candidate and review the changes against the previous release. Inspect the Windows client and dedicated server separately. Keep conditional layout and API differences in the build contracts.
+1. Place the previous release triple under `$BINARIES/<OLD>/` and the new release triple under `$BINARIES/$NEW/`, then run the multi-anchor 3-role porter (`tools/dst_build/port.py` via `cli.py port`):
 
    ```bash
-   python3 tools/dst_build/cli.py generate --build "$NEW"
-   python3 tools/dst_build/cli.py compare --old-build 768736 --new-build "$NEW" --json /tmp/dst-diff.json
+   python3 tools/dst_build/cli.py port \
+     --from 768999 \
+     --to "$NEW" \
+     --dst-dir "$BINARIES/$NEW" \
+     --from-dst-dir "$BINARIES/768999" \
+     --json /tmp/dst-port-report.json
+   ```
+
+   *(If Steam App `322330` and `343050` ship identical `windows_server` PE images with different Authenticode signatures, pass `--alt-win-srv <path>` so both SHA-256 digests are recorded in `alt_sha256`. Pass `--out-dir /tmp/draft-$NEW` to stage outside `dst/builds/` first.)*
+
+   `cli.py port` automatically:
+   - Aligns `.eh_frame`/`.pdata` FDEs, all 33 `Luna<T>` method tables, ELF PLT / PE IAT imports, contiguous `.data.rel.ro`/`.rdata` vtables, normalized call/RIP-displacement graphs, and mid-function basic-block patch sites across all 3 roles.
+   - Derives vtable-slot targets (`dtor0`/`vtbl[1] dtor1`, `NetVar` slots, Bullet slots, `cUITransform::OnAddedToEntity` Check C allowlist) and Win64 client IAT / RIP-relative `.data` globals structurally.
+   - Extracts all struct field layouts (`cPhysicsComponent`, `cAnimStateComponent`, `cDrawableAnim`, `cEntityManager`), detects C++ behavioral contracts (`SJ_DST_CONTRACT_*`), and computes disassembler-verified hook prologues and relocation-safe `callorig`/`detour` stolen lengths (eliminating `#if SJ_DST_TARGET_BUILD_NUM` prologue churn in `dst/opt/`).
+   - Runs `run_full_build_verification` + Win64 C-signature checks + a **normalized semantic disassembly diff** across every hooked/Direct-Bridge function (masking out pure address shifts, profiler `__LINE__` constants, and migrated struct offsets).
+
+2. **Fail-closed semantic review:**
+   - If `cli.py port` reports any `[UNRESOLVED]`, `[VERIFY FAIL]`, or `[SEMANTIC] CRITICAL` C++ body changes (for example, a new threshold or return contract inside a replaced or Direct-Bridge C++ method), audit `/tmp/dst-port-report.json` (`critical_semantic_changes` includes unified assembly diffs and `scripts_diff` lists modified Klei Lua scripts), add or update the corresponding `SJ_DST_CONTRACT_*` / `SJ_*_OFF_*` macro in `tools/dst_build/` and `dst/opt/`, and re-run `cli.py port --allow-semantic-diffs`.
+   - You can also inspect full cross-build metadata deltas at any time with:
+
+   ```bash
+   python3 tools/dst_build/cli.py compare --old-build 768999 --new-build "$NEW" --json /tmp/dst-diff.json
    python3 tools/dst_build/cli.py verify --build "$NEW" --dst-dir "$BINARIES/$NEW" --check-sha256
    ```
 
-3. After review, promote the candidate with `python3 tools/dst_build/cli.py generate --build "$NEW" --set-active`. This keeps the previously enabled builds. To retire a version, remove it from `compatibility_builds` and run `python3 tools/dst_build/cli.py generate --all`.
+3. After review, promote the candidate with `python3 tools/dst_build/cli.py generate --build "$NEW" --set-active` (or pass `--set-active` directly to `cli.py port` when 0 unresolved/verification/unacknowledged-semantic issues remain). This keeps the previously enabled builds. To retire a version, remove it from `compatibility_builds` and run `python3 tools/dst_build/cli.py generate --all`.
 
 ## Step 3. Check the release matrix
 

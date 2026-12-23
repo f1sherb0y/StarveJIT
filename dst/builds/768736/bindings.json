@@ -20202,5 +20202,104 @@
         "mesh_draws"
       ]
     ]
+  },
+  "prologues": {
+    "linux": {
+      "FMOD_GETSTATE_PLT": {
+        "sig": "f30f1efaf2ff2585644e00"
+      },
+      "FMOD_RELEASE_PLT": {
+        "sig": "f30f1efaf2ff253d6d4e00"
+      },
+      "GET_ENT_BY_GUID": {
+        "sig": "f30f1efa4155b9c400000048"
+      },
+      "NET_COMP_WALL_UPD": {
+        "sig": "f30f1efa4157b907030000488d15fee9"
+      },
+      "NV_CLEAR_DIRTY_Q": {
+        "sig": "f30f1efa488b15cdf73f00488b05bef7"
+      },
+      "SIM_FIND_ENT_AFTER": {
+        "sig": "4889ef4489e6e8f303250048"
+      },
+      "PHYS_WORLD_UPD": {
+        "sig": "f30f1efa534883ec100f2f05e40d2800",
+        "stolen_len": 5
+      },
+      "EM_UPDATE": {
+        "sig": "f30f1efa4156b930020000488d15ce57",
+        "stolen_len": 7
+      },
+      "EM_WALL_UPDATE": {
+        "sig": "f30f1efa4157b951010000488d157e0a",
+        "stolen_len": 7
+      },
+      "PHYS_SETSHAPE_DUP": {
+        "sig": "488bbdc0000000488b07ff5040f30f10442404488bbdb00000004c89e6e8d1422400488bbdb0000000e855442400"
+      },
+      "EM_UPD_ENT_POS": {
+        "sig": "f30f1efa415455534883ec2064488b04",
+        "stolen_len": 8
+      },
+      "ENT_WAKE_BRANCH": {
+        "sig": "488d1580d42900488b83c8000000beeed8ffff488bb8d8000000e89a552700"
+      },
+      "BT_MRES_CTOR": {
+        "sig": "f30f1efa488d0505"
+      },
+      "BT_SOLVER_CTOR": {
+        "sig": "f30f1efa488d050d"
+      },
+      "BT_SOLVER_DTOR": {
+        "sig": "f30f1efa488d054d"
+      },
+      "PHYS_SETCOLLIDES_MASK": {
+        "sig": "f30f1efa6639b7e6000000746b"
+      },
+      "RBTREE_INS_REBAL_PLT": {
+        "sig": "f30f1efaf2ff254d634e000f1f440000"
+      },
+      "NETVAR_CTOR": {
+        "sig": "f30f1efa415641554154554889f5be01",
+        "stolen_len": 6
+      },
+      "STR_M_REPLACE_PLT": {
+        "sig": "f30f1efaf2ff25f5684e000f1f440000"
+      },
+      "NETCOMP_IS_VIS_INNER": {
+        "sig": "f30f1efa4157415641554c8d2d7f2d4b"
+      },
+      "RAKSTR_CTOR": {
+        "sig": "f30f1efa488d05b5"
+      },
+      "SETSHAPE_DBVT_SITE": {
+        "sig": "e8db862300be010000004889c74989c4e83b6827"
+      },
+      "SIM_SPAWN_PREFAB": {
+        "sig": "f30f1efa4154488d15ea572a004989f4"
+      },
+      "CNODE_DTOR": {
+        "sig": "f30f1efa488d05d5fb4700534889fb"
+      },
+      "NETIDMGR_CTOR": {
+        "sig": "f30f1efa488d15550a23004889f848c7"
+      },
+      "CNODE_CTOR": {
+        "sig": "f30f1efa488d0545f94700ba00010000"
+      },
+      "ANIM_ONATTACH_FIND": {
+        "sig": "e8f4910900498bafd00000008944240c"
+      }
+    },
+    "win64": {
+      "DB_ENT_RETIRE": {
+        "sig": "48895c2420555657"
+      },
+      "EM_UPD_ENT_POS": {
+        "sig": "4889742410574883ec3080bac9010000",
+        "stolen_len": 5
+      }
+    }
   }
 }

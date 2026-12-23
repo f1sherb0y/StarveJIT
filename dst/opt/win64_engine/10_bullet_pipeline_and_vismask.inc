@@ -839,6 +839,13 @@ SJ_SRV_API int sj_srv_em_update_pos_can_fast(const uint8_t *ent,
     if (!(dist_sq <= 1.0f))
       return 0;
   }
+#if SJ_DST_CONTRACT_EM_DEFERRED_POS_SLEEP
+  else {
+    float dist_sq = dx * dx + dy * dy + dz * dz;
+    if (!(dist_sq <= 16000000000.0f))
+      return 0;
+  }
+#endif
   ts = (const SjMsvcTagSet *)(ent + 0x150);
   if (ts->count > 0u) {
     if (!ts->data || sj_srv_tagset_has_tag(ts->data, ts->count, SRV_TAG_HASH_PLATFORM_WALK))
@@ -980,8 +987,8 @@ static void sj_srv_em_update_ent_pos_hook(void *em, void *ent,
   sj_srv_fe_on_pos_change(old_pos[0], old_pos[2], new_pos[0], new_pos[2],
                           g_srv_fe_last_cell_sz);
   if (g_srv_orig_sh_upd_pos &&
-      sj_srv_em_update_pos_can_fast(e, m[0x268], dx, dy, dz)) {
-    void *sh = *(void **)(m + 0x208);
+      sj_srv_em_update_pos_can_fast(e, m[SJ_EM_WIN_OFF_SLEEP_ON], dx, dy, dz)) {
+    void *sh = *(void **)(m + SJ_EM_WIN_OFF_SPATIAL_HASH);
     if (sh) {
       float xz[2];
       xz[0] = *(const float *)(e + 0x200);
@@ -1061,10 +1068,7 @@ static int sj_srv_install_opt20_bt_phys_w5(void)
     0x48, 0x89, 0x5c, 0x24, 0x18, 0x56, 0x48, 0x83,
     0xec, 0x30, 0x33, 0xdb, 0x0f, 0x29, 0x74, 0x24
   };
-  static const uint8_t sig_em_pos[16] = {
-    0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83,
-    0xec, 0x30, 0x80, 0xba, 0xc9, 0x01, 0x00, 0x00
-  };
+  static const uint8_t sig_em_pos[16] = { SJ_WIN_SIG_EM_UPD_ENT_POS };
   static const uint8_t sig_sh_pos[16] = {
     0x48, 0x89, 0x54, 0x24, 0x10, 0x53, 0x55, 0x56,
     0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57
@@ -1095,7 +1099,8 @@ static int sj_srv_install_opt20_bt_phys_w5(void)
                             "SpatialHash::UpdateEntityPosition")) {
     g_srv_orig_sh_upd_pos = (srv_sh_upd_pos_fn)orig;
     orig = 0;
-    if (sj_srv_install_detour(g_srv_rvas->spatial.em_upd_ent_pos, sig_em_pos, sizeof(sig_em_pos), 10,
+    if (sj_srv_install_detour(g_srv_rvas->spatial.em_upd_ent_pos, sig_em_pos, sizeof(sig_em_pos),
+                              SJ_WIN_STOLEN_EM_UPD_ENT_POS,
                               (uintptr_t)sj_srv_em_update_ent_pos_hook, &orig,
                               "cEntityManager::UpdateEntityPosition")) {
       g_srv_orig_em_upd_pos = (srv_em_upd_pos_fn)orig;
@@ -1682,7 +1687,7 @@ static inline void sj_srv_bt_sync_setpos_fast(uint8_t *tr, uint8_t *ent,
       *(float *)(ent + 0x208) = pos[2];
       sj_srv_fe_on_pos_change(old_wpos[0], old_wpos[2], pos[0], pos[2],
                               g_srv_fe_last_cell_sz);
-      em[0x269] = 1u;
+      em[SJ_EM_WIN_OFF_SLEEP_DIRTY] = 1u;
       if (listener)
         ((tr_listener_fn)(g_srv_base + g_srv_rvas->bullet.tr_set_listener))(listener, (const float *)(tr + 0x90));
       ((em_upd_pos_fn)(g_srv_base + g_srv_rvas->spatial.em_upd_ent_pos))(em, ent, old_wpos, (const float *)(tr + 0x50));

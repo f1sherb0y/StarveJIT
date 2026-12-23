@@ -266,9 +266,25 @@ def run_verification_for_rev(
     if "C" in checks:
         tc0 = time.perf_counter()
         allowlist = bundle.check_c_allowlist() if bundle is not None else None
-        c_srv = run_check_c(bin_srv, win_calls, srv_sinks, use_cli_rva=False, allowlist=allowlist)
-        c_cli = run_check_c(bin_cli, win_calls, cli_sinks, use_cli_rva=True, allowlist=allowlist)
-        c_lin = run_check_c(bin_lin, lin_calls, lin_sinks, use_cli_rva=False, allowlist=allowlist)
+        em_win_sleep = (
+            int(bundle.meta["layouts"]["cEntityManager"]["win64_msvc"]["sleep_on"], 0)
+            if bundle is not None and "cEntityManager" in bundle.meta.get("layouts", {})
+            else None
+        )
+        em_lin_sleep = (
+            int(bundle.meta["layouts"]["cEntityManager"]["linux_x64"]["sleep_on"], 0)
+            if bundle is not None and "cEntityManager" in bundle.meta.get("layouts", {})
+            else None
+        )
+        c_srv = run_check_c(
+            bin_srv, win_calls, srv_sinks, use_cli_rva=False, allowlist=allowlist, em_sleep_on_offset=em_win_sleep
+        )
+        c_cli = run_check_c(
+            bin_cli, win_calls, cli_sinks, use_cli_rva=True, allowlist=allowlist, em_sleep_on_offset=em_win_sleep
+        )
+        c_lin = run_check_c(
+            bin_lin, lin_calls, lin_sinks, use_cli_rva=False, allowlist=allowlist, em_sleep_on_offset=em_lin_sleep
+        )
         res["check_c_seconds"] = round(time.perf_counter() - tc0, 3)
 
         def ser_c(lst: List[CheckCFinding]) -> List[Dict]:

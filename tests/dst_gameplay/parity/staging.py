@@ -98,11 +98,12 @@ def resolve_and_verify_dst_root(
     scripts_sha = sha256_file(scripts_path)
     if verify_hashes:
         role = "windows_server" if IS_WIN else "linux_server"
-        want_exe = bundle.role_meta(role)["sha256"]
-        if exe_sha != want_exe:
+        rm = bundle.role_meta(role)
+        allowed_exes = {rm["sha256"].lower(), *(x.lower() for x in rm.get("alt_sha256", ()))}
+        if exe_sha.lower() not in allowed_exes:
             raise RuntimeError(
                 f"Dedicated server SHA-256 mismatch for {role} Build {build_id}: "
-                f"expected {want_exe}, observed {exe_sha}"
+                f"expected {rm['sha256']}, observed {exe_sha}"
             )
         allowed_scripts = set(bundle.meta["scripts_bundles"]["scripts_zip_sha256"])
         if scripts_sha not in allowed_scripts:
@@ -244,6 +245,9 @@ def verify_win64_injection_log(
 
 
 def verify_clean_shutdown(returncode: Optional[int], full_log: str, label: str = "server") -> None:
+    if "Engine opt skipped" in full_log:
+        skipped = [ln.strip() for ln in full_log.splitlines() if "Engine opt skipped" in ln]
+        raise RuntimeError(f"{label} skipped Linux engine hooks: {skipped[:10]}")
     if returncode != 0 or not re.search(r"^\[\d+:\d+:\d+\]: Shutting down[ \t]*\r?$", full_log, re.MULTILINE):
         markers = [
             line.split("]: ", 1)[-1][:125]

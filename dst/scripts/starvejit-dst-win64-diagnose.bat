@@ -175,10 +175,10 @@ set "FB_SENV=production"
 if defined SENTRY_ENVIRONMENT set "FB_SENV=%SENTRY_ENVIRONMENT%"
 set "FB_URL=https://sentry.io/api/4512590054490112/envelope/"
 if defined SJ_DIAG_FB_URL set "FB_URL=%SJ_DIAG_FB_URL%"
-set "FB_AUTH=Sentry sentry_version=7, sentry_key=424d44c0c132cfd93d926effa825c44e, sentry_client=starvejit-diagnose/1.2.11"
+set "FB_AUTH=Sentry sentry_version=7, sentry_key=424d44c0c132cfd93d926effa825c44e, sentry_client=starvejit-diagnose/1.2.12"
 for %%F in ("%~1") do set "FB_LEN=%%~zF"
 echo var fso=new ActiveXObject("Scripting.FileSystemObject"),a=WScript.Arguments;> "%FB_JS%"
-echo var ev='{"event_id":"'+a.Item(0)+'","level":"warning","platform":"other","release":"starvejit@1.2.11","environment":"'+a.Item(1)+'","message":"StarveJIT Windows diagnosis - pure-batch fallback","tags":{"tool":"diagnose","dst.platform":"windows","primary_issue":"POWERSHELL_UNAVAILABLE"},"fingerprint":["StarveJITDiagnose","POWERSHELL_UNAVAILABLE"]}';>> "%FB_JS%"
+echo var ev='{"event_id":"'+a.Item(0)+'","level":"warning","platform":"other","release":"starvejit@1.2.12","environment":"'+a.Item(1)+'","message":"StarveJIT Windows diagnosis - pure-batch fallback","tags":{"tool":"diagnose","dst.platform":"windows","primary_issue":"POWERSHELL_UNAVAILABLE"},"fingerprint":["StarveJITDiagnose","POWERSHELL_UNAVAILABLE"]}';>> "%FB_JS%"
 echo var h='{"event_id":"'+a.Item(0)+'"}\n{"type":"event","length":'+ev.length+'}\n'+ev+'\n{"type":"attachment","filename":"diagnosis-report.txt","attachment_type":"event.attachment","content_type":"text/plain","length":'+a.Item(2)+'}\n';>> "%FB_JS%"
 echo var f=fso.CreateTextFile(a.Item(3),true,false);f.Write(h);f.Close();>> "%FB_JS%"
 echo var n=fso.CreateTextFile(a.Item(4),true,false);n.Write('\n');n.Close();>> "%FB_JS%"
@@ -198,16 +198,18 @@ $ErrorActionPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-$SJ_RELEASE = '1.2.11'
+$SJ_RELEASE = '1.2.12'
 $DEFAULT_DSN = 'https://424d44c0c132cfd93d926effa825c44e@sentry.io/4512590054490112'
 
 # BEGIN GENERATED DST PROFILES
 $SJ_CLIENT_BUILDS = @{
+    '6b29dc29-0077e000-004b466c' = '768999'
     '6b25aa3e-00779000-004b1d5c' = '768736'
     '6b23390c-00779000-004b1d8c' = '768513'
     '6b0f537a-00773000-004acb7c' = '765779'
 }
 $SJ_SERVER_BUILDS = @{
+    '6b29dc1e-006de000-004412bc' = '768999'
     '6b25aa2e-006da000-0043e85c' = '768736'
     '6b2338df-006da000-0043e8ac' = '768513'
     '6b0f53a4-006d4000-0043a0ac' = '765779'

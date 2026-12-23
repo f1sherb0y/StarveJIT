@@ -2,5 +2,5 @@
 #ifdef SJ_DST_VARIANT_FILE
 #include SJ_DST_VARIANT_FILE(linux_hooks.inc)
 #else
-#include "768736/linux_hooks.inc"
+#include "768999/linux_hooks.inc"
 #endif

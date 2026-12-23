@@ -283,12 +283,15 @@ class VerifyBinCfgActiveBuildTests(unittest.TestCase):
     def test_check_c_catches_synthetic_unguarded_and_starvejit63_regressions(self) -> None:
         tr_srv, tr_cli = self.rvas_map["direct.fn_tr_set_pos"]
         tr_lin = self.lin_rvas["DST_OFF_DB_TRANSFORM_SETPOS_FN"]
+        em_layouts = self.bundle.meta.get("layouts", {}).get("cEntityManager", {})
+        win_sleep_on = int(em_layouts.get("win64_msvc", {}).get("sleep_on", "0x268"), 0)
+        lin_sleep_on = int(em_layouts.get("linux_x64", {}).get("sleep_on", "0x220"), 0)
         cases = [
-            (self.bin_cli, self.cli_sinks, True, tr_cli, tr_cli, {0x18, 0xB0, 0xB8}, {0x18, 0x38, 0x3C, 0x40, 0xB0, 0xB8, 0x1C9, 0x268}),
-            (self.bin_srv, self.srv_sinks, False, tr_srv, None, {0x18, 0xB0, 0xB8}, {0x18, 0x38, 0x3C, 0x40, 0xB0, 0xB8, 0x1C9, 0x268}),
-            (self.bin_lin, self.lin_sinks, False, tr_lin, None, {0x18, 0x90, 0x98}, {0x18, 0x38, 0x3C, 0x40, 0x90, 0x98, 0x1B1, 0x220}),
+            (self.bin_cli, self.cli_sinks, True, tr_cli, tr_cli, {0x18, 0xB0, 0xB8}, {0x18, 0x38, 0x3C, 0x40, 0xB0, 0xB8, 0x1C9, win_sleep_on}, win_sleep_on),
+            (self.bin_srv, self.srv_sinks, False, tr_srv, None, {0x18, 0xB0, 0xB8}, {0x18, 0x38, 0x3C, 0x40, 0xB0, 0xB8, 0x1C9, win_sleep_on}, win_sleep_on),
+            (self.bin_lin, self.lin_sinks, False, tr_lin, None, {0x18, 0x90, 0x98}, {0x18, 0x38, 0x3C, 0x40, 0x90, 0x98, 0x1B1, lin_sleep_on}, lin_sleep_on),
         ]
-        for bimg, sinks, use_cli, rva_srv, rva_cli, plat_only_offs, localpos_offs in cases:
+        for bimg, sinks, use_cli, rva_srv, rva_cli, plat_only_offs, localpos_offs, sleep_on_off in cases:
             # 1. Completely unguarded SetPosition wrapper -> UNGUARDED_REENTRY
             cs_ung = vbc.EngineCallSite(
                 platform="win64" if bimg.is_pe else "linux",
@@ -311,7 +314,9 @@ class VerifyBinCfgActiveBuildTests(unittest.TestCase):
                 guard_offsets=set(),
                 guard_helpers=[],
             )
-            f_ung = vbc.run_check_c(bimg, [cs_ung], sinks, use_cli_rva=use_cli)[0]
+            f_ung = vbc.run_check_c(
+                bimg, [cs_ung], sinks, use_cli_rva=use_cli, em_sleep_on_offset=sleep_on_off
+            )[0]
             self.assertEqual(f_ung.status, "UNGUARDED_REENTRY")
             self.assertEqual(len([p for p in f_ung.vcall_tier1_paths if p.via_sleep_vcall]), 3)
 
@@ -326,7 +331,9 @@ class VerifyBinCfgActiveBuildTests(unittest.TestCase):
                     "guard_offsets": set(plat_only_offs),
                 }
             )
-            f_nosleep = vbc.run_check_c(bimg, [cs_nosleep], sinks, use_cli_rva=use_cli)[0]
+            f_nosleep = vbc.run_check_c(
+                bimg, [cs_nosleep], sinks, use_cli_rva=use_cli, em_sleep_on_offset=sleep_on_off
+            )[0]
             self.assertEqual(f_nosleep.status, "PARTIAL_GUARD")
             self.assertTrue(
                 any("MISSING_FIELD_GUARD" in u and "[vcall+0x0]->" in u for u in f_nosleep.uncovered_paths),
@@ -345,7 +352,9 @@ class VerifyBinCfgActiveBuildTests(unittest.TestCase):
                     "has_float_dist_guard": True,
                 }
             )
-            f_sj63 = vbc.run_check_c(bimg, [cs_sj63], sinks, use_cli_rva=use_cli)[0]
+            f_sj63 = vbc.run_check_c(
+                bimg, [cs_sj63], sinks, use_cli_rva=use_cli, em_sleep_on_offset=sleep_on_off
+            )[0]
             self.assertEqual(f_sj63.status, "PARTIAL_GUARD")
             self.assertTrue(
                 any("MISSING_WORLDPOS_GUARD(+0x50)" in u for u in f_sj63.uncovered_paths),

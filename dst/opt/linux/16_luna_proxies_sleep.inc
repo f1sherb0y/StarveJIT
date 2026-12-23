@@ -578,7 +578,7 @@ static int sj_sim_find_ents_reg_hook(void *sim_proxy, lua_State *L)
   reg_id = sj_find_ent_reg_id_from_double(numberVnum(&base[4]));
 
   if (reg_id < *(const uint16_t *)(g_opt_pie + DST_OFF_FIND_TAG_REG_COUNT)) {
-    const uint8_t *sh = *(const uint8_t *const *)(em + 0x1b0);
+    const uint8_t *sh = *(const uint8_t *const *)(em + SJ_EM_LIN_OFF_SPATIAL_HASH);
     const uint8_t *clock = *(const uint8_t *const *)(em + 0x10);
     if (sh && clock) {
       /* Match the host's CVTTSS2SI and signed division before truncation. */

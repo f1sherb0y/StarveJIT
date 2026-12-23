@@ -9,6 +9,7 @@ import subprocess
 from typing import Dict, List, Optional, Set, Tuple
 
 from .pe_elf import ELF64Image, PE64Image
+from .prologues import disassemble_windows_batch, verify_build_prologues, verify_stolen_window
 from .schema import BuildBundle, DEFAULT_REPO, get_supported_build_ids, hex_int, verify_triple_identities
 
 NON_RVA_LINUX_MACROS = {"DST_OFF_NETCOMP_TYPEID", "DST_OFF_RODATA_SIZE"}
@@ -106,9 +107,15 @@ def extract_c_int_defines(src: str) -> Dict[str, int]:
 
 
 def preprocess_sj_conditionals(src: str, defs: Dict[str, int]) -> str:
-    """Evaluate `#if / #elif / #else / #endif` blocks referencing `SJ_*` build/layout macros."""
+    """Evaluate `#if / #elif / #else / #endif` blocks referencing `SJ_*` build/layout macros
+    and expand `SJ_(LIN|WIN)_SIG_*` comma-separated prologue byte-list macros."""
+    sig_macros: Dict[str, str] = {
+        m.group(1): m.group(2).strip()
+        for m in re.finditer(r"^\s*#define\s+(SJ_(?:LIN|WIN)_SIG_\w+)\s+([^\n\\]+)", src, re.M)
+    }
+
     def eval_cond(expr: str) -> Optional[bool]:
-        if not re.search(r"\bSJ_(?:DST|PHYS|ANIM)_\w+\b", expr):
+        if not re.search(r"\bSJ_(?:DST|PHYS|ANIM|EM|LIN|WIN)_\w+\b", expr):
             return None
         py = expr
         py = re.sub(
@@ -175,6 +182,12 @@ def preprocess_sj_conditionals(src: str, defs: Dict[str, int]) -> str:
                 out.append(line)
                 continue
         if parent_active:
+            if sig_macros and not line.lstrip().startswith("#"):
+                line = re.sub(
+                    r"\bSJ_(?:LIN|WIN)_SIG_\w+\b",
+                    lambda mm: sig_macros.get(mm.group(0), mm.group(0)),
+                    line,
+                )
             out.append(line)
     return "".join(out)
 
@@ -585,11 +598,20 @@ def verify_linux_engine_opt(
         except Exception:
             return None
 
+    callorig_sites: List[Tuple[int, int, str, str]] = []
+
+    def resolve_len_tok(tok: str) -> Optional[int]:
+        if tok.isdigit():
+            return int(tok)
+        if tok in defs:
+            return int(defs[tok])
+        return None
+
     # Unmasked byte checks: opt_verify_bytes, opt_install_dropin, opt_install_callorig,
     # opt_patch_code_bytes, opt_patch_mid_jmp
     for m in re.finditer(
         r"\b(opt_verify_bytes|opt_install_dropin|opt_install_callorig|opt_patch_code_bytes|opt_patch_mid_jmp)\s*\(\s*"
-        r"(DST_OFF_\w+(?:\s*[+\-]\s*(?:0x[0-9a-fA-F]+|\d+)[uUlL]*)?)\s*,\s*(\w+)\s*,\s*(sizeof\(\w+\)|\d+)",
+        r"(DST_OFF_\w+(?:\s*[+\-]\s*(?:0x[0-9a-fA-F]+|\d+)[uUlL]*)?)\s*,\s*(\w+)\s*,\s*(sizeof\(\w+\)|\d+|SJ_LIN_STOLEN_\w+)",
         full_src,
     ):
         fn_kind, off_expr, arr_nm, len_tok = m.groups()
@@ -597,7 +619,12 @@ def verify_linux_engine_opt(
         arr = lookup_arr(arr_nm, m.start())
         if rva is None or arr is None:
             continue
-        n = int(len_tok) if len_tok.isdigit() else len(arr)
+        explicit_len = resolve_len_tok(len_tok)
+        if fn_kind == "opt_install_callorig" and explicit_len is not None:
+            n = 4 + explicit_len
+            callorig_sites.append((rva, explicit_len, fn_kind, off_expr.strip()))
+        else:
+            n = explicit_len if explicit_len is not None else len(arr)
         exp = arr[:n]
         got = lin_img.read_rva(rva, n)
         checks += 1
@@ -629,7 +656,7 @@ def verify_linux_engine_opt(
     # Masked byte checks: opt_install_callorig_masked, opt_patch_code_bytes_masked
     for m in re.finditer(
         r"\b(opt_install_callorig_masked|opt_patch_code_bytes_masked)\s*\(\s*"
-        r"(DST_OFF_\w+)\s*,\s*(\w+)\s*,\s*(\w+)\s*,\s*(sizeof\(\w+\)|\d+)",
+        r"(DST_OFF_\w+)\s*,\s*(\w+)\s*,\s*(\w+)\s*,\s*(sizeof\(\w+\)|\d+|SJ_LIN_STOLEN_\w+)",
         full_src,
     ):
         fn_kind, off_macro, arr_nm, mask_nm, len_tok = m.groups()
@@ -638,7 +665,12 @@ def verify_linux_engine_opt(
         msk = lookup_arr(mask_nm, m.start())
         if rva is None or arr is None or msk is None:
             continue
-        n = int(len_tok) if len_tok.isdigit() else len(arr)
+        explicit_len = resolve_len_tok(len_tok)
+        if fn_kind == "opt_install_callorig_masked" and explicit_len is not None:
+            n = 4 + explicit_len
+            callorig_sites.append((rva, explicit_len, fn_kind, off_macro))
+        else:
+            n = explicit_len if explicit_len is not None else len(arr)
         got = lin_img.read_rva(rva, n)
         checks += 1
         if got is None or any((got[i] & msk[i]) != (arr[i] & msk[i]) for i in range(n)):
@@ -646,6 +678,17 @@ def verify_linux_engine_opt(
                 f"linux_engine {fn_kind}({off_macro}=0x{rva:x}, {arr_nm}): "
                 f"got {got.hex() if got else None} != masked {arr[:n].hex()} (mask={msk[:n].hex()})"
             )
+
+    # Disassembler-verify exact instruction boundary & relocation safety of EVERY callorig stolen window
+    if callorig_sites:
+        dis_map = disassemble_windows_batch(
+            lin_img.path, 0, [(rva, 4 + st + 8) for rva, st, _, _ in callorig_sites]
+        )
+        for rva, st, fn_kind, label in callorig_sites:
+            checks += 1
+            verr = verify_stolen_window(dis_map.get(rva, []), rva + 4, st)
+            if verr is not None:
+                errors.append(f"linux_engine {fn_kind}({label}=0x{rva:x}) stolen_len={st}: {verr}")
 
     # Profiler rel32 lea rsi checks: opt_install_callorig_rel_lea_rsi(off, prefix9, str_off, ...)
     for m in re.finditer(
@@ -672,24 +715,83 @@ def verify_linux_engine_opt(
                     f"lea rsi target 0x{rva + 13 + disp:x} != 0x{str_rva:x}"
                 )
 
-    # Vtable slot checks: opt_verify_vtable_slot / opt_patch_vtable_slot
+    # Vtable slot checks: opt_verify_vtable_slot / opt_patch_vtable_slot(slot_rva_expr, expected_fn_rva, ...)
     for m in re.finditer(
-        r"\b(?:opt_verify_vtable_slot|opt_patch_vtable_slot)\s*\(\s*(DST_OFF_\w+)\s*,\s*([^,]+)\s*,\s*(DST_OFF_\w+)",
+        r"\b(?:opt_verify_vtable_slot|opt_patch_vtable_slot)\s*\(\s*"
+        r"(DST_OFF_\w+(?:\s*[+\-]\s*(?:0x[0-9a-fA-F]+|\d+)[uUlL]*)?)\s*,\s*(DST_OFF_\w+)",
         full_src,
     ):
-        vt_m, slot_expr, fn_m = m.groups()
-        vt_rva = defs.get(vt_m)
+        slot_expr, fn_m = m.groups()
+        slot_rva = eval_rva_expr(slot_expr)
         fn_rva = defs.get(fn_m)
-        if vt_rva is None or fn_rva is None:
+        if slot_rva is None or fn_rva is None:
             continue
-        slot_idx = int(eval(slot_expr, {"__builtins__": {}}, {}))
-        got_fn = lin_img.read_ptr_rva(vt_rva + slot_idx * 8)
+        got_fn = lin_img.read_ptr_rva(slot_rva)
         checks += 1
         if got_fn != fn_rva:
             errors.append(
-                f"linux_engine vtable {vt_m}[{slot_idx}] (0x{vt_rva + slot_idx*8:x}): "
+                f"linux_engine vtable {slot_expr.strip()} (0x{slot_rva:x}): "
                 f"got {hex(got_fn) if got_fn is not None else None} != 0x{fn_rva:x} ({fn_m})"
             )
+
+    # Table-driven Linux hook & vtable checks (g_luna_slots, g_addcomp_slots, k_nv_ctor_specs, cComponentProxy, SetParent loops)
+    p_luna10 = bytes.fromhex("f30f1efa55be01000000")
+    p_addcomp11 = bytes.fromhex("f30f1efa4157be01000000")
+    p_nv_ctor11 = bytes.fromhex("f30f1efa4154be01000000")
+    for k, v in sorted(defs.items()):
+        if not k.startswith("DST_OFF_"):
+            continue
+        if k.endswith("_THUNK"):
+            checks += 1
+            got = lin_img.read_rva(v, 10)
+            if got != p_luna10:
+                errors.append(f"linux_engine Luna thunk {k} (0x{v:x}): got {got.hex() if got else None} != {p_luna10.hex()}")
+        elif k.startswith("DST_OFF_ENT_ADD_"):
+            checks += 1
+            got = lin_img.read_rva(v, 11)
+            if got != p_addcomp11:
+                errors.append(f"linux_engine Entity:Add* {k} (0x{v:x}): got {got.hex() if got else None} != {p_addcomp11.hex()}")
+        elif k.startswith("DST_OFF_NV_LUA_CTOR_"):
+            checks += 1
+            got = lin_img.read_rva(v, 11)
+            if got != p_nv_ctor11:
+                errors.append(f"linux_engine net_* Lua ctor {k} (0x{v:x}): got {got.hex() if got else None} != {p_nv_ctor11.hex()}")
+        elif k.startswith("DST_OFF_COMP_PROXY_VTBL_"):
+            suf = k[len("DST_OFF_COMP_PROXY_VTBL_"):]
+            dk = f"DST_OFF_COMP_PROXY_DTOR1_{suf}"
+            if dk in defs:
+                checks += 1
+                got_fn = lin_img.read_ptr_rva(v + 8)
+                if got_fn != defs[dk]:
+                    errors.append(
+                        f"linux_engine {k}+0x8 (0x{v + 8:x}): got {hex(got_fn) if got_fn is not None else None} != 0x{defs[dk]:x} ({dk})"
+                    )
+        elif k.startswith("DST_OFF_NV_VTBL_"):
+            suf = k[len("DST_OFF_NV_VTBL_"):]
+            for off, pk in (
+                (0x00, f"DST_OFF_NV_DTOR0_{suf}"),
+                (0x08, f"DST_OFF_NV_DTOR1_{suf}"),
+                (0x38, f"DST_OFF_NV_SL_{suf}"),
+                (0x40, f"DST_OFF_NV_SET_{suf}"),
+            ):
+                if pk in defs:
+                    checks += 1
+                    got_fn = lin_img.read_ptr_rva(v + off)
+                    if got_fn != defs[pk]:
+                        errors.append(
+                            f"linux_engine {k}+0x{off:x} (0x{v + off:x}): got {hex(got_fn) if got_fn is not None else None} != 0x{defs[pk]:x} ({pk})"
+                        )
+    for loop_k, exp_hex in (
+        ("DST_OFF_ENT_SETPARENT_LOOP1", "4c8ba5d00000004c3ba5d80000007426"),
+        ("DST_OFF_ENT_SETPARENT_LOOP2", "488b9dd0000000483b9dd8000000741d"),
+    ):
+        if loop_k in defs:
+            checks += 1
+            got = lin_img.read_rva(defs[loop_k], 16)
+            if got != bytes.fromhex(exp_hex):
+                errors.append(
+                    f"linux_engine {loop_k} (0x{defs[loop_k]:x}): got {got.hex() if got else None} != {exp_hex}"
+                )
 
     # 3. Verify Check C cUITransform receiver-exclusion proof against g_addcomp_slots[]
     for item in bundle.meta.get("check_c_allowlist", []):
@@ -849,14 +951,16 @@ def verify_struct_layouts(
     phys_win = {k: hex_int(v) for k, v in bundle.meta["layouts"]["cPhysicsComponent"]["win64_msvc"].items()}
     anim_lin = {k: hex_int(v) for k, v in bundle.meta["layouts"]["cAnimStateComponent"]["linux_x64"].items()}
     anim_win = {k: hex_int(v) for k, v in bundle.meta["layouts"]["cAnimStateComponent"]["win64_msvc"].items()}
+    em_lin = {k: hex_int(v) for k, v in bundle.meta["layouts"]["cEntityManager"]["linux_x64"].items()}
+    em_win = {k: hex_int(v) for k, v in bundle.meta["layouts"]["cEntityManager"]["win64_msvc"].items()}
     has_related = bool(bundle.meta["contracts"]["phys_setshape_checks_related_list"])
 
-    disp_cache: Dict[Tuple[str, int], Set[int]] = {}
+    disp_cache: Dict[Tuple[str, int, int], Set[int]] = {}
 
-    def get_disps(role: str, path: pathlib.Path, rva: int, base: int) -> Set[int]:
-        key = (role, rva)
+    def get_disps(role: str, path: pathlib.Path, rva: int, base: int, max_bytes: int = 0x260) -> Set[int]:
+        key = (role, rva, max_bytes)
         if key not in disp_cache:
-            disp_cache[key] = _fn_mem_disps(path, rva, base=base)
+            disp_cache[key] = _fn_mem_disps(path, rva, base=base, max_bytes=max_bytes)
         return disp_cache[key]
 
     def check_waker(role: str, setter: int, base: int, expected: int) -> None:
@@ -915,6 +1019,28 @@ def verify_struct_layouts(
                 f"(disps={[hex(x) for x in sorted(ds)]})"
             )
 
+    lin_em_checks = [
+        ("cEntityManager.complist_begin", em_lin["complist_begin"], lr["DST_OFF_ENT_ADD_PHYSICS"], 0x450),
+        ("cEntityManager.complist_end", em_lin["complist_end"], lr["DST_OFF_ENT_ADD_PHYSICS"], 0x450),
+        ("cEntityManager.factory_mutex", em_lin["factory_mutex"], lr["DST_OFF_ENT_ADD_PHYSICS"], 0x450),
+        ("cEntityManager.factories_begin", em_lin["factories_begin"], lr["DST_OFF_ENT_ADD_PHYSICS"], 0x450),
+        ("cEntityManager.factories_end", em_lin["factories_end"], lr["DST_OFF_ENT_ADD_PHYSICS"], 0x450),
+        ("cEntityManager.ent_chunks", em_lin["ent_chunks"], lr["DST_OFF_EM_CREATE_ENTITY"], 0x450),
+        ("cEntityManager.ent_chunk_cnt", em_lin["ent_chunk_cnt"], lr["DST_OFF_EM_CREATE_ENTITY"], 0x450),
+        ("cEntityManager.spatial_hash", em_lin["spatial_hash"], lr["DST_OFF_EM_CHECK_SLEEPERS"], 0x450),
+        ("cEntityManager.awake_spatial_hash", em_lin["awake_spatial_hash"], lr["DST_OFF_EM_SET_SLEEPING"], 0x450),
+        ("cEntityManager.sleep_on", em_lin["sleep_on"], lr["DST_OFF_POSTUPDATE"], 0x260),
+        ("cEntityManager.sleep_dirty", em_lin["sleep_dirty"], lr["DST_OFF_EM_CHECK_SLEEPERS"], 0x450),
+    ]
+    for label, exp_off, fn_rva, mb in lin_em_checks:
+        checks += 1
+        ds = get_disps("linux_server", role_paths["linux_server"], fn_rva, 0, max_bytes=mb)
+        if exp_off not in ds:
+            errors.append(
+                f"linux_server layout {label}=0x{exp_off:x} not found in fn 0x{fn_rva:x} "
+                f"(disps={[hex(x) for x in sorted(ds)]})"
+            )
+
     for role, pe_img in (("windows_server", srv_img), ("windows_client", cli_img)):
         wp = bundle.bindings["win64_engine_profiles"][role]
         check_waker(role, hex_int(wp["direct"]["fn_phys_set_mvel"]), pe_img.img_base, phys_win["waker"])
@@ -963,6 +1089,19 @@ def verify_struct_layouts(
         for label, exp_off, fn_rva in w_checks:
             checks += 1
             ds = get_disps(role, role_paths[role], fn_rva, pe_img.img_base)
+            if exp_off not in ds:
+                errors.append(
+                    f"{role} layout {label}=0x{exp_off:x} not found in fn 0x{fn_rva:x} "
+                    f"(disps={[hex(x) for x in sorted(ds)]})"
+                )
+        w_em_checks = [
+            ("cEntityManager.spatial_hash", em_win["spatial_hash"], hex_int(wp["spatial"]["em_find_entities"]), 0x260),
+            ("cEntityManager.sleep_on", em_win["sleep_on"], hex_int(wp["core"]["entmgr_postupdate"]), 0x260),
+            ("cEntityManager.sleep_dirty", em_win["sleep_dirty"], hex_int(wp["core"]["em_flush_pending"]), 0x600),
+        ]
+        for label, exp_off, fn_rva, mb in w_em_checks:
+            checks += 1
+            ds = get_disps(role, role_paths[role], fn_rva, pe_img.img_base, max_bytes=mb)
             if exp_off not in ds:
                 errors.append(
                     f"{role} layout {label}=0x{exp_off:x} not found in fn 0x{fn_rva:x} "
@@ -1023,6 +1162,11 @@ def run_full_build_verification(
     n_wcli, e_wcli = verify_win64_client_exclusive(bundle, cli_img)
     n_lopt, e_lopt = verify_linux_engine_opt(bundle, lin_img, repo=repo)
     n_lay, e_lay = verify_struct_layouts(bundle, role_paths, lin_img, srv_img, cli_img)
+    n_prol, e_prol = (
+        verify_build_prologues(bundle, role_paths, lin_img, srv_img, cli_img)
+        if bundle.bindings.get("prologues")
+        else (0, [])
+    )
 
     report["checks"] = {
         "luna_tables_verified": n_luna,
@@ -1030,10 +1174,12 @@ def run_full_build_verification(
         "win64_client_checks": n_wcli,
         "linux_engine_checks": n_lopt,
         "struct_layout_checks": n_lay,
+        "prologue_checks": n_prol,
     }
     errors.extend(e_luna)
     errors.extend(e_inj)
     errors.extend(e_wcli)
     errors.extend(e_lopt)
     errors.extend(e_lay)
+    errors.extend(e_prol)
     return len(errors) == 0, report, errors

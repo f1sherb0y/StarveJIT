@@ -2,6 +2,13 @@
 
 All notable changes to **StarveJIT** will be documented in this file.
 
+## [1.2.12] - 2026-12-23
+
+- Added support for **Don't Starve Together Build `768999` (64-bit)** across Windows Client, Self-Hosted worlds, Proton, Windows Dedicated Server, and Linux x86-64 Dedicated Server, while preserving single-binary multi-build compatibility with `768736`, `768513`, and `765779`.
+- Adapted Linux and Windows C++ engine optimizations for Build `768999` (`cEntityManager::mMovedEntities` layout shift and deferred `1.6e10f` sleep queue threshold in `UpdateEntityPosition`, duplicate `Entity:Add*` component proxy reuse, inlined `GetComponentById` scan, and Authenticode dual-signature verification for `322330` vs `343050` Windows server binaries).
+- Upgraded the multi-build profile pipeline (`tools/dst_build/cli.py port` & `verify_all.py`) with automated multi-anchor RVA/layout/contract extraction, generated per-build hook prologue macros (`SJ_LIN_SIG_*` / `SJ_WIN_SIG_*`), and disassembler instruction-boundary & PC-relocation checks across all Linux and Win64 detour windows.
+- After updating, quit DST, stop any local dedicated servers, and rerun the installer to replace `dbghelp.dll` / `libstarvejit_dst.so`.
+
 ## [1.2.11] - 2026-12-21
 
 - Fixed a Windows dedicated server exit crash (`0xc0000409`, STARVEJIT-2N). This also affected the Master and Caves processes when leaving a locally hosted world, even when the client exited normally.

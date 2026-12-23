@@ -18,6 +18,7 @@ from tools.dst_build.codegen import (
     write_generated,
 )
 from tools.dst_build.compare_builds import compare_build_bundles
+from tools.dst_build.port import _find_scripts_zips, port_dst_build
 from tools.dst_build.schema import (
     DEFAULT_REPO,
     discover_binary_triple,
@@ -102,6 +103,50 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("--old-build", required=True)
     p_cmp.add_argument("--new-build", required=True)
     p_cmp.add_argument("--json", type=pathlib.Path, default=None)
+
+    p_port = sub.add_parser(
+        "port",
+        help="Auto-solve 3-role RVAs, layouts, contracts & prologues for a new DST build (fail-closed)",
+    )
+    p_port.add_argument("--from", dest="from_build", default=None, help="Reference DST build ID (default: active build)")
+    p_port.add_argument("--to", dest="to_build", required=True, help="Target DST build ID")
+    p_port.add_argument("--dst-dir", type=pathlib.Path, default=None, help="Directory holding target 3-role binaries")
+    p_port.add_argument("--bin-lin", type=pathlib.Path, default=None, help="Target Linux server ELF64")
+    p_port.add_argument("--bin-srv", type=pathlib.Path, default=None, help="Target Win64 server EXE")
+    p_port.add_argument("--bin-cli", type=pathlib.Path, default=None, help="Target Win64 client EXE")
+    p_port.add_argument(
+        "--from-dst-dir",
+        type=pathlib.Path,
+        default=None,
+        help="Directory holding reference --from 3-role binaries (default: <dst-dir>/../<from>)",
+    )
+    p_port.add_argument(
+        "--alt-win-srv",
+        type=pathlib.Path,
+        action="append",
+        default=[],
+        help="Alternate Authenticode-signed Win64 server EXE (e.g. Steam App 343050 vs 322330)",
+    )
+    p_port.add_argument(
+        "--scripts-zip",
+        type=pathlib.Path,
+        action="append",
+        default=[],
+        help="Target scripts.zip path(s) (auto-discovered under --dst-dir if omitted)",
+    )
+    p_port.add_argument(
+        "--out-dir",
+        type=pathlib.Path,
+        default=None,
+        help="Write candidate build.json/bindings.json/*.inc here instead of dst/builds/<to>",
+    )
+    p_port.add_argument("--json", type=pathlib.Path, default=None, help="Write detailed JSON port/audit report")
+    p_port.add_argument("--set-active", action="store_true", help="Promote --to if 100%% of fail-closed gates pass")
+    p_port.add_argument(
+        "--allow-semantic-diffs",
+        action="store_true",
+        help="Acknowledge audited CRITICAL C++ semantic diffs after updating engine .inc contracts",
+    )
 
     args = ap.parse_args(argv)
     repo = args.repo.resolve()
@@ -202,6 +247,80 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             args.json.parent.mkdir(parents=True, exist_ok=True)
             write_generated(args.json, json.dumps(diff, indent=2) + "\n")
+        return 0
+
+    if args.cmd == "port":
+        from_bid = args.from_build or get_active_build_id(repo)
+        from_dir = args.from_dst_dir
+        if from_dir is None and args.dst_dir is not None:
+            cand = args.dst_dir.resolve().parent / from_bid
+            if cand.is_dir():
+                from_dir = cand
+        if from_dir is None:
+            ap.error("--from-dst-dir is required when <dst-dir>/../<from> does not exist")
+        old_paths = discover_binary_triple(dst_dir=from_dir)
+        new_paths = discover_binary_triple(
+            bin_lin=args.bin_lin,
+            bin_srv=args.bin_srv,
+            bin_cli=args.bin_cli,
+            dst_dir=args.dst_dir,
+        )
+        old_zips = _find_scripts_zips(from_dir)
+        new_zips = list(args.scripts_zip) or _find_scripts_zips(args.dst_dir)
+        ready_ok, _, report = port_dst_build(
+            from_bid,
+            args.to_build,
+            old_paths,
+            new_paths,
+            repo=repo,
+            out_dir=args.out_dir,
+            alt_win_srv_paths=args.alt_win_srv,
+            old_scripts_zip=old_zips[0] if old_zips else None,
+            new_scripts_zips=new_zips,
+            set_active=args.set_active,
+            allow_semantic_diffs=args.allow_semantic_diffs,
+        )
+        print(f"=== StarveJIT Intelligent Multi-Role Port: {from_bid} -> {args.to_build} ===")
+        print(f"  Output directory:       {report['output_dir']}")
+        print(f"  Solver stats:           {report['solver_stats']}")
+        print(f"  Contract changes ({len(report['contract_diffs'])}):   {report['contract_diffs']}")
+        print(f"  Struct layout diffs:    {len(report['layout_diffs'])} (warnings={len(report['layout_warnings'])})")
+        for ld in report["layout_diffs"]:
+            dstr = f"{ld['delta']:+#x}" if ld["delta"] is not None else ld.get("status", "changed")
+            print(f"    - {ld['class']}[{ld['abi']}].{ld['field']}: {ld['old']} -> {ld['new']} ({dstr})")
+        print(f"  Luna<T> table diffs:    {len(report['luna_table_diffs'])}")
+        if report["scripts_diff"]:
+            sd = report["scripts_diff"]
+            print(
+                f"  scripts.zip Lua diff:   +{len(sd['added'])} -{len(sd['removed'])} ~{len(sd['modified'])} modified"
+            )
+        print(f"  Static check coverage:  {report['verification_checks']}")
+        print(f"  Unresolved RVAs:        {len(report['unresolved_rvas'])}")
+        for u in report["unresolved_rvas"][:20]:
+            print(f"    [UNRESOLVED] {u['role']} {u['symbol']}: old={u['old_rva']} ({u['method']})")
+        print(f"  Verification errors:    {len(report['verification_errors'])}")
+        for ve in report["verification_errors"][:25]:
+            print(f"    [VERIFY FAIL] {ve}")
+        crit = report["critical_semantic_changes"]
+        print(
+            f"  Semantic C++ body diffs: {len(crit)} CRITICAL, {report['info_semantic_changes_count']} INFO"
+        )
+        for sc in crit[:20]:
+            print(
+                f"    [SEMANTIC] {sc['role']} {sc['symbol']} ({sc['old_rva']}->{sc['new_rva']}, "
+                f"sz {sc['old_size']}->{sc['new_size']}B, sim={sc['similarity']})"
+            )
+        if args.json:
+            args.json.parent.mkdir(parents=True, exist_ok=True)
+            write_generated(args.json, json.dumps(report, indent=2) + "\n")
+        if not ready_ok:
+            print(
+                "\n[REVIEW REQUIRED] Candidate profile generated, but fail-closed gate blocked activation "
+                "(inspect unresolved RVAs / verification errors / CRITICAL semantic C++ body diffs above).",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"\n[PASS] DST Build {args.to_build} ported and passed 100% of static & semantic gates.")
         return 0
 
     return 1

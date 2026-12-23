@@ -288,7 +288,7 @@ static inline int sj_dir_ent_setparent_check_linux(const uint8_t *ent,
   has_platform      = (*(void *const *)(ent + 0xa8) != NULL) ? 1 : 0;
   has_plat_children = (*(void *const *)(ent + 0x90) != *(void *const *)(ent + 0x98)) ? 1 : 0;
   has_children      = (*(void *const *)(ent + 0x70) != *(void *const *)(ent + 0x78)) ? 1 : 0;
-  em_sleep_on       = em ? (em[0x220] != 0u) : 1;
+  em_sleep_on       = em ? (em[SJ_EM_LIN_OFF_SLEEP_ON] != 0u) : 1;
   same_spawn_tick   = (!sim || *(const uint32_t *)(ent + 0xfc) == *(const uint32_t *)(sim + 0xa8)) ? 1 : 0;
   return sj_dir_setparent_decide_v3(ent, *(void *const *)(ent + 0x88), parent_ent,
                                     ent[0x1f4], has_platform, has_plat_children,
@@ -988,7 +988,7 @@ static inline int sj_dir_setpos_check_leaf_safe_impl(const uint8_t *tr,
     ent_reg = 1;
     if (sj_dir_ent_subtree_has_plat_children_linux(ent))
       has_plat_children = 1;
-    em_sleep_on = (em && em[0x220] != 0u) ? 1 : 0;
+    em_sleep_on = (em && em[SJ_EM_LIN_OFF_SLEEP_ON] != 0u) ? 1 : 0;
     if (em_sleep_on) {
       has_parent = (*(void *const *)(ent + 0x88) != NULL) ? 1 : 0;
       if (!has_parent) {
