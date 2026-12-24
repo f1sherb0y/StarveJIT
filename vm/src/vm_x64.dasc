@@ -4665,9 +4665,28 @@ static void build_subroutines(BuildCtx *ctx)
   |1:
   |  mov r10, r9
   |  shl r10, 5				// sizeof(SJTNewFB) == 32
-  |  add r10, rax			// r10 = SJTNewFB *fb
+  |  add r10, rax			// r10 = SJTNewFB *fb (primary way)
+  |  cmp r8, qword [r10+(int)offsetof(SJTNewFB, tag)]
+  |  je >1
+  |  and r9d, ~3			// 4-way bucket scan: base..base+3
+  |  mov r10, r9
+  |  shl r10, 5
+  |  add r10, rax
+  |  cmp r8, qword [r10+(int)offsetof(SJTNewFB, tag)]
+  |  je >1
+  |  add r9d, 1
+  |  add r10, 32
+  |  cmp r8, qword [r10+(int)offsetof(SJTNewFB, tag)]
+  |  je >1
+  |  add r9d, 1
+  |  add r10, 32
+  |  cmp r8, qword [r10+(int)offsetof(SJTNewFB, tag)]
+  |  je >1
+  |  add r9d, 1
+  |  add r10, 32
   |  cmp r8, qword [r10+(int)offsetof(SJTNewFB, tag)]
   |  jne >8
+  |1:
   |  // R33A-SJShape: if site converged to a shape, allocate colocated slab directly in ASM!
   |  cmp byte [DISPATCH+DISPATCH_GL(sj_no_shape)], 0
   |  jne >2

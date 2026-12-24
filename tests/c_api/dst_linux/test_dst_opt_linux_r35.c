@@ -14,6 +14,7 @@
 #include "lualib.h"
 #include "luajit.h"
 #include "lj_obj.h"
+#include "lj_bc.h"
 #include "sj_dst_opt_linux.h"
 
 /* Unit-test shims exported by sj_dst_opt_linux.c under STARVEJIT_OPT_UNIT_TEST */
@@ -56,10 +57,10 @@ static void test_sjshape_linux_table_helpers(void)
     "local function mk_pf_bad()\n"
     "  local t = {}; t.ignorewalls = 42; return t\n"
     "end\n"
-    "for i = 1, 16 do\n"
-    "  mk_comp(false); mk_comp(true)\n"
-    "  mk_pf(true, true, false); mk_pf_bad()\n"
-    "end\n"
+    "for i = 1, 8 do mk_comp(false) end\n"
+    "for i = 1, 8 do mk_comp(true) end\n"
+    "for i = 1, 8 do mk_pf(true, true, false) end\n"
+    "for i = 1, 8 do mk_pf_bad() end\n"
     "SH_NONEMPTY = mk_comp(true)\n"
     "SH_CLEARED  = mk_comp(false)\n"
     "SH_CLEARED.a = nil; SH_CLEARED.b = nil\n"
@@ -143,6 +144,72 @@ static void test_sjshape_linux_table_helpers(void)
           "pf_parse_flags_tab rejects non-bool shaped flag (falls back to stock)");
 
     lua_pop(L, 11);
+
+    /* Deterministic Pigeonhole regression: force two monomorphic BC_TNEW sites onto the
+       exact same primary SJTNewFB hash slot and interleave past Tier-2 promotion (>= 52). */
+    {
+      static int seen_ref[SJ_TNEW_FB_SLOTS];
+      uint32_t s;
+      int ref_a = LUA_NOREF, ref_b = LUA_NOREF, attempt;
+      for (s = 0; s < SJ_TNEW_FB_SLOTS; s++) seen_ref[s] = LUA_NOREF;
+      for (attempt = 0; attempt <= (int)SJ_TNEW_FB_SLOTS + 4; attempt++) {
+        const GCfunc *fn;
+        const GCproto *pt;
+        const BCIns *bc, *tnew_pc = NULL;
+        uint32_t pi, slot;
+        uint64_t fbk;
+        if (luaL_loadstring(L, "return function() local t = {}; t.a = 1; t.b = 2; return t end") != 0 ||
+            lua_pcall(L, 0, 1, 0) != 0)
+          break;
+        fn = funcV(L->top - 1);
+        pt = funcproto(fn);
+        bc = proto_bc(pt);
+        for (pi = 0; pi < pt->sizebc; pi++) {
+          if (bc_op(bc[pi]) == BC_TNEW) {
+            tnew_pc = &bc[pi + 1];
+            break;
+          }
+        }
+        CHECK(tnew_pc != NULL, "found BC_TNEW in Linux monomorphic collision probe");
+        fbk = (uint64_t)(uintptr_t)fn * U64x(9e3779b9,7f4a7c15) ^
+              (uint64_t)(uintptr_t)tnew_pc * U64x(bf58476d,1ce4e5b9);
+        slot = (uint32_t)((fbk ^ (fbk >> 32)) & SJ_TNEW_FB_MASK);
+        if (seen_ref[slot] != LUA_NOREF) {
+          ref_a = seen_ref[slot];
+          seen_ref[slot] = LUA_NOREF;
+          ref_b = luaL_ref(L, LUA_REGISTRYINDEX);
+          break;
+        }
+        seen_ref[slot] = luaL_ref(L, LUA_REGISTRYINDEX);
+      }
+      for (s = 0; s < SJ_TNEW_FB_SLOTS; s++) {
+        if (seen_ref[s] != LUA_NOREF)
+          luaL_unref(L, LUA_REGISTRYINDEX, seen_ref[s]);
+      }
+      CHECK(ref_a != LUA_NOREF && ref_b != LUA_NOREF,
+            "Pigeonhole search found exact primary SJTNewFB slot collision");
+      if (ref_a != LUA_NOREF && ref_b != LUA_NOREF) {
+        lua_rawgeti(L, LUA_REGISTRYINDEX, ref_a);
+        lua_setglobal(L, "SJ_COLLIDE_A");
+        lua_rawgeti(L, LUA_REGISTRYINDEX, ref_b);
+        lua_setglobal(L, "SJ_COLLIDE_B");
+        luaL_unref(L, LUA_REGISTRYINDEX, ref_a);
+        luaL_unref(L, LUA_REGISTRYINDEX, ref_b);
+        CHECK(luaL_dostring(L,
+          "for i = 1, 80 do SJ_COLLIDE_A(); SJ_COLLIDE_B() end\n"
+          "SJ_COLLIDE_TA = SJ_COLLIDE_A()\n"
+          "SJ_COLLIDE_TB = SJ_COLLIDE_B()\n") == 0,
+          "executed interleaved colliding closures past Tier-2 promotion");
+        lua_getglobal(L, "SJ_COLLIDE_TA");
+        CHECK(tvistab(L->top - 1) && sj_tab_is_shaped(tabV(L->top - 1)),
+              "colliding closure A remains SJShape-backed after Tier-2 promotion");
+        lua_pop(L, 1);
+        lua_getglobal(L, "SJ_COLLIDE_TB");
+        CHECK(tvistab(L->top - 1) && sj_tab_is_shaped(tabV(L->top - 1)),
+              "colliding closure B remains SJShape-backed after Tier-2 promotion");
+        lua_pop(L, 1);
+      }
+    }
   }
 #endif
 

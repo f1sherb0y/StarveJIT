@@ -675,16 +675,18 @@ static void test_sjshape_opt64a_and_table_helpers(void)
       "local function mk_str_tags()\n"
       "  local t = {}; t.tag1 = 'FX'; t.tag2 = 'INLIMBO'; return t\n"
       "end\n"
-      "for i = 1, 16 do\n"
-      "  mk_safe_comp(); mk_mt_wake_comp(); mk_own_wake_comp()\n"
-      "  MakePropCompShaped({ foo = 1 }, false)\n"
-      "  MakePropCompShaped({ foo = 1 }, true)\n"
-      "  mk_comps(mk_safe_comp(), mk_safe_comp())\n"
-      "  mk_inst(mk_comps(mk_safe_comp(), mk_safe_comp()), nil)\n"
-      "  mk_pf_flags(true, true, false)\n"
-      "  mk_pf_bad()\n"
-      "  mk_str_tags()\n"
-      "end\n"
+      "for i = 1, 8 do mk_safe_comp() end\n"
+      "for i = 1, 8 do mk_mt_wake_comp() end\n"
+      "for i = 1, 8 do mk_own_wake_comp() end\n"
+      "for i = 1, 8 do MakePropCompShaped({ foo = 1 }, false) end\n"
+      "for i = 1, 8 do MakePropCompShaped({ foo = 1 }, true) end\n"
+      "local warm_c = mk_safe_comp()\n"
+      "for i = 1, 8 do mk_comps(warm_c, warm_c) end\n"
+      "local warm_cs = mk_comps(warm_c, warm_c)\n"
+      "for i = 1, 8 do mk_inst(warm_cs, nil) end\n"
+      "for i = 1, 8 do mk_pf_flags(true, true, false) end\n"
+      "for i = 1, 8 do mk_pf_bad() end\n"
+      "for i = 1, 8 do mk_str_tags() end\n"
       "-- Entity 2001: shaped inst + shaped inst.components + shaped safe plain & prop comps\n"
       "SH_SAFE_COMP = mk_safe_comp()\n"
       "SH_PROP_SAFE = MakePropCompShaped({ foo = 1 }, false)\n"
@@ -722,9 +724,11 @@ static void test_sjshape_opt64a_and_table_helpers(void)
       };
       size_t gi;
       for (gi = 0; gi < sizeof(shaped_globals) / sizeof(shaped_globals[0]); gi++) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "test table %s is genuinely SJShape-backed",
+                 shaped_globals[gi]);
         lua_getglobal(L, shaped_globals[gi]);
-        CHECK(tvistab(L->top - 1) && sj_tab_is_shaped(tabV(L->top - 1)),
-              "test table is genuinely SJShape-backed");
+        CHECK(tvistab(L->top - 1) && sj_tab_is_shaped(tabV(L->top - 1)), msg);
         lua_pop(L, 1);
       }
       lua_getglobal(L, "Ents");
@@ -850,6 +854,74 @@ static void test_sjshape_opt64a_and_table_helpers(void)
       CHECK(sj_srv_ut_fe_parse_tag_tv(L->top - 1, out, 8) == -1,
             "fe_parse_tag_tv returns -1 (stock fallback) for shaped string-keyed table");
       lua_pop(L, 1);
+    }
+
+    /* 5) Deterministic Pigeonhole regression: force two monomorphic BC_TNEW sites onto the
+          exact same primary SJTNewFB hash slot, interleave across Tier-2 promotion (>= 52 calls),
+          and verify 4-way SJTNewFB associativity keeps both closures SJShape-backed! */
+    {
+      static int seen_ref[SJ_TNEW_FB_SLOTS];
+      uint32_t s;
+      int ref_a = LUA_NOREF, ref_b = LUA_NOREF, attempt;
+      for (s = 0; s < SJ_TNEW_FB_SLOTS; s++) seen_ref[s] = LUA_NOREF;
+      for (attempt = 0; attempt <= (int)SJ_TNEW_FB_SLOTS + 4; attempt++) {
+        const GCfunc *fn;
+        const GCproto *pt;
+        const BCIns *bc, *tnew_pc = NULL;
+        uint32_t pi;
+        uint64_t fbk;
+        uint32_t slot;
+        if (luaL_loadstring(L, "return function() local t = {}; t.a = 1; t.b = 2; return t end") != 0 ||
+            lua_pcall(L, 0, 1, 0) != 0)
+          break;
+        fn = funcV(L->top - 1);
+        pt = funcproto(fn);
+        bc = proto_bc(pt);
+        for (pi = 0; pi < pt->sizebc; pi++) {
+          if (bc_op(bc[pi]) == BC_TNEW) {
+            tnew_pc = &bc[pi + 1];
+            break;
+          }
+        }
+        CHECK(tnew_pc != NULL, "found BC_TNEW in monomorphic collision probe");
+        fbk = (uint64_t)(uintptr_t)fn * U64x(9e3779b9,7f4a7c15) ^
+              (uint64_t)(uintptr_t)tnew_pc * U64x(bf58476d,1ce4e5b9);
+        slot = (uint32_t)((fbk ^ (fbk >> 32)) & SJ_TNEW_FB_MASK);
+        if (seen_ref[slot] != LUA_NOREF) {
+          ref_a = seen_ref[slot];
+          seen_ref[slot] = LUA_NOREF;
+          ref_b = luaL_ref(L, LUA_REGISTRYINDEX);
+          break;
+        }
+        seen_ref[slot] = luaL_ref(L, LUA_REGISTRYINDEX);
+      }
+      for (s = 0; s < SJ_TNEW_FB_SLOTS; s++) {
+        if (seen_ref[s] != LUA_NOREF)
+          luaL_unref(L, LUA_REGISTRYINDEX, seen_ref[s]);
+      }
+      CHECK(ref_a != LUA_NOREF && ref_b != LUA_NOREF,
+            "Pigeonhole search found exact primary SJTNewFB slot collision");
+      if (ref_a != LUA_NOREF && ref_b != LUA_NOREF) {
+        lua_rawgeti(L, LUA_REGISTRYINDEX, ref_a);
+        lua_setglobal(L, "SJ_COLLIDE_A");
+        lua_rawgeti(L, LUA_REGISTRYINDEX, ref_b);
+        lua_setglobal(L, "SJ_COLLIDE_B");
+        luaL_unref(L, LUA_REGISTRYINDEX, ref_a);
+        luaL_unref(L, LUA_REGISTRYINDEX, ref_b);
+        CHECK(luaL_dostring(L,
+          "for i = 1, 80 do SJ_COLLIDE_A(); SJ_COLLIDE_B() end\n"
+          "SJ_COLLIDE_TA = SJ_COLLIDE_A()\n"
+          "SJ_COLLIDE_TB = SJ_COLLIDE_B()\n") == 0,
+          "executed interleaved colliding closures past Tier-2 promotion");
+        lua_getglobal(L, "SJ_COLLIDE_TA");
+        CHECK(tvistab(L->top - 1) && sj_tab_is_shaped(tabV(L->top - 1)),
+              "colliding closure A remains SJShape-backed after Tier-2 promotion");
+        lua_pop(L, 1);
+        lua_getglobal(L, "SJ_COLLIDE_TB");
+        CHECK(tvistab(L->top - 1) && sj_tab_is_shaped(tabV(L->top - 1)),
+              "colliding closure B remains SJShape-backed after Tier-2 promotion");
+        lua_pop(L, 1);
+      }
     }
 #endif
 

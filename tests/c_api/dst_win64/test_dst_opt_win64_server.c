@@ -21,6 +21,7 @@
 #include "lualib.h"
 #include "luajit.h"
 #include "lj_obj.h"
+#include "lj_bc.h"
 #include "sj_dst_opt_win64_server.h"
 #include "sj_dst_win64_rvas.h"
 

@@ -1428,6 +1428,30 @@ GCtab *lj_tab_new_fb_jit(lua_State *L, GCfunc *fn, const BCIns *pc)
   slot = (uint32_t)((key ^ (key >> 32)) & SJ_TNEW_FB_MASK);
   fb = &g->sj_tnew_fb[slot];
   if (LJ_UNLIKELY(fb->tag != tag)) {
+    uint32_t base = slot & ~3u, w, best_slot = slot, best_score = ~0u;
+    for (w = 0; w < 4u; w++) {
+      uint32_t cand = base + w;
+      SJTNewFB *cfb = &g->sj_tnew_fb[cand];
+      uint32_t score;
+      if (cfb->tag == tag) {
+        slot = cand;
+        fb = cfb;
+        break;
+      }
+      score = (cfb->tag == 0) ? 0u :
+              ((cfb->shape_votes >= 4u || cfb->tpl_state == 3u) ? 0x10000u : 0x100u) +
+              (uint32_t)cfb->shape_votes + (uint32_t)cfb->alloc_cnt;
+      if (score < best_score) {
+        best_score = score;
+        best_slot = cand;
+      }
+    }
+    if (fb->tag != tag) {
+      slot = best_slot;
+      fb = &g->sj_tnew_fb[slot];
+    }
+  }
+  if (LJ_UNLIKELY(fb->tag != tag)) {
     if (fb->probe_idx != 0 && g->sj_tpl_probes != NULL) {
       uint32_t pidx = (uint32_t)fb->probe_idx - 1u;
       if (pidx < SJ_PROTO_TPL_MAX_PROBES) {
@@ -1662,6 +1686,16 @@ GCtab *lj_tab_tnew_fb_hint(global_State *g, GCfunc *fn, const BCIns *pc,
   uint64_t tag = key ? key : 1ULL;
   uint32_t slot = (uint32_t)((key ^ (key >> 32)) & SJ_TNEW_FB_MASK);
   const SJTNewFB *fb = &g->sj_tnew_fb[slot];
+  if (LJ_UNLIKELY(fb->tag != tag)) {
+    uint32_t base = slot & ~3u, w;
+    for (w = 0; w < 4u; w++) {
+      if (g->sj_tnew_fb[base + w].tag == tag) {
+        slot = base + w;
+        fb = &g->sj_tnew_fb[slot];
+        break;
+      }
+    }
+  }
   if (fb->tag == tag) {
     if (!g->sj_no_shape && fb->asize_idx == 0 && fb->shape_votes >= 4u) {
       *asize = 0;
