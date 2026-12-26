@@ -767,6 +767,57 @@ static void test_opt10_adversarial_edge_cases(void)
     assert(approx_eq(out_aff[0][4], 10.0f, 1e-3f));
     assert(approx_eq(out_aff[1][4], 30.0f, 1e-3f));
 
+    /* Regression (marsh_tile / fire_over): duplicate (sym, lay) group where
+       each element advances frm by +1. Exact-frm matching MUST NOT cross-match
+       e0[0](frm=8) with e1[1](frm=8) or shift the group in draw order. */
+    {
+      uint8_t r0[2 * SJ_TWEEN_ELEMENT_STRIDE];
+      uint8_t r1[2 * SJ_TWEEN_ELEMENT_STRIDE];
+      float rout[2][6];
+      make_test_elem(r0 + 0 * 48, 0x6f19a9a4U, 0x1c0b21a8U, 8U, 1, 0, 0, 1, -5.5f, 27.9f);
+      make_test_elem(r0 + 1 * 48, 0x6f19a9a4U, 0x1c0b21a8U, 7U, 1, 0, 0, 1, -113.8f, -112.5f);
+      make_test_elem(r1 + 0 * 48, 0x6f19a9a4U, 0x1c0b21a8U, 9U, 1, 0, 0, 1, -5.5f, 27.9f);
+      make_test_elem(r1 + 1 * 48, 0x6f19a9a4U, 0x1c0b21a8U, 8U, 1, 0, 0, 1, -113.8f, -112.5f);
+      sj_tween_interpolate_elements(rout, r0, 2U, r1, 2U, 0.5f);
+      assert(approx_eq(rout[0][4], -5.5f, 0.5f));
+      assert(approx_eq(rout[0][5], 27.9f, 0.5f));
+      assert(approx_eq(rout[1][4], -113.8f, 0.5f));
+      assert(approx_eq(rout[1][5], -112.5f, 0.5f));
+    }
+
+    /* Regression (fireflies): unequal-cardinality duplicate (sym, lay) group
+       where a sprite despawns and another shares frm=1 with a different sprite.
+       The entire group MUST hold static rather than teleporting across screen. */
+    {
+      uint8_t f0[3 * SJ_TWEEN_ELEMENT_STRIDE];
+      uint8_t f1[2 * SJ_TWEEN_ELEMENT_STRIDE];
+      float fout[3][6];
+      make_test_elem(f0 + 0 * 48, 0x19df60e3U, 0x3a67dc7dU, 0U, 1, 0, 0, 1, 104.0f, -250.0f);
+      make_test_elem(f0 + 1 * 48, 0x19df60e3U, 0x3a67dc7dU, 1U, 1, 0, 0, 1, -26.0f, -330.0f);
+      make_test_elem(f0 + 2 * 48, 0x19df60e3U, 0x3a67dc7dU, 2U, 1, 0, 0, 1, 50.0f, -290.0f);
+      make_test_elem(f1 + 0 * 48, 0x19df60e3U, 0x3a67dc7dU, 1U, 1, 0, 0, 1, 106.0f, -257.0f);
+      make_test_elem(f1 + 1 * 48, 0x19df60e3U, 0x3a67dc7dU, 2U, 1, 0, 0, 1, -28.0f, -336.0f);
+      sj_tween_interpolate_elements(fout, f0, 3U, f1, 2U, 0.5f);
+      assert(approx_eq(fout[0][4], 104.0f, 0.5f));
+      assert(approx_eq(fout[1][4], -26.0f, 0.5f));
+      assert(approx_eq(fout[2][4], 50.0f, 0.5f));
+    }
+
+    /* Equal-cardinality duplicate (sym, lay) group with identical frm multiset
+       reordered in draw order preserves exact (sym, lay, frm) identity. */
+    {
+      uint8_t s0[2 * SJ_TWEEN_ELEMENT_STRIDE];
+      uint8_t s1[2 * SJ_TWEEN_ELEMENT_STRIDE];
+      float sout[2][6];
+      make_test_elem(s0 + 0 * 48, 7U, 70U, 3U, 1, 0, 0, 1, 10.0f, 0.0f);
+      make_test_elem(s0 + 1 * 48, 7U, 70U, 5U, 1, 0, 0, 1, 60.0f, 0.0f);
+      make_test_elem(s1 + 0 * 48, 7U, 70U, 5U, 1, 0, 0, 1, 64.0f, 0.0f);
+      make_test_elem(s1 + 1 * 48, 7U, 70U, 3U, 1, 0, 0, 1, 14.0f, 0.0f);
+      sj_tween_interpolate_elements(sout, s0, 2U, s1, 2U, 0.5f);
+      assert(approx_eq(sout[0][4], 12.0f, 0.5f));
+      assert(approx_eq(sout[1][4], 62.0f, 0.5f));
+    }
+
     assert(sj_tween_clock_step(&tbl, 0x9999UL, 0x8888UL, 4U, 30.0f, 1U, nan_v,
                                0U, 1U, dt120, playing, &next_idx, &alpha) == 0);
     assert(sj_tween_clock_step(&tbl, 0x9999UL, 0x8888UL, 4U, 30.0f, 1U, -0.5f,

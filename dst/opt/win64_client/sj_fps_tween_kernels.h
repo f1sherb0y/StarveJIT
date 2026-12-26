@@ -516,28 +516,33 @@ static inline uint32_t sj_tween_hash_u32(uint32_t x)
 }
 
 /* Match and interpolate all elements of `els0` (count `n0`) toward `els1`
-   (count `n1`) using stack-only 128-bucket FIFO hash chains (expected O(n0 + n1)
-   across distinct symbol/layer hashes; worst-case bounded by per-bucket chain
-   length under hash collisions):
-     Pass 1: exact (symbol_hash, layer_hash, symbol_frame_num) in draw order.
-     Pass 2: single-sweep equal-cardinality (symbol_hash, layer_hash) joint-socket
-             fallback for sprite-frame swaps (e.g. hand/foot/mouth pose changes),
-             retiring ambiguous unequal-count groups together in draw order. */
+   (count `n1`) per (symbol_hash, layer_hash) group using stack-only 128-bucket
+   FIFO hash chains (expected O(n0 + n1) across distinct symbol/layer hashes):
+     - Unique (sym, lay) group (cnt0 == 1 && cnt1 == 1): pair directly, using
+       same_sym_frame = (frm0 == frm1).
+     - Equal-cardinality duplicate (sym, lay) group (cnt0 == cnt1 > 1):
+       * If the symbol_frame_num multisets match 1-to-1, match exact
+         (sym, lay, frm) in FIFO draw order (same_sym_frame = 1).
+       * Otherwise (e.g. pond ripples in marsh_tile, flames in fire_over,
+         fireflies where per-element frm advances by +1 each frame), NEVER let
+         exact-frm matching steal elements across different sprites; pair the
+         whole group in FIFO draw order with same_sym_frame = (frm0 == frm1).
+     - Unequal-cardinality group (cnt0 != cnt1): retire the entire group static
+       (hold authored els0) so spawns/despawns never cross-match neighbors. */
 static inline void sj_tween_interpolate_elements(float (*out_affine)[6],
                                                  const uint8_t *els0, uint32_t n0,
                                                  const uint8_t *els1, uint32_t n1,
                                                  float alpha)
 {
   enum { BKT_MASK = 127, BKT_COUNT = 128 };
-  uint16_t head_ex[BKT_COUNT];
-  uint16_t tail_ex[BKT_COUNT];
-  uint16_t next_ex[SJ_TWEEN_MAX_ELEMENTS];
-  uint16_t head_sl[BKT_COUNT];
-  uint16_t tail_sl[BKT_COUNT];
-  uint16_t next_sl[SJ_TWEEN_MAX_ELEMENTS];
-  uint8_t  used1[SJ_TWEEN_MAX_ELEMENTS];
+  uint16_t head0_sl[BKT_COUNT];
+  uint16_t tail0_sl[BKT_COUNT];
+  uint16_t next0_sl[SJ_TWEEN_MAX_ELEMENTS];
+  uint16_t head1_sl[BKT_COUNT];
+  uint16_t tail1_sl[BKT_COUNT];
+  uint16_t next1_sl[SJ_TWEEN_MAX_ELEMENTS];
   uint8_t  done0[SJ_TWEEN_MAX_ELEMENTS];
-  uint32_t unmatched0 = 0;
+  uint8_t  used1[SJ_TWEEN_MAX_ELEMENTS];
   uint32_t i;
 
   if (!out_affine || !els0 || n0 == 0 || n0 > SJ_TWEEN_MAX_ELEMENTS)
@@ -552,170 +557,166 @@ static inline void sj_tween_interpolate_elements(float (*out_affine)[6],
   if (n1 > SJ_TWEEN_MAX_ELEMENTS)
     n1 = SJ_TWEEN_MAX_ELEMENTS;
 
-  memset(head_ex, 0xff, sizeof(head_ex));
-  memset(head_sl, 0xff, sizeof(head_sl));
-  memset(used1, 0, n1);
+  memset(head0_sl, 0xff, sizeof(head0_sl));
+  memset(head1_sl, 0xff, sizeof(head1_sl));
   memset(done0, 0, n0);
+  memset(used1, 0, n1);
 
-  /* Build FIFO chains over els1 so occurrence order (0, 1, 2, ...) matches. */
-  for (i = 0; i < n1; i++) {
-    const uint8_t *e1 = els1 + (size_t)i * SJ_TWEEN_ELEMENT_STRIDE;
-    uint32_t lay = *(const uint32_t *)(e1 + 0x00);
-    uint32_t sym = *(const uint32_t *)(e1 + 0x10);
-    uint32_t frm = *(const uint32_t *)(e1 + 0x20);
-    uint32_t b_ex = sj_tween_hash_u32(sym ^ (lay * 0x9e3779b1U) ^ (frm * 0x85ebca6bU)) & BKT_MASK;
-    uint32_t b_sl = sj_tween_hash_u32(sym ^ (lay * 0x9e3779b1U)) & BKT_MASK;
-
-    next_ex[i] = 0xffffU;
-    if (head_ex[b_ex] == 0xffffU)
-      head_ex[b_ex] = (uint16_t)i;
-    else
-      next_ex[tail_ex[b_ex]] = (uint16_t)i;
-    tail_ex[b_ex] = (uint16_t)i;
-
-    next_sl[i] = 0xffffU;
-    if (head_sl[b_sl] == 0xffffU)
-      head_sl[b_sl] = (uint16_t)i;
-    else
-      next_sl[tail_sl[b_sl]] = (uint16_t)i;
-    tail_sl[b_sl] = (uint16_t)i;
-  }
-
-  /* Pass 1: exact (symbol_hash, layer_hash, symbol_frame_num) match. */
+  /* Build FIFO chains over els0 and els1 keyed by (sym, lay). */
   for (i = 0; i < n0; i++) {
     const uint8_t *e0 = els0 + (size_t)i * SJ_TWEEN_ELEMENT_STRIDE;
     uint32_t lay = *(const uint32_t *)(e0 + 0x00);
     uint32_t sym = *(const uint32_t *)(e0 + 0x10);
-    uint32_t frm = *(const uint32_t *)(e0 + 0x20);
-    uint32_t b_ex = sj_tween_hash_u32(sym ^ (lay * 0x9e3779b1U) ^ (frm * 0x85ebca6bU)) & BKT_MASK;
-    uint16_t cur = head_ex[b_ex];
-
-    while (cur != 0xffffU) {
-      if (!used1[cur]) {
-        const uint8_t *e1 = els1 + (size_t)cur * SJ_TWEEN_ELEMENT_STRIDE;
-        if (*(const uint32_t *)(e1 + 0x10) == sym &&
-            *(const uint32_t *)(e1 + 0x00) == lay &&
-            *(const uint32_t *)(e1 + 0x20) == frm) {
-          float a0[6], a1[6];
-          used1[cur] = 1;
-          done0[i] = 1;
-          sj_anim_element_decode_affine(e0, a0);
-          sj_anim_element_decode_affine(e1, a1);
-          sj_tween_interp_affine2d(out_affine[i], a0, a1, alpha, 1);
-          break;
-        }
-      }
-      cur = next_ex[cur];
-    }
-    if (!done0[i])
-      unmatched0++;
+    uint32_t b_sl = sj_tween_hash_u32(sym ^ (lay * 0x9e3779b1U)) & BKT_MASK;
+    next0_sl[i] = 0xffffU;
+    if (head0_sl[b_sl] == 0xffffU)
+      head0_sl[b_sl] = (uint16_t)i;
+    else
+      next0_sl[tail0_sl[b_sl]] = (uint16_t)i;
+    tail0_sl[b_sl] = (uint16_t)i;
   }
 
-  if (unmatched0 == 0)
-    return;
+  for (i = 0; i < n1; i++) {
+    const uint8_t *e1 = els1 + (size_t)i * SJ_TWEEN_ELEMENT_STRIDE;
+    uint32_t lay = *(const uint32_t *)(e1 + 0x00);
+    uint32_t sym = *(const uint32_t *)(e1 + 0x10);
+    uint32_t b_sl = sj_tween_hash_u32(sym ^ (lay * 0x9e3779b1U)) & BKT_MASK;
+    next1_sl[i] = 0xffffU;
+    if (head1_sl[b_sl] == 0xffffU)
+      head1_sl[b_sl] = (uint16_t)i;
+    else
+      next1_sl[tail1_sl[b_sl]] = (uint16_t)i;
+    tail1_sl[b_sl] = (uint16_t)i;
+  }
 
-  /* Pass 2: (symbol_hash, layer_hash) socket fallback for frame-swapped parts.
-     Index remaining unmatched els0 elements into 128 FIFO buckets once so each
-     (sym, lay) group is counted and matched/retired without suffix rescans. */
-  {
-    uint16_t head0_sl[BKT_COUNT];
-    uint16_t tail0_sl[BKT_COUNT];
-    uint16_t next0_sl[SJ_TWEEN_MAX_ELEMENTS];
+  for (i = 0; i < n0; i++) {
+    const uint8_t *e0;
+    uint32_t lay, sym, b_sl;
+    uint32_t cnt0 = 0, cnt1 = 0;
+    uint16_t c0, c1;
 
-    memset(head0_sl, 0xff, sizeof(head0_sl));
-    for (i = 0; i < n0; i++) {
-      const uint8_t *e0;
-      uint32_t lay, sym, b_sl;
-      if (done0[i]) {
-        next0_sl[i] = 0xffffU;
-        continue;
-      }
-      e0   = els0 + (size_t)i * SJ_TWEEN_ELEMENT_STRIDE;
-      lay  = *(const uint32_t *)(e0 + 0x00);
-      sym  = *(const uint32_t *)(e0 + 0x10);
-      b_sl = sj_tween_hash_u32(sym ^ (lay * 0x9e3779b1U)) & BKT_MASK;
-      next0_sl[i] = 0xffffU;
-      if (head0_sl[b_sl] == 0xffffU)
-        head0_sl[b_sl] = (uint16_t)i;
-      else
-        next0_sl[tail0_sl[b_sl]] = (uint16_t)i;
-      tail0_sl[b_sl] = (uint16_t)i;
+    if (done0[i])
+      continue;
+
+    e0   = els0 + (size_t)i * SJ_TWEEN_ELEMENT_STRIDE;
+    lay  = *(const uint32_t *)(e0 + 0x00);
+    sym  = *(const uint32_t *)(e0 + 0x10);
+    b_sl = sj_tween_hash_u32(sym ^ (lay * 0x9e3779b1U)) & BKT_MASK;
+
+    for (c0 = (uint16_t)i; c0 != 0xffffU; c0 = next0_sl[c0]) {
+      const uint8_t *ek = els0 + (size_t)c0 * SJ_TWEEN_ELEMENT_STRIDE;
+      if (*(const uint32_t *)(ek + 0x10) == sym &&
+          *(const uint32_t *)(ek + 0x00) == lay)
+        cnt0++;
+    }
+    for (c1 = head1_sl[b_sl]; c1 != 0xffffU; c1 = next1_sl[c1]) {
+      const uint8_t *ek = els1 + (size_t)c1 * SJ_TWEEN_ELEMENT_STRIDE;
+      if (*(const uint32_t *)(ek + 0x10) == sym &&
+          *(const uint32_t *)(ek + 0x00) == lay)
+        cnt1++;
     }
 
-    for (i = 0; i < n0; i++) {
-      const uint8_t *e0;
-      uint32_t lay, sym, b_sl;
-      uint32_t rem0 = 0, rem1 = 0;
-      uint16_t c0, c1;
+    if (cnt0 != cnt1 || cnt0 == 0) {
+      /* Unequal cardinality: hold entire (sym, lay) group static. */
+      for (c0 = (uint16_t)i; c0 != 0xffffU; c0 = next0_sl[c0]) {
+        const uint8_t *ek = els0 + (size_t)c0 * SJ_TWEEN_ELEMENT_STRIDE;
+        if (*(const uint32_t *)(ek + 0x10) == sym &&
+            *(const uint32_t *)(ek + 0x00) == lay) {
+          done0[c0] = 1;
+          sj_anim_element_decode_affine(ek, out_affine[c0]);
+        }
+      }
+      continue;
+    }
 
-      if (done0[i])
-        continue;
-
-      e0   = els0 + (size_t)i * SJ_TWEEN_ELEMENT_STRIDE;
-      lay  = *(const uint32_t *)(e0 + 0x00);
-      sym  = *(const uint32_t *)(e0 + 0x10);
-      b_sl = sj_tween_hash_u32(sym ^ (lay * 0x9e3779b1U)) & BKT_MASK;
+    if (cnt0 > 1U) {
+      /* Check if symbol_frame_num multisets match 1-to-1 within this group. */
+      uint32_t exact_matches = 0;
+      uint16_t saved_used1[SJ_TWEEN_MAX_ELEMENTS];
+      uint32_t saved_count = 0;
 
       for (c0 = (uint16_t)i; c0 != 0xffffU; c0 = next0_sl[c0]) {
-        if (!done0[c0]) {
-          const uint8_t *ek = els0 + (size_t)c0 * SJ_TWEEN_ELEMENT_STRIDE;
-          if (*(const uint32_t *)(ek + 0x10) == sym &&
-              *(const uint32_t *)(ek + 0x00) == lay)
-            rem0++;
-        }
-      }
-      for (c1 = head_sl[b_sl]; c1 != 0xffffU; c1 = next_sl[c1]) {
-        if (!used1[c1]) {
-          const uint8_t *e1 = els1 + (size_t)c1 * SJ_TWEEN_ELEMENT_STRIDE;
-          if (*(const uint32_t *)(e1 + 0x10) == sym &&
-              *(const uint32_t *)(e1 + 0x00) == lay)
-            rem1++;
+        const uint8_t *ek0 = els0 + (size_t)c0 * SJ_TWEEN_ELEMENT_STRIDE;
+        uint32_t frm0;
+        if (*(const uint32_t *)(ek0 + 0x10) != sym ||
+            *(const uint32_t *)(ek0 + 0x00) != lay)
+          continue;
+        frm0 = *(const uint32_t *)(ek0 + 0x20);
+        for (c1 = head1_sl[b_sl]; c1 != 0xffffU; c1 = next1_sl[c1]) {
+          if (!used1[c1]) {
+            const uint8_t *ek1 = els1 + (size_t)c1 * SJ_TWEEN_ELEMENT_STRIDE;
+            if (*(const uint32_t *)(ek1 + 0x10) == sym &&
+                *(const uint32_t *)(ek1 + 0x00) == lay &&
+                *(const uint32_t *)(ek1 + 0x20) == frm0) {
+              used1[c1] = 1;
+              saved_used1[saved_count++] = c1;
+              exact_matches++;
+              break;
+            }
+          }
         }
       }
 
-      if (rem0 == rem1 && rem0 > 0) {
-        c1 = head_sl[b_sl];
+      /* Release temporary flags so either exact or draw-order commit can run. */
+      for (c1 = 0; c1 < saved_count; c1++)
+        used1[saved_used1[c1]] = 0;
+
+      if (exact_matches == cnt0) {
+        /* 1-to-1 frm multiset match: commit exact (sym, lay, frm) FIFO pairing. */
         for (c0 = (uint16_t)i; c0 != 0xffffU; c0 = next0_sl[c0]) {
-          const uint8_t *ek0;
-          if (done0[c0])
-            continue;
-          ek0 = els0 + (size_t)c0 * SJ_TWEEN_ELEMENT_STRIDE;
+          const uint8_t *ek0 = els0 + (size_t)c0 * SJ_TWEEN_ELEMENT_STRIDE;
+          uint32_t frm0;
           if (*(const uint32_t *)(ek0 + 0x10) != sym ||
               *(const uint32_t *)(ek0 + 0x00) != lay)
             continue;
-          while (c1 != 0xffffU) {
+          frm0 = *(const uint32_t *)(ek0 + 0x20);
+          for (c1 = head1_sl[b_sl]; c1 != 0xffffU; c1 = next1_sl[c1]) {
             if (!used1[c1]) {
               const uint8_t *ek1 = els1 + (size_t)c1 * SJ_TWEEN_ELEMENT_STRIDE;
               if (*(const uint32_t *)(ek1 + 0x10) == sym &&
-                  *(const uint32_t *)(ek1 + 0x00) == lay)
+                  *(const uint32_t *)(ek1 + 0x00) == lay &&
+                  *(const uint32_t *)(ek1 + 0x20) == frm0) {
+                float a0[6], a1[6];
+                used1[c1] = 1;
+                done0[c0] = 1;
+                sj_anim_element_decode_affine(ek0, a0);
+                sj_anim_element_decode_affine(ek1, a1);
+                sj_tween_interp_affine2d(out_affine[c0], a0, a1, alpha, 1);
                 break;
-            }
-            c1 = next_sl[c1];
-          }
-          if (c1 != 0xffffU) {
-            float a0[6], a1[6];
-            const uint8_t *ek1 = els1 + (size_t)c1 * SJ_TWEEN_ELEMENT_STRIDE;
-            used1[c1] = 1;
-            done0[c0] = 1;
-            c1 = next_sl[c1];
-            sj_anim_element_decode_affine(ek0, a0);
-            sj_anim_element_decode_affine(ek1, a1);
-            sj_tween_interp_affine2d(out_affine[c0], a0, a1, alpha, 0);
-          }
-        }
-      } else {
-        /* Unequal cardinality for (sym, lay): retire the entire ambiguous group
-           at once so a later member cannot see a reduced rem0 and false-match. */
-        for (c0 = (uint16_t)i; c0 != 0xffffU; c0 = next0_sl[c0]) {
-          if (!done0[c0]) {
-            const uint8_t *ek = els0 + (size_t)c0 * SJ_TWEEN_ELEMENT_STRIDE;
-            if (*(const uint32_t *)(ek + 0x10) == sym &&
-                *(const uint32_t *)(ek + 0x00) == lay) {
-              done0[c0] = 1;
-              sj_anim_element_decode_affine(ek, out_affine[c0]);
+              }
             }
           }
         }
+        continue;
+      }
+    }
+
+    /* Unique group (cnt0 == cnt1 == 1) or duplicate group with changing frm
+       multisets (marsh_tile ripples, fire_over flames, fireflies): pair whole
+       group in FIFO draw order without cross-matching identical frm values. */
+    c1 = head1_sl[b_sl];
+    for (c0 = (uint16_t)i; c0 != 0xffffU; c0 = next0_sl[c0]) {
+      const uint8_t *ek0 = els0 + (size_t)c0 * SJ_TWEEN_ELEMENT_STRIDE;
+      if (*(const uint32_t *)(ek0 + 0x10) != sym ||
+          *(const uint32_t *)(ek0 + 0x00) != lay)
+        continue;
+      while (c1 != 0xffffU) {
+        const uint8_t *ek1 = els1 + (size_t)c1 * SJ_TWEEN_ELEMENT_STRIDE;
+        if (*(const uint32_t *)(ek1 + 0x10) == sym &&
+            *(const uint32_t *)(ek1 + 0x00) == lay)
+          break;
+        c1 = next1_sl[c1];
+      }
+      if (c1 != 0xffffU) {
+        float a0[6], a1[6];
+        const uint8_t *ek1 = els1 + (size_t)c1 * SJ_TWEEN_ELEMENT_STRIDE;
+        int same_frm = (*(const uint32_t *)(ek0 + 0x20) == *(const uint32_t *)(ek1 + 0x20));
+        used1[c1] = 1;
+        done0[c0] = 1;
+        c1 = next1_sl[c1];
+        sj_anim_element_decode_affine(ek0, a0);
+        sj_anim_element_decode_affine(ek1, a1);
+        sj_tween_interp_affine2d(out_affine[c0], a0, a1, alpha, same_frm);
       }
     }
   }
