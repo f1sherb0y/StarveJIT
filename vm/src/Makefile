@@ -349,7 +349,21 @@ else
     endif
   endif
   ifeq (Linux,$(TARGET_SYS))
-    TARGET_XLIBS+= -ldl -lpthread
+    ifeq (x64,$(TARGET_LJARCH))
+    ifeq (,$(findstring sanitize,$(TARGET_CFLAGS) $(TARGET_LDFLAGS) $(TARGET_SHLDFLAGS)))
+      SJ_USE_GLIBC_COMPAT= 1
+      include sj_glibc_compat.mk
+      SJ_GLIBC_COMPAT_A= libsj_glibc_compat.a
+      SJ_GLIBC_COMPAT_O= $(patsubst %,sj_glibc_compat_%.o,$(SJ_GLIBC_COMPAT_PARTS))
+      TARGET_XLDFLAGS+= $(SJ_GLIBC_WRAP_LDFLAGS)
+      TARGET_XSHLDFLAGS+= $(SJ_GLIBC_WRAP_LDFLAGS)
+      TARGET_XLIBS+= $(SJ_GLIBC_COMPAT_A) $(SJ_GLIBC_NEEDED_LIBS)
+    else
+      TARGET_XLIBS+= -ldl -lpthread
+    endif
+    else
+      TARGET_XLIBS+= -ldl -lpthread
+    endif
   endif
   ifeq (GNU/kFreeBSD,$(TARGET_SYS))
     TARGET_XLIBS+= -ldl
@@ -545,7 +559,7 @@ ALL_HDRGEN= lj_bcdef.h lj_ffdef.h lj_libdef.h lj_recdef.h lj_folddef.h \
 	    host/buildvm_arch.h luajit.h
 ALL_GEN= $(LJVM_S) $(ALL_HDRGEN) luajit_relver.txt $(LIB_VMDEFP)
 WIN_RM= *.obj *.lib *.exp *.dll *.exe *.manifest *.pdb *.ilk
-ALL_RM= $(ALL_T) $(ALL_GEN) *.o host/*.o $(WIN_RM)
+ALL_RM= $(ALL_T) $(ALL_GEN) *.o host/*.o libsj_glibc_compat.a $(WIN_RM)
 
 ##############################################################################
 # Build mode handling.
@@ -753,13 +767,24 @@ $(LUAJIT_SO): TARGET_STRIP = $(CROSS)strip --strip-debug
 endif
 endif
 
+ifeq (1,$(SJ_USE_GLIBC_COMPAT))
+$(SJ_GLIBC_COMPAT_O): sj_glibc_compat_%.o: sj_glibc_compat.c sj_glibc_compat.mk
+	$(E) "CC        $@"
+	$(Q)$(STATIC_CC) $(SJ_GLIBC_COMPAT_CFLAGS) -DSJ_PART_$* -c -o $@ $<
+
+$(SJ_GLIBC_COMPAT_A): $(SJ_GLIBC_COMPAT_O)
+	$(E) "AR        $@"
+	$(Q)$(HOST_RM) $@
+	$(Q)$(TARGET_AR) $@ $(SJ_GLIBC_COMPAT_O)
+endif
+
 # The dependency on _O, but linking with _DYNO is intentional.
-$(LUAJIT_SO): $(LJVMCORE_O)
+$(LUAJIT_SO): $(LJVMCORE_O) $(SJ_GLIBC_COMPAT_A)
 	$(E) "DYNLINK   $@"
 	$(Q)$(TARGET_LD) $(TARGET_ASHLDFLAGS) -o $@ $(LJVMCORE_DYNO) $(TARGET_ALIBS)
 	$(Q)$(TARGET_STRIP) $@
 
-$(LUAJIT_T): $(TARGET_O) $(LUAJIT_O) $(TARGET_DEP)
+$(LUAJIT_T): $(TARGET_O) $(LUAJIT_O) $(TARGET_DEP) $(SJ_GLIBC_COMPAT_A)
 	$(E) "LINK      $@"
 	$(Q)$(TARGET_LD) $(TARGET_ALDFLAGS) -o $@ $(LUAJIT_O) $(TARGET_O) $(TARGET_ALIBS)
 	$(Q)$(TARGET_STRIP) $@

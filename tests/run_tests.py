@@ -951,6 +951,29 @@ def has_jit_compiled():
     return out.startswith("true")
 
 
+def test_linux_glibc_abi_gate():
+    sys.path.insert(0, ROOT)
+    from tests.dst.check_release_packages import check_linux_elf_abi
+    from tools.dst_build.pe_elf import ELF64Image
+
+    required = [
+        os.path.join(ROOT, "bin", "starvejit"),
+    ]
+    optional = [
+        os.path.join(ROOT, "lib", "libstarvejit.so"),
+        os.path.join(ROOT, "lib", "libstarvejit_dst.so"),
+        os.path.join(ROOT, "lib", "StarveJIT", "starvejit-reporter"),
+    ]
+    summary = []
+    for p in required + [x for x in optional if os.path.isfile(x)]:
+        ver = check_linux_elf_abi(ELF64Image(p), os.path.relpath(p, ROOT))
+        summary.append(f"{os.path.basename(p)}<=GLIBC_{'.'.join(map(str, ver))}")
+    if os.path.isfile(os.path.join(ROOT, "lib", "libstarvejit_dst.so")):
+        env = dict(os.environ, STARVEJIT_REPORTS="0", LD_PRELOAD=os.path.join(ROOT, "lib", "libstarvejit_dst.so"))
+        run(["/bin/true"], env=env, timeout=10)
+    print(f"  [PASS] Linux x86-64 ELF ABI gate ({', '.join(summary)}) & LD_PRELOAD /bin/true")
+
+
 def main():
     jit_compiled = has_jit_compiled()
     dst_lib = os.path.join(ROOT, "lib", "libstarvejit_dst_bindings.a")
@@ -1049,6 +1072,7 @@ def main():
     print("  [PASS] rounds/test_r34_vm_opt.lua (PRESIZE=1 + SHAPE=0/1 + MJIT=0/1 + SLAB_RESERVE_MB=4)")
 
     if is_linux_x64:
+        test_linux_glibc_abi_gate()
         test_vm_table_paths()
         test_mjit_budget()
         if jit_compiled:

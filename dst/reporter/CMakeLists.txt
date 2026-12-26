@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(StarveJITReporter LANGUAGES CXX)
+project(StarveJITReporter LANGUAGES C CXX)
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
   message(FATAL_ERROR "A Windows or Linux x64 toolchain is required")
 endif()
@@ -32,6 +32,25 @@ if(NOT MSVC)
 endif()
 add_executable(${reporter} monitor.cpp ${platform} report.cpp transport.cpp log.cpp)
 target_compile_definitions(${reporter} PRIVATE SJ_RELEASE="${sj_version}")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
+  set(sj_glibc_compat_src "${CMAKE_CURRENT_SOURCE_DIR}/../../vm/src/sj_glibc_compat.c")
+  target_sources(${reporter} PRIVATE "${sj_glibc_compat_src}")
+  set_source_files_properties("${sj_glibc_compat_src}" PROPERTIES
+    COMPILE_OPTIONS "-O2;-fPIC;-fno-lto;-fno-stack-protector;-ffunction-sections;-fdata-sections;-U_FORTIFY_SOURCE;-DSJ_COMPAT_ALL_NOMATH=1")
+  target_link_options(${reporter} PRIVATE
+    -static-libstdc++
+    -Wl,--wrap=__libc_start_main,--wrap=arc4random,--wrap=arc4random_buf
+    -Wl,--wrap=stat,--wrap=stat64,--wrap=fstat,--wrap=fstat64,--wrap=lstat,--wrap=lstat64,--wrap=fstatat,--wrap=fstatat64
+    -Wl,--wrap=dlopen,--wrap=dlsym,--wrap=dlclose,--wrap=dlerror,--wrap=dladdr
+    -Wl,--wrap=pthread_create,--wrap=pthread_join,--wrap=pthread_detach,--wrap=pthread_once
+    -Wl,--wrap=pthread_key_create,--wrap=pthread_key_delete,--wrap=pthread_getspecific,--wrap=pthread_setspecific
+    -Wl,--wrap=pthread_mutex_trylock,--wrap=pthread_mutex_timedlock,--wrap=pthread_mutexattr_init,--wrap=pthread_mutexattr_destroy,--wrap=pthread_mutexattr_settype
+    -Wl,--wrap=pthread_sigmask,--wrap=pthread_kill,--wrap=pthread_getname_np,--wrap=pthread_setname_np
+    -Wl,--wrap=__isoc23_strtol,--wrap=__isoc23_strtoul,--wrap=__isoc23_strtoll,--wrap=__isoc23_strtoull,--wrap=__isoc23_strtoimax,--wrap=__isoc23_strtoumax
+    -Wl,--wrap=__isoc23_fscanf,--wrap=__isoc23_sscanf,--wrap=__isoc23_scanf,--wrap=__isoc23_vfscanf,--wrap=__isoc23_vsscanf,--wrap=__isoc23_vscanf
+    -Wl,--wrap=__memcmpeq
+    -Wl,--no-as-needed -l:libdl.so.2 -l:libpthread.so.0 -Wl,--as-needed)
+endif()
 if(NOT MSVC)
   target_compile_options(${reporter} PRIVATE -ffunction-sections -fdata-sections
     $<$<CONFIG:Release,RelWithDebInfo>:-Os>)

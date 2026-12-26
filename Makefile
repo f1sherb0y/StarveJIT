@@ -122,6 +122,7 @@ test-dst-tools:
 	@python3 $(ROOT)/tests/dst/test_publish_workshop.py
 	@python3 $(ROOT)/tests/dst/test_win64_rvas.py
 	@python3 $(ROOT)/tests/dst/test_verify_bin_cfg.py
+	@python3 $(ROOT)/tests/dst/test_check_release_packages.py
 	@python3 $(ROOT)/tests/dst_gameplay/parity/test_parity_gates.py
 	@python3 $(ROOT)/tests/dst_gameplay/stress/test_analysis.py
 	@lua5.1 $(ROOT)/tests/dst_gameplay/stress/scripts/test_probe.lua

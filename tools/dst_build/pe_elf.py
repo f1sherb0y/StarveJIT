@@ -326,6 +326,110 @@ class ELF64Image:
                 if (r_info & 0xFFFFFFFF) == 8:  # R_X86_64_RELATIVE
                     self.rel_map[r_offset] = r_addend
 
+    @staticmethod
+    def _read_strtab(blob: bytes, off: int) -> str:
+        if off < 0 or off >= len(blob):
+            return ""
+        end = blob.find(b"\x00", off)
+        raw = blob[off:] if end < 0 else blob[off:end]
+        return raw.decode("utf-8", "replace")
+
+    def _dynstr_bytes(self) -> bytes:
+        if ".dynstr" in self.sec_map:
+            _, _, off, rsz = self.sec_map[".dynstr"]
+            return self.data[off : off + rsz]
+        return b""
+
+    def needed_libs(self) -> List[str]:
+        """Return ordered DT_NEEDED shared-library SONAMEs from .dynamic."""
+        if ".dynamic" not in self.sec_map:
+            return []
+        dynstr = self._dynstr_bytes()
+        _, _, off, rsz = self.sec_map[".dynamic"]
+        needed: List[str] = []
+        for pos in range(off, off + rsz - (rsz % 16), 16):
+            d_tag, d_val = struct.unpack_from("<qQ", self.data, pos)
+            if d_tag == 0:  # DT_NULL
+                break
+            if d_tag == 1:  # DT_NEEDED
+                needed.append(self._read_strtab(dynstr, int(d_val)))
+        return needed
+
+    def verneed_entries(self) -> List[Tuple[str, str, int, int]]:
+        """Parse .gnu.version_r -> list of (vn_file, vna_name, ver_idx, vna_flags)."""
+        if ".gnu.version_r" not in self.sec_map:
+            return []
+        dynstr = self._dynstr_bytes()
+        _, _, sec_off, rsz = self.sec_map[".gnu.version_r"]
+        sec = self.data[sec_off : sec_off + rsz]
+        entries: List[Tuple[str, str, int, int]] = []
+        vn_pos = 0
+        seen_vn = set()
+        while 0 <= vn_pos <= len(sec) - 16 and vn_pos not in seen_vn:
+            seen_vn.add(vn_pos)
+            vn_ver, vn_cnt, vn_file, vn_aux, vn_next = struct.unpack_from("<HHIII", sec, vn_pos)
+            if vn_ver != 1:
+                raise ValueError(f"{self.path}: unsupported Elf64_Verneed version {vn_ver}")
+            file_name = self._read_strtab(dynstr, vn_file)
+            aux_pos = vn_pos + vn_aux
+            for _ in range(vn_cnt):
+                if aux_pos < 0 or aux_pos > len(sec) - 16:
+                    raise ValueError(f"{self.path}: truncated Elf64_Vernaux in .gnu.version_r")
+                _, vna_flags, vna_other, vna_name, vna_next = struct.unpack_from("<IHHII", sec, aux_pos)
+                ver_name = self._read_strtab(dynstr, vna_name)
+                entries.append((file_name, ver_name, vna_other & 0x7FFF, vna_flags))
+                if vna_next == 0:
+                    break
+                aux_pos += vna_next
+            if vn_next == 0:
+                break
+            vn_pos += vn_next
+        return entries
+
+    def dynsym_versions(self) -> List[Tuple[str, Optional[str], Optional[str], bool, int, int]]:
+        """Parse .dynsym + .gnu.version -> (name, ver_name, ver_file, is_undef, st_bind, st_type)."""
+        if ".dynsym" not in self.sec_map:
+            return []
+        dynstr = self._dynstr_bytes()
+        ver_map: Dict[int, Tuple[str, Optional[str]]] = {}
+        for file_name, ver_name, ver_idx, _ in self.verneed_entries():
+            ver_map[ver_idx] = (ver_name, file_name)
+        if ".gnu.version_d" in self.sec_map:
+            _, _, vd_off, vd_rsz = self.sec_map[".gnu.version_d"]
+            vd_sec = self.data[vd_off : vd_off + vd_rsz]
+            pos = 0
+            seen_vd = set()
+            while 0 <= pos <= len(vd_sec) - 20 and pos not in seen_vd:
+                seen_vd.add(pos)
+                _, vd_flags, vd_ndx, vd_cnt, _, vd_aux, vd_next = struct.unpack_from("<HHHHIII", vd_sec, pos)
+                if not (vd_flags & 1) and vd_cnt >= 1 and pos + vd_aux <= len(vd_sec) - 8:
+                    vda_name, _ = struct.unpack_from("<II", vd_sec, pos + vd_aux)
+                    ver_map[vd_ndx & 0x7FFF] = (self._read_strtab(dynstr, vda_name), None)
+                if vd_next == 0:
+                    break
+                pos += vd_next
+
+        _, _, sym_off, sym_rsz = self.sec_map[".dynsym"]
+        num_syms = sym_rsz // 24
+        versym_sec = b""
+        if ".gnu.version" in self.sec_map:
+            _, _, vs_off, vs_rsz = self.sec_map[".gnu.version"]
+            versym_sec = self.data[vs_off : vs_off + vs_rsz]
+
+        out: List[Tuple[str, Optional[str], Optional[str], bool, int, int]] = []
+        for idx in range(1, num_syms):
+            st_name, st_info, _, st_shndx, _, _ = struct.unpack_from("<IBBHQQ", self.data, sym_off + idx * 24)
+            name = self._read_strtab(dynstr, st_name)
+            ver_name: Optional[str] = None
+            ver_file: Optional[str] = None
+            if (idx + 1) * 2 <= len(versym_sec):
+                raw_vs = struct.unpack_from("<H", versym_sec, idx * 2)[0]
+                v_idx = raw_vs & 0x7FFF
+                if v_idx >= 2:
+                    ver_name, ver_file = ver_map.get(v_idx, (f"<unknown_ver_{v_idx}>", None))
+            out.append((name, ver_name, ver_file, st_shndx == 0, st_info >> 4, st_info & 0xF))
+        return out
+
     @property
     def sha256(self) -> str:
         if self._sha256 is None:

@@ -13,6 +13,21 @@ CFLAGS ?= -O2 -Wall -Wextra -fPIC -DSTARVEJIT=1 -I$(VM_INC)
 DEPFLAGS := -MMD -MP
 LDFLAGS := -shared -L$(LIB_DIR) -lstarvejit -ldl -Wl,-rpath,'$$ORIGIN'
 
+HOST_OS := $(shell uname -s 2>/dev/null)
+HOST_ARCH := $(shell uname -m 2>/dev/null)
+ifeq (Linux_x86_64,$(HOST_OS)_$(HOST_ARCH))
+include $(VM_INC)/sj_glibc_compat.mk
+LINUX_COMPAT_DIR := $(LINUX_DIR)/compat
+LINUX_COMPAT_OBJS := $(patsubst %,$(LINUX_COMPAT_DIR)/sj_glibc_compat_%.o,$(SJ_GLIBC_COMPAT_PARTS))
+LINUX_COMPAT_A := $(LINUX_DIR)/libsj_glibc_compat.a
+LINUX_COMPAT_SO_LINK := $(LINUX_COMPAT_A) $(SJ_GLIBC_WRAP_LDFLAGS) $(SJ_GLIBC_NEEDED_LIBS) -Wl,--as-needed -lm
+LINUX_COMPAT_REPORT_LINK := -Wl,--whole-archive $(LINUX_COMPAT_A) -Wl,--no-whole-archive $(SJ_GLIBC_WRAP_LDFLAGS) -static-libstdc++ $(SJ_GLIBC_NEEDED_LIBS)
+else
+LINUX_COMPAT_A :=
+LINUX_COMPAT_SO_LINK :=
+LINUX_COMPAT_REPORT_LINK := -static-libstdc++ -ldl -lpthread
+endif
+
 WIN64_CC ?= x86_64-w64-mingw32-gcc
 WIN64_CFLAGS ?= -O2 -Wall -Wextra -DSTARVEJIT=1 -I$(VM_INC)
 WIN64_LIB_A := $(LIB_DIR)/libstarvejit_win64.a
@@ -60,8 +75,18 @@ $(LINUX_ENTRY): inject/sj_dst_inject.c builds/variant.h $(ROOT)/workshop/modinfo
 $(LINUX_BINDINGS_A): $(LINUX_DIR)/sj_dst_bindings.o
 	ar rcs $@ $^
 
-$(LINUX_SO): $(LINUX_ENTRY) $(LINUX_SHARED) $(LINUX_ENGINE) builds/compat.inc Makefile
-	$(CC) -o $@ $(filter %.o,$^) $(LDFLAGS)
+ifneq (,$(LINUX_COMPAT_A))
+$(LINUX_COMPAT_OBJS): $(LINUX_COMPAT_DIR)/sj_glibc_compat_%.o: $(VM_INC)/sj_glibc_compat.c $(VM_INC)/sj_glibc_compat.mk
+	@mkdir -p $(@D)
+	$(CC) $(SJ_GLIBC_COMPAT_CFLAGS) -DSJ_PART_$* -c -o $@ $<
+
+$(LINUX_COMPAT_A): $(LINUX_COMPAT_OBJS)
+	rm -f $@
+	ar rcs $@ $^
+endif
+
+$(LINUX_SO): $(LINUX_ENTRY) $(LINUX_SHARED) $(LINUX_ENGINE) $(LINUX_COMPAT_A) builds/compat.inc Makefile
+	$(CC) -o $@ $(filter %.o,$^) $(LDFLAGS) $(LINUX_COMPAT_SO_LINK)
 
 win64: $(WIN64_DLL) reporter-win64
 
@@ -120,8 +145,8 @@ $(ORACLE_LINUX): oracle/sj_dst_oracle_linux.c builds/variant.h
 	@mkdir -p $(@D)
 	$(CC) $(ORACLE_STRICT_CFLAGS) $(DEPFLAGS) $(profile_flags) -c -o $@ $<
 
-$(ROOT)/build/libdst_oracle.so: $(ORACLE_LINUX) builds/compat.inc Makefile
-	$(CC) -shared -o $@ $(ORACLE_LINUX) -ldl -lpthread -lm
+$(ROOT)/build/libdst_oracle.so: $(ORACLE_LINUX) $(LINUX_COMPAT_A) builds/compat.inc Makefile
+	$(CC) -shared -o $@ $(ORACLE_LINUX) -ldl -lpthread -lm $(LINUX_COMPAT_SO_LINK)
 
 dst-oracle-win64: $(WIN64_BUILD_DIR)/dbghelp_oracle.dll
 
@@ -139,9 +164,9 @@ $(TRACE_LINUX): inject/sj_dst_inject.c builds/variant.h $(ROOT)/workshop/modinfo
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) $(DST_INC) $(DEPFLAGS) -Werror -DSTARVEJIT_ORACLE_TRACE=1 $(VERSION_FLAGS) $(profile_flags) -c -o $@ $<
 
-$(ROOT)/build/libstarvejit_dst_trace.so: $(TRACE_LINUX) $(LINUX_SHARED) $(LINUX_ENGINE) builds/compat.inc Makefile
+$(ROOT)/build/libstarvejit_dst_trace.so: $(TRACE_LINUX) $(LINUX_SHARED) $(LINUX_ENGINE) $(LINUX_COMPAT_A) builds/compat.inc Makefile
 	$(CC) -shared -o $@ $(filter %.o,$^) \
-		-L$(LIB_DIR) -lstarvejit -ldl -lpthread -lm -Wl,-rpath,'$$ORIGIN/../lib' -Wl,-rpath,'$(LIB_DIR)'
+		-L$(LIB_DIR) -lstarvejit -ldl -lpthread -lm -Wl,-rpath,'$$ORIGIN/../lib' -Wl,-rpath,'$(LIB_DIR)' $(LINUX_COMPAT_SO_LINK)
 
 dst-trace-win64: $(WIN64_BUILD_DIR)/dbghelp_trace.dll
 
@@ -163,9 +188,9 @@ REPORT_WIN_FLAGS := -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN -stati
 REPORT_WIN_LIBS := -lwinhttp -lole32 -lpsapi -luser32 -ladvapi32
 
 .PHONY: reporter-linux reporter-win64
-$(REPORT_DIR)/starvejit-reporter: $(REPORT_COMMON) reporter/monitor_linux.cpp $(REPORT_DEPS)
+$(REPORT_DIR)/starvejit-reporter: $(REPORT_COMMON) reporter/monitor_linux.cpp $(LINUX_COMPAT_A) $(REPORT_DEPS)
 	@mkdir -p $(@D)
-	$(CXX) $(REPORT_FLAGS) $(filter %.cpp,$^) -o $@ -ldl -lpthread
+	$(CXX) $(REPORT_FLAGS) $(filter %.cpp,$^) -o $@ $(LINUX_COMPAT_REPORT_LINK)
 
 $(REPORT_DIR)/StarveJITReporter.exe: $(REPORT_COMMON) reporter/monitor_win.cpp $(REPORT_DEPS)
 	@mkdir -p $(@D)

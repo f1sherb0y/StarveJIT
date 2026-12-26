@@ -185,8 +185,8 @@ build_all() {
   cp -f "$SRC_WORK/build/dst/linux/libstarvejit_dst_bindings.a" "$SRC_WORK/lib/libstarvejit_dst_bindings.a"
 }
 
-COMMON_OPT="-O3 -fno-strict-aliasing -flto=auto -fno-semantic-interposition"
-COMMON_LD="-O3 -flto=auto -fno-semantic-interposition"
+COMMON_OPT="-O3 -fno-strict-aliasing -flto=$JOBS -fno-semantic-interposition"
+COMMON_LD="-O3 -flto=$JOBS -fno-semantic-interposition"
 PART_FLAG="-freorder-blocks-and-partition"
 
 if [[ "$MODE" == "lto" ]]; then
