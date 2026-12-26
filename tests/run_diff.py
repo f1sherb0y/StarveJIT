@@ -631,6 +631,33 @@ local ok1, e1 = pcall(error, { code = 42 })
 local ok2, e2 = pcall(error, "raw_err", 0)
 local ok3, e3 = xpcall(function() error({ v = 7 }) end, function(e) return { w = e.v * 6 } end)
 print("ERR:", ok1, e1.code, ok2, e2, ok3, e3.w)
+
+-- STARVEJIT-A8: Prometheus __concat-boxed locals + multi-operand BC_CAT + yieldable coroutine
+local w_ = setmetatable
+local Y_ = w_({ llb = function(x, ...) return "S" .. tostring(x) end },
+              { __concat = function(X, S, ...) return X.llb end })
+local B_ = w_({ tag = "MEDAL" }, {
+  __concat = function(a, b)
+    if type(a) == "table" then return a.tag .. ":" .. tostring(b) end
+    return tostring(a) .. ";" .. b.tag
+  end
+})
+local function obf_spawn(prefab, idx)
+  local k = (Y_ .. "ZM")(idx)
+  return (B_ .. prefab .. "_p") .. "|" .. ("h_" .. B_ .. k)
+end
+for i = 1, 12 do obf_spawn("seed", i) end
+local co_a8 = coroutine.create(function()
+  local acc = {}
+  for i = 1, 40 do
+    acc[#acc + 1] = obf_spawn("seed", i)
+    if i == 20 then coroutine.yield(#acc) end
+  end
+  return acc[1] .. ".." .. acc[40]
+end)
+local ok_a, v_a = coroutine.resume(co_a8)
+local ok_b, v_b = coroutine.resume(co_a8)
+print("A8:", ok_a, v_a, ok_b, v_b)
 """,
     "giant_table_constructor_32k_boundary": (
         "local dk = 'dyn_key'\n"

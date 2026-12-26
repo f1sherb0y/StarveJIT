@@ -398,23 +398,33 @@ static const BCIns *mjit_h_cat(lua_State *L, TValue *base, uint32_t ins,
   uint32_t rc = bc_c(ins);
   int32_t left = (int32_t)(rc - rb);
   mjit_sync(L, base, pc_next);
+  /* STARVEJIT-A8: lj_meta_cat mutates L->base[rb..rc] in place (collapsing
+  ** trailing strings and overwriting top-1/top with lj_cont_cat/nil for
+  ** __concat). In a yieldable coroutine cframe, OSR-exit to BC_CAT BEFORE
+  ** calling lj_meta_cat whenever any operand may invoke __concat or error. */
+  if (cframe_canyield(L->cframe)) {
+    uint32_t k;
+    for (k = rb; k <= rc; k++) {
+      cTValue *o = L->base + k;
+      if (!(tvisstr(o) || tvisnumber(o)))
+        return pc_next - 1;
+    }
+  }
   while (left > 0) {
     TValue *top = L->base + rb + left;
     TValue *mm_base = lj_meta_cat(L, top, left);
     if (mm_base == NULL) {
       copyTV(L, L->base + ra, L->base + rb);
-      return NULL;
+      return G(L)->sj_mjit_active ? NULL : pc_next;
     }
-    if (cframe_canyield(L->cframe)) {
-      L->top = curr_topL(L);
-      return pc_next - 1;
-    }
+    lj_assertX(!cframe_canyield(L->cframe), "yieldable cframe in mjit_h_cat");
     {
       ptrdiff_t cur_slot = (mm_base - 4) - L->base;
       L->top = mm_base + 2;
       G(L)->sj_mjit_cdepth++;
       lj_vm_call_mjit(L, mm_base, 2);
       if (G(L)->sj_mjit_cdepth > 0) G(L)->sj_mjit_cdepth--;
+      setvmstate(G(L), INTERP);
       copyTV(L, L->base + cur_slot, L->top - 1);
       L->top = curr_topL(L);
       left = (int32_t)(cur_slot - (ptrdiff_t)rb);

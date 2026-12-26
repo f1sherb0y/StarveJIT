@@ -721,5 +721,118 @@ do
   end
 end
 
+-- 41. STARVEJIT-A8: BC_CAT (__concat metamethod + multi-operand concat) inside yieldable coroutines
+-- (Functional Medal medal_mysterious.lua Prometheus __concat-boxed locals + RB3 Action Preview coroutines)
+do
+  local box_mt = {
+    __concat = function(a, b, ...)
+      if type(a) == "table" and type(b) == "table" then
+        return tostring(a.v) .. "+" .. tostring(b.v)
+      elseif type(a) == "table" then
+        return tostring(a.v) .. ":" .. tostring(b)
+      else
+        return tostring(a) .. ";" .. tostring(b.v)
+      end
+    end
+  }
+  local obj1 = setmetatable({ v = "M1" }, box_mt)
+  local obj2 = setmetatable({ v = "M2" }, box_mt)
+
+  -- Prometheus-style boxed function table accessed via `(Y_ .. "ZM")(arg)`
+  local fn_box = setmetatable({
+    llb = function(k) return "P" .. tostring(k) end
+  }, {
+    __concat = function(x, _) return x.llb end
+  })
+
+  local function cat_lhs(x, s) return x .. s end
+  local function cat_rhs(s, x) return s .. x end
+  local function cat_multi_head(x, s1, s2) return x .. s1 .. s2 end
+  local function cat_multi_mid(s1, x, s2) return s1 .. x .. s2 end
+  local function cat_multi_tail(s1, s2, x) return s1 .. s2 .. x end
+  local function cat_multi_two_obj(x, s1, y, s2) return x .. s1 .. y .. s2 end
+  local function cat_pure_str(a, b, n) return a .. b .. n end
+  local function cat_prometheus_spawn(name, idx)
+    local tag = (fn_box .. "ZM")(idx)
+    return (obj1 .. name) .. "|" .. tag
+  end
+
+  -- Warm all helpers on main thread (>4 calls -> Tier-1 MJIT compiled)
+  for i = 1, 12 do
+    assert(cat_lhs(obj1, "a") == "M1:a")
+    assert(cat_rhs("a", obj1) == "a;M1")
+    assert(cat_multi_head(obj1, "a", "b") == "M1:ab")
+    assert(cat_multi_mid("a", obj1, "b") == "aM1:b")
+    assert(cat_multi_tail("a", "b", obj1) == "ab;M1")
+    assert(cat_multi_two_obj(obj1, "-", obj2, "!") == "M1:-M2:!")
+    assert(cat_pure_str("k", "v", i) == "kv" .. tostring(i))
+    assert(cat_prometheus_spawn("placer", i) == "M1:placer|P" .. tostring(i))
+  end
+
+  -- Execute all MJIT-compiled BC_CAT shapes inside a yieldable coroutine
+  local co = coroutine.create(function()
+    for i = 1, 80 do
+      assert(cat_lhs(obj1, "a") == "M1:a")
+      assert(cat_rhs("a", obj1) == "a;M1")
+      assert(cat_multi_head(obj1, "a", "b") == "M1:ab")
+      assert(cat_multi_mid("a", obj1, "b") == "aM1:b")
+      assert(cat_multi_tail("a", "b", obj1) == "ab;M1")
+      assert(cat_multi_two_obj(obj1, "-", obj2, "!") == "M1:-M2:!")
+      assert(cat_pure_str("k", "v", i) == "kv" .. tostring(i))
+      assert(cat_prometheus_spawn("carrot_seeds_placer", i) == "M1:carrot_seeds_placer|P" .. tostring(i))
+      if i % 20 == 0 then
+        coroutine.yield(i)
+      end
+    end
+    return "DONE_A8"
+  end)
+
+  local yields = {}
+  while coroutine.status(co) ~= "dead" do
+    local ok, val = coroutine.resume(co)
+    assert(ok, "STARVEJIT-A8 coroutine failed: " .. tostring(val))
+    yields[#yields + 1] = val
+  end
+  assert(#yields == 5 and yields[1] == 20 and yields[4] == 80 and yields[5] == "DONE_A8")
+
+  -- Yielding FROM INSIDE __concat metamethod called by an MJIT-compiled multi-operand BC_CAT
+  -- must raise Lua 5.1's "attempt to yield across metamethod/C-call boundary" (not corrupt stack)!
+  local ybox = setmetatable({ tag = "Y" }, {
+    __concat = function(a, b)
+      coroutine.yield(tostring(a.tag) .. "?" .. tostring(b))
+      return "unreachable"
+    end
+  })
+  local nybox = setmetatable({ tag = "N" }, {
+    __concat = function(a, b)
+      return "<" .. a.tag .. ":" .. tostring(b) .. ">"
+    end
+  })
+  local function mjit_yield_cat(x, s1, s2)
+    return "pre-" .. (x .. s1 .. s2)
+  end
+  for i = 1, 10 do
+    assert(mjit_yield_cat(nybox, "u", "v") == "pre-<N:uv>")
+  end
+  local yco = coroutine.create(function()
+    return mjit_yield_cat(ybox, "p", "q")
+  end)
+  local oky, erry = coroutine.resume(yco)
+  assert(not oky and tostring(erry):find("attempt to yield across metamethod/C-call boundary", 1, true), tostring(erry))
+
+  -- Genuine nil operand in multi-operand BC_CAT inside yieldable coroutine still raises clean Lua 5.1 error
+  local function mjit_err_cat(a, b, c)
+    return a .. b .. c
+  end
+  for i = 1, 10 do
+    assert(mjit_err_cat("x", "y", "z") == "xyz")
+  end
+  local eco = coroutine.create(function()
+    return mjit_err_cat("x", "y", nil)
+  end)
+  local oke, erre = coroutine.resume(eco)
+  assert(not oke and tostring(erre):find("attempt to concatenate", 1, true), tostring(erre))
+end
+
 
 print("CONFORMANCE_MJIT_CORE_OSR_OK")
