@@ -731,8 +731,9 @@ static void rec_loop_interp(jit_State *J, const BCIns *pc, LoopEvent ev)
     J->loopref = J->cur.nins;
     if (--J->loopunroll < 0) {
 #ifdef STARVEJIT
-      GCtrace *rp = (J->parent != 0) ? traceref(J, J->parent) : &J->cur;
-      if (rp && rp->root) rp = traceref(J, rp->root);
+      GCtrace *rp = (J->parent > 0 && J->parent < J->sizetrace) ? traceref(J, J->parent) : &J->cur;
+      if (rp && rp->root)
+        rp = (rp->root < J->sizetrace) ? traceref(J, rp->root) : NULL;
       if (J->framedepth > 0 && J->pt && !(J->pt->flags & PROTO_VARARG) &&
 	  (!rp || gcref(rp->startpt) != obj2gco(J->pt)) &&
 	  !(J->pt->sj_mjit_flags & (SJ_MJIT_F_NO_BRIDGE | SJ_MJIT_F_DISABLED)) &&
@@ -978,7 +979,8 @@ static TRef rec_call_specialize(jit_State *J, GCfunc *fn, TRef tr, int pic_call)
   TRef kfunc;
 #ifdef STARVEJIT
   int is_pic_child = 0;
-  if (pic_call && J->parent != 0 && J->cur.nsnap == 1 && J->cur.sj_pic_key == 0) {
+  if (pic_call && J->parent > 0 && J->parent < J->sizetrace &&
+      J->cur.nsnap == 1 && J->cur.sj_pic_key == 0) {
     GCtrace *P = traceref(J, J->parent);
     if (P && J->exitno < P->nsnap &&
         P->snap[J->exitno].sj_pic_kind != 0 &&
@@ -1486,7 +1488,7 @@ void lj_record_ret(jit_State *J, BCReg rbase, ptrdiff_t gotresults)
     ** (e.g. FireDetector) never suffer spurious NYIRETL aborts. */
     if (J->parent != 0 && J->parent == J->cur.root && !frame_islua(frame) &&
         J->retdepth == 0 && (J->pt->sj_flags & SJ_PROTO_SELF_REC)) {
-      GCtrace *R = traceref(J, J->cur.root);
+      GCtrace *R = (J->cur.root > 0 && J->cur.root < J->sizetrace) ? traceref(J, J->cur.root) : NULL;
       if (R && J->pt == &gcref(R->startpt)->pt) {
         BCOp rop = bc_op(R->startins);
         if (rop == BC_LOOP || rop == BC_FORL || rop == BC_ITERL || rop == BC_ITERN)
@@ -1503,7 +1505,7 @@ void lj_record_ret(jit_State *J, BCReg rbase, ptrdiff_t gotresults)
       /* R28A: A side trace of a stitched function-entry root (BC_FUNCF/BC_FUNCV
       ** with linktype == LJ_TRLINK_STITCH) returning to a different caller proto
       ** stops cleanly at LJ_TRLINK_RETURN instead of cloning 150+ caller paths. */
-      GCtrace *R = traceref(J, J->cur.root);
+      GCtrace *R = (J->cur.root > 0 && J->cur.root < J->sizetrace) ? traceref(J, J->cur.root) : NULL;
       if (R && R->linktype == LJ_TRLINK_STITCH) {
         BCOp rop = bc_op(R->startins);
         if (rop == BC_FUNCF || rop == BC_FUNCV) {
@@ -2162,7 +2164,7 @@ static int sj_is_hetero_hrefk(jit_State *J, GCtab *t, GCstr *kstr, GCSize hslot)
       return 1;
   }
 #endif
-  if (J->parent) {
+  if (J->parent > 0 && J->parent < J->sizetrace) {
     GCtrace *P = traceref(J, J->parent);
     if (P && J->exitno < P->nsnap) {
       IRRef start = P->snap[J->exitno].ref;
@@ -3655,8 +3657,9 @@ static void check_call_unroll(jit_State *J, TraceNo lnk)
           }
         }
         {
-          GCtrace *rp = (J->parent != 0) ? traceref(J, J->parent) : &J->cur;
-          if (rp && rp->root) rp = traceref(J, rp->root);
+          GCtrace *rp = (J->parent > 0 && J->parent < J->sizetrace) ? traceref(J, J->parent) : &J->cur;
+          if (rp && rp->root)
+            rp = (rp->root < J->sizetrace) ? traceref(J, rp->root) : NULL;
           if (!pt_has_loop ||
               ((J->pt->sj_mjit_flags & SJ_MJIT_F_LOOP_TRIED) &&
                (!rp || gcref(rp->startpt) != obj2gco(J->pt)))) {
@@ -3752,7 +3755,9 @@ static void rec_func_jit(jit_State *J, TraceNo lnk)
 {
   GCtrace *T;
   rec_func_setup(J);
-  T = traceref(J, lnk);
+  T = (lnk > 0 && lnk < J->sizetrace) ? traceref(J, lnk) : NULL;
+  if (LJ_UNLIKELY(!T || T == &J->cur))
+    lj_trace_err(J, LJ_TRERR_RECERR);
   if (T->linktype == LJ_TRLINK_RETURN
 #ifdef STARVEJIT
       && !(J->pt && (J->pt->sj_mjit_flags & SJ_MJIT_F_BRIDGE_ME))
@@ -4716,35 +4721,46 @@ void lj_record_ins(jit_State *J)
     rec_loop_interp(J, pc, rec_loop(J, ra, 1));
     break;
 
-  case BC_JFORL:
-    rec_loop_jit(J, rc, rec_for(J, pc+bc_j(traceref(J, rc)->startins), 1));
+  case BC_JFORL: {
+    GCtrace *rcT = (rc > 0 && rc < J->sizetrace) ? traceref(J, rc) : NULL;
+    if (LJ_UNLIKELY(!rcT || rcT == &J->cur))
+      lj_trace_err(J, LJ_TRERR_RECERR);
+    rec_loop_jit(J, rc, rec_for(J, pc+bc_j(rcT->startins), 1));
     break;
-  case BC_JITERL:
-    rec_loop_jit(J, rc, rec_iterl(J, traceref(J, rc)->startins));
+  }
+  case BC_JITERL: {
+    GCtrace *rcT = (rc > 0 && rc < J->sizetrace) ? traceref(J, rc) : NULL;
+    if (LJ_UNLIKELY(!rcT || rcT == &J->cur))
+      lj_trace_err(J, LJ_TRERR_RECERR);
+    rec_loop_jit(J, rc, rec_iterl(J, rcT->startins));
     break;
-  case BC_JLOOP:
+  }
+  case BC_JLOOP: {
+    GCtrace *rcT = (rc > 0 && rc < J->sizetrace) ? traceref(J, rc) : NULL;
+    BCIns startins;
+    if (LJ_UNLIKELY(!rcT || rcT == &J->cur))
+      lj_trace_err(J, LJ_TRERR_RECERR);
+    startins = rcT->startins;
 #ifdef STARVEJIT
-    {
-      BCIns startins = traceref(J, rc)->startins;
-      if (bc_op(startins) == BC_ITERN && J->patchpc == NULL &&
-          sj_can_unroll_small_itern(J, bc_a(startins))) {
-        BCReg ira = bc_a(startins), irb = bc_b(startins);
-        LoopEvent ev = rec_itern(J, ira, irb);
-        if (ev != LOOPEV_LEAVE)
-          J->sj_itern_unroll--;
-        if (J->state == LJ_TRACE_RECORD) {
-          J->patchins = *pc;
-          J->patchpc = (BCIns *)pc;
-          *J->patchpc = startins;
-        }
-        break;
+    if (bc_op(startins) == BC_ITERN && J->patchpc == NULL &&
+        sj_can_unroll_small_itern(J, bc_a(startins))) {
+      BCReg ira = bc_a(startins), irb = bc_b(startins);
+      LoopEvent ev = rec_itern(J, ira, irb);
+      if (ev != LOOPEV_LEAVE)
+        J->sj_itern_unroll--;
+      if (J->state == LJ_TRACE_RECORD) {
+        J->patchins = *pc;
+        J->patchpc = (BCIns *)pc;
+        *J->patchpc = startins;
       }
+      break;
     }
 #endif
     rec_loop_jit(J, rc, rec_loop(J, ra,
-				 !bc_isret(bc_op(traceref(J, rc)->startins)) &&
-				 bc_op(traceref(J, rc)->startins) != BC_ITERN));
+				 !bc_isret(bc_op(startins)) &&
+				 bc_op(startins) != BC_ITERN));
     break;
+  }
 
 #ifdef STARVEJIT
   case BC_IFORL:
@@ -5031,9 +5047,16 @@ void lj_record_setup(jit_State *J)
   setmref(J->cur.startpc, J->pc);
 #endif
   if (J->parent) {  /* Side trace. */
-    GCtrace *T = traceref(J, J->parent);
-    TraceNo root = T->root ? T->root : J->parent;
+    GCtrace *T = (J->parent < J->sizetrace) ? traceref(J, J->parent) : NULL;
+    GCtrace *R;
+    TraceNo root;
+    if (LJ_UNLIKELY(!T || T == &J->cur || J->exitno >= T->nsnap))
+      lj_trace_err(J, LJ_TRERR_RECERR);
+    root = T->root ? T->root : J->parent;
     J->cur.root = (uint16_t)root;
+    R = (J->cur.root > 0 && J->cur.root < J->sizetrace) ? traceref(J, J->cur.root) : NULL;
+    if (LJ_UNLIKELY(!R || R == &J->cur))
+      lj_trace_err(J, LJ_TRERR_RECERR);
     J->cur.startins = BCINS_AD(BC_JMP, 0, 0);
     /* Check whether we could at least potentially form an extra loop. */
     if (J->exitno == 0 && T->snap[0].nent == 0) {
@@ -5063,7 +5086,7 @@ void lj_record_setup(jit_State *J)
         }
       }
 #endif
-      if ((int32_t)traceref(J, J->cur.root)->nchild >= side_lim) {
+      if ((int32_t)R->nchild >= side_lim) {
         T->snap[J->exitno].count = SNAPCOUNT_DONE;
         lj_trace_err(J, LJ_TRERR_BLACKL);
       }
@@ -5071,14 +5094,15 @@ void lj_record_setup(jit_State *J)
     if (T->snap[J->exitno].count >= J->param[JIT_P_hotexit] +
 				    J->param[JIT_P_tryside]) {
 #else
-    if ((traceref(J, J->cur.root)->nchild >= J->param[JIT_P_maxside] ||
+    if ((R->nchild >= J->param[JIT_P_maxside] ||
 	 T->snap[J->exitno].count >= J->param[JIT_P_hotexit] +
 				     J->param[JIT_P_tryside])) {
 #endif
       if (bc_op(*J->pc) == BC_JLOOP) {
-	BCIns startins = traceref(J, bc_d(*J->pc))->startins;
-	if (bc_op(startins) == BC_ITERN)
-	  rec_itern(J, bc_a(startins), bc_b(startins));
+	TraceNo lno = bc_d(*J->pc);
+	GCtrace *lt = (lno > 0 && lno < J->sizetrace) ? traceref(J, lno) : NULL;
+	if (lt && lt != &J->cur && bc_op(lt->startins) == BC_ITERN)
+	  rec_itern(J, bc_a(lt->startins), bc_b(lt->startins));
       }
 #ifdef STARVEJIT
       /* Anti-poisoning: use the exact failing PIC key & GC anchor captured

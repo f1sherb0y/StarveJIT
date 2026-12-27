@@ -510,6 +510,7 @@ static void sj_wide_jmp_set(FuncState *fs, BCPos pc, BCPos dest)
   SJWideJmpList *wj = fs->sj_wide_jmps;
   uint32_t idx, tomb = ~(uint32_t)0;
   lj_assertFS(pc != 0 && pc != ~(BCPos)0, "bad wide jmp pc");
+  if (LJ_UNLIKELY(pc == 0 || pc == NO_JMP)) return;
   if (!wj) {
     wj = (SJWideJmpList *)calloc(1, sizeof(SJWideJmpList));
     if (!wj) lj_err_mem(fs->L);
@@ -545,7 +546,7 @@ static int sj_wide_jmp_get(const FuncState *fs, BCPos pc, BCPos *out_dest)
 {
   const SJWideJmpList *wj = fs->sj_wide_jmps;
   uint32_t idx;
-  if (!wj || !wj->count) return 0;
+  if (!wj || !wj->count || LJ_UNLIKELY(pc == 0 || pc == NO_JMP)) return 0;
   idx = sj_wj_hash(pc) & wj->mask;
   for (;;) {
     BCPos k = wj->tab[idx].pc;
@@ -562,7 +563,7 @@ static void sj_wide_jmp_clear(FuncState *fs, BCPos pc)
 {
   SJWideJmpList *wj = fs->sj_wide_jmps;
   uint32_t idx;
-  if (!wj || !wj->count) return;
+  if (!wj || !wj->count || LJ_UNLIKELY(pc == 0 || pc == NO_JMP)) return;
   idx = sj_wj_hash(pc) & wj->mask;
   for (;;) {
     BCPos k = wj->tab[idx].pc;
@@ -584,12 +585,27 @@ static void sj_wide_jmp_clear(FuncState *fs, BCPos pc)
 static BCPos jmp_next(FuncState *fs, BCPos pc)
 {
 #ifdef STARVEJIT
+  if (LJ_UNLIKELY(pc == 0 || pc >= fs->pc))
+    return NO_JMP;
   if (LJ_UNLIKELY(fs->sj_wide_jmps != NULL)) {
     BCPos wdest;
     if (sj_wide_jmp_get(fs, pc, &wdest))
-      return wdest;
+      return (wdest > 0 && wdest < fs->pc && wdest != pc) ? wdest : NO_JMP;
   }
-#endif
+  {
+    BCIns ins = fs->bcbase[pc].ins;
+    ptrdiff_t delta, next;
+    if (LJ_UNLIKELY(bcmode_d(bc_op(ins)) != BCMjump))
+      return NO_JMP;
+    delta = bc_j(ins);
+    if ((BCPos)delta == NO_JMP)
+      return NO_JMP;
+    next = ((ptrdiff_t)pc + 1) + delta;
+    if (LJ_UNLIKELY(next <= 0 || (BCPos)next >= fs->pc || (BCPos)next == pc))
+      return NO_JMP;
+    return (BCPos)next;
+  }
+#else
   {
     ptrdiff_t delta = bc_j(fs->bcbase[pc].ins);
     if ((BCPos)delta == NO_JMP)
@@ -597,13 +613,24 @@ static BCPos jmp_next(FuncState *fs, BCPos pc)
     else
       return (BCPos)(((ptrdiff_t)pc+1)+delta);
   }
+#endif
 }
 
 /* Check if any of the instructions on the jump list produce no value. */
 static int jmp_novalue(FuncState *fs, BCPos list)
 {
+#ifdef STARVEJIT
+  BCPos maxhops = fs->pc;
+#endif
   for (; list != NO_JMP; list = jmp_next(fs, list)) {
-    BCIns p = fs->bcbase[list >= 1 ? list-1 : list].ins;
+    BCIns p;
+#ifdef STARVEJIT
+    if (LJ_UNLIKELY(list == 0 || list >= fs->pc || maxhops-- == 0))
+      break;
+    p = fs->bcbase[list - 1].ins;
+#else
+    p = fs->bcbase[list >= 1 ? list-1 : list].ins;
+#endif
     if (!(bc_op(p) == BC_ISTC || bc_op(p) == BC_ISFC || bc_a(p) == NO_REG))
       return 1;
   }
@@ -613,8 +640,16 @@ static int jmp_novalue(FuncState *fs, BCPos list)
 /* Patch register of test instructions. */
 static int jmp_patchtestreg(FuncState *fs, BCPos pc, BCReg reg)
 {
-  BCInsLine *ilp = &fs->bcbase[pc >= 1 ? pc-1 : pc];
-  BCOp op = bc_op(ilp->ins);
+  BCInsLine *ilp;
+  BCOp op;
+#ifdef STARVEJIT
+  if (LJ_UNLIKELY(pc == 0 || pc >= fs->pc))
+    return 0;
+  ilp = &fs->bcbase[pc - 1];
+#else
+  ilp = &fs->bcbase[pc >= 1 ? pc-1 : pc];
+#endif
+  op = bc_op(ilp->ins);
   if (op == BC_ISTC || op == BC_ISFC) {
     if (reg != NO_REG && reg != bc_d(ilp->ins)) {
       setbc_a(&ilp->ins, reg);
@@ -639,29 +674,47 @@ static int jmp_patchtestreg(FuncState *fs, BCPos pc, BCReg reg)
 /* Drop values for all instructions on jump list. */
 static void jmp_dropval(FuncState *fs, BCPos list)
 {
+#ifdef STARVEJIT
+  BCPos maxhops = fs->pc;
+  for (; list != NO_JMP; list = jmp_next(fs, list)) {
+    if (LJ_UNLIKELY(list == 0 || list >= fs->pc || maxhops-- == 0))
+      break;
+    jmp_patchtestreg(fs, list, NO_REG);
+  }
+#else
   for (; list != NO_JMP; list = jmp_next(fs, list))
     jmp_patchtestreg(fs, list, NO_REG);
+#endif
 }
 
 /* Patch jump instruction to target. */
 static void jmp_patchins(FuncState *fs, BCPos pc, BCPos dest)
 {
-  BCIns *jmp = &fs->bcbase[pc].ins;
-  BCPos offset = dest-(pc+1)+BCBIAS_J;
-  lj_assertFS(dest != NO_JMP, "uninitialized jump target");
 #ifdef STARVEJIT
-  if (LJ_UNLIKELY(offset > BCMAX_D)) {
+  BCIns *jmp;
+  int64_t delta;
+  lj_assertFS(dest != NO_JMP, "uninitialized jump target");
+  if (LJ_UNLIKELY(pc == 0 || pc >= fs->pc || dest == NO_JMP || dest > fs->pc))
+    err_syntax(fs->ls, LJ_ERR_XJUMP);
+  jmp = &fs->bcbase[pc].ins;
+  delta = (int64_t)dest - ((int64_t)pc + 1);
+  if (LJ_UNLIKELY(delta < -(int64_t)BCBIAS_J ||
+                  delta > (int64_t)(BCMAX_D - BCBIAS_J))) {
     sj_wide_jmp_set(fs, pc, dest);
     setbc_j(jmp, NO_JMP);
     return;
   }
   if (LJ_UNLIKELY(fs->sj_wide_jmps != NULL))
     sj_wide_jmp_clear(fs, pc);
+  setbc_d(jmp, (BCPos)(delta + (int64_t)BCBIAS_J));
 #else
+  BCIns *jmp = &fs->bcbase[pc].ins;
+  BCPos offset = dest-(pc+1)+BCBIAS_J;
+  lj_assertFS(dest != NO_JMP, "uninitialized jump target");
   if (offset > BCMAX_D)
     err_syntax(fs->ls, LJ_ERR_XJUMP);
-#endif
   setbc_d(jmp, offset);
+#endif
 }
 
 /* Append to jump list. */
@@ -670,12 +723,27 @@ static void jmp_append(FuncState *fs, BCPos *l1, BCPos l2)
   if (l2 == NO_JMP) {
     return;
   } else if (*l1 == NO_JMP) {
+#ifdef STARVEJIT
+    if (LJ_UNLIKELY(l2 == 0 || l2 >= fs->pc))
+      return;
+#endif
     *l1 = l2;
   } else {
     BCPos list = *l1;
     BCPos next;
+#ifdef STARVEJIT
+    BCPos maxhops = fs->pc;
+    if (LJ_UNLIKELY(list == 0 || list >= fs->pc || l2 == 0 || l2 >= fs->pc || list == l2))
+      return;
+    while ((next = jmp_next(fs, list)) != NO_JMP) {  /* Find last element. */
+      if (LJ_UNLIKELY(next == l2 || maxhops-- == 0))
+        return;
+      list = next;
+    }
+#else
     while ((next = jmp_next(fs, list)) != NO_JMP)  /* Find last element. */
       list = next;
+#endif
     jmp_patchins(fs, list, l2);
   }
 }
@@ -684,12 +752,20 @@ static void jmp_append(FuncState *fs, BCPos *l1, BCPos l2)
 static void jmp_patchval(FuncState *fs, BCPos list, BCPos vtarget,
 			 BCReg reg, BCPos dtarget)
 {
+#ifdef STARVEJIT
+  BCPos maxhops = fs->pc;
+#endif
   while (list != NO_JMP) {
-    BCPos next = jmp_next(fs, list);
+    BCPos next;
+#ifdef STARVEJIT
+    if (LJ_UNLIKELY(list == 0 || list >= fs->pc || maxhops-- == 0))
+      break;
+#endif
+    next = jmp_next(fs, list);
     if (jmp_patchtestreg(fs, list, reg))
       jmp_patchins(fs, list, vtarget);  /* Jump to target with value. */
     else
-      jmp_patchins(fs, list, dtarget);  /* Jump to default target. */
+      jmp_patchins(fs, list, dtarget != NO_JMP ? dtarget : vtarget);  /* Jump to default target. */
     list = next;
   }
 }

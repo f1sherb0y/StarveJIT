@@ -16,6 +16,7 @@
 #include "lualib.h"
 #include "luajit.h"
 #include "lj_obj.h"
+#include "lj_dispatch.h"
 
 #ifndef STARVEJIT_HAS_R28_BRIDGE_HELPERS
 #error "STARVEJIT_HAS_R28_BRIDGE_HELPERS must be defined"
@@ -435,11 +436,240 @@ static void test_dret_udata_null_deopt(void)
          g_ud_ret_native_ok, g_ud_ret_native_bail, g_ud_ret_fallback_calls);
 }
 
+/* --- Part 4: Sentry Cluster 1 (STARVEJIT-SJ & STARVEJIT-RS) & Cluster 6 regressions --- */
+static void sj_dummy_line_hook(lua_State *L, lua_Debug *ar)
+{
+  (void)L;
+  (void)ar;
+}
+
+static int cf_sj_sethook_mid_stitch(lua_State *L)
+{
+  int i = (int)lua_tointeger(L, 1);
+  /* Iteration 58 (MJIT=0) / 116 (MJIT=1): cont_stitch is actively recording T_2
+     with J->parent == 0, J->exitno == 1. lua_sethook calls lj_trace_abort(g) +
+     lj_trace_flushall(L), wiping J->trace[1] = NULL before trace_abort runs. */
+  if (i == 58 || i == 116) {
+    lua_sethook(L, sj_dummy_line_hook, LUA_MASKLINE, 0);
+    lua_sethook(L, NULL, 0, 0);
+  }
+  return 0;
+}
+
+static int g_rs_imm_ref = LUA_NOREF;
+
+static int cf_rs_setupval_mid_record(lua_State *L)
+{
+  int i = (int)lua_tointeger(L, 1);
+  int trig = (int)lua_tointeger(L, 2);
+  if (i == trig && g_rs_imm_ref != LUA_NOREF) {
+    /* Mutate an immutable upvalue via C API lua_setupvalue, which calls
+       lj_trace_flushall(L) WITHOUT calling lj_trace_abort(g). */
+    lua_rawgeti(L, LUA_REGISTRYINDEX, g_rs_imm_ref);
+    lua_pushinteger(L, 777);
+    assert(lua_setupvalue(L, -2, 1) != NULL);
+    lua_pop(L, 1);
+  }
+  return 0;
+}
+
+static void test_sentry_sj_and_rs_trace_null_slots(void)
+{
+  /* 1. STARVEJIT-SJ: lua_sethook during active stitched trace recording */
+  {
+    lua_State *L = luaL_newstate();
+    int rc;
+    assert(L != NULL);
+    luaL_openlibs(L);
+    lua_register(L, "c_sethook_trigger", cf_sj_sethook_mid_stitch);
+    rc = luaL_dostring(L,
+      "local s = 0\n"
+      "for i = 1, 160 do\n"
+      "  local x = tonumber('ff', 16)\n"
+      "  c_sethook_trigger(i)\n"
+      "  s = s + x + i\n"
+      "end\n"
+      "assert(s == 160 * 255 + (160 * 161) / 2)\n");
+    assert(rc == 0);
+    lua_close(L);
+  }
+
+  /* 2. STARVEJIT-RS (Path A): lua_setupvalue mid-recording across stitch, side-trace,
+     and temporarily-unpatched BC_JFUNCF (J->patchpc != NULL) */
+  {
+    int trig;
+    for (trig = 57; trig <= 60; trig++) {
+      lua_State *L = luaL_newstate();
+      int rc;
+      assert(L != NULL);
+      luaL_openlibs(L);
+      lua_register(L, "c_setupval_trigger", cf_rs_setupval_mid_record);
+      rc = luaL_dostring(L, "local uv = 10; return function() return uv end");
+      assert(rc == 0);
+      g_rs_imm_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+
+      lua_pushinteger(L, trig);
+      lua_setglobal(L, "TRIG");
+      rc = luaL_dostring(L,
+        "local function hot_leaf(v) return v + 1 end\n"
+        "for k = 1, 120 do hot_leaf(k) end\n"
+        "local s = 0\n"
+        "for i = 1, 150 do\n"
+        "  local x = tonumber('ff', 16)\n"
+        "  local y = hot_leaf(i)\n"
+        "  if i >= 100 then\n"
+        "    c_setupval_trigger(i, TRIG + 53)\n"
+        "    s = s + x + y\n"
+        "  else\n"
+        "    c_setupval_trigger(i, TRIG)\n"
+        "    s = s + x + y\n"
+        "  end\n"
+        "end\n"
+        "assert(hot_leaf(41) == 42)\n");
+      assert(rc == 0);
+      g_rs_imm_ref = LUA_NOREF;
+      lua_close(L);
+    }
+  }
+
+#if LJ_HASJIT
+  /* 3. STARVEJIT-RS (Path B): Direct whitebox test of trace_flushroot / lj_trace_flushall
+     when a prototype's pt->trace -> nextroot chain contains a NULL J->trace[] slot
+     (exact crash state of STARVEJIT-RS ev0/ev1: flushing lower root i=4/13 while
+     pt->trace -> ... -> nextroot=1038/1129 points to J->trace[nextroot] == NULL). */
+  {
+    lua_State *L = luaL_newstate();
+    jit_State *J;
+    GCfunc *fn;
+    GCproto *pt;
+    TraceNo t1, t2, t3;
+    GCtrace *tr2;
+    int rc;
+    assert(L != NULL);
+    luaL_openlibs(L);
+    rc = luaL_dostring(L,
+      "function multi_root(m)\n"
+      "  local s = 0\n"
+      "  if m == 1 then for i = 1, 150 do s = s + i end\n"
+      "  elseif m == 2 then for i = 1, 150 do s = s + i * 2 end\n"
+      "  else for i = 1, 150 do s = s + i * 3 end end\n"
+      "  return s\n"
+      "end\n"
+      "assert(multi_root(1) == 11325)\n"
+      "assert(multi_root(2) == 22650)\n"
+      "assert(multi_root(3) == 33975)\n");
+    assert(rc == 0);
+
+    J = L2J(L);
+    if (J->flags & JIT_F_ON) {
+      lua_getglobal(L, "multi_root");
+      assert(lua_isfunction(L, -1));
+      fn = funcV(L->top - 1);
+      assert(isluafunc(fn));
+      pt = funcproto(fn);
+      lua_pop(L, 1);
+
+      t1 = pt->trace;
+      if (t1 > 0 && t1 < J->sizetrace && traceref(J, t1)) {
+        t2 = traceref(J, t1)->nextroot;
+        if (t2 > 0 && t2 < J->sizetrace && (tr2 = traceref(J, t2)) != NULL) {
+          t3 = tr2->nextroot;
+          if (t3 > 0 && t3 < J->sizetrace && traceref(J, t3) != NULL) {
+            /* Unpatch tr2's own bytecode (as eviction did when freeing tr2),
+               then null out middle slot J->trace[t2] while leaving
+               t1->nextroot == t2 dangling at NULL and t3 still patched behind it!
+               Pre-fix: lj_trace_flushall crashes in trace_flushroot dereferencing
+               traceref(J, t2) == NULL, and even if t1 survived, t3 would be
+               stranded with pt->trace == 0 and keep a dangling BC_JFORL! */
+            BCIns *pc2 = mref(tr2->startpc, BCIns);
+            if (pc2 && bc_op(tr2->startins) == BC_FORL && bc_op(*pc2) == BC_JFORL) {
+              *pc2 = tr2->startins;
+              if (bc_op(pc2[bc_j(tr2->startins)]) == BC_JFORI)
+                setbc_op(&pc2[bc_j(tr2->startins)], BC_FORI);
+            } else if (pc2 && (bc_op(*pc2) == BC_JLOOP || bc_op(*pc2) == BC_JITERL ||
+                               bc_op(*pc2) == BC_JFUNCF)) {
+              *pc2 = tr2->startins;
+            }
+            setgcrefnull(J->trace[t2]);
+            /* Clear tr2->traceno so GC sweep frees tr2 cleanly (no leak). */
+            tr2->traceno = 0;
+            tr2->link = 0;
+            tr2->nextroot = 0;
+            luaJIT_setmode(L, 0, LUAJIT_MODE_FLUSH);
+            assert(pt->trace == 0);
+          }
+        }
+      }
+      rc = luaL_dostring(L,
+        "assert(multi_root(1) == 11325 and multi_root(2) == 22650 and multi_root(3) == 33975)");
+      assert(rc == 0);
+    }
+    lua_close(L);
+  }
+#endif
+
+  printf("  [PASS] STARVEJIT-SJ & STARVEJIT-RS NULL-slot & mid-record flush regressions\n");
+}
+
+static void test_sentry_flush_storm_mitigation(void)
+{
+  /* 1. Empty-cache lua_sethook + luaL_loadbuffer storm (workshop-3014076942 main_loader) */
+  {
+    lua_State *L = luaL_newstate();
+    SJRuntimeSnapshot snap;
+    int i, rc;
+    assert(L != NULL);
+    luaL_openlibs(L);
+
+    for (i = 0; i < 10000; i++) {
+      lua_sethook(L, sj_dummy_line_hook, LUA_MASKCALL, 0);
+      rc = luaL_loadbuffer(L, "return 1", 8, "main_loader");
+      assert(rc == 0);
+      lua_pop(L, 1);
+      lua_sethook(L, NULL, 0, 0);
+    }
+    assert(starvejit_get_runtime_snapshot(L, &snap) == 1);
+    /* Empty-cache hook toggles must NOT inflate traces_flushed to 10,000! */
+    assert(snap.traces_flushed <= 2);
+    lua_close(L);
+  }
+
+  /* 2. Repeated non-empty compile + flush thrash storm -> progressive cooldown */
+  {
+    lua_State *L = luaL_newstate();
+    SJRuntimeSnapshot snap;
+    int rc;
+    assert(L != NULL);
+    luaL_openlibs(L);
+    lua_register(L, "c_hook_toggle", cf_sj_sethook_mid_stitch);
+    rc = luaL_dostring(L,
+      "local function hook() end\n"
+      "local total = 0\n"
+      "for outer = 1, 300 do\n"
+      "  local s = 0\n"
+      "  for i = 1, 150 do s = s + i end\n"
+      "  total = total + s\n"
+      "  debug.sethook(hook, 'c')\n"
+      "  debug.sethook()\n"
+      "end\n"
+      "assert(total == 300 * 11325)\n");
+    assert(rc == 0);
+    assert(starvejit_get_runtime_snapshot(L, &snap) == 1);
+    /* Progressive hotloop cooldown caps non-empty flushes far below 300! */
+    assert(snap.traces_flushed < 80);
+    lua_close(L);
+  }
+
+  printf("  [PASS] Cluster 6 empty-cache sethook storm & flush-thrash backoff\n");
+}
+
 int main(void)
 {
   test_opt_udata_this();
   test_norehash_table_helpers();
   test_dret_udata_null_deopt();
+  test_sentry_sj_and_rs_trace_null_slots();
+  test_sentry_flush_storm_mitigation();
   printf("test_r28_bridge_c: PASS\n");
   return 0;
 }

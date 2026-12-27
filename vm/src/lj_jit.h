@@ -744,6 +744,9 @@ typedef struct jit_State {
 #define SJ_KHASH_SIZE		256u
 #define SJ_KHASH_MASK		(SJ_KHASH_SIZE - 1u)
   IRRef1 sj_khash[SJ_KHASH_SIZE]; /* O(1) 4-probe open-addressed constant interning cache (MUST stay after ksimd!). */
+  uint32_t sj_compiles_since_flush;   /* Traces compiled since last non-empty flushall. */
+  uint32_t sj_flush_thrash_streak;    /* Consecutive low-yield non-empty flushalls. */
+  uint32_t sj_hot_cooldown;           /* Remaining hotloop/stitch skips after flush thrash. */
 #endif
 } jit_State;
 
