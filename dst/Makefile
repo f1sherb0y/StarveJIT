@@ -108,8 +108,10 @@ $(WIN64_ENGINE): opt/sj_dst_opt_win64_server.c builds/variant.h
 	@mkdir -p $(@D)
 	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_INC) $(DEPFLAGS) $(profile_flags) -c -o $@ $<
 
-$(WIN64_DIR)/dbghelp_proxy_win64.o: inject/dbghelp_proxy.S | $(WIN64_DIR)
-	$(WIN64_CC) -c -o $@ $<
+WIN64_PROXY_CFLAGS := -O2 -Wall -Wextra -Werror -mcmodel=small -foptimize-sibling-calls -funwind-tables -fno-ident
+
+$(WIN64_DIR)/dbghelp_proxy_win64.o: inject/dbghelp_proxy.c inject/dbghelp_proxy.h | $(WIN64_DIR)
+	$(WIN64_CC) $(WIN64_PROXY_CFLAGS) -Iinject -c -o $@ $<
 
 $(WIN64_DLL): $(WIN64_ENTRY) $(WIN64_LINK) builds/compat.inc Makefile
 	$(WIN64_CC) -shared -o $@ $(filter %.o %.def %.a,$^) $(WIN64_LDFLAGS)

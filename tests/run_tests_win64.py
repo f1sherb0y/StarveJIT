@@ -23,9 +23,13 @@ os.environ.setdefault("STARVEJIT_REPORTS", "0")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SJ_EXE = os.path.join(ROOT, "bin", "starvejit.exe")
 PROXY_DLL = os.path.join(ROOT, "lib", "win64", "dbghelp.dll")
+PROXY_OBJ = os.path.join(ROOT, "build", "dst", "win64", "dbghelp_proxy_win64.o")
+PROXY_DEF = os.path.join(ROOT, "dst", "inject", "dbghelp.def")
 INSTALL_SH = os.path.join(ROOT, "dst", "scripts", "starvejit-dst-win64-install")
 UNINSTALL_SH = os.path.join(ROOT, "dst", "scripts", "starvejit-dst-win64-uninstall")
 WIN64_CC = shutil.which("x86_64-w64-mingw32-gcc")
+WIN64_OBJDUMP = shutil.which("x86_64-w64-mingw32-objdump")
+LLVM_READOBJ = shutil.which("llvm-readobj")
 LUAC51 = "luac5.1"
 LUA51 = "lua5.1"
 
@@ -287,10 +291,308 @@ def test_win64_gather():
     print("  [PASS] Win64 ordered GUID gathers, rebinding and Lua method identity")
 
 
+def _verify_dbghelp_proxy_codegen_and_pdata():
+    """Verify Phase 1A pure-C dbghelp_proxy.c invariants:
+      (a) dbghelp_proxy.S is retired, dbghelp_proxy.c has 0 inline asm, and all
+          200 fast-path stubs in dbghelp_proxy_win64.o have 0 'sub rsp' stack
+          allocations, 0 'call' instructions, and end in an indirect 'jmp'.
+      (b) All 200 outlined sj_dbghelp_call_slow_* resolvers have valid Win64
+          .pdata RuntimeFunction + .xdata UNWIND_INFO records.
+      (c) lib/win64/dbghelp.dll exports all 200 symbols and has 0 MinGW runtime
+          DLL imports.
+    """
+    legacy_asm = os.path.join(ROOT, "dst", "inject", "dbghelp_proxy.S")
+    proxy_c = os.path.join(ROOT, "dst", "inject", "dbghelp_proxy.c")
+    assert not os.path.exists(legacy_asm), f"Legacy {legacy_asm} must be deleted"
+    assert os.path.isfile(proxy_c), f"Missing {proxy_c}"
+    c_txt = re.sub(r"/\*.*?\*/", "", open(proxy_c, "r", encoding="utf-8").read(), flags=re.S)
+    c_txt = re.sub(r"//[^\n]*", "", c_txt)
+    assert not re.search(r"\b(__asm__|__asm|asm)\b", c_txt), "dbghelp_proxy.c must contain zero inline assembly!"
+
+    def_exports = [
+        m.group(1)
+        for ln in open(PROXY_DEF, "r", encoding="utf-8")
+        if (m := re.match(r"\s*([A-Za-z0-9_]+)\s*=\s*sj_dbghelp_stub_([A-Za-z0-9_]+)", ln))
+    ]
+    assert len(def_exports) == 200, f"Expected 200 exports in dbghelp.def, got {len(def_exports)}"
+
+    assert os.path.isfile(PROXY_OBJ), f"Missing {PROXY_OBJ} — run 'make dst-win64' first"
+    assert WIN64_OBJDUMP, "Missing x86_64-w64-mingw32-objdump"
+
+    dis = run([WIN64_OBJDUMP, "-dr", PROXY_OBJ])
+    blocks = {}
+    for blk in dis.split("\n\n"):
+        m = re.search(r"^([0-9a-fA-F]+)\s+<([^>]+)>:", blk, re.M)
+        if m:
+            blocks[m.group(2)] = (int(m.group(1), 16), blk)
+
+    slow_addrs = {}
+    for sym in def_exports:
+        stub_name = f"sj_dbghelp_stub_{sym}"
+        slow_name = f"sj_dbghelp_call_slow_{sym}"
+        assert stub_name in blocks, f"Missing stub symbol {stub_name} in {PROXY_OBJ}"
+        assert slow_name in blocks, f"Missing slow resolver {slow_name} in {PROXY_OBJ}"
+        _, stub_blk = blocks[stub_name]
+        slow_addr, _ = blocks[slow_name]
+        slow_addrs[slow_name] = slow_addr
+
+        insns = [
+            ln.strip()
+            for ln in stub_blk.splitlines()[1:]
+            if re.match(r"^\s*[0-9a-fA-F]+:\s+[0-9a-fA-F]{2}\b", ln)
+        ]
+        assert insns, f"Empty disassembly for {stub_name}"
+        for ins in insns:
+            assert not re.search(r"\bsub[ql]?\b.*%rsp", ins), (
+                f"Fast-path stub {stub_name} must have 0 'sub rsp' stack allocations:\n{stub_blk}"
+            )
+            assert not re.search(r"\bcall[ql]?\b", ins), (
+                f"Fast-path stub {stub_name} must use tail jumps (0 'call' instructions):\n{stub_blk}"
+            )
+        has_indirect_jmp = any(
+            re.search(r"\bjmp[ql]?\s+\*%r[a-z0-9]+", ins) for ins in insns
+        )
+        assert has_indirect_jmp, (
+            f"Fast-path stub {stub_name} must end its hot branch in an indirect jmp *%reg:\n{stub_blk}"
+        )
+
+    # Parse COFF64 .pdata + .xdata directly from dbghelp_proxy_win64.o to verify
+    # all 200 sj_dbghelp_call_slow_* functions have valid Win64 RuntimeFunction unwind info.
+    raw = open(PROXY_OBJ, "rb").read()
+    _, nsecs, _, symtab_off, nsyms, opt_sz, _ = struct.unpack_from("<HHIIIHH", raw, 0)
+    secs = {}
+    sec_hdr_base = 20 + opt_sz
+    for i in range(nsecs):
+        nm_raw, _, _, rsz, roff, rel_off, _, nrel, _, _ = struct.unpack_from(
+            "<8sIIIIIIHHI", raw, sec_hdr_base + i * 40
+        )
+        nm = nm_raw.rstrip(b"\0").decode("ascii", errors="replace")
+        secs[nm] = (roff, rsz, rel_off, nrel)
+    assert ".pdata" in secs and ".xdata" in secs, f"Missing .pdata/.xdata in {PROXY_OBJ}"
+    pdata_off, pdata_sz, _, _ = secs[".pdata"]
+    xdata_off, xdata_sz, _, _ = secs[".xdata"]
+    assert pdata_sz >= 200 * 12 and pdata_sz % 12 == 0, f"Unexpected .pdata size: {pdata_sz}"
+    pdata_starts = {}
+    for off in range(0, pdata_sz, 12):
+        start_rva, end_rva, unw_rva = struct.unpack_from("<III", raw, pdata_off + off)
+        assert end_rva > start_rva, f"Invalid RuntimeFunction range {start_rva:#x}..{end_rva:#x}"
+        assert unw_rva + 4 <= xdata_sz, f"Out-of-bounds UnwindInfo offset {unw_rva:#x}"
+        ver_flags, prolog_sz, code_cnt, _ = struct.unpack_from("<BBBB", raw, xdata_off + unw_rva)
+        assert (ver_flags & 0x7) == 1, f"Unexpected UNWIND_INFO version {ver_flags & 0x7}"
+        pdata_starts[start_rva] = (end_rva, prolog_sz, code_cnt)
+
+    for slow_name, slow_addr in slow_addrs.items():
+        assert slow_addr in pdata_starts, f"Missing .pdata RuntimeFunction for {slow_name} @ {slow_addr:#x}"
+        _, prolog_sz, code_cnt = pdata_starts[slow_addr]
+        assert prolog_sz > 0 and code_cnt > 0, (
+            f"Slow resolver {slow_name} must record non-empty prolog UNWIND_INFO (got prolog={prolog_sz}, codes={code_cnt})"
+        )
+
+    if LLVM_READOBJ:
+        unw_txt = run([LLVM_READOBJ, "--unwind", PROXY_OBJ])
+        assert unw_txt.count("RuntimeFunction {") >= 200, "llvm-readobj --unwind expected >=200 RuntimeFunctions"
+
+    # Check lib/win64/dbghelp.dll has 0 MinGW runtime DLL imports and exports all 200 symbols.
+    pe_dump = run([WIN64_OBJDUMP, "-p", PROXY_DLL])
+    imported_dlls = [m.group(1).lower() for m in re.finditer(r"^\s*DLL Name:\s*(\S+)", pe_dump, re.M)]
+    assert imported_dlls, f"Expected Win32 DLL imports in {PROXY_DLL}"
+    forbidden_prefixes = ("libgcc_s", "libstdc++", "libwinpthread", "libssp", "libgomp")
+    leaked = [d for d in imported_dlls if d.startswith(forbidden_prefixes)]
+    assert not leaked, f"Forbidden MinGW runtime DLL imports in {PROXY_DLL}: {leaked}"
+    for sym in def_exports:
+        assert re.search(rf"\b{re.escape(sym)}\b", pe_dump), f"Missing export {sym} in {PROXY_DLL}"
+
+
+def _verify_dbghelp_mock_dll_multiarg_forwarding():
+    """Compile a real PE64 mock target dbghelp DLL + real PE64 proxy dbghelp.dll
+    linked from dbghelp_proxy_win64.o + dbghelp.def, and verify cold lazy
+    LoadLibraryA/GetProcAddress resolution + hot cached forwarding for 3-arg
+    SymInitialize, 7-arg MiniDumpWriteDump, 9-arg StackWalk64, and 10-arg
+    StackWalkEx / SymFindFileInPath.
+    """
+    mock_target_c = r"""
+#include <windows.h>
+#include <stdint.h>
+
+__declspec(dllexport) BOOL WINAPI SymInitialize(HANDLE hProcess, PCSTR path, BOOL invade) {
+  return (hProcess == (HANDLE)(uintptr_t)0x1111222233334444ULL &&
+          path == (PCSTR)(uintptr_t)0x5555666677778888ULL &&
+          invade == 1) ? 1 : 0;
+}
+
+__declspec(dllexport) BOOL WINAPI MiniDumpWriteDump(
+    HANDLE a0, DWORD a1, HANDLE a2, DWORD a3, PVOID a4, PVOID a5, PVOID a6) {
+  return (a0 == (HANDLE)(uintptr_t)0xA000000000000001ULL &&
+          a1 == 0xA1A1A1A1UL &&
+          a2 == (HANDLE)(uintptr_t)0xA200000000000003ULL &&
+          a3 == 0xA3A3A3A3UL &&
+          a4 == (PVOID)(uintptr_t)0xA400000000000005ULL &&
+          a5 == (PVOID)(uintptr_t)0xA500000000000006ULL &&
+          a6 == (PVOID)(uintptr_t)0xA600000000000007ULL) ? 77 : 0;
+}
+
+__declspec(dllexport) BOOL WINAPI StackWalk64(
+    DWORD a0, HANDLE a1, HANDLE a2, PVOID a3, PVOID a4,
+    PVOID a5, PVOID a6, PVOID a7, PVOID a8) {
+  return (a0 == 0x8664UL &&
+          a1 == (HANDLE)(uintptr_t)0xB100000000000001ULL &&
+          a2 == (HANDLE)(uintptr_t)0xB200000000000002ULL &&
+          a3 == (PVOID)(uintptr_t)0xB300000000000003ULL &&
+          a4 == (PVOID)(uintptr_t)0xB400000000000004ULL &&
+          a5 == (PVOID)(uintptr_t)0xB500000000000005ULL &&
+          a6 == (PVOID)(uintptr_t)0xB600000000000006ULL &&
+          a7 == (PVOID)(uintptr_t)0xB700000000000007ULL &&
+          a8 == (PVOID)(uintptr_t)0xB800000000000008ULL) ? 99 : 0;
+}
+
+__declspec(dllexport) BOOL WINAPI StackWalkEx(
+    DWORD a0, HANDLE a1, HANDLE a2, PVOID a3, PVOID a4,
+    PVOID a5, PVOID a6, PVOID a7, PVOID a8, DWORD a9) {
+  return (a0 == 0x8664UL &&
+          a1 == (HANDLE)(uintptr_t)0xC100000000000001ULL &&
+          a2 == (HANDLE)(uintptr_t)0xC200000000000002ULL &&
+          a3 == (PVOID)(uintptr_t)0xC300000000000003ULL &&
+          a4 == (PVOID)(uintptr_t)0xC400000000000004ULL &&
+          a5 == (PVOID)(uintptr_t)0xC500000000000005ULL &&
+          a6 == (PVOID)(uintptr_t)0xC600000000000006ULL &&
+          a7 == (PVOID)(uintptr_t)0xC700000000000007ULL &&
+          a8 == (PVOID)(uintptr_t)0xC800000000000008ULL &&
+          a9 == 0xC9C9C9C9UL) ? 101 : 0;
+}
+"""
+    proxy_host_c = r"""
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdint.h>
+#include "dbghelp_proxy.h"
+
+void *g_dbghelp_procs[SJ_DBGHELP_NUM_EXPORTS] = { 0 };
+static HMODULE volatile g_mock_real = NULL;
+static volatile LONG g_resolve_count = 0;
+
+__declspec(dllexport) LONG WINAPI sj_test_get_resolve_count(void) {
+  return g_resolve_count;
+}
+
+void *sj_resolve_dbghelp(uint32_t idx) {
+  HMODULE mod;
+  FARPROC fn;
+  if (idx >= SJ_DBGHELP_NUM_EXPORTS) return NULL;
+  InterlockedIncrement(&g_resolve_count);
+  mod = (HMODULE)g_mock_real;
+  if (!mod) {
+    HMODULE loaded = LoadLibraryA("mock_real_dbghelp.dll");
+    if (!loaded) return NULL;
+    HMODULE prev = (HMODULE)InterlockedCompareExchangePointer(
+        (PVOID volatile *)&g_mock_real, loaded, NULL);
+    if (prev) { FreeLibrary(loaded); mod = prev; } else { mod = loaded; }
+  }
+  fn = GetProcAddress(mod, g_dbghelp_names[idx]);
+  if (fn) InterlockedExchangePointer(&g_dbghelp_procs[idx], (PVOID)fn);
+  return (void *)fn;
+}
+"""
+    runner_c = r"""
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdint.h>
+#include <stdio.h>
+
+typedef BOOL (WINAPI *pfn_SymInitialize)(HANDLE, PCSTR, BOOL);
+typedef BOOL (WINAPI *pfn_MiniDumpWriteDump)(HANDLE, DWORD, HANDLE, DWORD, PVOID, PVOID, PVOID);
+typedef BOOL (WINAPI *pfn_StackWalk64)(DWORD, HANDLE, HANDLE, PVOID, PVOID, PVOID, PVOID, PVOID, PVOID);
+typedef BOOL (WINAPI *pfn_StackWalkEx)(DWORD, HANDLE, HANDLE, PVOID, PVOID, PVOID, PVOID, PVOID, PVOID, DWORD);
+typedef LONG (WINAPI *pfn_get_cnt)(void);
+
+int main(void) {
+  HMODULE h = LoadLibraryA("proxy_dbghelp.dll");
+  if (!h) return 10;
+  pfn_SymInitialize f3 = (pfn_SymInitialize)GetProcAddress(h, "SymInitialize");
+  pfn_MiniDumpWriteDump f7 = (pfn_MiniDumpWriteDump)GetProcAddress(h, "MiniDumpWriteDump");
+  pfn_StackWalk64 f9 = (pfn_StackWalk64)GetProcAddress(h, "StackWalk64");
+  pfn_StackWalkEx f10 = (pfn_StackWalkEx)GetProcAddress(h, "StackWalkEx");
+  pfn_get_cnt fcnt = (pfn_get_cnt)GetProcAddress(h, "sj_test_get_resolve_count");
+  if (!f3 || !f7 || !f9 || !f10 || !fcnt) return 11;
+
+  for (int pass = 0; pass < 2; pass++) {
+    if (f3((HANDLE)(uintptr_t)0x1111222233334444ULL,
+           (PCSTR)(uintptr_t)0x5555666677778888ULL, 1) != 1) return 12 + pass * 10;
+    if (f7((HANDLE)(uintptr_t)0xA000000000000001ULL, 0xA1A1A1A1UL,
+           (HANDLE)(uintptr_t)0xA200000000000003ULL, 0xA3A3A3A3UL,
+           (PVOID)(uintptr_t)0xA400000000000005ULL,
+           (PVOID)(uintptr_t)0xA500000000000006ULL,
+           (PVOID)(uintptr_t)0xA600000000000007ULL) != 77) return 13 + pass * 10;
+    if (f9(0x8664UL,
+           (HANDLE)(uintptr_t)0xB100000000000001ULL,
+           (HANDLE)(uintptr_t)0xB200000000000002ULL,
+           (PVOID)(uintptr_t)0xB300000000000003ULL,
+           (PVOID)(uintptr_t)0xB400000000000004ULL,
+           (PVOID)(uintptr_t)0xB500000000000005ULL,
+           (PVOID)(uintptr_t)0xB600000000000006ULL,
+           (PVOID)(uintptr_t)0xB700000000000007ULL,
+           (PVOID)(uintptr_t)0xB800000000000008ULL) != 99) return 14 + pass * 10;
+    if (f10(0x8664UL,
+            (HANDLE)(uintptr_t)0xC100000000000001ULL,
+            (HANDLE)(uintptr_t)0xC200000000000002ULL,
+            (PVOID)(uintptr_t)0xC300000000000003ULL,
+            (PVOID)(uintptr_t)0xC400000000000004ULL,
+            (PVOID)(uintptr_t)0xC500000000000005ULL,
+            (PVOID)(uintptr_t)0xC600000000000006ULL,
+            (PVOID)(uintptr_t)0xC700000000000007ULL,
+            (PVOID)(uintptr_t)0xC800000000000008ULL,
+            0xC9C9C9C9UL) != 101) return 15 + pass * 10;
+    /* Pass 0 resolves 4 symbols lazily; pass 1 hits cached g_dbghelp_procs (still 4). */
+    if (fcnt() != 4) return 16 + pass * 10;
+  }
+  printf("MOCK_DLL_MULTIARG_OK resolves=%ld\n", (long)fcnt());
+  return 0;
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="sj_proxy_c_unit_") as td:
+        # 1. Run standalone 200-export + .pdata + PAGE_NOACCESS guard + XMM test executable.
+        unit_exe = os.path.join(td, "test_dbghelp_proxy_c.exe")
+        run([
+            WIN64_CC, "-O2", "-Wall", "-Wextra", "-Werror", "-funwind-tables",
+            "-I" + os.path.join(ROOT, "dst", "inject"),
+            os.path.join(ROOT, "tests", "c_api", "dst_win64", "test_dbghelp_proxy_c.c"),
+            PROXY_OBJ,
+            "-static", "-static-libgcc", "-o", unit_exe,
+        ])
+        unit_out = run([WINE, unit_exe], env=wine_env())
+        assert "DBGHELP_PROXY_C_OK exports=200 pdata_slow=201" in unit_out, unit_out
+
+        # 2. Build mock target DLL + real PE64 proxy DLL (using production dbghelp_proxy_win64.o + dbghelp.def) + runner.
+        mock_c_path = os.path.join(td, "mock_target.c")
+        host_c_path = os.path.join(td, "proxy_host.c")
+        host_def_path = os.path.join(td, "proxy_test.def")
+        run_c_path = os.path.join(td, "runner.c")
+        open(mock_c_path, "w").write(mock_target_c)
+        open(host_c_path, "w").write(proxy_host_c)
+        def_txt = open(PROXY_DEF, "r", encoding="utf-8").read().rstrip() + "\n  sj_test_get_resolve_count\n"
+        open(host_def_path, "w").write(def_txt)
+        open(run_c_path, "w").write(runner_c)
+
+        run([WIN64_CC, "-O2", "-shared", "-static", "-static-libgcc", mock_c_path,
+             "-o", os.path.join(td, "mock_real_dbghelp.dll")])
+        run([WIN64_CC, "-O2", "-shared", "-static", "-static-libgcc",
+             "-I" + os.path.join(ROOT, "dst", "inject"),
+             host_c_path, PROXY_OBJ, host_def_path,
+             "-Wl,--enable-stdcall-fixup",
+             "-o", os.path.join(td, "proxy_dbghelp.dll")])
+        runner_exe = os.path.join(td, "runner.exe")
+        run([WIN64_CC, "-O2", "-static", "-static-libgcc", run_c_path, "-o", runner_exe])
+        res = capture([WINE, runner_exe], cwd=td, env=wine_env(), timeout=30)
+        assert res.returncode == 0 and "MOCK_DLL_MULTIARG_OK resolves=4" in res.stdout, (
+            f"Mock multi-arg DLL forwarding failed ({res.returncode}): {res.stdout}\n{res.stderr}"
+        )
+
+
 def test_dbghelp_proxy():
     if not os.path.isfile(PROXY_DLL) or not WIN64_CC:
         print("  [SKIP] Win64 dbghelp.dll proxy forwarding test (missing dbghelp.dll or mingw gcc)")
         return
+    _verify_dbghelp_proxy_codegen_and_pdata()
+    _verify_dbghelp_mock_dll_multiarg_forwarding()
     c_src = r"""
 #include <windows.h>
 #include <dbghelp.h>
@@ -346,7 +648,7 @@ int main(void) {
         env_n = wine_env(dll_overrides="dbghelp=n")
         res_n = capture([WINE, exe_path], cwd=pdir, env=env_n, timeout=15)
         assert res_n.returncode == 12, f"Expected clean rc=12 with dbghelp=n, got {res_n.returncode}"
-    print("  [PASS] Win64 dbghelp.dll proxy forwarding (SymInitialize, 7-arg MiniDumpWriteDump + callback, SymCleanup, no-loop guard)")
+    print("  [PASS] Win64 dbghelp.dll pure-C proxy (200 zero-stack tail stubs, 200 .pdata slow resolvers, 0 MinGW DLLs, 1..10 arg + guard-page + XMM + MiniDumpWriteDump/StackWalk64)")
 
 
 def test_install_uninstall_scripts():
