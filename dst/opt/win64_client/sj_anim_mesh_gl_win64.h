@@ -182,13 +182,13 @@ static char *sj_mesh_read_fragment(unsigned program, unsigned *vertex)
 ** has the zero-output property used by the transparent colour pass. */
 static int sj_mesh_stock_world(void *r)
 {
-  void *manager = (void *)sj_mesh_ptr(r, 0x1b8);
+  void *manager = (void *)sj_mesh_ptr(r, SJ_WCLI_RENDERER_OFF_RES_MGR_DRAW);
   void *shader;
   unsigned program;
   LONG generation;
   if (!manager || !g_mesh_api.can_upload()) return 0;
   shader = g_mesh_api.resource(manager, *g_mesh_api.shader);
-  if (!shader || !(program = sj_mesh_u32(shader, 0xec))) return 0;
+  if (!shader || !(program = sj_mesh_u32(shader, SJ_WCLI_WIN_OFF_SHADER_GL_PROGRAM))) return 0;
   generation = InterlockedCompareExchange(&g_mesh_generation, 0, 0);
   if (program != g_mesh.checked_program || generation != g_mesh.checked_generation) {
     unsigned vertex;
@@ -258,12 +258,12 @@ static void sj_mesh_program_reset(SjMeshProgram *v)
 
 static SjMeshProgram *sj_mesh_prepare(void *r, void **shader)
 {
-  uint32_t id = sj_mesh_u32(r, 0x2c), program;
+  uint32_t id = sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_CUR_SHADER_ID), program;
   SjMeshProgram *v = &g_mesh_programs[id == *g_mesh_api.bloom_shader];
-  void *manager = (void *)sj_mesh_ptr(r, 0x1b8);
+  void *manager = (void *)sj_mesh_ptr(r, SJ_WCLI_RENDERER_OFF_RES_MGR_DRAW);
   if (!manager || !g_mesh_bind_vertices) return NULL;
   *shader = g_mesh_api.resource(manager, id);
-  if (!*shader || !(program = sj_mesh_u32(*shader, 0xec))) return NULL;
+  if (!*shader || !(program = sj_mesh_u32(*shader, SJ_WCLI_WIN_OFF_SHADER_GL_PROGRAM))) return NULL;
   if (v->source != program) {
     const char *err;
     sj_mesh_program_reset(v);
@@ -286,10 +286,11 @@ static void sj_mesh_begin(void *r, const void *world, void *shader)
   begin(r);
   g_mesh_api.push_matrix(r, 7, world);
   g_mesh_bind_vertices(r);
-  apply(shader, (void *)sj_mesh_ptr(r, 0x188), (uint8_t *)r + 16);
-  if (sj_mesh_u32(r, 0x20) != UINT32_MAX) {
+  apply(shader, (void *)sj_mesh_ptr(r, SJ_WCLI_WIN_OFF_UNIFORM_TABLE_PTR),
+        SJ_ABI_PTR(uint8_t, r, SJ_WCLI_RENDERER_OFF_RENDER_STATE));
+  if (sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_CUR_IBO) != UINT32_MAX) {
     gl->BindBuffer(0x8893, 0);
-    *(uint32_t *)((uint8_t *)r + 0x20) = UINT32_MAX;
+    SJ_ABI_WR(uint32_t, r, SJ_WCLI_RENDERER_OFF_CUR_IBO, UINT32_MAX);
   }
 }
 

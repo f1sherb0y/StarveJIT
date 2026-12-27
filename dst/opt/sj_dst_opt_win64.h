@@ -3,10 +3,10 @@
 **
 ** Shared simulation, Bullet physics, SpatialHash/FindEntities, Luna thunk,
 ** Direct-Bridge, mmap ZIP/zlib, AnimCache, NetVar, and RM3 optimizations are
-** unified in sj_dst_opt_win64_server.c (sj_dst_opt_win64_engine_init).
+** unified in sj_dst_opt_win64_server.c (sj_dst_opt_win64_engine.h).
 **
 ** This module installs ONLY client-exclusive hooks into
-** dontstarve_steam_x64.exe (builds 768736 / 768513 / 765779, ImageBase 0x140000000):
+** dontstarve_steam_x64.exe (builds 768999 / 768736 / 768513 / 765779, ImageBase 0x140000000):
 **
 **   Opt 3: Client strictly-FIFO frame-budgeted OnFramePacket pacing (atomic
 **          CONSTRUCT..SERIALIZE per packet + packet-boundary pacing + PhysDefer)

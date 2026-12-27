@@ -347,57 +347,59 @@ static void *sj_deferred_phys_pop(void)
 /* Exact mirror of PhysicsComponent::UpdateWorldMembership (0x1400a5850..0x1400a58a4). */
 static int sj_phys_should_be_in_world(const uint8_t *phys)
 {
-  const uint8_t *body = *(const uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_BODY);
+  const uint8_t *body = SJ_ABI_RD(const uint8_t *, phys, SJ_PHYS_WIN_OFF_BODY);
   const uint8_t *ent;
 
   if (!body)
     return 0;
-  if (*(void *const *)(body + 0xc8) != NULL)
+  if (*SJ_ABI_PTR(void *const, body, SJ_BT_BODY_WIN_OFF_BROADPHASE_HANDLE) != NULL)
     return 0; /* already has m_broadphaseHandle */
-  if (phys[SJ_PHYS_WIN_OFF_ACTIVE] == 0)
+  if (SJ_ABI_RD(uint8_t, phys, SJ_PHYS_WIN_OFF_ACTIVE) == 0)
     return 0; /* m_active == false */
-  ent = *(const uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_OWNER_ENT);
+  ent = SJ_ABI_RD(const uint8_t *, phys, SJ_PHYS_WIN_OFF_OWNER_ENT);
   if (!ent)
     return 0;
-  if (*(const uint16_t *)(phys + SJ_PHYS_WIN_OFF_WAKE_CNT) == 0 &&
-      ent[0x1c4] != 0 &&
-      phys[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP] == 0)
+  if (SJ_ABI_RD(uint16_t, phys, SJ_PHYS_WIN_OFF_WAKE_CNT) == 0 &&
+      SJ_ABI_RD(uint8_t, ent, SJ_ENT_WIN_OFF_SLEEPING) != 0 &&
+      SJ_ABI_RD(uint8_t, phys, SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP) == 0)
     return 0; /* entity sleeping and not force-active / dontRemoveOnSleep */
-  if (*(void *const *)(ent + 0xa0) != NULL)
+  if (*SJ_ABI_PTR(void *const, ent, SJ_ENT_WIN_OFF_PARENT) != NULL)
     return 0; /* entity attached to parent (e.g. inventory/container) */
   return 1;
 }
 
 /* Ensure btRigidBody::m_worldTransform matches TransformComponent local pos
-   (ITransform::vt[0x30] = trans+0x38) before adding to Bullet. In practice
-   TransformComponent::Deserialize already calls PhysicsComponent::Teleport
-   (0x1400a61b0), which updates m_motionState + m_worldTransform even when
-   m_broadphaseHandle == NULL; this guards any direct Transform::SetPosition. */
+   (ITransform::vt[0x30] = trans + SJ_TR_WIN_OFF_LOCAL_POS_X) before adding to
+   Bullet. In practice TransformComponent::Deserialize already calls
+   PhysicsComponent::Teleport (0x1400a61b0), which updates m_motionState +
+   m_worldTransform even when m_broadphaseHandle == NULL; this guards any
+   direct Transform::SetPosition. */
 static void sj_phys_sync_transform_if_needed(uint8_t *phys, uint8_t *body)
 {
-  const uint8_t *trans = *(const uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_TRANSFORM);
+  const uint8_t *trans = SJ_ABI_RD(const uint8_t *, phys, SJ_PHYS_WIN_OFF_TRANSFORM);
   const float *tpos;
   const float *bpos;
 
   if (!trans || !g_bt_set_com_xform)
     return;
-  tpos = (const float *)(trans + 0x38);
-  bpos = (const float *)(body + 0x40);
+  tpos = SJ_ABI_CPTR(float, trans, SJ_TR_WIN_OFF_LOCAL_POS_X);
+  bpos = SJ_ABI_CPTR(float, body, SJ_WCLI_BT_BODY_OFF_WORLD_ORIGIN);
   if (bpos[0] != tpos[0] || bpos[1] != tpos[1] || bpos[2] != tpos[2]) {
-    uint8_t *motion = *(uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_MOTION_STATE);
+    uint8_t *motion = *SJ_ABI_PTR(uint8_t *const, phys, SJ_PHYS_WIN_OFF_MOTION_STATE);
 #ifdef _MSC_VER
     __declspec(align(16)) float xform[16];
 #else
     __attribute__((aligned(16))) float xform[16];
 #endif
     if (motion) {
-      float *morg = (float *)(motion + 0x40);
+      float *morg = SJ_ABI_PTR(float, motion, SJ_WCLI_BT_MSTATE_OFF_WORLD_ORIGIN);
       morg[0] = tpos[0];
       morg[1] = tpos[1];
       morg[2] = tpos[2];
       morg[3] = 0.0f;
     }
-    memcpy(xform, body + 0x10, 12 * sizeof(float));
+    memcpy(xform, SJ_ABI_CPTR(uint8_t, body, SJ_BT_BODY_WIN_OFF_WORLD_TRANSFORM),
+           12 * sizeof(float));
     xform[12] = tpos[0];
     xform[13] = tpos[1];
     xform[14] = tpos[2];
@@ -410,8 +412,8 @@ static void sj_phys_add_rigid_body_hook(void *phys)
 {
   if (g_opt3_phys_defer && g_pending.active && phys != NULL) {
     if (g_in_paced_construct) {
-      const uint8_t *body = *(const uint8_t *const *)((const uint8_t *)phys + SJ_PHYS_WIN_OFF_BODY);
-      if (body != NULL && *(void *const *)(body + 0xc8) == NULL) {
+      const uint8_t *body = SJ_ABI_RD(const uint8_t *, phys, SJ_PHYS_WIN_OFF_BODY);
+      if (body != NULL && *SJ_ABI_PTR(void *const, body, SJ_BT_BODY_WIN_OFF_BROADPHASE_HANDLE) == NULL) {
         if (sj_deferred_phys_add(phys))
           return;
       }
@@ -419,7 +421,7 @@ static void sj_phys_add_rigid_body_hook(void *phys)
       /* NetworkComponent::Deserialize (0x1400a9270) runs Transform::Deserialize
          before PhysicsComponent::Deserialize, so entity is already at real (x,y,z). */
       if (g_pending.deferred_cnt > 0 && sj_deferred_phys_remove(phys)) {
-        uint8_t *body = *(uint8_t *const *)((uint8_t *)phys + SJ_PHYS_WIN_OFF_BODY);
+        uint8_t *body = *SJ_ABI_PTR(uint8_t *const, phys, SJ_PHYS_WIN_OFF_BODY);
         if (body != NULL)
           sj_phys_sync_transform_if_needed((uint8_t *)phys, body);
       }
@@ -430,7 +432,7 @@ static void sj_phys_add_rigid_body_hook(void *phys)
            still-deferred body now, erase it from deferred_phys, sync its
            transform if needed, and let Bullet add it immediately. */
         if (sj_deferred_phys_remove(phys)) {
-          uint8_t *body = *(uint8_t *const *)((uint8_t *)phys + SJ_PHYS_WIN_OFF_BODY);
+          uint8_t *body = *SJ_ABI_PTR(uint8_t *const, phys, SJ_PHYS_WIN_OFF_BODY);
           if (body != NULL)
             sj_phys_sync_transform_if_needed((uint8_t *)phys, body);
         }
@@ -477,19 +479,18 @@ static inline void sj_rakpeer_push_back_packet(void *peer, void *pkt, uint8_t pu
 
 static void sj_rakpeer_run_plugin_updates(void *peer)
 {
-  uint8_t *p = (uint8_t *)peer;
   uint32_t i;
 
-  for (i = 0; i < *(uint32_t *)(p + 0x350); i++) {
-    void **list = *(void ***)(p + 0x348);
+  for (i = 0; i < SJ_ABI_RD(uint32_t, peer, SJ_WCLI_RAKPEER_OFF_PLUGINS1_SIZE); i++) {
+    void **list = *SJ_ABI_PTR(void **const, peer, SJ_WCLI_RAKPEER_OFF_PLUGINS1_DATA);
     void *plug = list[i];
     if (plug) {
       void (**vt)(void *) = *(void (***)(void *))plug;
       vt[0x18 / 8](plug);
     }
   }
-  for (i = 0; i < *(uint32_t *)(p + 0x360); i++) {
-    void **list = *(void ***)(p + 0x358);
+  for (i = 0; i < SJ_ABI_RD(uint32_t, peer, SJ_WCLI_RAKPEER_OFF_PLUGINS2_SIZE); i++) {
+    void **list = *SJ_ABI_PTR(void **const, peer, SJ_WCLI_RAKPEER_OFF_PLUGINS2_DATA);
     void *plug = list[i];
     if (plug) {
       void (**vt)(void *) = *(void (***)(void *))plug;
@@ -505,7 +506,7 @@ static void *sj_world_find_conn_by_guid(const SjRM3World *world, uint64_t guid_g
     return NULL;
   for (i = 0; i < world->conn_size; i++) {
     void *c = world->conn_items[i];
-    if (c && *(const uint64_t *)((const uint8_t *)c + 0x20) == guid_g)
+    if (c && SJ_ABI_RD(uint64_t, c, SJ_WCLI_CONN_RM3_OFF_GUID) == guid_g)
       return c;
   }
   return NULL;
@@ -671,7 +672,7 @@ static int sj_pending_drain(int ignore_budget, int64_t prior_ticks)
 
       if (is_new) {
         if (existing) {
-          *(void **)((uint8_t *)existing + 0x48) = rm;
+          SJ_ABI_WR(void *, existing, SJ_WCLI_REP3_OFF_RM_PTR, rm);
           g_conn_set_constr(conn, existing, rm);
           g_bs_ignore_bits(&g_pending.bs, payload_bits);
           g_pending.replicas[i] = NULL;
@@ -701,9 +702,9 @@ static int sj_pending_drain(int ignore_budget, int64_t prior_ticks)
 
             ((void (*)(void *, void *))rvt[0x08 / 8])(rep, world->net_id_mgr);
             ((void (*)(void *, uint64_t))rvt[0x20 / 8])(rep, nid);
-            *(void **)((uint8_t *)rep + 0x48) = rm;
-            *(uint64_t *)((uint8_t *)rep + 0x28) = g_pending.creating_guid.g;
-            *(uint16_t *)((uint8_t *)rep + 0x30) = g_pending.creating_guid.system_index;
+            SJ_ABI_WR(void *, rep, SJ_WCLI_REP3_OFF_RM_PTR, rm);
+            SJ_ABI_WR(uint64_t, rep, SJ_WCLI_REP3_OFF_CREATING_GUID, g_pending.creating_guid.g);
+            SJ_ABI_WR(uint16_t, rep, SJ_WCLI_REP3_OFF_CREATING_SYSIDX, g_pending.creating_guid.system_index);
 
             ok_q = ((uint8_t (*)(void *, void *))rvt[0x50 / 8])(rep, conn);
             ok_d = (ok_q && g_pending.active)
@@ -718,9 +719,9 @@ static int sj_pending_drain(int ignore_budget, int64_t prior_ticks)
               g_pending.net_ids[i] = nid;
               g_rm3_ref_internal(rm, rep, world->world_id);
             } else {
-              *(void **)((uint8_t *)rm + 0x78) = rep;
+              SJ_ABI_WR(void *, rm, SJ_WCLI_WIN_OFF_RM3_CUR_DEALLOC_REP, rep);
               ((void (*)(void *, void *))(*(void ***)rep)[0x90 / 8])(rep, conn);
-              *(void **)((uint8_t *)rm + 0x78) = NULL;
+              SJ_ABI_WR(void *, rm, SJ_WCLI_WIN_OFF_RM3_CUR_DEALLOC_REP, NULL);
               if (!g_pending.active)
                 return 1;
               g_bs_reset(&g_pending.temp_bs);
@@ -771,8 +772,8 @@ static int sj_pending_drain(int ignore_budget, int64_t prior_ticks)
                 continue;
               qcm = ((int (*)(void *))(*(void ***)other)[0x48 / 8])(other);
               if (qcm == 0 || qcm == 1) {
-                uint32_t qsz = *(uint32_t *)((uint8_t *)other + 0x48);
-                void **qitems = *(void ***)((uint8_t *)other + 0x40);
+                uint32_t qsz = SJ_ABI_RD(uint32_t, other, SJ_WCLI_CONN_RM3_OFF_QUERY_SIZE);
+                void **qitems = *SJ_ABI_PTR(void **const, other, SJ_WCLI_CONN_RM3_OFF_QUERY_DATA);
                 uint32_t k;
                 int found = 0;
                 for (k = 0; k < qsz; k++) {
@@ -829,7 +830,7 @@ static int sj_pending_drain(int ignore_budget, int64_t prior_ticks)
         void **rvt;
         uint8_t relay;
 
-        g_bs_read_u64(&g_pending.bs, (uint64_t *)((uint8_t *)rep + 0x38));
+        g_bs_read_u64(&g_pending.bs, SJ_ABI_PTR(uint64_t, rep, SJ_WCLI_REP3_OFF_DEALLOC_SYSIDX));
         rvt = *(void ***)rep;
         ((void (*)(void *, void *))rvt[0xc0 / 8])(rep, conn);
         rvt = *(void ***)rep;
@@ -838,16 +839,16 @@ static int sj_pending_drain(int ignore_budget, int64_t prior_ticks)
           SjRakNetGUID excl;
           void *item = rep;
           SjPtrList1 list1;
-          memcpy(&excl, (const uint8_t *)conn + 0x20, sizeof(excl));
+          memcpy(&excl, SJ_ABI_CPTR(uint8_t, conn, SJ_WCLI_CONN_RM3_OFF_GUID), sizeof(excl));
           list1.items = &item;
           list1.size = 1;
           list1.cap = 1;
           g_rm3_bcast_destr(rm, &list1, &excl, 0);
         }
         g_rm3_deref(rm, rep, 0);
-        *(void **)((uint8_t *)rm + 0x78) = rep;
+        SJ_ABI_WR(void *, rm, SJ_WCLI_WIN_OFF_RM3_CUR_DEALLOC_REP, rep);
         ((void (*)(void *, void *))(*(void ***)rep)[0x90 / 8])(rep, conn);
-        *(void **)((uint8_t *)rm + 0x78) = NULL;
+        SJ_ABI_WR(void *, rm, SJ_WCLI_WIN_OFF_RM3_CUR_DEALLOC_REP, NULL);
       }
 
       if (!g_pending.active)
@@ -888,9 +889,9 @@ static int sj_pending_drain(int ignore_budget, int64_t prior_ticks)
       while (g_pending.active && g_pending.deferred_cnt > 0 && batch < 16) {
         uint8_t *phys = (uint8_t *)sj_deferred_phys_pop();
         if (phys && sj_phys_should_be_in_world(phys)) {
-          uint8_t *body = *(uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_BODY);
-          uint8_t *pw   = *(uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_WORLD);
-          if (body && pw && *(void *const *)(pw + 0x30) != NULL) {
+          uint8_t *body = *SJ_ABI_PTR(uint8_t *const, phys, SJ_PHYS_WIN_OFF_BODY);
+          uint8_t *pw   = *SJ_ABI_PTR(uint8_t *const, phys, SJ_PHYS_WIN_OFF_WORLD);
+          if (body && pw && *SJ_ABI_PTR(void *const, pw, SJ_WCLI_PHYS_WORLD_OFF_BT_WORLD) != NULL) {
             sj_phys_sync_transform_if_needed(phys, body);
             g_orig_phys_add_body(phys);
             batch++;
@@ -965,7 +966,7 @@ static int sj_client_has_local_player(void)
   int has_player = 0;
   if (!g_pace_sim || !g_pace_sim_L)
     return 0;
-  L = *(lua_State *const *)((const uint8_t *)g_pace_sim + 0xb0);
+  L = *SJ_ABI_PTR(lua_State *const, g_pace_sim, SJ_SIM_WIN_OFF_LUA_STATE);
   if (!L || L != g_pace_sim_L || !lua_checkstack(L, 2))
     return 0;
   lua_pushliteral(L, "ThePlayer");
@@ -1028,8 +1029,9 @@ static int sj_on_frame_packet_impl(void *rm, void *pkt, uint8_t *data,
                                   ignore_bytes, world_id, timestamp, has_construction);
   }
 
-  peer  = *(void **)((uint8_t *)rm + 0x08);
-  world = *(SjRM3World **)((uint8_t *)rm + 0x88 + (size_t)world_id * 8);
+  peer  = *SJ_ABI_PTR(void *const, rm, SJ_WCLI_WIN_OFF_RM3_RAKPEER);
+  world = *SJ_ABI_PTR(SjRM3World *const, rm,
+                    SJ_WCLI_WIN_OFF_RM3_WORLDS + (size_t)world_id * SJ_WCLI_RM3_WORLDS_STRIDE);
   if (!peer || !world || !guid) {
     return g_orig_on_frame_packet(rm, pkt, data, length, guid,
                                   ignore_bytes, world_id, timestamp, has_construction);
@@ -1275,9 +1277,10 @@ static void *sj_rakpeer_receive_hook(void *peer)
      return NULL exits we pump plugin updates once below. */
   {
     SjRM3World *cur_world =
-      *(SjRM3World **)((uint8_t *)g_pending.rm + 0x88 + (size_t)g_pending.world_id * 8);
+      *SJ_ABI_PTR(SjRM3World *const, g_pending.rm,
+                SJ_WCLI_WIN_OFF_RM3_WORLDS + (size_t)g_pending.world_id * SJ_WCLI_RM3_WORLDS_STRIDE);
     int sim_live = (g_pace_sim != NULL && g_pace_sim_L != NULL &&
-                    *(lua_State *const *)((const uint8_t *)g_pace_sim + 0xb0) == g_pace_sim_L);
+                    *SJ_ABI_PTR(lua_State *const, g_pace_sim, SJ_SIM_WIN_OFF_LUA_STATE) == g_pace_sim_L);
     if (cur_world != g_pending.world || !sj_world_has_conn(cur_world, g_pending.conn) ||
         !sj_is_pure_client() || !sj_client_done_loading_map() || !sim_live) {
       sj_pace_clear_sim_ref();

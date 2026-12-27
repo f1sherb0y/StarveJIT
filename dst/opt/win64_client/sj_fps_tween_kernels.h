@@ -316,6 +316,20 @@ static inline int sj_tween_is_active_for_mode(int tween_mode, float effective_fp
 #define SJ_TWEEN_CLOCK_SETS       4096U
 #define SJ_TWEEN_CLOCK_WAYS       2U
 
+/* Klei cAnimElement layout (0x30 = 48 bytes; verified in DrawAnimFrame & MeshMatrix):
+   +0x00: cHashedString layer  (uint32_t hash @ +0x00)
+   +0x10: cHashedString symbol (uint32_t hash @ +0x10)
+   +0x20: uint32_t frame_num
+   +0x24: uint16_t affine_fp16[6] (m00, m10, m01, m11, tx, ty) */
+#define SJ_ANIM_ELEM_OFF_LAYER_HASH     0x00u
+#define SJ_ANIM_ELEM_OFF_SYMBOL_HASH    0x10u
+#define SJ_ANIM_ELEM_OFF_FRAME_NUM      0x20u
+#define SJ_ANIM_ELEM_OFF_AFFINE_FP16    0x24u
+#define SJ_ANIM_FLOAT_FX_SYM_HASH       0x64c0fbafu
+
+#define SJ_FP16_EXP_BIAS_SHIFTED        0x1c000U
+#define SJ_FP32_TO_FP16_ROUND_BIAS      0x00000fffU
+
 /* Matches DST's 0x140040d20 half-float unpacker (zero-flushes subnormals when
    exponent bits 0x7c00 == 0, and maps 0x7c00 exponent cleanly). */
 static inline float sj_fp16_to_fp32(uint16_t h)
@@ -331,7 +345,7 @@ static inline float sj_fp16_to_fp32(uint16_t h)
     /* Preserve +/-0 fallback rather than propagating NaN/Inf into matrices. */
     bits = sign;
   } else {
-    bits = sign | (((uint32_t)h & 0x7fffU) + 0x1c000U) << 13;
+    bits = sign | (((uint32_t)h & 0x7fffU) + SJ_FP16_EXP_BIAS_SHIFTED) << 13;
   }
   memcpy(&out, &bits, sizeof(out));
   return out;
@@ -357,7 +371,7 @@ static inline uint16_t sj_fp32_to_fp16(float f)
     return (uint16_t)(sign | 0x7bffU); /* Clamp overflow to max finite FP16 */
 
   /* Round to nearest even */
-  mant = mant + 0x00000fffU + ((mant >> 13) & 1U);
+  mant = mant + SJ_FP32_TO_FP16_ROUND_BIAS + ((mant >> 13) & 1U);
   if (mant & 0x00800000U) {
     mant = 0U;
     new_exp++;
@@ -369,7 +383,7 @@ static inline uint16_t sj_fp32_to_fp16(float f)
 
 static inline void sj_anim_element_decode_affine(const uint8_t *el, float out[6])
 {
-  const uint16_t *h = (const uint16_t *)(el + 0x24);
+  const uint16_t *h = (const uint16_t *)(el + SJ_ANIM_ELEM_OFF_AFFINE_FP16);
   out[0] = sj_fp16_to_fp32(h[0]); /* m00 (col 0 x) */
   out[1] = sj_fp16_to_fp32(h[1]); /* m10 (col 0 y) */
   out[2] = sj_fp16_to_fp32(h[2]); /* m01 (col 1 x) */
@@ -380,7 +394,7 @@ static inline void sj_anim_element_decode_affine(const uint8_t *el, float out[6]
 
 static inline void sj_anim_element_encode_affine(uint8_t *el, const float in[6])
 {
-  uint16_t *h = (uint16_t *)(el + 0x24);
+  uint16_t *h = (uint16_t *)(el + SJ_ANIM_ELEM_OFF_AFFINE_FP16);
   h[0] = sj_fp32_to_fp16(in[0]);
   h[1] = sj_fp32_to_fp16(in[1]);
   h[2] = sj_fp32_to_fp16(in[2]);
@@ -565,8 +579,8 @@ static inline void sj_tween_interpolate_elements(float (*out_affine)[6],
   /* Build FIFO chains over els0 and els1 keyed by (sym, lay). */
   for (i = 0; i < n0; i++) {
     const uint8_t *e0 = els0 + (size_t)i * SJ_TWEEN_ELEMENT_STRIDE;
-    uint32_t lay = *(const uint32_t *)(e0 + 0x00);
-    uint32_t sym = *(const uint32_t *)(e0 + 0x10);
+    uint32_t lay = *(const uint32_t *)(e0 + SJ_ANIM_ELEM_OFF_LAYER_HASH);
+    uint32_t sym = *(const uint32_t *)(e0 + SJ_ANIM_ELEM_OFF_SYMBOL_HASH);
     uint32_t b_sl = sj_tween_hash_u32(sym ^ (lay * 0x9e3779b1U)) & BKT_MASK;
     next0_sl[i] = 0xffffU;
     if (head0_sl[b_sl] == 0xffffU)
@@ -578,8 +592,8 @@ static inline void sj_tween_interpolate_elements(float (*out_affine)[6],
 
   for (i = 0; i < n1; i++) {
     const uint8_t *e1 = els1 + (size_t)i * SJ_TWEEN_ELEMENT_STRIDE;
-    uint32_t lay = *(const uint32_t *)(e1 + 0x00);
-    uint32_t sym = *(const uint32_t *)(e1 + 0x10);
+    uint32_t lay = *(const uint32_t *)(e1 + SJ_ANIM_ELEM_OFF_LAYER_HASH);
+    uint32_t sym = *(const uint32_t *)(e1 + SJ_ANIM_ELEM_OFF_SYMBOL_HASH);
     uint32_t b_sl = sj_tween_hash_u32(sym ^ (lay * 0x9e3779b1U)) & BKT_MASK;
     next1_sl[i] = 0xffffU;
     if (head1_sl[b_sl] == 0xffffU)
@@ -599,20 +613,20 @@ static inline void sj_tween_interpolate_elements(float (*out_affine)[6],
       continue;
 
     e0   = els0 + (size_t)i * SJ_TWEEN_ELEMENT_STRIDE;
-    lay  = *(const uint32_t *)(e0 + 0x00);
-    sym  = *(const uint32_t *)(e0 + 0x10);
+    lay  = *(const uint32_t *)(e0 + SJ_ANIM_ELEM_OFF_LAYER_HASH);
+    sym  = *(const uint32_t *)(e0 + SJ_ANIM_ELEM_OFF_SYMBOL_HASH);
     b_sl = sj_tween_hash_u32(sym ^ (lay * 0x9e3779b1U)) & BKT_MASK;
 
     for (c0 = (uint16_t)i; c0 != 0xffffU; c0 = next0_sl[c0]) {
       const uint8_t *ek = els0 + (size_t)c0 * SJ_TWEEN_ELEMENT_STRIDE;
-      if (*(const uint32_t *)(ek + 0x10) == sym &&
-          *(const uint32_t *)(ek + 0x00) == lay)
+      if (*(const uint32_t *)(ek + SJ_ANIM_ELEM_OFF_SYMBOL_HASH) == sym &&
+          *(const uint32_t *)(ek + SJ_ANIM_ELEM_OFF_LAYER_HASH) == lay)
         cnt0++;
     }
     for (c1 = head1_sl[b_sl]; c1 != 0xffffU; c1 = next1_sl[c1]) {
       const uint8_t *ek = els1 + (size_t)c1 * SJ_TWEEN_ELEMENT_STRIDE;
-      if (*(const uint32_t *)(ek + 0x10) == sym &&
-          *(const uint32_t *)(ek + 0x00) == lay)
+      if (*(const uint32_t *)(ek + SJ_ANIM_ELEM_OFF_SYMBOL_HASH) == sym &&
+          *(const uint32_t *)(ek + SJ_ANIM_ELEM_OFF_LAYER_HASH) == lay)
         cnt1++;
     }
 
@@ -620,8 +634,8 @@ static inline void sj_tween_interpolate_elements(float (*out_affine)[6],
       /* Unequal cardinality: hold entire (sym, lay) group static. */
       for (c0 = (uint16_t)i; c0 != 0xffffU; c0 = next0_sl[c0]) {
         const uint8_t *ek = els0 + (size_t)c0 * SJ_TWEEN_ELEMENT_STRIDE;
-        if (*(const uint32_t *)(ek + 0x10) == sym &&
-            *(const uint32_t *)(ek + 0x00) == lay) {
+        if (*(const uint32_t *)(ek + SJ_ANIM_ELEM_OFF_SYMBOL_HASH) == sym &&
+            *(const uint32_t *)(ek + SJ_ANIM_ELEM_OFF_LAYER_HASH) == lay) {
           done0[c0] = 1;
           sj_anim_element_decode_affine(ek, out_affine[c0]);
         }
@@ -638,16 +652,16 @@ static inline void sj_tween_interpolate_elements(float (*out_affine)[6],
       for (c0 = (uint16_t)i; c0 != 0xffffU; c0 = next0_sl[c0]) {
         const uint8_t *ek0 = els0 + (size_t)c0 * SJ_TWEEN_ELEMENT_STRIDE;
         uint32_t frm0;
-        if (*(const uint32_t *)(ek0 + 0x10) != sym ||
-            *(const uint32_t *)(ek0 + 0x00) != lay)
+        if (*(const uint32_t *)(ek0 + SJ_ANIM_ELEM_OFF_SYMBOL_HASH) != sym ||
+            *(const uint32_t *)(ek0 + SJ_ANIM_ELEM_OFF_LAYER_HASH) != lay)
           continue;
-        frm0 = *(const uint32_t *)(ek0 + 0x20);
+        frm0 = *(const uint32_t *)(ek0 + SJ_ANIM_ELEM_OFF_FRAME_NUM);
         for (c1 = head1_sl[b_sl]; c1 != 0xffffU; c1 = next1_sl[c1]) {
           if (!used1[c1]) {
             const uint8_t *ek1 = els1 + (size_t)c1 * SJ_TWEEN_ELEMENT_STRIDE;
-            if (*(const uint32_t *)(ek1 + 0x10) == sym &&
-                *(const uint32_t *)(ek1 + 0x00) == lay &&
-                *(const uint32_t *)(ek1 + 0x20) == frm0) {
+            if (*(const uint32_t *)(ek1 + SJ_ANIM_ELEM_OFF_SYMBOL_HASH) == sym &&
+                *(const uint32_t *)(ek1 + SJ_ANIM_ELEM_OFF_LAYER_HASH) == lay &&
+                *(const uint32_t *)(ek1 + SJ_ANIM_ELEM_OFF_FRAME_NUM) == frm0) {
               used1[c1] = 1;
               saved_used1[saved_count++] = c1;
               exact_matches++;
@@ -666,16 +680,16 @@ static inline void sj_tween_interpolate_elements(float (*out_affine)[6],
         for (c0 = (uint16_t)i; c0 != 0xffffU; c0 = next0_sl[c0]) {
           const uint8_t *ek0 = els0 + (size_t)c0 * SJ_TWEEN_ELEMENT_STRIDE;
           uint32_t frm0;
-          if (*(const uint32_t *)(ek0 + 0x10) != sym ||
-              *(const uint32_t *)(ek0 + 0x00) != lay)
+          if (*(const uint32_t *)(ek0 + SJ_ANIM_ELEM_OFF_SYMBOL_HASH) != sym ||
+              *(const uint32_t *)(ek0 + SJ_ANIM_ELEM_OFF_LAYER_HASH) != lay)
             continue;
-          frm0 = *(const uint32_t *)(ek0 + 0x20);
+          frm0 = *(const uint32_t *)(ek0 + SJ_ANIM_ELEM_OFF_FRAME_NUM);
           for (c1 = head1_sl[b_sl]; c1 != 0xffffU; c1 = next1_sl[c1]) {
             if (!used1[c1]) {
               const uint8_t *ek1 = els1 + (size_t)c1 * SJ_TWEEN_ELEMENT_STRIDE;
-              if (*(const uint32_t *)(ek1 + 0x10) == sym &&
-                  *(const uint32_t *)(ek1 + 0x00) == lay &&
-                  *(const uint32_t *)(ek1 + 0x20) == frm0) {
+              if (*(const uint32_t *)(ek1 + SJ_ANIM_ELEM_OFF_SYMBOL_HASH) == sym &&
+                  *(const uint32_t *)(ek1 + SJ_ANIM_ELEM_OFF_LAYER_HASH) == lay &&
+                  *(const uint32_t *)(ek1 + SJ_ANIM_ELEM_OFF_FRAME_NUM) == frm0) {
                 float a0[6], a1[6];
                 used1[c1] = 1;
                 done0[c0] = 1;
@@ -697,20 +711,21 @@ static inline void sj_tween_interpolate_elements(float (*out_affine)[6],
     c1 = head1_sl[b_sl];
     for (c0 = (uint16_t)i; c0 != 0xffffU; c0 = next0_sl[c0]) {
       const uint8_t *ek0 = els0 + (size_t)c0 * SJ_TWEEN_ELEMENT_STRIDE;
-      if (*(const uint32_t *)(ek0 + 0x10) != sym ||
-          *(const uint32_t *)(ek0 + 0x00) != lay)
+      if (*(const uint32_t *)(ek0 + SJ_ANIM_ELEM_OFF_SYMBOL_HASH) != sym ||
+          *(const uint32_t *)(ek0 + SJ_ANIM_ELEM_OFF_LAYER_HASH) != lay)
         continue;
       while (c1 != 0xffffU) {
         const uint8_t *ek1 = els1 + (size_t)c1 * SJ_TWEEN_ELEMENT_STRIDE;
-        if (*(const uint32_t *)(ek1 + 0x10) == sym &&
-            *(const uint32_t *)(ek1 + 0x00) == lay)
+        if (*(const uint32_t *)(ek1 + SJ_ANIM_ELEM_OFF_SYMBOL_HASH) == sym &&
+            *(const uint32_t *)(ek1 + SJ_ANIM_ELEM_OFF_LAYER_HASH) == lay)
           break;
         c1 = next1_sl[c1];
       }
       if (c1 != 0xffffU) {
         float a0[6], a1[6];
         const uint8_t *ek1 = els1 + (size_t)c1 * SJ_TWEEN_ELEMENT_STRIDE;
-        int same_frm = (*(const uint32_t *)(ek0 + 0x20) == *(const uint32_t *)(ek1 + 0x20));
+        int same_frm = (*(const uint32_t *)(ek0 + SJ_ANIM_ELEM_OFF_FRAME_NUM) ==
+                        *(const uint32_t *)(ek1 + SJ_ANIM_ELEM_OFF_FRAME_NUM));
         used1[c1] = 1;
         done0[c0] = 1;
         c1 = next1_sl[c1];

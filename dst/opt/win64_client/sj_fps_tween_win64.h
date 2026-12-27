@@ -3,8 +3,9 @@
 ** Native C++ Sub-Frame Animation Tweening (Opt 10).
 **
 ** Included inside dst/opt/win64_client/04_opt7_8_bloom_gles2_init.inc.
-** All target offsets & prologues are verified across builds 768736 / 768513 / 765779
-** via sj_fps_unlock_checks[] and sj_anim_tween_checks[] before patching.
+** All target offsets & prologues are verified across builds 768999 / 768736 /
+** 768513 / 765779 via sj_fps_unlock_checks[] and sj_anim_tween_checks[]
+** before patching.
 */
 #ifndef SJ_FPS_TWEEN_WIN64_H
 #define SJ_FPS_TWEEN_WIN64_H
@@ -183,7 +184,8 @@ static void sj_fps_sync_pacing(void *game_ptr, int explicit_request)
     g_fps_game_ptr = game_ptr;
 
   if (g_fps_game_ptr != NULL)
-    g_fps_is_netbook = (((const uint8_t *)g_fps_game_ptr)[0x1d4] != 0) ? 1 : 0;
+    g_fps_is_netbook =
+      (SJ_ABI_RD(uint8_t, g_fps_game_ptr, SJ_WCLI_WIN_OFF_GAME_NETBOOK_MODE) != 0) ? 1 : 0;
 
   active = sj_fps_compute_pacing(mode, g_fps_monitor_hz,
                                  g_fps_is_netbook, g_fps_is_minimized,
@@ -203,14 +205,14 @@ static void sj_fps_sync_pacing(void *game_ptr, int explicit_request)
 
   if (g_fps_installed && g_fps_game_ptr != NULL) {
     if (active) {
-      *(float *)((uint8_t *)g_fps_game_ptr + 0x1d0) = interval;
+      SJ_ABI_WR(float, g_fps_game_ptr, SJ_WCLI_WIN_OFF_GAME_FRAME_INTERVAL, interval);
       g_fps_ever_overridden = 1;
       g_fps_game_was_overridden = 1;
       g_fps_last_applied_netbook = g_fps_is_netbook;
     } else if (g_fps_game_was_overridden ||
                (g_fps_ever_overridden && g_fps_last_applied_netbook != g_fps_is_netbook)) {
-      *(float *)((uint8_t *)g_fps_game_ptr + 0x1d0) =
-          g_fps_is_netbook ? (1.0f / 30.0f) : (1.0f / 60.0f);
+      SJ_ABI_WR(float, g_fps_game_ptr, SJ_WCLI_WIN_OFF_GAME_FRAME_INTERVAL,
+                g_fps_is_netbook ? (1.0f / 30.0f) : (1.0f / 60.0f));
       g_fps_game_was_overridden = 0;
       g_fps_last_applied_netbook = g_fps_is_netbook;
     }
@@ -227,8 +229,8 @@ static void sj_fps_on_sim_update_gc(void *sim, lua_State *L)
   void *game;
   if (!g_fps_installed || !sim || !L)
     return;
-  /* Verified by sim_game_ptr_load in sj_fps_unlock_checks: [cSimulation+0xb8] = cGame*. */
-  game = *(void *const *)((const uint8_t *)sim + 0xb8);
+  /* Verified by sim_game_ptr_load in sj_fps_unlock_checks: [cSimulation + SJ_SIM_WIN_OFF_GAME_PTR] = cGame*. */
+  game = *SJ_ABI_PTR(void *const, sim, SJ_SIM_WIN_OFF_GAME_PTR);
   sj_fps_poll_window_state(0);
   sj_fps_sync_pacing(game, 0);
 }
@@ -569,34 +571,35 @@ static SjTweenScope *sj_tween_push_scope(const uint8_t *frame,
 
   if (a26 != 0) {
     /* Outer cRenderAnimData::Render -> DrawAnimFrame call:
-       a5 = render_anim + 0x140; a26 = anim_def->frames_begin. */
+       a5 = render_anim + SJ_WCLI_RANIM_OFF_HIDDEN_LAYERS; a26 = anim_def->frames_begin. */
     const uint8_t *render_anim;
     uintptr_t diff;
     if (a5 <= 0x10000UL || a26 <= 0x10000UL || (uintptr_t)frame < a26)
       return NULL;
-    render_anim = (const uint8_t *)(a5 - 0x140UL);
-    anim_def = *(const uint8_t *const *)(render_anim + 0xb0);
+    render_anim = (const uint8_t *)(a5 - SJ_WCLI_RANIM_OFF_HIDDEN_LAYERS);
+    anim_def = SJ_ABI_RD(const uint8_t *, render_anim, SJ_WCLI_RANIM_OFF_ANIM_DEF);
     if ((uintptr_t)anim_def <= 0x10000UL)
       return NULL;
-    frames_begin = *(const uintptr_t *)(anim_def + 0x08);
+    frames_begin = SJ_ABI_RD(uintptr_t, anim_def, SJ_WCLI_ADEF_OFF_FRAMES_BEGIN);
     if (frames_begin != a26)
       return NULL; /* Reject any non-standard caller whose a26 != frames_begin */
-    num_frames = *(const uint32_t *)(anim_def + 0x38);
+    num_frames = SJ_ABI_RD(uint32_t, anim_def, SJ_WCLI_ADEF_OFF_NUM_FRAMES);
     diff = (uintptr_t)frame - frames_begin;
     if (num_frames == 0 || (diff % SJ_TWEEN_FRAME_STRIDE) != 0)
       return NULL;
     curr_frame_idx = (uint32_t)(diff / SJ_TWEEN_FRAME_STRIDE);
     if (curr_frame_idx >= num_frames)
       return NULL;
-    anim_fps  = *(const float *)(anim_def + 0x10);
-    play_mode = *(const uint32_t *)(render_anim + 0xc0);
-    raw_time  = *(const float *)(render_anim + 0xc4);
-    drawable_key = *(const uintptr_t *)(render_anim + 0x128);
+    anim_fps  = SJ_ABI_RD(float, anim_def, SJ_WCLI_ADEF_OFF_FPS);
+    play_mode = SJ_ABI_RD(uint32_t, render_anim, SJ_WCLI_RANIM_OFF_PLAY_MODE);
+    raw_time  = SJ_ABI_RD(float, render_anim, SJ_WCLI_RANIM_OFF_RAW_TIME);
+    drawable_key = SJ_ABI_RD(uintptr_t, render_anim, SJ_WCLI_RANIM_OFF_DRAWABLE_KEY);
     if (drawable_key == 0)
       drawable_key = (uintptr_t)render_anim;
-    playback = sj_playback_sample(drawable_key, render_anim[0xc8], raw_time);
+    playback = sj_playback_sample(
+        drawable_key, SJ_ABI_RD(uint8_t, render_anim, SJ_WCLI_RANIM_OFF_WHILE_PAUSED), raw_time);
   } else {
-    /* Recursive child attachment call (`0x120`-byte child struct at a5 - 0x70). */
+    /* Recursive child attachment call (`0x120`-byte child struct at a5 - SJ_WCLI_CANIM_OFF_HIDDEN_LAYERS). */
     const uint8_t *child;
     SjTweenScope *parent_sc;
     uintptr_t diff;
@@ -604,14 +607,14 @@ static SjTweenScope *sj_tween_push_scope(const uint8_t *frame,
     if (ts->depth == 0 || a5 <= 0x10000UL || a8 <= 0x10000UL ||
         !a13 || !a14 || !a15 || (uint32_t)a25 != UINT32_MAX)
       return NULL;
-    child = (const uint8_t *)(a5 - 0x70UL);
-    if (*(const uintptr_t *)(child + 0x08) != a8)
+    child = (const uint8_t *)(a5 - SJ_WCLI_CANIM_OFF_HIDDEN_LAYERS);
+    if (SJ_ABI_RD(uintptr_t, child, SJ_WCLI_CANIM_OFF_BUILD) != a8)
       return NULL; /* Self-validate child->build == build */
-    anim_def = *(const uint8_t *const *)(child + 0x00);
+    anim_def = SJ_ABI_RD(const uint8_t *, child, SJ_WCLI_CANIM_OFF_ANIM_DEF);
     if ((uintptr_t)anim_def <= 0x10000UL)
       return NULL;
-    frames_begin = *(const uintptr_t *)(anim_def + 0x08);
-    num_frames   = *(const uint32_t *)(anim_def + 0x38);
+    frames_begin = SJ_ABI_RD(uintptr_t, anim_def, SJ_WCLI_ADEF_OFF_FRAMES_BEGIN);
+    num_frames   = SJ_ABI_RD(uint32_t, anim_def, SJ_WCLI_ADEF_OFF_NUM_FRAMES);
     if (frames_begin <= 0x10000UL || (uintptr_t)frame < frames_begin || num_frames == 0)
       return NULL;
     diff = (uintptr_t)frame - frames_begin;
@@ -620,9 +623,9 @@ static SjTweenScope *sj_tween_push_scope(const uint8_t *frame,
     curr_frame_idx = (uint32_t)(diff / SJ_TWEEN_FRAME_STRIDE);
     if (curr_frame_idx >= num_frames)
       return NULL;
-    anim_fps  = *(const float *)(anim_def + 0x10);
-    play_mode = *(const uint32_t *)(child + 0x10);
-    raw_time  = *(const float *)(child + 0x14);
+    anim_fps  = SJ_ABI_RD(float, anim_def, SJ_WCLI_ADEF_OFF_FPS);
+    play_mode = SJ_ABI_RD(uint32_t, child, SJ_WCLI_CANIM_OFF_PLAY_MODE);
+    raw_time  = SJ_ABI_RD(float, child, SJ_WCLI_CANIM_OFF_RAW_TIME);
     parent_sc = &ts->stack[ts->depth - 1U];
     /* Attachments have independent clocks but belong to the same UI/world
        render tree. Their synthetic keys are never component addresses. */
@@ -630,7 +633,7 @@ static SjTweenScope *sj_tween_push_scope(const uint8_t *frame,
                       ? 0.f : 1.f;
     playback.pending_pose = 0;
     {
-      uint16_t frame_range = *(const uint16_t *)(child + 0x11a);
+      uint16_t frame_range = SJ_ABI_RD(uint16_t, child, SJ_WCLI_CANIM_OFF_FRAME_RANGE);
       uint64_t csig = sj_tween_child_signature((uintptr_t)anim_def, a8,
                                                frame_range, (const float *)a14);
       uint32_t si, same_ord = 0;
@@ -661,8 +664,8 @@ static SjTweenScope *sj_tween_push_scope(const uint8_t *frame,
   sc->elem_count = 0;
   sc->build = (const void *)a8;
 
-  elements_base = *(const uint8_t *const *)(frame + 0x18);
-  elem_count    = *(const uint32_t *)(frame + 0x20);
+  elements_base = SJ_ABI_RD(const uint8_t *, frame, SJ_WCLI_AFRAME_OFF_ELEMS_PTR);
+  elem_count    = SJ_ABI_RD(uint32_t, frame, SJ_WCLI_AFRAME_OFF_ELEM_COUNT);
   if (!elements_base || elem_count == 0 || elem_count > SJ_TWEEN_MAX_ELEMENTS)
     return sc;
 
@@ -677,8 +680,8 @@ static SjTweenScope *sj_tween_push_scope(const uint8_t *frame,
   {
     const uint8_t *next_frame = (const uint8_t *)(frames_begin +
                                   (size_t)next_frame_idx * SJ_TWEEN_FRAME_STRIDE);
-    const uint8_t *next_elems = *(const uint8_t *const *)(next_frame + 0x18);
-    uint32_t next_count       = *(const uint32_t *)(next_frame + 0x20);
+    const uint8_t *next_elems = SJ_ABI_RD(const uint8_t *, next_frame, SJ_WCLI_AFRAME_OFF_ELEMS_PTR);
+    uint32_t next_count       = SJ_ABI_RD(uint32_t, next_frame, SJ_WCLI_AFRAME_OFF_ELEM_COUNT);
     if (!next_elems || next_count == 0)
       return sc;
     sj_tween_interpolate_elements(sc->affine,
@@ -735,7 +738,7 @@ static void sj_mesh_matrix_hook(float *out, const uint8_t *el,
       if (float_off2 &&
           (float_off2[0] != 0.0f || float_off2[1] != 0.0f ||
            !sj_isfinitef(float_off2[0]) || !sj_isfinitef(float_off2[1])) &&
-          *(const uint32_t *)(el + 0x10) == 0x64c0fbafU) {
+          SJ_ABI_RD(uint32_t, el, SJ_ANIM_ELEM_OFF_SYMBOL_HASH) == SJ_ANIM_FLOAT_FX_SYM_HASH) {
         float fx = float_off2[0];
         float fy = float_off2[1];
         out[3] += fx * out[0] + fy * out[1];
@@ -782,8 +785,8 @@ static const float *sj_tween_override_fastanim_bones(const float *orig_data,
       uint32_t idx = sc->elem_count - 1U - edi;
       const uint8_t *el = sc->elements_base + (size_t)idx * SJ_TWEEN_ELEMENT_STRIDE;
       const uint32_t *range = g_tween_mesh_symbol(
-          (void *)sc->build, (const void *)(el + 0x10),
-          *(const uint32_t *)(el + 0x20));
+          (void *)sc->build, SJ_ABI_CPTR(void, el, SJ_ANIM_ELEM_OFF_SYMBOL_HASH),
+          SJ_ABI_RD(uint32_t, el, SJ_ANIM_ELEM_OFF_FRAME_NUM));
       if (!range || range[3] == 0U)
         continue;
       memcpy(&sc->u_bones[out_bone * 8U], sc->affine[idx], 6U * sizeof(float));
@@ -820,7 +823,8 @@ static const uint8_t *sj_tween_prepare_scratch_fastanim(SjTweenScope *sc,
       sj_anim_element_encode_affine(
           dst_elems + (size_t)i * SJ_TWEEN_ELEMENT_STRIDE, sc->affine[i]);
     }
-    memcpy(sc->scratch_frame + 0x18, &dst_elems, sizeof(dst_elems));
+    memcpy(SJ_ABI_PTR(uint8_t, sc->scratch_frame, SJ_WCLI_AFRAME_OFF_ELEMS_PTR),
+           &dst_elems, sizeof(dst_elems));
     /* Update sc->elements_base so sj_mesh_matrix_hook also matches if FastAnim
        falls back internally to the per-element loop! */
     sc->elements_base = dst_elems;

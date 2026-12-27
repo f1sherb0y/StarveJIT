@@ -2,6 +2,14 @@
 
 Each `dst/opt/sj_dst_opt_*.c` is a thin **single-TU unity driver** that `#include`s ordered `.inc` slices below. Keeping all slices in one translation unit guarantees bit-identical `.text` machine code (preserving `static` globals, `static inline`/`always_inline`, `-fPIC` RIP-relative addressing, and `target("no-sse")` XMM purity).
 
+## Unified Cross-Platform ABI Layer & 19-Class `meta.inc` Offset Pipeline
+
+All Linux and Win64 engine optimizer slices share two authoritative ABI headers:
+
+- **`dst/opt/sj_dst_abi.h`** — Unified Klei C++ ABI, STL container & typed byte-offset accessor layer (`SJ_ABI_RD`, `SJ_ABI_WR`, `SJ_ABI_PTR`, `SJ_ABI_CPTR`, `sj_abi_rd_*`/`sj_abi_wr_*`), compile-time `_Static_assert`-verified GCC `libstdc++` vs MSVC 9.0 (VC9 x64) container layouts (`SjGccVec`/`SjMsvcProxyVec`, `SjGccRbTreeHeader`/`SjMsvcTreeHeader` + `SjMsvcMapNode16` `is_nil @ +0x29` + `sj_msvc_map16_{first,next}`, `SjGccSsoStr`/`SjMsvcSsoStr`), and shared Klei runtime headers (`SjLunaUserdata`, `SjLunaRegSysV`/`SjLunaRegMsvc`, `SjEntityProxy`, `SjComponentProxy`, `SjDstHashedString`, `SjDstTagSet`, `SjDstSpatialCell`).
+- **`dst/builds/<build>/meta.inc` (via `dst/builds/active_meta.inc`)** — Auto-generated, disassembler-verified field offsets across all supported DST builds (`768999`, `768736`, `768513`, `765779`) for the 19 core C++ classes (`cEntity`, `cTransformComponent`, `cPhysicsComponent`, `cAnimStateComponent`, `cDrawableAnim`, `cEntityManager`, `cNetworkComponent`, `cNetVar`, `cSoundEmitterComponent`, `cLightComponent`, `cFollowerComponent`, `cMiniMapEntityComponent`, `cUITransformComponent`, `SpatialHash`, `cSimulation`, `btRigidBody`, `btDiscreteDynamicsWorld`, `btBroadphaseProxy`, and `cWin64Client`), exposed as `SJ_<CLASS>_{LIN,WIN,}_OFF_<FIELD>`.
+- **`dst/opt/sj_dst_opt_win64_engine.h`** — Canonical public header for the **Unified Dual-Profile Win64 Engine** (`dst/opt/sj_dst_opt_win64_server.c` -> `dst/opt/win64_engine/`), which runs on **both** `dontstarve_steam_x64.exe` (Client / Self-Hosted / DSA) and `dontstarve_dedicated_server_nullrenderer_x64.exe` (Dedicated Server). `dst/opt/sj_dst_opt_win64_server.h` forwards cleanly to `sj_dst_opt_win64_engine.h` for 100% backward compatibility with existing callers and unit tests.
+
 ## Linux Dedicated Server (`dst/opt/sj_dst_opt_linux.c` -> `dst/opt/linux/`)
 
 | Slice | Lines | Opts / Subsystems |
@@ -31,33 +39,33 @@ Each `dst/opt/sj_dst_opt_*.c` is a thin **single-TU unity driver** that `#includ
 | `20b_entity_add_spawn_io.inc` | 2,569 | Opt 34B (`Entity:Add*`), Opt 36 (`SpawnPrefab`/`CreateEntity`), `mmap` ZIP/DiskFS |
 | `21_profiler_aba_init.inc` | 1,554 | Track 16B C++ sub-zone profiler, Round 34B installers, `lua_close` ABA hook, `sj_dst_opt_linux_init()` |
 
-## Win64 Unified Engine (`dst/opt/sj_dst_opt_win64_server.c` -> `dst/opt/win64_engine/`)
+## Win64 Unified Dual-Profile Engine (`dst/opt/sj_dst_opt_win64_server.c` / `sj_dst_opt_win64_engine.h` -> `dst/opt/win64_engine/`)
 
 | Slice | Lines | Opts / Subsystems |
 |---|---:|---|
-| `01_layouts_and_patch.inc` | 630 | MSVC x64 struct proofs, `g_srv_rvas`, safe Win64 detour/vtable infra |
+| `01_layouts_and_patch.inc` | 788 | `sj_dst_abi.h` + `meta.inc` MSVC x64 ABI proofs, `SJ_WIN_*_OFF_*` sub-struct layouts, `g_srv_rvas`, safe Win64 detour/vtable infra |
 | `02_bullet_core_and_math.inc` | 1,099 | Opt 1A/D/E (Bullet adj/substep/slab), Opt 2/28 (JIT budget), Opt 3 (Mat4), Opt 4/32 (`StringHash`) |
-| `03_entity_and_spatial.inc` | 1,824 | Opt 5 (`PostUpdateComponents`), Opt 6 (`GetEntityByGUID`), Opt 7/8/26 (`SpatialHash`/`FindEntities` v5) |
-| `04_luna_thunks.inc` | 813 | Opt 9 v3 (Zero-Lua-API 33 `Luna<T>::thunk` cached-MT dispatch + Opt 27) |
-| `05_db_core_leaves.inc` | 1,665 | Opt 10 core Win64 Direct-Bridge leaves + Opt 64A/62A kernels |
-| `06_db_ext_leaves.inc` | 1,952 | Guarded Physics/Entity/Wave 3–12 Direct-Bridge leaves + STARVEJIT-31 guards |
+| `03_entity_and_spatial.inc` | 1,909 | Opt 5 (`PostUpdateComponents`), Opt 6 (`GetEntityByGUID`), Opt 7/8/26 (`SpatialHash`/`FindEntities` v5) |
+| `04_luna_thunks.inc` | 790 | Opt 9 v3 (Zero-Lua-API 33 `Luna<T>::thunk` cached-MT dispatch + Opt 27) |
+| `05_db_core_leaves.inc` | 1,699 | Opt 10 core Win64 Direct-Bridge leaves + Opt 64A/62A kernels |
+| `06_db_ext_leaves.inc` | 1,995 | Guarded Physics/Entity/Wave 3–12 Direct-Bridge leaves + STARVEJIT-31 guards |
 | `07_db_register.inc` | 903 | `sj_dst_opt_win64_server_register_direct()` spec tables & registration |
-| `08_zip_anim_proxies.inc` | 1,352 | Opt 11 (Win32 mmap ZIP), Opt 12 (`FindBuild`/`FindAnim`), Opt 13 (9 fast C++ proxies) |
-| `09_rm3_and_netvars.inc` | 1,415 | Opt 14 (RM3 v4 11-class clean-entity skip), Opt 15 (`Update`/`WallUpdate`), Opt 16 (`nv-lua-set-fast`) |
-| `10_bullet_pipeline_and_vismask.inc` | 1,932 | Opt 17–22 (Bullet pipeline), Opt 23 (`RM3::SetVisibilityMask`) |
-| `11_epochs_and_init.inc` | 667 | Opt 26 mutation-safe epoch hooks, client coordination, unified `sj_dst_opt_win64_engine_init()` |
+| `08_zip_anim_proxies.inc` | 1,400 | Opt 11 (Win32 mmap ZIP), Opt 12 (`FindBuild`/`FindAnim`), Opt 13 (9 fast C++ proxies) |
+| `09_rm3_and_netvars.inc` | 1,450 | Opt 14 (RM3 v4 11-class clean-entity skip + `0x1c1=0x02` re-arm), Opt 15 (`Update`/`WallUpdate`), Opt 16 (`nv-lua-set-fast`) |
+| `10_bullet_pipeline_and_vismask.inc` | 2,046 | Opt 17–22 (Bullet pipeline), Opt 23 (`RM3::SetVisibilityMask`) |
+| `11_epochs_and_init.inc` | 735 | Opt 26 mutation-safe epoch hooks, client coordination, unified `sj_dst_opt_win64_engine_init()` |
 
 ## Win64 Client-Only (`dst/opt/sj_dst_opt_win64.c` -> `dst/opt/win64_client/`)
 
 | Slice | Lines | Opts / Subsystems |
 |---|---:|---|
-| `01_host_kernels.inc`, `sj_fps_tween_kernels.h` | 1,648 | Host-runnable pure-C unit kernels (Bullet adj, Opt 7 BloomCull, Opt 8 UniformCache, Opt 9A, Opt 9/10 FPS & polar-affine tweening) |
-| `02_client_hooks_base.inc` | 281 | Per-build client data, detour/trampoline patcher, shared Win64 client hook state |
-| `03_opt3_netpace.inc` | 1,522 | Opt 3 (`OnFramePacket` strictly-FIFO NetPace + `PhysDefer` frame-budgeted Bullet wake) |
-| `04_opt7_8_bloom_gles2_init.inc`, `sj_fps_tween_win64.h` | 2,172 | Opt 7 (Bloom occluder culling), Opt 8 (GLES2 uniform cache + bone trim), Opt 9 (FPS unlock + EGL VSync + adaptive budgets), Opt 10 (C++ sub-frame animation tweening), `sj_dst_opt_win64_install()` |
-| `sj_anim_playback_win64.h` | 173 | Opt 10 playback controls and pause handling |
-| `sj_anim_mesh_win64.h` | 1,509 | Opt-in mesh cache, symbol effects and child draws |
-| `sj_anim_mesh_gl_win64.h` | 324 | GL buffers, shaders and saved rendering state |
+| `01_host_kernels.inc`, `sj_fps_tween_kernels.h` | 1,669 | Host-runnable pure-C unit kernels (Bullet adj, Opt 7 BloomCull, Opt 8 UniformCache, Opt 9A, Opt 9/10 FPS & polar-affine tweening) |
+| `02_client_hooks_base.inc` | 425 | `sj_dst_abi.h` + `SJ_WCLI_*` client sub-struct layouts, per-build client RVAs, detour/trampoline patcher, shared hook state |
+| `03_opt3_netpace.inc` | 1,525 | Opt 3 (`OnFramePacket` strictly-FIFO NetPace + `PhysDefer` frame-budgeted Bullet wake) |
+| `04_opt7_8_bloom_gles2_init.inc`, `sj_fps_tween_win64.h` | 2,184 | Opt 7 (Bloom occluder culling), Opt 8 (GLES2 uniform cache + bone trim), Opt 9 (FPS unlock + EGL VSync + adaptive budgets), Opt 10 (C++ sub-frame animation tweening), `sj_dst_opt_win64_install()` |
+| `sj_anim_playback_win64.h` | 177 | Opt 10 playback controls and pause handling |
+| `sj_anim_mesh_win64.h` | 1,548 | Opt-in mesh cache, symbol effects and child draws |
+| `sj_anim_mesh_gl_win64.h` | 325 | GL buffers, shaders and saved rendering state |
 | `sj_anim_stencil_win64.h` | 899 | Stencil and optional whole-object opacity passes |
 
 Each supported build has its own client bindings in `dst/builds/<build>/win64_client.inc`. The shared Windows entry selects one matching role and build. The cache and renderbuffer cleanup are independently opt-in. See [client options](../../docs/env-vars.md).

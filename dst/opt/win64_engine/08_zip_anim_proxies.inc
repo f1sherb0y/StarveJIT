@@ -552,9 +552,8 @@ static void *sj_srv_find_build_fast(void *mgr, const SjMsvcHashedString *hs, uin
 static void *sj_srv_find_build_fast(void *mgr, const SjMsvcHashedString *hs)
 #endif
 {
-  const uint8_t *m = (const uint8_t *)mgr;
-  const SjMsvcBuildEntry *beg = *(const SjMsvcBuildEntry *const *)(m + 0xe0);
-  const SjMsvcBuildEntry *end = *(const SjMsvcBuildEntry *const *)(m + 0xe8);
+  const SjMsvcBuildEntry *beg = SJ_ABI_RD(const SjMsvcBuildEntry *, mgr, SJ_WIN_ANIMMGR_OFF_BUILDS_BEGIN);
+  const SjMsvcBuildEntry *end = SJ_ABI_RD(const SjMsvcBuildEntry *, mgr, SJ_WIN_ANIMMGR_OFF_BUILDS_END);
   uint32_t hash = hs->hash;
   int hit = 0;
   void *res = sj_srv_anim_cache_lookup_build(mgr, beg, end, hash, &hit);
@@ -589,9 +588,8 @@ static void *sj_srv_find_anim_fast(void *mgr, const SjMsvcHashedString *bank,
                                    const SjMsvcHashedString *anim, int32_t facing)
 #endif
 {
-  const uint8_t *m = (const uint8_t *)mgr;
-  const SjMsvcBankEntry *beg = *(const SjMsvcBankEntry *const *)(m + 0xc0);
-  const SjMsvcBankEntry *end = *(const SjMsvcBankEntry *const *)(m + 0xc8);
+  const SjMsvcBankEntry *beg = SJ_ABI_RD(const SjMsvcBankEntry *, mgr, SJ_WIN_ANIMMGR_OFF_BANKS_BEGIN);
+  const SjMsvcBankEntry *end = SJ_ABI_RD(const SjMsvcBankEntry *, mgr, SJ_WIN_ANIMMGR_OFF_BANKS_END);
   uint32_t bh = bank->hash, ah = anim->hash;
   int hit = 0;
   const SjMsvcAnimEntry *ae = sj_srv_anim_cache_lookup_anim(mgr, beg, end, bh, ah, &hit);
@@ -748,7 +746,7 @@ static int sj_srv_map_get_tcoords_hook(void *proxy, lua_State *L)
   TValue *top  = L->top;
   if ((top - base) >= 3 &&
       tvisnumber(&base[0]) && tvisnumber(&base[1]) && tvisnumber(&base[2])) {
-    void *map = *(void **)((uint8_t *)proxy + 0x08);
+    void *map = ((const SjComponentProxy *)proxy)->comp;
     if (map) {
       float pos[3], out[2];
       pos[0] = (float)numberVnum(&base[0]);
@@ -772,7 +770,7 @@ static int sj_srv_map_get_txy_hook(void *proxy, lua_State *L)
   TValue *top  = L->top;
   if ((top - base) >= 3 &&
       tvisnumber(&base[0]) && tvisnumber(&base[1]) && tvisnumber(&base[2])) {
-    void *map = *(void **)((uint8_t *)proxy + 0x08);
+    void *map = ((const SjComponentProxy *)proxy)->comp;
     if (map) {
       float pos[3];
       int32_t tx = 0, ty = 0;
@@ -851,7 +849,7 @@ static int sj_srv_ent_has_multitag_fast(void *proxy, lua_State *L,
       return orig(proxy, L);
     }
   }
-  ts = (const SjMsvcTagSet *)(ent + 0x150);
+  ts = SJ_ABI_CPTR(SjMsvcTagSet, ent, SJ_ENT_WIN_OFF_TAGSET);
   lua_pushboolean(L, sj_srv_tagset_match_multi(ts->data, ts->count, q,
                                                (size_t)nargs, require_all));
   return 1;
@@ -900,11 +898,11 @@ static int sj_srv_ent_set_parent_hook(void *proxy, lua_State *L)
   }
   if (tvisudata(L->base)) {
     GCudata *ud = udataV(L->base);
-    if (ud->len >= 0x18u) {
-      const uint8_t *payload = (const uint8_t *)uddata(ud);
-      if (*(void *const *)(payload + 0x08) ==
+    if (ud->len >= sizeof(SjLunaUserdata)) {
+      const SjLunaUserdata *lud = (const SjLunaUserdata *)uddata(ud);
+      if ((const void *)lud->class_tag ==
           (const void *)(g_srv_base + g_srv_rvas->luna[SJ_WIN64_LUNA_ENTITY].tag_rva)) {
-        void *parent_proxy = *(void *const *)(payload + 0x00);
+        void *parent_proxy = lud->obj;
         if (parent_proxy) {
           uint8_t *parent_ent = sj_srv_ent_resolve(parent_proxy);
           if (parent_ent) {
@@ -1010,7 +1008,7 @@ static int sj_srv_pf_isclear_hook(void *proxy, lua_State *L)
   p2[1] = (float)numV(L->base + 4);
   p2[2] = (float)numV(L->base + 5);
 
-  pf = *(void **)((uint8_t *)proxy + 0x08);
+  pf = ((const SjComponentProxy *)proxy)->comp;
   if (!pf)
     return g_srv_orig_pf_isclear(proxy, L);
   ((w2t_fn)(g_srv_base + g_srv_rvas->proxies.pf_world_to_tile))(pf, p1, &t1[1]);
@@ -1041,7 +1039,7 @@ static void *sj_srv_dir_sim_find_entities_reg(void *sim_proxy, lua_State *L,
   if (!g_srv_direct_findent_reg_ok || !sim_proxy || !L || g_srv_fereg_in_use)
     return NULL;
   sim = *(uint8_t **)sim_proxy;
-  em  = sim ? *(uint8_t **)(sim + 0x78) : NULL;
+  em  = sim ? *SJ_ABI_PTR(uint8_t *const, sim, SJ_SIM_WIN_OFF_ENTITY_MGR) : NULL;
   if (!em)
     return NULL;
   if (g_srv_lua_cache_g != G(L))
@@ -1090,7 +1088,7 @@ static void *sj_srv_dir_sim_find_entities_reg(void *sim_proxy, lua_State *L,
     TValue *arr = tvref(out_t->array);
     uint32_t out_i = 1u;
     for (i = 0u; i < count; i++) {
-      uint32_t guid = *(const uint32_t *)((const uint8_t *)ents[i] + 0x08);
+      uint32_t guid = SJ_ABI_RD(uint32_t, ents[i], SJ_ENT_WIN_OFF_GUID);
       cTValue *value = sj_lj_tab_getu32_fast(et, guid);
       if (value && !tvisnil(value))
         arr[out_i++].u64 = value->u64;
@@ -1169,7 +1167,7 @@ static int sj_srv_sim_find_ents_reg_hook(void *proxy, lua_State *L)
     return g_srv_orig_find_ents_reg(proxy, L);
   }
   sim = *(uint8_t **)proxy;
-  em  = sim ? *(uint8_t **)(sim + 0x78) : NULL;
+  em  = sim ? *SJ_ABI_PTR(uint8_t *const, sim, SJ_SIM_WIN_OFF_ENTITY_MGR) : NULL;
   if (!em || g_srv_fereg_in_use)
     return g_srv_orig_find_ents_reg(proxy, L);
 
@@ -1204,7 +1202,7 @@ static int sj_srv_sim_find_ents_reg_hook(void *proxy, lua_State *L)
     if (guids) {
       void **ents = g_srv_fereg_vec.begin;
       for (i = 0u; i < count; i++)
-        guids[i] = *(const uint32_t *)((const uint8_t *)ents[i] + 0x08);
+        guids[i] = SJ_ABI_RD(uint32_t, ents[i], SJ_ENT_WIN_OFF_GUID);
     }
   }
   g_srv_fereg_vec.end = g_srv_fereg_vec.begin;

@@ -112,12 +112,12 @@ SJ_SRV_API int sj_srv_pu_can_use_entity_driven(const uint8_t *const *pools_beg,
     int already = 0, ti;
 
     if (!pool) continue;
-    if (pool[0x50] != 0u) {
-      it  = *(void *const *const *)(pool + 0x30);
-      end = *(void *const *const *)(pool + 0x38);
+    if (pool[SJ_WIN_CPOOL_OFF_IS_SPLIT] != 0u) {
+      it  = *SJ_ABI_PTR(void *const *const, pool, SJ_WIN_CPOOL_OFF_ACTIVE_BEGIN);
+      end = *SJ_ABI_PTR(void *const *const, pool, SJ_WIN_CPOOL_OFF_ACTIVE_END);
     } else {
-      it  = *(void *const *const *)(pool + 0x10);
-      end = *(void *const *const *)(pool + 0x18);
+      it  = *SJ_ABI_PTR(void *const *const, pool, SJ_WIN_CPOOL_OFF_ALL_BEGIN);
+      end = *SJ_ABI_PTR(void *const *const, pool, SJ_WIN_CPOOL_OFF_ALL_END);
     }
     if (!it || it >= end)
       continue;
@@ -125,11 +125,11 @@ SJ_SRV_API int sj_srv_pu_can_use_entity_driven(const uint8_t *const *pools_beg,
     if (!c0) return 0;
     vt0 = *(const void *const *)c0;
     if (!vt0) return 0;
-    fn0 = ((void *const *)vt0)[4]; /* +0x20: Component::PostUpdate */
+    fn0 = ((void *const *)vt0)[4]; /* vtbl[4]: Component::PostUpdate */
     if (fn0 == noop_fn)
       continue;
-    /* Only fast-path unsplit SoundEmitter / Follower pools (pool[0x50] == 0). */
-    if (pool[0x50] != 0u)
+    /* Only fast-path unsplit SoundEmitter / Follower pools (is_split == 0). */
+    if (pool[SJ_WIN_CPOOL_OFF_IS_SPLIT] != 0u)
       return 0;
     if (vt0 != se_vtbl && vt0 != fol_vtbl)
       return 0;
@@ -164,8 +164,8 @@ static void sj_srv_post_update_components(void *mgr, const SjMsvcPtrVec *filter)
   size_t fcnt = 0;
 
   m[SJ_EM_WIN_OFF_SLEEP_ON] = 0;
-  pool_it = *(void ***)(m + 0xa0);
-  if (pool_it == *(void ***)(m + 0xa8)) {
+  pool_it = *SJ_ABI_PTR(void **const, m, SJ_EM_WIN_OFF_POST_UPDATE_LISTS_BEGIN);
+  if (pool_it == *SJ_ABI_PTR(void **const, m, SJ_EM_WIN_OFF_POST_UPDATE_LISTS_END)) {
     m[SJ_EM_WIN_OFF_SLEEP_ON] = 1;
     return;
   }
@@ -185,8 +185,8 @@ static void sj_srv_post_update_components(void *mgr, const SjMsvcPtrVec *filter)
       const void *targets[2] = { NULL, NULL };
       int n_targets = 0;
       if (sj_srv_pu_can_use_entity_driven(
-              *(const uint8_t *const *const *)(m + 0xa0),
-              *(const uint8_t *const *const *)(m + 0xa8),
+              SJ_ABI_RD(const uint8_t *const *, m, SJ_EM_WIN_OFF_POST_UPDATE_LISTS_BEGIN),
+              SJ_ABI_RD(const uint8_t *const *, m, SJ_EM_WIN_OFF_POST_UPDATE_LISTS_END),
               fn0, noop_fn, se_vtbl, fol_vtbl, targets, &n_targets)) {
         int ti;
         fbegin = fb0;
@@ -203,18 +203,18 @@ static void sj_srv_post_update_components(void *mgr, const SjMsvcPtrVec *filter)
             int dup = 0;
             uint8_t *const *cb;
             uint8_t *const *ce;
-            if (!ent || *(const uint32_t *)(ent + 0x08) == 0xffffffffu) continue;
+            if (!ent || SJ_ABI_RD(uint32_t, ent, SJ_ENT_WIN_OFF_GUID) == 0xffffffffu) continue;
             for (dj = 0u; dj < fi; dj++) {
               if (fbegin[dj] == (void *)ent) { dup = 1; break; }
             }
             if (dup) continue;
-            cb = *(uint8_t *const *const *)(ent + 0x100);
-            ce = *(uint8_t *const *const *)(ent + 0x108);
+            cb = *SJ_ABI_PTR(uint8_t *const *const, ent, SJ_ENT_WIN_OFF_COMPS_BEGIN);
+            ce = *SJ_ABI_PTR(uint8_t *const *const, ent, SJ_ENT_WIN_OFF_COMPS_END);
             for (; cb < ce; cb++) {
               uint8_t *comp = *cb;
               if (comp && *(const void *const *)comp == tvtbl) {
-                /* Follower::PostUpdate (0x0aaaa0) early-outs if [comp+0x60]==NULL. */
-                if (is_fol && *(const void *const *)(comp + 0x60) == NULL)
+                /* Follower::PostUpdate early-outs if mOwnerTransform == NULL. */
+                if (is_fol && SJ_ABI_RD(const void *, comp, SJ_FOLLOWER_WIN_OFF_OWNER_TRANSFORM) == NULL)
                   continue;
                 pfn(comp);
                 if (filter->begin != fbegin || filter->end != fend) {
@@ -242,28 +242,28 @@ static void sj_srv_post_update_components(void *mgr, const SjMsvcPtrVec *filter)
     }
   }
 
-  for (; pool_it != *(void ***)(m + 0xa8); pool_it++) {
+  for (; pool_it != *SJ_ABI_PTR(void **const, m, SJ_EM_WIN_OFF_POST_UPDATE_LISTS_END); pool_it++) {
     uint8_t *pool = (uint8_t *)(*pool_it);
     void **it, **end;
 
-    if (pool[0x50] != 0) {
-      it  = *(void ***)(pool + 0x30);
-      end = *(void ***)(pool + 0x38);
+    if (pool[SJ_WIN_CPOOL_OFF_IS_SPLIT] != 0) {
+      it  = *SJ_ABI_PTR(void **const, pool, SJ_WIN_CPOOL_OFF_ACTIVE_BEGIN);
+      end = *SJ_ABI_PTR(void **const, pool, SJ_WIN_CPOOL_OFF_ACTIVE_END);
     } else {
-      it  = *(void ***)(pool + 0x10);
-      end = *(void ***)(pool + 0x18);
+      it  = *SJ_ABI_PTR(void **const, pool, SJ_WIN_CPOOL_OFF_ALL_BEGIN);
+      end = *SJ_ABI_PTR(void **const, pool, SJ_WIN_CPOOL_OFF_ALL_END);
     }
 
     for (; it != end; it++) {
       uint8_t *comp = (uint8_t *)(*it);
       void *const *vtbl = *(void *const *const *)comp;
-      void *fn = vtbl[4]; /* +0x20: Component::PostUpdate */
+      void *fn = vtbl[4]; /* vtbl[4]: Component::PostUpdate */
 
       if (fn == noop_fn)
         continue;
 
       if (filter) {
-        uintptr_t ent = *(const uintptr_t *)(comp + 0x18);
+        uintptr_t ent = SJ_ABI_RD(uintptr_t, comp, SJ_WIN_COMP_OFF_OWNER_ENT);
         int found = 0;
         if (fcnt <= 4) {
           size_t k;
@@ -365,7 +365,7 @@ SJ_SRV_API void *sj_srv_search_entity_vec(uint8_t *const *begin,
 
   while (lo < hi) {
     size_t mid = lo + ((hi - lo) >> 1);
-    uint32_t g = *(const uint32_t *)(begin[mid] + 0x08);
+    uint32_t g = SJ_ABI_RD(uint32_t, begin[mid], SJ_ENT_WIN_OFF_GUID);
     if (g < guid)
       lo = mid + 1;
     else
@@ -373,7 +373,7 @@ SJ_SRV_API void *sj_srv_search_entity_vec(uint8_t *const *begin,
   }
   if (lo < (size_t)(end - begin)) {
     uint8_t *ent = begin[lo];
-    if (*(const uint32_t *)(ent + 0x08) == guid)
+    if (SJ_ABI_RD(uint32_t, ent, SJ_ENT_WIN_OFF_GUID) == guid)
       return ent;
   }
   return NULL;
@@ -382,14 +382,14 @@ SJ_SRV_API void *sj_srv_search_entity_vec(uint8_t *const *begin,
 static void *sj_srv_get_entity_by_guid(const void *mgr, uint32_t guid)
 {
   const uint8_t *m = (const uint8_t *)mgr;
-  uint8_t *const *b1 = *(uint8_t *const *const *)(m + 0xe0);
-  uint8_t *const *e1 = *(uint8_t *const *const *)(m + 0xe8);
+  uint8_t *const *b1 = *SJ_ABI_PTR(uint8_t *const *const, m, SJ_EM_WIN_OFF_ENTS_BEGIN);
+  uint8_t *const *e1 = *SJ_ABI_PTR(uint8_t *const *const, m, SJ_EM_WIN_OFF_ENTS_END);
   void *ent = sj_srv_search_entity_vec(b1, e1, guid);
   if (ent)
     return ent;
   {
-    uint8_t *const *b2 = *(uint8_t *const *const *)(m + 0x120);
-    uint8_t *const *e2 = *(uint8_t *const *const *)(m + 0x128);
+    uint8_t *const *b2 = *SJ_ABI_PTR(uint8_t *const *const, m, SJ_EM_WIN_OFF_NEW_ENTS_BEGIN);
+    uint8_t *const *e2 = *SJ_ABI_PTR(uint8_t *const *const, m, SJ_EM_WIN_OFF_NEW_ENTS_END);
     return sj_srv_search_entity_vec(b2, e2, guid);
   }
 }
@@ -876,10 +876,10 @@ SJ_SRV_API size_t sj_srv_fe_scan_cells_raw(const SjMsvcSpatialCell *cells_beg,
                 continue;
               {
                 const uint8_t *ent = pe->ent;
-                if (ent[0x20c] != 0u)
+                if (ent[SJ_ENT_WIN_OFF_RETIRED] != 0u)
                   continue;
                 if (has_must_or_oneof || (n_cant != 0u && (eff_bloom & cant_mask) != 0ULL)) {
-                  const SjMsvcTagSet *ets = (const SjMsvcTagSet *)(ent + 0x150);
+                  const SjMsvcTagSet *ets = SJ_ABI_CPTR(SjMsvcTagSet, ent, SJ_ENT_WIN_OFF_TAGSET);
                   uint32_t n_cant_eff = ((eff_bloom & cant_mask) == 0ULL) ? 0u : n_cant;
                   if (!sj_srv_find_ent_match_tags_sse2(ets->data, ets->count,
                                                        must, n_must, cant, n_cant_eff,
@@ -909,16 +909,16 @@ SJ_SRV_API size_t sj_srv_fe_scan_cells_raw(const SjMsvcSpatialCell *cells_beg,
             uint32_t pi;
             for (pi = 0u; pi < cnt; pi++) {
               const uint8_t *ent = (const uint8_t *)ebeg[pi];
-              const SjMsvcTagSet *ets = (const SjMsvcTagSet *)(ent + 0x150);
-              float ex = *(const float *)(ent + 0x200);
-              float ey = *(const float *)(ent + 0x204);
-              float ez = *(const float *)(ent + 0x208);
-              uint32_t eguid = *(const uint32_t *)(ent + 0x08);
+              const SjMsvcTagSet *ets = SJ_ABI_CPTR(SjMsvcTagSet, ent, SJ_ENT_WIN_OFF_TAGSET);
+              float ex = SJ_ABI_RD(float, ent, SJ_ENT_WIN_OFF_CACHED_POS_X);
+              float ey = SJ_ABI_RD(float, ent, SJ_ENT_WIN_OFF_CACHED_POS_Y);
+              float ez = SJ_ABI_RD(float, ent, SJ_ENT_WIN_OFF_CACHED_POS_Z);
+              uint32_t eguid = SJ_ABI_RD(uint32_t, ent, SJ_ENT_WIN_OFF_GUID);
               uint64_t bloom = sj_srv_fe_tags_bloom_mask(ets->data, ets->count);
               if (pi + 4u < cnt) {
                 const uint8_t *e4 = (const uint8_t *)ebeg[pi + 4u];
-                __builtin_prefetch(e4 + 0x200, 0, 1);
-                __builtin_prefetch(e4 + 0x150, 0, 1);
+                __builtin_prefetch(SJ_ABI_CPTR(uint8_t, e4, SJ_ENT_WIN_OFF_CACHED_POS_X), 0, 1);
+                __builtin_prefetch(SJ_ABI_CPTR(uint8_t, e4, SJ_ENT_WIN_OFF_TAGSET), 0, 1);
               }
               pitems[pi].x = ex;
               pitems[pi].y = ey;
@@ -926,7 +926,7 @@ SJ_SRV_API size_t sj_srv_fe_scan_cells_raw(const SjMsvcSpatialCell *cells_beg,
               pitems[pi].guid = eguid;
               pitems[pi].bloom64 = bloom;
               pitems[pi].ent = ent;
-              if (ent[0x20c] == 0u) {
+              if (ent[SJ_ENT_WIN_OFF_RETIRED] == 0u) {
                 float dx = qx - ex;
                 float dy = qy - ey;
                 float dz = qz - ez;
@@ -967,22 +967,22 @@ SJ_SRV_API size_t sj_srv_fe_scan_cells_raw(const SjMsvcSpatialCell *cells_beg,
           const uint8_t *ent = (const uint8_t *)(*it);
           float dx, dy, dz, d2;
           const SjMsvcTagSet *ets;
-          if (ent[0x20c] != 0u)
+          if (ent[SJ_ENT_WIN_OFF_RETIRED] != 0u)
             continue;
-          dx = qx - *(const float *)(ent + 0x200);
-          dy = qy - *(const float *)(ent + 0x204);
-          dz = qz - *(const float *)(ent + 0x208);
+          dx = qx - SJ_ABI_RD(float, ent, SJ_ENT_WIN_OFF_CACHED_POS_X);
+          dy = qy - SJ_ABI_RD(float, ent, SJ_ENT_WIN_OFF_CACHED_POS_Y);
+          dz = qz - SJ_ABI_RD(float, ent, SJ_ENT_WIN_OFF_CACHED_POS_Z);
           d2 = dx * dx + dy * dy + dz * dz;
           if (!(d2 <= r2))
             continue;
-          ets = (const SjMsvcTagSet *)(ent + 0x150);
+          ets = SJ_ABI_CPTR(SjMsvcTagSet, ent, SJ_ENT_WIN_OFF_TAGSET);
           if (!sj_srv_find_ent_match_tags_sse2(ets->data, ets->count,
                                                must, n_must, cant, n_cant,
                                                oneof, n_oneof))
             continue;
           if (total < max_items) {
             out_items[total].dist2 = d2;
-            out_items[total].guid = *(const uint32_t *)(ent + 0x08);
+            out_items[total].guid = SJ_ABI_RD(uint32_t, ent, SJ_ENT_WIN_OFF_GUID);
           }
           total++;
         }
@@ -1011,15 +1011,15 @@ static inline int sj_srv_spatial_visit_cell(const SjMsvcSpatialCell *cell,
       const uint8_t *ent = (const uint8_t *)ent_p;
       float dx, dy, dz, d2;
       const SjMsvcTagSet *ets;
-      if (ent[0x20c] != 0u)
+      if (ent[SJ_ENT_WIN_OFF_RETIRED] != 0u)
         continue;
-      dx = px - *(const float *)(ent + 0x200);
-      dy = py - *(const float *)(ent + 0x204);
-      dz = pz - *(const float *)(ent + 0x208);
+      dx = px - SJ_ABI_RD(float, ent, SJ_ENT_WIN_OFF_CACHED_POS_X);
+      dy = py - SJ_ABI_RD(float, ent, SJ_ENT_WIN_OFF_CACHED_POS_Y);
+      dz = pz - SJ_ABI_RD(float, ent, SJ_ENT_WIN_OFF_CACHED_POS_Z);
       d2 = dx * dx + dy * dy + dz * dz;
       if (!(d2 <= r2))
         continue;
-      ets = (const SjMsvcTagSet *)(ent + 0x150);
+      ets = SJ_ABI_CPTR(SjMsvcTagSet, ent, SJ_ENT_WIN_OFF_TAGSET);
       if (!sj_srv_find_ent_match_tags_sse2(ets->data, ets->count,
                                            must_d, must_n,
                                            cant_d, cant_n,
@@ -1063,7 +1063,7 @@ static void sj_srv_spatial_query_impl(void *sh, const float *center2,
 
   if (!s || !center2)
     return;
-  cell_sz = *(const float *)(s + 0x38);
+  cell_sz = SJ_ABI_RD(float, s, SJ_SH_WIN_OFF_CELL_SIZE);
   cx0 = center2[0];
   cz0 = center2[1];
   /* 2A-09: Finite/NaN entry guard and representable int32 bounds check before cast. */
@@ -1085,8 +1085,8 @@ static void sj_srv_spatial_query_impl(void *sh, const float *center2,
   max_cz = (int32_t)f_z1;
   if (min_cx > max_cx || min_cz > max_cz)
     return;
-  cbegin = *(const SjMsvcSpatialCell *const *)(s + 0x08);
-  cend   = *(const SjMsvcSpatialCell *const *)(s + 0x10);
+  cbegin = SJ_ABI_RD(const SjMsvcSpatialCell *, s, SJ_SH_WIN_OFF_CELLS_BEGIN);
+  cend   = SJ_ABI_RD(const SjMsvcSpatialCell *, s, SJ_SH_WIN_OFF_CELLS_END);
   if (!cbegin || cbegin >= cend)
     return;
   skip_circle_test = (cell_sz > radius * 2.0f);
@@ -1094,12 +1094,12 @@ static void sj_srv_spatial_query_impl(void *sh, const float *center2,
 
   if (use_sse2_vis) {
     const uint8_t *c = (const uint8_t *)ctx;
-    const SjMsvcTagSet *ts_must  = *(const SjMsvcTagSet *const *)(c + 0x08);
-    const SjMsvcTagSet *ts_oneof = *(const SjMsvcTagSet *const *)(c + 0x10);
-    const SjMsvcTagSet *ts_cant  = *(const SjMsvcTagSet *const *)(c + 0x18);
-    const float *pos = *(const float *const *)(c + 0x28);
-    results = *(SjMsvcPtrVec *const *)(c + 0x00);
-    r2 = *(const float *)(c + 0x20);
+    const SjMsvcTagSet *ts_must  = SJ_ABI_RD(const SjMsvcTagSet *, c, SJ_WIN_SH_QCTX_OFF_MUST_TAGS);
+    const SjMsvcTagSet *ts_oneof = SJ_ABI_RD(const SjMsvcTagSet *, c, SJ_WIN_SH_QCTX_OFF_ONEOF_TAGS);
+    const SjMsvcTagSet *ts_cant  = SJ_ABI_RD(const SjMsvcTagSet *, c, SJ_WIN_SH_QCTX_OFF_CANT_TAGS);
+    const float *pos = SJ_ABI_RD(const float *, c, SJ_WIN_SH_QCTX_OFF_CENTER_POS);
+    results = *SJ_ABI_PTR(SjMsvcPtrVec *const, c, SJ_WIN_SH_QCTX_OFF_RESULTS);
+    r2 = SJ_ABI_RD(float, c, SJ_WIN_SH_QCTX_OFF_RADIUS_SQ);
     if (results && pos) {
       px = pos[0]; py = pos[1]; pz = pos[2];
       if (ts_must  && ts_must->count  > 0u) { must_d  = ts_must->data;  must_n  = ts_must->count; }
@@ -1149,8 +1149,8 @@ static void sj_srv_spatial_query_impl(void *sh, const float *center2,
           continue;
       }
 
-      cbegin = *(const SjMsvcSpatialCell *const *)(s + 0x08);
-      cend   = *(const SjMsvcSpatialCell *const *)(s + 0x10);
+      cbegin = SJ_ABI_RD(const SjMsvcSpatialCell *, s, SJ_SH_WIN_OFF_CELLS_BEGIN);
+      cend   = SJ_ABI_RD(const SjMsvcSpatialCell *, s, SJ_SH_WIN_OFF_CELLS_END);
       cell = sj_srv_sh_cell_ht64_find(&g_srv_sh_cell_ht64, sh, cbegin, cend, ix, iz);
       if (!cell)
         continue;
@@ -1177,11 +1177,7 @@ static void sj_srv_spatial_query_raw(void *sh, const float *center2,
 
 /* Opt 8: SimProxy::FindEntities fast path (eliminates Klei's dead 2nd query
    0x1159c0 + uses starvejit_table_gather_ints for O(N) C-side table build). */
-typedef struct SjHashedStr {
-  uint32_t hash;
-  uint32_t pad;
-  void    *str_ptr;
-} SjHashedStr;
+typedef SjDstHashedString SjHashedStr;
 
 typedef void    (*srv_tagset_ctor_fn)(SjMsvcTagSet *ts);
 typedef void    (*srv_tagset_dtor_fn)(SjMsvcTagSet *ts);
@@ -1404,7 +1400,7 @@ static int sj_srv_sim_find_entities_impl(void *sim_proxy, lua_State *L, int arg_
   TValue *base = L->base;
   int nargs = (int)(L->top - base) - arg_base;
   void *sim = sim_proxy ? *(void **)sim_proxy : NULL;
-  void *em  = sim ? *(void **)((uint8_t *)sim + 0x78) : NULL;
+  void *em  = sim ? *SJ_ABI_PTR(void *const, sim, SJ_SIM_WIN_OFF_ENTITY_MGR) : NULL;
 
   /* Fast zero-alloc FindEntities v5 path: direct TValue coords + tag tables +
      column-wise SpatialHash scan (64-bit Bloom + 64-slot packed snapshot cache) +
@@ -1430,15 +1426,15 @@ static int sj_srv_sim_find_entities_impl(void *sim_proxy, lua_State *L, int arg_
       if (n_oneof < 0) parse_ok = 0;
     }
     if (parse_ok) {
-      const uint8_t *sh = *(const uint8_t *const *)((const uint8_t *)em + SJ_EM_WIN_OFF_SPATIAL_HASH);
+      const uint8_t *sh = SJ_ABI_RD(const uint8_t *, em, SJ_EM_WIN_OFF_SPATIAL_HASH);
       if (sh) {
         float qx = (float)numberVnum(&base[arg_base + 0]);
         float qy = (float)numberVnum(&base[arg_base + 1]);
         float qz = (float)numberVnum(&base[arg_base + 2]);
         float rad = (float)numberVnum(&base[arg_base + 3]);
-        const SjMsvcSpatialCell *cbeg = *(const SjMsvcSpatialCell *const *)(sh + 0x08);
-        const SjMsvcSpatialCell *cend = *(const SjMsvcSpatialCell *const *)(sh + 0x10);
-        float cell_sz = *(const float *)(sh + 0x38);
+        const SjMsvcSpatialCell *cbeg = SJ_ABI_RD(const SjMsvcSpatialCell *, sh, SJ_SH_WIN_OFF_CELLS_BEGIN);
+        const SjMsvcSpatialCell *cend = SJ_ABI_RD(const SjMsvcSpatialCell *, sh, SJ_SH_WIN_OFF_CELLS_END);
+        float cell_sz = SJ_ABI_RD(float, sh, SJ_SH_WIN_OFF_CELL_SIZE);
         int has_cls = 0, k;
         for (k = 0; k < n_must; k++)  if (must_b[k]  == 0x321a0c13u) { has_cls = 1; break; }
         for (k = 0; !has_cls && k < n_oneof; k++) if (oneof_b[k] == 0x321a0c13u) { has_cls = 1; break; }
@@ -1592,8 +1588,8 @@ engine_scan:
     }
 
     inlimbo_hs.hash = 0x321a0c13U;
-    inlimbo_hs.pad = 0;
-    inlimbo_hs.str_ptr = NULL;
+    inlimbo_hs.pad04 = 0;
+    inlimbo_hs.str = NULL;
     if (!g_srv_tagset_has(&must_ts, &inlimbo_hs) &&
         !g_srv_tagset_has(&oneof_ts, &inlimbo_hs)) {
       g_srv_tagset_add(&cant_ts, &inlimbo_hs);
@@ -1639,7 +1635,7 @@ engine_scan:
         const uint8_t *ent = (const uint8_t *)results.begin[i];
         if (i + 8u < n)
           __builtin_prefetch(results.begin[i + 8u], 0, 1);
-        guids[i] = *(const uint32_t *)(ent + 0x08);
+        guids[i] = SJ_ABI_RD(uint32_t, ent, SJ_ENT_WIN_OFF_GUID);
       }
       if (results.begin)
         g_srv_klei_free(results.begin);
@@ -1693,8 +1689,8 @@ static void *sj_srv_dir_sim_find_entities(void *sim_proxy, lua_State *L,
   if (!sim_proxy || !L)
     return NULL;
   sim = *(void **)sim_proxy;
-  em  = sim ? *(void **)((uint8_t *)sim + 0x78) : NULL;
-  sh  = em  ? *(const uint8_t *const *)((const uint8_t *)em + SJ_EM_WIN_OFF_SPATIAL_HASH) : NULL;
+  em  = sim ? *SJ_ABI_PTR(void *const, sim, SJ_SIM_WIN_OFF_ENTITY_MGR) : NULL;
+  sh  = em  ? SJ_ABI_RD(const uint8_t *, em, SJ_EM_WIN_OFF_SPATIAL_HASH) : NULL;
   if (!sh)
     return NULL;
 
@@ -1702,7 +1698,7 @@ static void *sj_srv_dir_sim_find_entities(void *sim_proxy, lua_State *L,
   qy  = (float)y;
   qz  = (float)z;
   rad = (float)rad_d;
-  cell_sz = *(const float *)(sh + 0x38);
+  cell_sz = SJ_ABI_RD(float, sh, SJ_SH_WIN_OFF_CELL_SIZE);
   if (!(cell_sz > 0.0f) || !(rad >= 0.0f) ||
       !(fabsf(qx) < 1e20f && fabsf(qy) < 1e20f && fabsf(qz) < 1e20f && rad < 1e20f))
     return NULL;
@@ -1743,8 +1739,8 @@ static void *sj_srv_dir_sim_find_entities(void *sim_proxy, lua_State *L,
     cant_b[n_cant++] = 0x321a0c13u;
 
   {
-    const SjMsvcSpatialCell *cbeg = *(const SjMsvcSpatialCell *const *)(sh + 0x08);
-    const SjMsvcSpatialCell *cend = *(const SjMsvcSpatialCell *const *)(sh + 0x10);
+    const SjMsvcSpatialCell *cbeg = SJ_ABI_RD(const SjMsvcSpatialCell *, sh, SJ_SH_WIN_OFF_CELLS_BEGIN);
+    const SjMsvcSpatialCell *cend = SJ_ABI_RD(const SjMsvcSpatialCell *, sh, SJ_SH_WIN_OFF_CELLS_END);
     n = sj_srv_fe_scan_cells_raw(cbeg, cend, cell_sz, qx, qy, qz, rad,
                                  n_must  ? must_b  : NULL, (uint32_t)n_must,
                                  n_cant  ? cant_b  : NULL, (uint32_t)n_cant,
@@ -1809,12 +1805,12 @@ static void *sj_srv_dir_sim_find_entities_reg(void *sim_proxy, lua_State *L,
                                               double rad_d, double reg_d);
 #endif
 
-/* Build 765779 has several QueryCircle template instantiations with the
- * same prologue. Only the FindEntities visitors use our tag/position context.
- * The client screen-picking version at 0x122040 calls a different visitor. */
+/* Each supported build has several QueryCircle template instantiations with
+ * the same prologue. Only the FindEntities visitors use our tag/position ctx;
+ * the client screen-picking instantiation calls a different visitor. */
 static int sj_srv_query_visitor_matches(uintptr_t query, uintptr_t visitor)
 {
-  const uintptr_t call = query + 0x239;
+  const uintptr_t call = query + SJ_WIN_SH_QUERY_VISITOR_CALL_DISP;
   const uint8_t *p = (const uint8_t *)(g_srv_base + call);
   int32_t offset;
   memcpy(&offset, p + 1, sizeof(offset));

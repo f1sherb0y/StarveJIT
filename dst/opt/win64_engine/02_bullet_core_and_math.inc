@@ -247,7 +247,7 @@ SJ_SRV_API void sj_srv_adj_remove_swap(SjSrvBtAdj *adj, int32_t idx, int32_t las
 /* Bullet hooks */
 static inline int32_t sj_srv_bt_proxy_uid(const void *proxy)
 {
-  return *(const int32_t *)((const uint8_t *)proxy + 0x18);
+  return SJ_ABI_RD(int32_t, proxy, SJ_WIN_BT_PROXY_OFF_UID);
 }
 
 typedef void        *(*srv_bt_dtor_fn)(void *self, uint32_t flags);
@@ -538,7 +538,7 @@ static int sj_srv_bt_step_sim_hook(void *world, float timeStep,
                                    int maxSubSteps, float fixedTimeStep)
 {
   if (world && g_srv_bt_max_substeps > 0) {
-    float *local_time = (float *)((uint8_t *)world + 0x170);
+    float *local_time = SJ_ABI_PTR(float, world, SJ_BT_WORLD_WIN_OFF_LOCAL_TIME);
     maxSubSteps = sj_srv_bt_resolve_step_params(g_srv_rvas->is_client,
                                                 maxSubSteps, fixedTimeStep,
                                                 g_srv_bt_max_substeps,
@@ -839,7 +839,7 @@ static uint64_t g_srv_idle_qpc_freq = 0ULL;
 static void sj_srv_sim_update_gc_hook(void *sim)
 {
   if (sim) {
-    lua_State *L = *(lua_State *const *)((const uint8_t *)sim + 0xb0);
+    lua_State *L = *SJ_ABI_PTR(lua_State *const, sim, SJ_SIM_WIN_OFF_LUA_STATE);
     if (g_srv_rvas->is_client && !sj_srv_is_pure_client())
       g_srv_opt2_host_dirty = 1;
     if (g_srv_sim_gc_client_cb)

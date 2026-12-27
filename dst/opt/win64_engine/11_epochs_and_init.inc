@@ -13,9 +13,10 @@ static srv_em_flush_fn   g_srv_orig_em_flush_w7 = NULL;
 
 static void sj_srv_ts_add_hook_w7(void *ts, const void *hs)
 {
-  uint32_t old_cnt = ts ? *(const uint32_t *)((const uint8_t *)ts + 0x40) : 0u;
+  const SjMsvcTagSet *t = (const SjMsvcTagSet *)ts;
+  uint32_t old_cnt = t ? t->count : 0u;
   g_srv_orig_ts_add_w7(ts, hs);
-  if (ts && *(const uint32_t *)((const uint8_t *)ts + 0x40) != old_cnt) {
+  if (t && t->count != old_cnt) {
     /* Opt 29 (Opt 75B-1): Monotonic bloom OR instead of global epoch bump! */
     if (hs) {
       sj_srv_fe_on_add_tag(*(const uint32_t *)hs);
@@ -36,14 +37,14 @@ static void sj_srv_ts_rem_hook_w7(void *ts, const void *hs)
 static void sj_srv_ent_ucp_hook_w7(void *ent_ptr)
 {
   const uint8_t *e = (const uint8_t *)ent_ptr;
-  float ox = e ? *(const float *)(e + 0x200) : 0.0f;
-  float oy = e ? *(const float *)(e + 0x204) : 0.0f;
-  float oz = e ? *(const float *)(e + 0x208) : 0.0f;
+  float ox = e ? SJ_ABI_RD(float, e, SJ_ENT_WIN_OFF_CACHED_POS_X) : 0.0f;
+  float oy = e ? SJ_ABI_RD(float, e, SJ_ENT_WIN_OFF_CACHED_POS_Y) : 0.0f;
+  float oz = e ? SJ_ABI_RD(float, e, SJ_ENT_WIN_OFF_CACHED_POS_Z) : 0.0f;
   g_srv_orig_ent_ucp_w7(ent_ptr);
   if (e) {
-    float nx = *(const float *)(e + 0x200);
-    float ny = *(const float *)(e + 0x204);
-    float nz = *(const float *)(e + 0x208);
+    float nx = SJ_ABI_RD(float, e, SJ_ENT_WIN_OFF_CACHED_POS_X);
+    float ny = SJ_ABI_RD(float, e, SJ_ENT_WIN_OFF_CACHED_POS_Y);
+    float nz = SJ_ABI_RD(float, e, SJ_ENT_WIN_OFF_CACHED_POS_Z);
     if (nx != ox || ny != oy || nz != oz)
       sj_srv_fe_on_pos_change(ox, oz, nx, nz, g_srv_fe_last_cell_sz);
   }

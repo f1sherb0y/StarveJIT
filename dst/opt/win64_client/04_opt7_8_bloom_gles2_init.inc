@@ -153,8 +153,9 @@ static drawable_render_fn   g_orig_image_render = NULL;
 static SjBloomState g_bloom;
 
 /* Lazily compute PV = P * V for the current camera/view on the renderer's
-   matrix stack (renderer+0x870 = depth, +0x874 = view_id stack). Never calls
-   GetMatrix when depth == 0 (avoids engine assert inside SetRenderTarget). */
+   matrix stack (SJ_WCLI_WIN_OFF_RENDERER_MATRIX_DEPTH = 0x870,
+   SJ_WCLI_WIN_OFF_RENDERER_MATRIX_VIEWS = 0x874). Never calls GetMatrix when
+   depth == 0 (avoids engine assert inside SetRenderTarget). */
 static int sj_bloom_ensure_pv(void *renderer)
 {
   const uint8_t *r = (const uint8_t *)renderer;
@@ -167,12 +168,13 @@ static int sj_bloom_ensure_pv(void *renderer)
     g_bloom.fullscreen = 1;
     return 0;
   }
-  depth = *(const uint32_t *)(r + 0x870);
+  depth = SJ_ABI_RD(uint32_t, r, SJ_WCLI_WIN_OFF_RENDERER_MATRIX_DEPTH);
   if (depth == 0 || depth > 32U) {
     g_bloom.fullscreen = 1;
     return 0;
   }
-  view_id = *(const int32_t *)(r + 0x874 + (size_t)(depth - 1U) * 4U);
+  view_id = SJ_ABI_RD(int32_t, r,
+                      SJ_WCLI_WIN_OFF_RENDERER_MATRIX_VIEWS + (size_t)(depth - 1U) * sizeof(int32_t));
   if (g_bloom.pv_valid && g_bloom.last_view_id == view_id)
     return 1;
 
@@ -190,7 +192,7 @@ static int sj_bloom_ensure_pv(void *renderer)
 
 static void sj_set_render_target_hook(void *renderer, int32_t rt_handle, int32_t clear_mode)
 {
-  if (renderer && *(const uint32_t *)((const uint8_t *)renderer + 0x938) == 1U)
+  if (renderer && SJ_ABI_RD(uint32_t, renderer, SJ_WCLI_WIN_OFF_RENDERER_RENDER_PASS) == 1U)
     sj_bloom_reset(&g_bloom);
   g_orig_set_render_target(renderer, rt_handle, clear_mode);
 }
@@ -199,28 +201,28 @@ static void sj_anim_render_bloom_hook(void *self, void *renderer, void *a3,
                                       void *a4, void *a5, uintptr_t a6)
 {
   if (renderer && self &&
-      *(const uint32_t *)((const uint8_t *)renderer + 0x938) == 1U) {
+      SJ_ABI_RD(uint32_t, renderer, SJ_WCLI_WIN_OFF_RENDERER_RENDER_PASS) == 1U) {
     const uint8_t *d = (const uint8_t *)self;
     int is_bloomer =
-      (*(const float *)(d + 0xa8) != 0.0f) ||
-      (d[0x1c3] != 0) ||
-      (*(const int32_t *)(d + 0xd0) != -1) ||
-      (*(const uint64_t *)(d + 0x1f8) != 0 && g_does_anim_bloom(self) != 0);
+      (SJ_ABI_RD(float, d, SJ_WCLI_RANIM_OFF_BLOOM_INTENSITY) != 0.0f) ||
+      (SJ_ABI_RD(uint8_t, d, SJ_WCLI_RANIM_OFF_HAS_BLOOM_FLAG) != 0) ||
+      (SJ_ABI_RD(int32_t, d, SJ_WCLI_RANIM_OFF_BLOOM_HANDLE) != -1) ||
+      (SJ_ABI_RD(uint64_t, d, SJ_WCLI_RANIM_OFF_BLOOM_SYMS) != 0 && g_does_anim_bloom(self) != 0);
 
     if (is_bloomer) {
       if (!g_bloom.fullscreen && sj_bloom_ensure_pv(renderer)) {
-        const float *m = (const float *)(d + 0x18);
+        const float *m = SJ_ABI_CPTR(float, d, SJ_WCLI_RANIM_OFF_WORLD_MAT);
         float he = 8.0f * sj_bloom_mat4_max_scale(m);
         float cx = m[3], cy = m[7], cz = m[11];
         sj_bloom_add_world_aabb(&g_bloom, g_bloom.pv,
                                 cx - he, cy - he, cz - he,
                                 cx + he, cy + he, cz + he);
       }
-    } else if (d[0x131] == 0) { /* mDepthWrite == 0 */
+    } else if (SJ_ABI_RD(uint8_t, d, SJ_WCLI_RANIM_OFF_DEPTH_WRITE) == 0) {
       if (g_bloom.count == 0 && !g_bloom.fullscreen)
         return;
       if (!g_bloom.fullscreen && sj_bloom_ensure_pv(renderer)) {
-        const float *m = (const float *)(d + 0x18);
+        const float *m = SJ_ABI_CPTR(float, d, SJ_WCLI_RANIM_OFF_WORLD_MAT);
         float he = 6.0f * sj_bloom_mat4_max_scale(m);
         float cx = m[3], cy = m[7], cz = m[11];
         SjBloomRect rect;
@@ -240,15 +242,15 @@ static void sj_vfx_render_bloom_hook(void *self, void *renderer, void *a3,
                                      void *a4, void *a5, uintptr_t a6)
 {
   if (renderer && self && !g_bloom.fullscreen &&
-      *(const uint32_t *)((const uint8_t *)renderer + 0x938) == 1U) {
+      SJ_ABI_RD(uint32_t, renderer, SJ_WCLI_WIN_OFF_RENDERER_RENDER_PASS) == 1U) {
     const uint8_t *d = (const uint8_t *)self;
-    const uint8_t *vfx_def = *(const uint8_t *const *)(d + 0x60);
-    uint32_t num = *(const uint32_t *)(d + 0x6c);
+    const uint8_t *vfx_def = SJ_ABI_RD(const uint8_t *, d, SJ_WCLI_VFX_OFF_DEF_PTR);
+    uint32_t num = SJ_ABI_RD(uint32_t, d, SJ_WCLI_VFX_OFF_PARTICLE_COUNT);
 
-    if (vfx_def && vfx_def[0x42] != 0 && num != 0) {
+    if (vfx_def && SJ_ABI_RD(uint8_t, vfx_def, SJ_WCLI_VFXDEF_OFF_BLOOM) != 0 && num != 0) {
       /* Verified at 0x1400b4a64 / 0x1400b4c72: [self+0x80] is AoS float[3*num]
          particle positions; vfx_def[0x41] selects emitter-local space ([self+0x18]). */
-      const float *pos = *(const float *const *)(d + 0x80);
+      const float *pos = SJ_ABI_RD(const float *, d, SJ_WCLI_VFX_OFF_POSITIONS_PTR);
       if (!pos || num > 4096U || !sj_bloom_ensure_pv(renderer)) {
         g_bloom.fullscreen = 1;
       } else {
@@ -270,8 +272,8 @@ static void sj_vfx_render_bloom_hook(void *self, void *renderer, void *a3,
           if (pz < minz) minz = pz;
           if (pz > maxz) maxz = pz;
         }
-        if (vfx_def[0x41] != 0) {
-          sj_mat4_mul_win64(pv_local, g_bloom.pv, (const float *)(d + 0x18));
+        if (SJ_ABI_RD(uint8_t, vfx_def, SJ_WCLI_VFXDEF_OFF_LOCAL_SPACE) != 0) {
+          sj_mat4_mul_win64(pv_local, g_bloom.pv, SJ_ABI_CPTR(float, d, SJ_WCLI_VFX_OFF_WORLD_MAT));
           pv_use = pv_local;
         }
         sj_bloom_add_world_aabb(&g_bloom, pv_use,
@@ -287,9 +289,9 @@ static void sj_image_render_bloom_hook(void *self, void *renderer, void *a3,
                                        void *a4, void *a5, uintptr_t a6)
 {
   if (renderer && self && !g_bloom.fullscreen &&
-      *(const uint32_t *)((const uint8_t *)renderer + 0x938) == 1U) {
-    const uint8_t *img_def = *(const uint8_t *const *)((const uint8_t *)self + 0x18);
-    if (img_def && img_def[0x35] != 0)
+      SJ_ABI_RD(uint32_t, renderer, SJ_WCLI_WIN_OFF_RENDERER_RENDER_PASS) == 1U) {
+    const uint8_t *img_def = SJ_ABI_RD(const uint8_t *, self, SJ_WCLI_IMGDRAW_OFF_DEF_PTR);
+    if (img_def && SJ_ABI_RD(uint8_t, img_def, SJ_WCLI_IMGDEF_OFF_BLOOM) != 0)
       g_bloom.fullscreen = 1;
   }
   g_orig_image_render(self, renderer, a3, a4, a5, a6);
@@ -437,7 +439,7 @@ static uintptr_t sj_draw_anim_frame_hook(
   int scope = 0;
   SjMeshFamily family = {(const void *)a7, 0, 0}, *saved = g_mesh_family;
   if (!a26 && saved && saved->skip) {
-    if (a5 == saved->next+0x70) {
+    if (a5 == saved->next + SJ_WCLI_CANIM_OFF_HIDDEN_LAYERS) {
       --saved->skip;
       saved->next += SJ_MESH_CHILD_BYTES;
       return 0;
@@ -459,13 +461,13 @@ static uintptr_t sj_draw_anim_frame_hook(
 
   int pass = SJ_MESH_NORMAL;
   if (!tw_active && g_mesh_enabled && g_mesh_set_stencil && (uint32_t)a22 == 2 && a26 && !(uint8_t)a18 &&
-      frame && sj_mesh_fade_frame(sj_mesh_u32(frame, 0x20))) {
+      frame && sj_mesh_fade_frame(sj_mesh_u32(frame, SJ_WCLI_AFRAME_OFF_ELEM_COUNT))) {
     if ((uint32_t)a21 == 7 && g_mesh_stencil) pass = SJ_MESH_STENCIL;
     if ((uint32_t)a21 == 6 && g_mesh_composite) pass = SJ_MESH_COMPOSITE;
   }
   if (!tw_active && g_mesh_enabled && !a24 && !(uint8_t)a19 && !(uint8_t)a20 &&
       ((uint32_t)a22 == 1 || pass != SJ_MESH_NORMAL) && a5 && a1 &&
-      ((a26 && !a13 && !a14 && !sj_mesh_u32((const void *)(a5-0xb8), 0)) ||
+      ((a26 && !a13 && !a14 && !sj_mesh_u32((const void *)(a5 - SJ_WCLI_RANIM_OFF_FLOAT_GUARD_REL), 0)) ||
        (!a26 && g_mesh_children && g_mesh_depth && g_mesh_depth < 8 &&
         a13 && a14 && a15 && (uint32_t)a25 == UINT32_MAX))) {
     SjMeshArgs args = { a11, a12, a13, a14, a15, a18, a21, a25, a26, pass };
@@ -488,7 +490,7 @@ static uintptr_t sj_draw_anim_frame_hook(
   }
 
   if (frame_call) {
-    uint32_t n = *(const uint32_t *)(frame_call + 0x20);
+    uint32_t n = SJ_ABI_RD(uint32_t, frame_call, SJ_WCLI_AFRAME_OFF_ELEM_COUNT);
     next = sj_fastanim_bone_vec4_count_from_n(n);
   }
   sj_set_fastanim_bone_count(next);
@@ -535,8 +537,8 @@ static void sj_apply_uniform_list_opt(const void *shader, uint32_t gl_prog,
                                       uint8_t *stage, uint8_t *defs_vec,
                                       uint8_t *utable, void *render_state)
 {
-  const uint32_t *idx_it  = *(const uint32_t *const *)(stage + 0x40);
-  const uint32_t *idx_end = *(const uint32_t *const *)(stage + 0x48);
+  const uint32_t *idx_it  = SJ_ABI_RD(const uint32_t *, stage, SJ_WCLI_STAGE_OFF_IDX_BEGIN);
+  const uint32_t *idx_end = SJ_ABI_RD(const uint32_t *, stage, SJ_WCLI_STAGE_OFF_IDX_END);
   const uint8_t *defs_base;
   uint32_t num_buckets;
   const uint8_t *const *buckets;
@@ -547,11 +549,11 @@ static void sj_apply_uniform_list_opt(const void *shader, uint32_t gl_prog,
   if (idx_it == idx_end)
     return;
 
-  defs_base    = *(const uint8_t *const *)(defs_vec + 0x08);
-  num_buckets  = *(const uint32_t *)(utable + 0x8018);
-  buckets      = *(const uint8_t *const *const *)(utable + 0x8010);
-  stacks_begin = *(uint8_t **)(utable + 0x8388);
-  stacks_end   = *(uint8_t **)(utable + 0x8390);
+  defs_base    = (const uint8_t *)((const SjMsvcProxyVec *)defs_vec)->begin;
+  num_buckets  = SJ_ABI_RD(uint32_t, utable, SJ_WCLI_WIN_OFF_UNIFORM_NUM_BUCKETS);
+  buckets      = SJ_ABI_RD(const uint8_t *const *, utable, SJ_WCLI_WIN_OFF_UNIFORM_BUCKETS);
+  stacks_begin = *SJ_ABI_PTR(uint8_t *const, utable, SJ_WCLI_WIN_OFF_UNIFORM_STACKS_BEGIN);
+  stacks_end   = *SJ_ABI_PTR(uint8_t *const, utable, SJ_WCLI_UTABLE_OFF_STACKS_END);
 
   if (!defs_base || num_buckets == 0 || !buckets ||
       !stacks_begin || stacks_end < stacks_begin) {
@@ -559,22 +561,22 @@ static void sj_apply_uniform_list_opt(const void *shader, uint32_t gl_prog,
     return;
   }
 
-  num_slots = (uint32_t)((size_t)(stacks_end - stacks_begin) / 0x90U);
+  num_slots = (uint32_t)((size_t)(stacks_end - stacks_begin) / SJ_WCLI_USTACK_STRIDE);
   sj_uc_slot_validate_table(&g_uc_slot_cache, utable, num_slots);
 
   for (; idx_it != idx_end; idx_it++) {
     uint32_t u_idx = *idx_it;
-    const uint8_t *def = defs_base + (size_t)u_idx * 0x48U;
-    uint8_t *b_begin = *(uint8_t **)(def + 0x30);
-    uint8_t *b_end   = *(uint8_t **)(def + 0x38);
-    int32_t type = *(const int32_t *)(def + 0x00);
+    const uint8_t *def = defs_base + (size_t)u_idx * SJ_WCLI_UDEF_STRIDE;
+    uint8_t *b_begin = *SJ_ABI_PTR(uint8_t *const, def, SJ_WCLI_UDEF_OFF_BINDS_BEGIN);
+    uint8_t *b_end   = *SJ_ABI_PTR(uint8_t *const, def, SJ_WCLI_UDEF_OFF_BINDS_END);
+    int32_t type = SJ_ABI_RD(int32_t, def, SJ_WCLI_UDEF_OFF_TYPE);
     uint8_t *b;
 
     if (b_end <= b_begin)
       continue;
 
-    for (b = b_begin; b < b_end; b += 0x18U) {
-      uint32_t hash = *(const uint32_t *)(b + 0x00);
+    for (b = b_begin; b < b_end; b += SJ_WCLI_UBIND_STRIDE) {
+      uint32_t hash = SJ_ABI_RD(uint32_t, b, SJ_WCLI_UBIND_OFF_HASH);
       uint32_t slot_idx = 0;
       const uint8_t *st;
       uint32_t depth;
@@ -592,15 +594,15 @@ static void sj_apply_uniform_list_opt(const void *shader, uint32_t gl_prog,
         const uint8_t *end_sentinel = buckets[num_buckets];
 
         while (node != NULL) {
-          if (*(const uint32_t *)(node + 0x00) == hash)
+          if (SJ_ABI_RD(uint32_t, node, SJ_WCLI_UNODE_OFF_HASH) == hash)
             break;
-          node = *(const uint8_t *const *)(node + 0x08);
+          node = SJ_ABI_RD(const uint8_t *, node, SJ_WCLI_UNODE_OFF_NEXT);
         }
         if (node == NULL || node == end_sentinel) {
           g_orig_apply_uniform_list(stage, defs_vec, utable, render_state);
           return;
         }
-        slot_idx = *(const uint32_t *)(node + 0x04);
+        slot_idx = SJ_ABI_RD(uint32_t, node, SJ_WCLI_UNODE_OFF_SLOT_IDX);
         if (slot_idx >= num_slots) {
           g_orig_apply_uniform_list(stage, defs_vec, utable, render_state);
           return;
@@ -608,22 +610,22 @@ static void sj_apply_uniform_list_opt(const void *shader, uint32_t gl_prog,
         sj_uc_slot_insert(&g_uc_slot_cache, hash, slot_idx);
       }
 
-      st = stacks_begin + (size_t)slot_idx * 0x90U;
-      depth = *(const uint32_t *)(st + 0x88);
+      st = stacks_begin + (size_t)slot_idx * SJ_WCLI_USTACK_STRIDE;
+      depth = SJ_ABI_RD(uint32_t, st, SJ_WCLI_USTACK_OFF_DEPTH);
       if (depth == 0) {
         g_orig_apply_uniform_list(stage, defs_vec, utable, render_state);
         return;
       }
 
-      top = (st + 0x08) + ((size_t)(depth - 1U) << 4);
-      ver = *(const uint32_t *)(top + 0x00);
-      prev_ver = *(uint32_t *)(b + 0x10);
+      top = SJ_ABI_CPTR(uint8_t, st, SJ_WCLI_USTACK_OFF_ENTRIES + ((size_t)(depth - 1U) << 4));
+      ver = SJ_ABI_RD(uint32_t, top, SJ_WCLI_UTOP_OFF_VER);
+      prev_ver = SJ_ABI_RD(uint32_t, b, SJ_WCLI_UBIND_OFF_VER);
       if (prev_ver == ver)
         continue;
 
-      *(uint32_t *)(b + 0x10) = ver;
-      data = *(const float *const *)(top + 0x08);
-      gl_loc = *(const int32_t *)(b + 0x14);
+      SJ_ABI_WR(uint32_t, b, SJ_WCLI_UBIND_OFF_VER, ver);
+      data = SJ_ABI_RD(const float *, top, SJ_WCLI_UTOP_OFF_DATA_PTR);
+      gl_loc = SJ_ABI_RD(int32_t, b, SJ_WCLI_UBIND_OFF_GL_LOC);
       force_upload = (prev_ver == 0U || prev_ver == 0xffffffffU);
 
       switch (type) {
@@ -637,8 +639,8 @@ static void sj_apply_uniform_list_opt(const void *shader, uint32_t gl_prog,
         break;
 
       case 2: {
-        intptr_t diff = *(const uint8_t *const *)(def + 0x18) -
-                        *(const uint8_t *const *)(def + 0x10);
+        intptr_t diff = SJ_ABI_RD(const uint8_t *, def, SJ_WCLI_UDEF_OFF_ELEMS_END) -
+                        SJ_ABI_RD(const uint8_t *, def, SJ_WCLI_UDEF_OFF_ELEMS_BEGIN);
         count = (int32_t)(diff / 24);
         if (count < 1) count = 1;
         byte_size = (size_t)count * 8U;
@@ -652,8 +654,8 @@ static void sj_apply_uniform_list_opt(const void *shader, uint32_t gl_prog,
       }
 
       case 3: {
-        intptr_t diff = *(const uint8_t *const *)(def + 0x18) -
-                        *(const uint8_t *const *)(def + 0x10);
+        intptr_t diff = SJ_ABI_RD(const uint8_t *, def, SJ_WCLI_UDEF_OFF_ELEMS_END) -
+                        SJ_ABI_RD(const uint8_t *, def, SJ_WCLI_UDEF_OFF_ELEMS_BEGIN);
         count = (int32_t)(diff / 24);
         if (count < 1) count = 1;
         byte_size = (size_t)count * 12U;
@@ -667,8 +669,8 @@ static void sj_apply_uniform_list_opt(const void *shader, uint32_t gl_prog,
       }
 
       case 4: {
-        intptr_t diff = *(const uint8_t *const *)(def + 0x18) -
-                        *(const uint8_t *const *)(def + 0x10);
+        intptr_t diff = SJ_ABI_RD(const uint8_t *, def, SJ_WCLI_UDEF_OFF_ELEMS_END) -
+                        SJ_ABI_RD(const uint8_t *, def, SJ_WCLI_UDEF_OFF_ELEMS_BEGIN);
         count = (int32_t)(diff / 24);
         if (count < 1) count = 1;
         if (hash == SJ_FASTANIM_BONES_HASH) {
@@ -745,7 +747,7 @@ static void sj_apply_uniform_list_opt(const void *shader, uint32_t gl_prog,
 
       default:
         /* Restore version so original ApplyUniformList handles error path. */
-        *(uint32_t *)(b + 0x10) = prev_ver;
+        SJ_ABI_WR(uint32_t, b, SJ_WCLI_UBIND_OFF_VER, prev_ver);
         g_orig_apply_uniform_list(stage, defs_vec, utable, render_state);
         return;
       }
@@ -764,15 +766,21 @@ static void sj_apply_uniforms_hook(void *shader, void *utable, void *render_stat
     return;
   }
 
-  gl_prog = *(const uint32_t *)(s + 0xec);
-  if (*(uint32_t *)(rs + 0x18) != *(const uint32_t *)(rs + 0x1c)) {
+  gl_prog = SJ_ABI_RD(uint32_t, s, SJ_WCLI_WIN_OFF_SHADER_GL_PROGRAM);
+  if (SJ_ABI_RD(uint32_t, rs, SJ_WCLI_RSTATE_OFF_APPLIED_PROG) !=
+      SJ_ABI_RD(uint32_t, rs, SJ_WCLI_RSTATE_OFF_DESIRED_PROG)) {
     (*g_iat_glUseProgram)(gl_prog);
-    *(uint32_t *)(rs + 0x18) = *(const uint32_t *)(rs + 0x1c);
+    SJ_ABI_WR(uint32_t, rs, SJ_WCLI_RSTATE_OFF_APPLIED_PROG,
+              SJ_ABI_RD(uint32_t, rs, SJ_WCLI_RSTATE_OFF_DESIRED_PROG));
   }
 
-  sj_apply_uniform_list_opt(shader, gl_prog, s + 0x08, s + 0x158,
+  sj_apply_uniform_list_opt(shader, gl_prog,
+                            SJ_ABI_PTR(uint8_t, s, SJ_WCLI_WIN_OFF_SHADER_VS_STAGE),
+                            SJ_ABI_PTR(uint8_t, s, SJ_WCLI_WIN_OFF_SHADER_UNIFORM_DEFS),
                             (uint8_t *)utable, render_state);
-  sj_apply_uniform_list_opt(shader, gl_prog, s + 0x60, s + 0x158,
+  sj_apply_uniform_list_opt(shader, gl_prog,
+                            SJ_ABI_PTR(uint8_t, s, SJ_WCLI_WIN_OFF_SHADER_PS_STAGE),
+                            SJ_ABI_PTR(uint8_t, s, SJ_WCLI_WIN_OFF_SHADER_UNIFORM_DEFS),
                             (uint8_t *)utable, render_state);
 }
 
@@ -1018,7 +1026,7 @@ void sj_dst_opt_win64_on_lua_close(lua_State *L)
     if (g_opt3_ready && g_pending.active) {
       int can_dealloc = 0;
       if (g_pending.rm != NULL && g_pending.peer != NULL &&
-          *(void *const *)((const uint8_t *)g_pending.rm + 0x08) == g_pending.peer &&
+          *SJ_ABI_PTR(void *const, g_pending.rm, SJ_WCLI_WIN_OFF_RM3_RAKPEER) == g_pending.peer &&
           sj_rakpeer_is_active(g_pending.peer)) {
         can_dealloc = 1;
       }

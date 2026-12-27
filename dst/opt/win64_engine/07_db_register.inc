@@ -811,9 +811,9 @@ int sj_dst_opt_win64_server_register_direct(lua_State *L)
     d.ret_kind         = sp->ret_kind;
     d.flags            = sp->flags;
     d.ud_mt_name       = lc->class_name;
-    d.min_ud_len       = 0x18;
-    d.tag_ofs          = 0x08;
-    d.this_ofs         = 0x00;
+    d.min_ud_len       = sizeof(SjLunaUserdata);
+    d.tag_ofs          = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+    d.this_ofs         = (uint8_t)offsetof(SjLunaUserdata, obj);
     d.expected_tag     = (void *)(g_srv_base + lc->tag_rva);
     d.str_hash_fn      = sp->use_strhash ? sj_srv_string_hash_len : NULL;
     if (starvejit_register_direct_cfunc(L, &d) == 0)
@@ -848,9 +848,9 @@ int sj_dst_opt_win64_server_register_direct(lua_State *L)
         d.ret_kind         = SJ_DRET_TAB;
         d.flags            = SJ_DCALL_NO_TAB_MUT;
         d.ud_mt_name       = sim_lc->class_name;
-        d.min_ud_len       = 0x18;
-        d.tag_ofs          = 0x08;
-        d.this_ofs         = 0x00;
+        d.min_ud_len       = sizeof(SjLunaUserdata);
+        d.tag_ofs          = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+        d.this_ofs         = (uint8_t)offsetof(SjLunaUserdata, obj);
         d.expected_tag     = (void *)(g_srv_base + sim_lc->tag_rva);
         if (starvejit_register_direct_cfunc(L, &d) == 0)
           count++;
@@ -879,9 +879,9 @@ int sj_dst_opt_win64_server_register_direct(lua_State *L)
         d.ret_kind         = SJ_DRET_TAB;
         d.flags            = SJ_DCALL_NO_TAB_MUT;
         d.ud_mt_name       = sim_lc->class_name;
-        d.min_ud_len       = 0x18;
-        d.tag_ofs          = 0x08;
-        d.this_ofs         = 0x00;
+        d.min_ud_len       = sizeof(SjLunaUserdata);
+        d.tag_ofs          = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+        d.this_ofs         = (uint8_t)offsetof(SjLunaUserdata, obj);
         d.expected_tag     = (void *)(g_srv_base + sim_lc->tag_rva);
         if (starvejit_register_direct_cfunc(L, &d) == 0)
           count++;

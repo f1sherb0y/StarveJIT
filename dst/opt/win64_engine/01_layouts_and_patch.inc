@@ -1,11 +1,11 @@
 /*
-** StarveJIT Win64 DST Unified C++ Engine Optimizations
+** StarveJIT Win64 DST Unified Dual-Profile C++ Engine Optimizations
 ** (dontstarve_dedicated_server_nullrenderer_x64.exe & dontstarve_steam_x64.exe
-**  — Build 765779, PE64/MSVC)
+**  — Builds 768999 / 768736 / 768513 / 765779, PE64/MSVC)
 **
-** Dual-profile engine verified against Build 765779:
-**   Server: TimeDateStamp 0x6b0f53a4, SizeOfImage 0x006d4000, Entry 0x0043a0ac
-**   Client: TimeDateStamp 0x6b0f537a, SizeOfImage 0x00773000, Entry 0x004acb7c
+** Dual-profile engine verified against all supported Win64 builds via
+** disassembler-extracted dst/builds/<build>/meta.inc (19 C++ classes) and
+** dst/opt/sj_dst_abi.h (MSVC 9.0 x64 STL & Luna<T> ABI layouts).
 **
 ** Every target RVA, prologue byte sequence, vtable slot, and .data function
 ** pointer is verified before modifying a single byte. Any mismatch logs a
@@ -30,7 +30,9 @@
 #include "lj_tab.h"
 #include "../../inject/sj_dst_guid.h"
 #include "lj_gc.h"
+#include "../sj_dst_opt_win64_engine.h"
 #include "../sj_dst_opt_win64_server.h"
+#include "../sj_dst_abi.h"
 #include "../sj_dst_win64_rvas.h"
 
 #ifdef STARVEJIT_WIN64_SRV_UNIT_TEST
@@ -40,22 +42,13 @@
 #endif
 
 /* =========================================================================
-** Verified Build 765779 MSVC x64 Struct Layouts & Compile-Time Proofs
+** Verified Multi-Build MSVC x64 Struct Layouts & Compile-Time Proofs
+** (Consolidated onto dst/opt/sj_dst_abi.h + dst/builds/<build>/meta.inc)
 ** ========================================================================= */
 
 #ifndef STARVEJIT_WIN64_SRV_UNIT_TEST
-typedef struct SjMsvcPtrVec {
-  void  *alloc_proxy; /* +0x00 (Klei stateful allocator) */
-  void **begin;       /* +0x08 */
-  void **end;         /* +0x10 */
-  void **cap;         /* +0x18 */
-} SjMsvcPtrVec;
-
-typedef struct SjMsvcSpatialCell {
-  int32_t      cx;    /* +0x00 */
-  int32_t      cz;    /* +0x04 */
-  SjMsvcPtrVec ents;  /* +0x08..+0x27 */
-} SjMsvcSpatialCell;
+typedef SjMsvcProxyVec       SjMsvcPtrVec;
+typedef SjMsvcSpatialCellAbi SjMsvcSpatialCell;
 
 /* Win64 LLP64 zlib 1.2.3 z_stream (uLong = 4B -> 88 bytes = 0x58).
    Verified in inflateInit2_ @ 0x26f502: `cmp r9d, 0x58`. */
@@ -184,12 +177,11 @@ typedef struct SjSrvFindEntItem {
 } SjSrvFindEntItem;
 #endif /* !STARVEJIT_WIN64_SRV_UNIT_TEST */
 
-/* Klei HashedString (16 bytes on Win64 MSVC) */
-typedef struct SjMsvcHashedString {
-  uint32_t    hash;      /* +0x00 */
-  uint32_t    pad04;     /* +0x04 */
-  const char *debug_str; /* +0x08 */
-} SjMsvcHashedString;
+/* Consolidated sj_dst_abi.h aliases for Klei HashedString, Luna::RegType & cTagSet */
+typedef SjDstHashedString SjMsvcHashedString;
+typedef sj_abi_luna_mfunc_fn sj_luna_mfunc_fn;
+typedef SjLunaRegMsvc     SjLunaReg;
+typedef SjMsvcTagSetAbi   SjMsvcTagSet;
 
 typedef struct SjSrvBtPair {
   void *p0;
@@ -207,39 +199,204 @@ typedef struct SjSrvBtHashedCache {
   SjSrvBtPair *m_data;     /* +0x18 */
 } SjSrvBtHashedCache;
 
-/* MSVC Luna<T>::RegType (24 bytes; verified in Entity::Register @ 0x11a980) */
-typedef int (*sj_luna_mfunc_fn)(void *obj, lua_State *L);
-typedef struct SjLunaReg {
-  const char       *name;  /* +0x00 */
-  sj_luna_mfunc_fn  mfunc; /* +0x08 */
-  lua_CFunction     sfunc; /* +0x10 */
-} SjLunaReg;
+/* =========================================================================
+** Disassembly-Verified Sub-Struct & Auxiliary Field Displacements (Win64 MSVC)
+** (Complements the 19 auto-extracted classes in dst/builds/<build>/meta.inc;
+**  defined as integer literals so tools/verify_bin_cfg.py Check C resolves all
+**  Direct-Bridge guard offsets statically.)
+** ========================================================================= */
 
-/* MSVC cTagSet opaque storage (0x50 bytes; verified in SimProxy::FindEntities
-   @ 0x1268dc..0x1268f6: stack offsets +0x90, +0xe0, +0x130). */
-typedef struct SjMsvcTagSet {
-  uint8_t  raw[0x30]; /* +0x00..+0x2f */
-  uint32_t *data;     /* +0x30 */
-  void     *alloc;    /* +0x38 */
-  uint32_t  count;    /* +0x40 */
-  uint32_t  cap;      /* +0x44 */
-  uint64_t  pad48;    /* +0x48 */
-} SjMsvcTagSet;
+/* Common cEntityComponent base (`comp->mEntity` @ +0x18 across all components) */
+#define SJ_WIN_COMP_OFF_OWNER_ENT              0x018u
 
-/* Compile-time ABI layout proofs */
-_Static_assert(sizeof(SjMsvcPtrVec) == 32, "MSVC Klei std::vector must be 32B");
-_Static_assert(sizeof(SjMsvcSpatialCell) == 40, "MSVC SpatialCell must be 40B");
+/* Additional cEntity fields not in meta.inc (verified in cEntity::Retire,
+   cEntity::SetSleeping, cEntity::SerializeTags & UpdateEntityPosition) */
+#define SJ_WIN_ENT_OFF_FOLLOWERS_BEGIN         0x0d8u /* mFollowers._Myfirst */
+#define SJ_WIN_ENT_OFF_FOLLOWERS_END           0x0e0u /* mFollowers._Mylast */
+#define SJ_WIN_ENT_OFF_SPAWN_TICK              0x12cu /* mSpawnStep (SetSleeping +0x12c) */
+#define SJ_WIN_ENT_OFF_PREV_SER_TAGS_PTR       0x1a0u /* mPrevSerializedTags (SjMsvcProxyVec*) */
+#define SJ_WIN_ENT_OFF_NETVARS_COUNT           0x1b8u /* mNetVars._Mysize (NETVARS_TREE + 0x08) */
+#define SJ_WIN_ENT_OFF_CLICKABLE               0x1c7u /* mClickable */
+#define SJ_WIN_ENT_OFF_LIGHT_OR_MAP_NODE       0x1e8u /* mLightWatcher / map spatial node */
+
+/* Additional cTransformComponent fields (verified in SetPosition_inner & SetFacingModel) */
+#define SJ_WIN_TR_OFF_POS_PROVIDER_SUBOBJ      0x020u /* ITransform / cNode position subobject */
+#define SJ_WIN_TR_OFF_PHYS_COMP                0x028u /* cached sibling cPhysicsComponent* */
+#define SJ_WIN_TR_OFF_WORLD_POS_X              0x050u /* mWorldPos.x */
+#define SJ_WIN_TR_OFF_WORLD_POS_Y              0x054u /* mWorldPos.y */
+#define SJ_WIN_TR_OFF_WORLD_POS_Z              0x058u /* mWorldPos.z */
+#define SJ_WIN_TR_OFF_FACING_MODEL             0x194u /* mFacingModel */
+
+/* cPhysicsWaker, cPhysicsWorld & cPhysicsMotionState sub-structs */
+#define SJ_WIN_PHYS_WAKER_OFF_ENABLED          0x050u /* cPhysicsWaker::mEnabled (WakePhysicsWaker) */
+#define SJ_WIN_PHYS_WORLD_OFF_BT_WORLD         0x030u /* cPhysicsWorld::mDynamicsWorld */
+#define SJ_WIN_PHYS_MSTATE_OFF_TRANSFORM       0x008u /* cPhysicsMotionState::mTransform */
+
+/* Additional cAnimStateComponent & cAnimManager fields */
+#define SJ_WIN_ANIM_OFF_OVR_MULT_COLOUR        0x0c0u /* mOverrideMultColour */
+#define SJ_WIN_ANIMMGR_OFF_BANKS_BEGIN         0x0c0u /* cAnimManager::mBanks._Myfirst */
+#define SJ_WIN_ANIMMGR_OFF_BANKS_END           0x0c8u /* cAnimManager::mBanks._Mylast */
+#define SJ_WIN_ANIMMGR_OFF_BUILDS_BEGIN        0x0e0u /* cAnimManager::mBuilds._Myfirst */
+#define SJ_WIN_ANIMMGR_OFF_BUILDS_END          0x0e8u /* cAnimManager::mBuilds._Mylast */
+
+/* cSimulation, cGame/cSimState & cEntityManager ComponentPool sub-structs */
+#define SJ_WIN_SIM_OFF_ERR_HANDLER_REF         0x1a4u /* cSimulation Lua error-handler ref */
+#define SJ_WIN_SIM_OFF_AMBIENT_RGBA            0x1ccu /* cSimulation::mAmbientColour */
+#define SJ_WIN_GAME_OFF_SIM_STATE              0x020u /* cGame::mSimState (1=paused, 2=shutdown) */
+#define SJ_WIN_EM_OFF_PAUSED_WUPD_BEGIN        0x0c0u /* paused wall-update pool vector begin */
+#define SJ_WIN_EM_OFF_PAUSED_WUPD_END          0x0c8u /* paused wall-update pool vector end */
+#define SJ_WIN_CPOOL_OFF_ALL_BEGIN             0x010u /* ComponentPool unsplit vector begin */
+#define SJ_WIN_CPOOL_OFF_ALL_END               0x018u /* ComponentPool unsplit vector end */
+#define SJ_WIN_CPOOL_OFF_ACTIVE_BEGIN          0x030u /* ComponentPool awake-split vector begin */
+#define SJ_WIN_CPOOL_OFF_ACTIVE_END            0x038u /* ComponentPool awake-split vector end */
+#define SJ_WIN_CPOOL_OFF_BATCH_FN              0x048u /* ComponentPool batch update fn */
+#define SJ_WIN_CPOOL_OFF_IS_SPLIT              0x050u /* ComponentPool awake-split flag */
+
+/* SpatialHash::QueryCircle visitor context & call-site displacement */
+#define SJ_WIN_SH_QCTX_OFF_RESULTS             0x000u /* SjMsvcPtrVec *results */
+#define SJ_WIN_SH_QCTX_OFF_MUST_TAGS           0x008u /* const SjMsvcTagSet *must */
+#define SJ_WIN_SH_QCTX_OFF_ONEOF_TAGS          0x010u /* const SjMsvcTagSet *oneof */
+#define SJ_WIN_SH_QCTX_OFF_CANT_TAGS           0x018u /* const SjMsvcTagSet *cant */
+#define SJ_WIN_SH_QCTX_OFF_RADIUS_SQ           0x020u /* float radius_sq */
+#define SJ_WIN_SH_QCTX_OFF_CENTER_POS          0x028u /* const float *center_xyz */
+#define SJ_WIN_SH_QUERY_VISITOR_CALL_DISP      0x239u /* QueryCircle visitor rel32 call site */
+
+/* cNetworkComponent, RakNet Replica3 / BitStream / RM3 & NetVar auxiliary fields */
+#define SJ_WIN_NETCOMP_OFF_NET_ID              0x028u /* Replica3::allocationNumber on cNetworkComponent */
+#define SJ_WIN_NETCOMP_OFF_RM3_PTR             0x068u /* Replica3::replicaManager on cNetworkComponent */
+#define SJ_WIN_REP3_OFF_NET_ID                 0x008u /* NetworkID relative to Replica3* */
+#define SJ_WIN_REP3_OFF_ALREADY_PRESER         0x178u /* Replica3::alreadyPreSerialized */
+#define SJ_WIN_BS_OFF_BITS_USED                0x000u /* BitStream::numberOfBitsUsed */
+#define SJ_WIN_BS_OFF_BITS_ALLOC               0x004u /* BitStream::numberOfBitsAllocated */
+#define SJ_WIN_BS_OFF_READ_OFFSET              0x008u /* BitStream::readOffset */
+#define SJ_WIN_BS_OFF_DATA                     0x010u /* BitStream::data */
+#define SJ_WIN_RM3_SP_OFF_PRO_PRIORITY         0x134u /* SerializeParameters::pro[0].priority */
+#define SJ_WIN_RM3_SP_OFF_PRO_RECEIPT          0x13cu /* SerializeParameters::pro[0].sendReceipt */
+#define SJ_WIN_RM3_SP_OFF_WHEN_LAST_SER        0x150u /* SerializeParameters::whenLastSerialized */
+#define SJ_WIN_RM3_LSR_OFF_LAST_BS             0x010u /* LastSerializationResult::lastSerializationResultBS */
+#define SJ_WIN_RM3_WORLD_OFF_REPLICAS_DATA     0x010u /* RM3_World::replicaList.listArray */
+#define SJ_WIN_RM3_WORLD_OFF_REPLICAS_SIZE     0x018u /* RM3_World::replicaList.list_size */
+#define SJ_WIN_RM3_OLIST_OFF_SIZE              0x008u /* DataStructures::OrderedList::list_size */
+#define SJ_WIN_RM3_OLIST_STRIDE                0x028u /* 40B OrderedList stride in vis maps */
+#define SJ_WIN_RM3_VIS_MAP_SPAN                0xa00u /* 64 * 0x28B per vis map array */
+#define SJ_WIN_RM3_VIS_MAP_SPAN2               0x1400u /* 2 * 64 * 0x28B (3rd vis map array) */
+#define SJ_WIN_NETVAR_OFF_HASH_DEBUG_STR       0x048u /* net_hash debug string ptr */
+#define SJ_WIN_RAKSTR_SHARED_OFF_CSTR          0x020u /* RakString::SharedString::c_str */
+
+/* RM3 non-meta.inc networked component dirty-flag offsets (verified in Opt 14) */
+#define SJ_WIN_DYNSHADOW_OFF_PRIOR_REP_FLAGS   0x029u /* cDynamicShadowComponent prior rep flags */
+#define SJ_WIN_DYNSHADOW_OFF_DIRTY_REP_FLAGS   0x02au /* cDynamicShadowComponent dirty rep flags */
+#define SJ_WIN_FOLLOWER_NET_OFF_REP_FLAGS      0x020u /* cFollowerComponent IReplica subobj rep flags */
+#define SJ_WIN_LIGHTWATCH_OFF_IN_LIGHT         0x020u /* cLightWatcherComponent::mInLight */
+#define SJ_WIN_LIGHTWATCH_OFF_PRIOR_REP_FLAGS  0x04cu /* cLightWatcherComponent prior rep flags */
+#define SJ_WIN_LIGHTWATCH_OFF_DIRTY_REP_FLAGS  0x04du /* cLightWatcherComponent dirty rep flags */
+#define SJ_WIN_MAPEXPL_OFF_DIRTY_REP_FLAGS     0x110u /* cMapExplorerComponent dirty rep flags */
+#define SJ_WIN_MINIMAP_OFF_ALWAYS_OUTSIDE_VRS  0x03du /* cMiniMapEntityComponent::mAlwaysOutsideVRS */
+
+/* cMap, cMapGrid, cNetworkClient & ServerListing Direct-Bridge read-only fields */
+#define SJ_WIN_MAP_OFF_GRID_PTR                0x1a0u /* cMap::mGrid */
+#define SJ_WIN_MAPGRID_OFF_WIDTH               0x010u /* cMapGrid::mWidth */
+#define SJ_WIN_MAPGRID_OFF_HEIGHT              0x014u /* cMapGrid::mHeight */
+#define SJ_WIN_NETCLI_OFF_USER_FLAGS           0x244u /* ClientTableEntry::user_flags */
+#define SJ_WIN_NETCLI_OFF_PLAYER_AGE           0x246u /* ClientTableEntry::player_age */
+#define SJ_WIN_NETCLI_OFF_IS_ADMIN             0x248u /* ClientTableEntry::is_admin */
+#define SJ_WIN_NETCLI_OFF_IS_CONSEC_MATCH      0x350u /* ClientTableEntry::is_consecutive_match */
+#define SJ_WIN_NETCLI_OFF_IS_FRIENDS           0x351u /* ClientTableEntry::is_playing_with_friends */
+#define SJ_WIN_SRVLIST_OFF_MAX_PLAYERS         0x262u /* ServerListing::max_players */
+#define SJ_WIN_SRVLIST_OFF_IS_DEDICATED        0x2dcu /* ServerListing::is_dedicated */
+#define SJ_WIN_SRVLIST_OFF_IS_CLIENT_HOST      0x2ddu /* ServerListing::is_client_hosted */
+#define SJ_WIN_SRVLIST_OFF_PVP_ENABLED         0x2deu /* ServerListing::pvp_enabled */
+
+/* Bullet Physics sub-struct offsets (btTransform, btDbvtBroadphase, btDbvtNode,
+   btUnionFind, btCompoundShape, btAlignedObjectArray & auxiliary body/world fields) */
+#define SJ_WIN_BT_TR_OFF_ROW0                  0x000u /* btTransform::m_basis[0] */
+#define SJ_WIN_BT_TR_OFF_ROW1                  0x010u /* btTransform::m_basis[1] */
+#define SJ_WIN_BT_TR_OFF_ROW2                  0x020u /* btTransform::m_basis[2] */
+#define SJ_WIN_BT_TR_OFF_ORIGIN                0x030u /* btTransform::m_origin */
+#define SJ_WIN_BT_BODY_OFF_WORLD_ROW1          0x020u /* m_worldTransform.m_basis[1] */
+#define SJ_WIN_BT_BODY_OFF_WORLD_ROW2          0x030u /* m_worldTransform.m_basis[2] */
+#define SJ_WIN_BT_BODY_OFF_WORLD_ORIGIN        0x040u /* m_worldTransform.m_origin */
+#define SJ_WIN_BT_BODY_OFF_INTERP_ORIGIN       0x080u /* m_interpolationWorldTransform.m_origin */
+#define SJ_WIN_BT_BODY_OFF_COMPANION_ID        0x128u /* m_companionId / island deactivation gen */
+#define SJ_WIN_BT_BODY_OFF_INV_INERTIA_WORLD   0x130u /* m_invInertiaTensorWorld (3x4 floats) */
+#define SJ_WIN_BT_BODY_OFF_INV_INERTIA_LOCAL   0x1c0u /* m_invInertiaLocal (float[3]) */
+#define SJ_WIN_BT_WORLD_OFF_DISPATCHER         0x028u /* btCollisionWorld::m_dispatcher1 */
+#define SJ_WIN_BT_WORLD_OFF_FIXED_TIMESTEP     0x174u /* btDiscreteDynamicsWorld::m_fixedTimeStep */
+#define SJ_WIN_BT_WORLD_OFF_SPEC_CONTACT_REST  0x17bu /* m_applySpeculativeContactRestitution */
+#define SJ_WIN_BT_WORLD_OFF_PRED_MANIFOLDS_SZ  0x1acu /* m_predictiveManifolds.m_size */
+#define SJ_WIN_BT_WORLD_OFF_PRED_MANIFOLDS_CAP 0x1b0u /* m_predictiveManifolds.m_capacity */
+#define SJ_WIN_BT_WORLD_OFF_PRED_MANIFOLDS_DATA 0x1b8u /* m_predictiveManifolds.m_data */
+#define SJ_WIN_BT_WORLD_OFF_PRED_MANIFOLDS_OWN 0x1c0u /* m_predictiveManifolds.m_ownsMemory */
+#define SJ_WIN_BT_PROXY_OFF_UID                0x018u /* btBroadphaseProxy::m_uniqueId */
+#define SJ_WIN_BT_DBVT_PROXY_OFF_LEAF          0x040u /* btDbvtProxy::leaf */
+#define SJ_WIN_BT_DBVT_PROXY_OFF_STAGE         0x058u /* btDbvtProxy::stage */
+#define SJ_WIN_BT_ARR_OFF_SIZE                 0x004u /* btAlignedObjectArray::m_size */
+#define SJ_WIN_BT_ARR_OFF_DATA                 0x010u /* btAlignedObjectArray::m_data */
+#define SJ_WIN_BT_DBVT_BP_OFF_SET0_ROOT        0x008u /* btDbvtBroadphase::m_sets[0].m_root */
+#define SJ_WIN_BT_DBVT_BP_OFF_SET1_ROOT        0x068u /* btDbvtBroadphase::m_sets[1].m_root */
+#define SJ_WIN_BT_DBVT_BP_OFF_PAIRCACHE        0x0e0u /* btDbvtBroadphase::m_paircache */
+#define SJ_WIN_BT_DBVT_BP_OFF_CID              0x114u /* btDbvtBroadphase::m_cid */
+#define SJ_WIN_BT_DBVT_BP_OFF_DEFER_COLLIDE    0x11du /* btDbvtBroadphase::m_deferedcollide */
+#define SJ_WIN_BT_DBVT_NODE_OFF_VOLUME_MIN     0x000u /* btDbvtNode::volume.mi */
+#define SJ_WIN_BT_DBVT_NODE_OFF_VOLUME_MAX     0x010u /* btDbvtNode::volume.mx */
+#define SJ_WIN_BT_DBVT_NODE_OFF_CHILD0         0x028u /* btDbvtNode::childs[0] / data */
+#define SJ_WIN_BT_DBVT_NODE_OFF_CHILD1         0x030u /* btDbvtNode::childs[1] */
+#define SJ_WIN_BT_PCACHE_OFF_FILTER_CB         0x028u /* btHashedOverlappingPairCache::m_overlapFilterCallback */
+#define SJ_WIN_BT_PAIR_STRIDE                  0x020u /* sizeof(btBroadphasePair) == 32B */
+#define SJ_WIN_BT_PAIR_OFF_P0                  0x000u /* btBroadphasePair::m_pProxy0 */
+#define SJ_WIN_BT_PAIR_OFF_P1                  0x008u /* btBroadphasePair::m_pProxy1 */
+#define SJ_WIN_BT_CSHAPE_OFF_CHILDREN_SZ       0x01cu /* btCompoundShape::m_children.m_size */
+#define SJ_WIN_BT_CSHAPE_OFF_LOCAL_AABB_MIN    0x040u /* btCompoundShape::m_localAabbMin */
+#define SJ_WIN_BT_CSHAPE_OFF_LOCAL_AABB_MAX    0x050u /* btCompoundShape::m_localAabbMax */
+#define SJ_WIN_BT_CSHAPE_OFF_MARGIN            0x06cu /* btCompoundShape::m_collisionMargin */
+
+/* Compile-time ABI layout & sj_dst_abi.h / meta.inc consistency proofs */
+_Static_assert(sizeof(SjMsvcPtrVec) == sizeof(SjMsvcProxyVec), "MSVC Klei std::vector must be 32B");
+_Static_assert(sizeof(SjMsvcSpatialCell) == sizeof(SjMsvcSpatialCellAbi), "MSVC SpatialCell must be 40B");
 _Static_assert(sizeof(SjZStreamWin64) == 0x58, "Win64 LLP64 z_stream must be 0x58B");
 _Static_assert(offsetof(SjZStreamWin64, state) == 0x28, "z_stream::state must be +0x28");
-_Static_assert(sizeof(SjSrvBtPair) == 32, "Bullet btBroadphasePair must be 32B");
-_Static_assert(sizeof(SjLunaReg) == 24, "MSVC Luna::RegType must be 24B");
-_Static_assert(sizeof(SjMsvcTagSet) == 0x50, "MSVC cTagSet must be 0x50B");
+_Static_assert(sizeof(SjSrvBtPair) == SJ_WIN_BT_PAIR_STRIDE, "Bullet btBroadphasePair must be 32B");
+_Static_assert(sizeof(SjLunaReg) == sizeof(SjLunaRegMsvc), "MSVC Luna::RegType must be 24B");
+_Static_assert(sizeof(SjMsvcTagSet) == sizeof(SjMsvcTagSetAbi), "MSVC cTagSet must be 0x50B");
+_Static_assert(SJ_ENT_WIN_OFF_TAGSET + offsetof(SjMsvcTagSetAbi, dirty) == SJ_ENT_WIN_OFF_TAGS_DIRTY,
+               "cEntity::mTags.dirty must match SJ_ENT_WIN_OFF_TAGS_DIRTY");
+_Static_assert(SJ_ENT_WIN_OFF_NETVARS_TREE + offsetof(SjMsvcTreeHeader, size) == SJ_WIN_ENT_OFF_NETVARS_COUNT,
+               "cEntity::mNetVars._Mysize must sit at +0x1b8");
+_Static_assert(SJ_NETCOMP_WIN_OFF_REPLICA_SUBOBJ + SJ_WIN_REP3_OFF_NET_ID == SJ_WIN_NETCOMP_OFF_NET_ID,
+               "cNetworkComponent Replica3::NetworkID offset");
+_Static_assert(SJ_BT_BODY_WIN_OFF_WORLD_TRANSFORM + SJ_WIN_BT_TR_OFF_ORIGIN == SJ_WIN_BT_BODY_OFF_WORLD_ORIGIN,
+               "btRigidBody::m_worldTransform.m_origin offset");
+_Static_assert(SJ_BT_BODY_WIN_OFF_INTERP_WORLD_TRANSFORM + SJ_WIN_BT_TR_OFF_ORIGIN == SJ_WIN_BT_BODY_OFF_INTERP_ORIGIN,
+               "btRigidBody::m_interpolationWorldTransform.m_origin offset");
+_Static_assert(SJ_WIN_COMP_OFF_OWNER_ENT == SJ_TR_WIN_OFF_OWNER_ENT &&
+               SJ_WIN_COMP_OFF_OWNER_ENT == SJ_PHYS_WIN_OFF_OWNER_ENT &&
+               SJ_WIN_COMP_OFF_OWNER_ENT == SJ_ANIM_WIN_OFF_OWNER_ENT &&
+               SJ_WIN_COMP_OFF_OWNER_ENT == SJ_SOUND_WIN_OFF_OWNER_ENT &&
+               SJ_WIN_COMP_OFF_OWNER_ENT == SJ_FOLLOWER_WIN_OFF_OWNER_ENT,
+               "cEntityComponent::mEntity must sit at +0x18");
 _Static_assert(sizeof(SjMsvcBuildEntry) == 0x18, "MSVC BuildEntry must be 24B");
 _Static_assert(sizeof(SjMsvcAnimEntry) == 0x50, "MSVC AnimEntry must be 80B");
 _Static_assert(sizeof(SjMsvcBankEntry) == 0x30, "MSVC BankEntry must be 48B");
 _Static_assert(offsetof(SjMsvcBankEntry, anim_beg) == 0x18, "BankEntry::anim_beg +0x18");
 _Static_assert(offsetof(SjMsvcBankEntry, anim_end) == 0x20, "BankEntry::anim_end +0x20");
-_Static_assert(sizeof(SjMsvcHashedString) == 16, "MSVC HashedString must be 16B");
+_Static_assert(sizeof(SjMsvcHashedString) == sizeof(SjDstHashedString), "MSVC HashedString must be 16B");
+#ifdef _WIN32
+_Static_assert(SJ_ENT_OFF_GUID == SJ_ENT_WIN_OFF_GUID &&
+               SJ_ENT_OFF_NV_EVER_DIRTY == SJ_ENT_WIN_OFF_NV_EVER_DIRTY &&
+               SJ_ENT_OFF_NV_DIRTY_REARM == SJ_ENT_WIN_OFF_NV_DIRTY_REARM &&
+               SJ_TR_OFF_DIRTY_REP_FLAGS == SJ_TR_WIN_OFF_DIRTY_REP_FLAGS &&
+               SJ_PHYS_OFF_BODY == SJ_PHYS_WIN_OFF_BODY &&
+               SJ_ANIM_OFF_DRAWABLE == SJ_ANIM_WIN_OFF_DRAWABLE &&
+               SJ_NETCOMP_OFF_REPLICA_SUBOBJ == SJ_NETCOMP_WIN_OFF_REPLICA_SUBOBJ &&
+               SJ_NETVAR_OFF_VAL == SJ_NETVAR_WIN_OFF_VAL &&
+               SJ_EM_OFF_SLEEP_ON == SJ_EM_WIN_OFF_SLEEP_ON &&
+               SJ_SH_OFF_ENT_MAP == SJ_SH_WIN_OFF_ENT_MAP &&
+               SJ_SIM_OFF_LUA_STATE == SJ_SIM_WIN_OFF_LUA_STATE &&
+               SJ_BT_BODY_OFF_WORLD_TRANSFORM == SJ_BT_BODY_WIN_OFF_WORLD_TRANSFORM &&
+               SJ_BT_WORLD_OFF_LOCAL_TIME == SJ_BT_WORLD_WIN_OFF_LOCAL_TIME &&
+               SJ_BT_PROXY_OFF_COLLISION_FILTER_MASK == SJ_BT_PROXY_WIN_OFF_COLLISION_FILTER_MASK,
+               "sj_dst_abi.h SJ_*_OFF_* aliases must resolve to Win64 meta.inc offsets");
+#endif
 
 /* =========================================================================
 ** Dual-Profile RVA Table & Shared State / Safe Win64 Patching Infrastructure
@@ -265,23 +422,23 @@ static inline int sj_srv_is_pure_client(void)
   const uint8_t *nm;
   if (!g_srv_rvas || !g_srv_rvas->is_client || !g_srv_base)
     return 0;
-  nm = *(const uint8_t *const *)(g_srv_base + g_srv_rvas->g_netmgr);
-  return (nm != NULL && nm[0x309] == 0u);
+  nm = SJ_ABI_RD(const uint8_t *, g_srv_base, g_srv_rvas->g_netmgr);
+  return (nm != NULL && SJ_ABI_RD(uint8_t, nm, SJ_WCLI_WIN_OFF_NETMGR_IS_SERVER) == 0u);
 }
 
 /* Matches cNetworkReplicaManager::RemoveReplicaFromAllMaps: three 64-slot
-   OrderedList arrays at self+0x8a8, +0x12a8, +0x1ca8, stride 0x28, size +0x08. */
+   OrderedList arrays at SJ_WCLI_WIN_OFF_RM3_VIS_MAPS_BASE, stride 0x28, size +0x08. */
 static inline int sj_srv_opt2_rm_has_any_entries(const void *self)
 {
   const uint8_t *base;
   uint32_t i;
   if (!self)
     return 0;
-  base = (const uint8_t *)self + 0x8a8;
-  for (i = 0; i < 64u; i++, base += 0x28) {
-    if (*(const uint32_t *)(base + 0x08) != 0u ||
-        *(const uint32_t *)(base + 0xa00 + 0x08) != 0u ||
-        *(const uint32_t *)(base + 0x1400 + 0x08) != 0u) {
+  base = SJ_ABI_CPTR(uint8_t, self, SJ_WCLI_WIN_OFF_RM3_VIS_MAPS_BASE);
+  for (i = 0; i < 64u; i++, base += SJ_WIN_RM3_OLIST_STRIDE) {
+    if (SJ_ABI_RD(uint32_t, base, SJ_WIN_RM3_OLIST_OFF_SIZE) != 0u ||
+        SJ_ABI_RD(uint32_t, base, SJ_WIN_RM3_VIS_MAP_SPAN + SJ_WIN_RM3_OLIST_OFF_SIZE) != 0u ||
+        SJ_ABI_RD(uint32_t, base, SJ_WIN_RM3_VIS_MAP_SPAN2 + SJ_WIN_RM3_OLIST_OFF_SIZE) != 0u) {
       return 1;
     }
   }
@@ -295,7 +452,8 @@ static int sj_srv_env_is_disabled(const char *name)
 }
 
 #define SJ_SRV_ISLAND_SIZE  65536U
-#define SJ_SRV_DETOUR_SLOT  64U
+#define SJ_SRV_DETOUR_SLOT   64U
+#define SJ_SRV_ISLAND_MIN_VA 0x100000UL
 
 static uint8_t *g_srv_island = NULL;
 static size_t   g_srv_island_used = 0;
@@ -315,7 +473,7 @@ static uint8_t *sj_srv_alloc_near_island(uintptr_t near_addr, size_t sz)
     uintptr_t candidates[2];
     int n = 0, k;
     candidates[n++] = (near_addr + off) & ~(gran - 1);
-    if (near_addr > off + 0x100000UL)
+    if (near_addr > off + SJ_SRV_ISLAND_MIN_VA)
       candidates[n++] = (near_addr - off) & ~(gran - 1);
 
     for (k = 0; k < n; k++) {

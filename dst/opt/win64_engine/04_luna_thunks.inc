@@ -161,10 +161,10 @@ static int sj_srv_sim_spawn_prefab_luna(void *sim_proxy, lua_State *L)
   sim = *(uint8_t *const *)sim_proxy;
   if (!sim)
     return -1;
-  sim_state = *(uint8_t *const *)(sim + 0xb8);
+  sim_state = *SJ_ABI_PTR(uint8_t *const, sim, SJ_SIM_WIN_OFF_GAME_PTR);
   if (!sim_state)
     return -1;
-  state_val = *(const int32_t *)(sim_state + 0x20);
+  state_val = SJ_ABI_RD(int32_t, sim_state, SJ_WIN_GAME_OFF_SIM_STATE);
   base = L->base;
   top  = L->top;
   if (state_val == 2) {
@@ -172,7 +172,7 @@ static int sj_srv_sim_spawn_prefab_luna(void *sim_proxy, lua_State *L)
     L->top = base + 1;
     return 1;
   }
-  if (L != *(lua_State *const *)(sim + 0xb0))
+  if (L != *SJ_ABI_PTR(lua_State *const, sim, SJ_SIM_WIN_OFF_LUA_STATE))
     return -1;
   nargs = (int)(top - base) - 1;
   if (nargs < 1 || nargs > 5 || !tvisstr(&base[1]))
@@ -187,7 +187,7 @@ static int sj_srv_sim_spawn_prefab_luna(void *sim_proxy, lua_State *L)
     return -1;
 
   {
-    int err_ref = *(const int32_t *)(sim + 0x1a4);
+    int err_ref = SJ_ABI_RD(int32_t, sim, SJ_WIN_SIM_OFF_ERR_HANDLER_REF);
     int rc;
     uint32_t guid;
     uint8_t *em, *ent, *nm;
@@ -218,19 +218,19 @@ static int sj_srv_sim_spawn_prefab_luna(void *sim_proxy, lua_State *L)
       return 1;
     }
 
-    em = *(uint8_t **)(sim + 0x78);
+    em = *SJ_ABI_PTR(uint8_t *const, sim, SJ_SIM_WIN_OFF_ENTITY_MGR);
     ent = em ? (uint8_t *)((em_get_guid_fn)(g_srv_base + g_srv_rvas->core.entmgr_get_by_guid))(em, guid)
              : NULL;
     if (ent) {
       ((ent_on_spawn_fn)(g_srv_base + g_srv_rvas->direct.fn_ent_on_spawned))(ent);
-      nm = *(uint8_t **)(g_srv_base + g_srv_rvas->g_netmgr);
-      if (nm && nm[0x309] != 0u) {
-        uint8_t *nc = *(uint8_t **)(ent + 0x1d0);
-        if (nc && *(void *const *)(nc + 0x68) == NULL)
+      nm = *SJ_ABI_PTR(uint8_t *const, g_srv_base, g_srv_rvas->g_netmgr);
+      if (nm && nm[SJ_WCLI_WIN_OFF_NETMGR_IS_SERVER] != 0u) {
+        uint8_t *nc = *SJ_ABI_PTR(uint8_t *const, ent, SJ_ENT_WIN_OFF_NET_COMP);
+        if (nc && *SJ_ABI_PTR(void *const, nc, SJ_WIN_NETCOMP_OFF_RM3_PTR) == NULL)
           ((nm_ref_fn)(g_srv_base + g_srv_rvas->direct.fn_nm_reference))(nm, nc);
       }
       base = L->base;
-      setnumV(base, (double)(*(const uint32_t *)(ent + 0x08)));
+      setnumV(base, (double)SJ_ABI_RD(uint32_t, ent, SJ_ENT_WIN_OFF_GUID));
       L->top = base + 1;
       return 1;
     }
@@ -412,10 +412,10 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
   if (top > base && tvisudata(base)) {
     GCudata *ud = udataV(base);
     const GCtab *mt = tabref(ud->metatable);
-    if (mt && ud->len >= 0x18u && sj_srv_luna_mt_matches(L, slot, mt)) {
-      const uint8_t *payload = (const uint8_t *)uddata(ud);
-      const void *tag = *(void *const *)(payload + 0x08);
-      void *obj = *(void *const *)(payload + 0x00);
+    if (mt && ud->len >= sizeof(SjLunaUserdata) && sj_srv_luna_mt_matches(L, slot, mt)) {
+      const SjLunaUserdata *lud = (const SjLunaUserdata *)uddata(ud);
+      const void *tag = (const void *)lud->class_tag;
+      void *obj = lud->obj;
       if (tag == (const void *)(g_srv_base + slot->tag_rva) && obj != NULL) {
         GCfunc *fn = curr_func(L);
         if (!isluafunc(fn) && fn->c.nupvalues >= 1u &&
@@ -428,8 +428,8 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
             if (idx == 0) {
               if (reg_rva == g_srv_luna_fast.ent_is_valid) {
                 uint8_t *ent = sj_srv_ent_resolve(obj);
-                /* Match Win64 cEntityProxy::IsValid: must also check mRetired (ent[0x20c] == 0). */
-                setboolV(base, (ent != NULL && ent[0x20c] == 0u) ? 1 : 0);
+                /* Match Win64 cEntityProxy::IsValid: must also check mRetired == 0. */
+                setboolV(base, (ent != NULL && ent[SJ_ENT_WIN_OFF_RETIRED] == 0u) ? 1 : 0);
                 L->top = base + 1;
                 return 1;
               } else if (reg_rva == g_srv_luna_fast.ent_has_tag &&
@@ -437,7 +437,7 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
                 uint8_t *ent = sj_srv_ent_resolve(obj);
                 int has = 0;
                 if (ent) {
-                  const SjMsvcTagSet *ts = (const SjMsvcTagSet *)(ent + 0x150);
+                  const SjMsvcTagSet *ts = SJ_ABI_CPTR(SjMsvcTagSet, ent, SJ_ENT_WIN_OFF_TAGSET);
                   if (ts->count > 0u) {
                     const GCstr *s = strV(&base[1]);
                     has = sj_srv_tagset_has_tag(ts->data, ts->count,
@@ -459,7 +459,7 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
                     return 1;
                   }
                   {
-                    const SjMsvcTagSet *ts = (const SjMsvcTagSet *)(ent + 0x150);
+                    const SjMsvcTagSet *ts = SJ_ABI_CPTR(SjMsvcTagSet, ent, SJ_ENT_WIN_OFF_TAGSET);
                     /* Only EntityScript unpacks tag tables. Fall through to
                        the native argument checks on the first non-string. */
                     int k, ok_args = 1, res = is_all ? 1 : 0;
@@ -490,8 +490,11 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
                   return 0;
                 }
                 {
-                  const uint8_t *target = *(const uint8_t *const *)(ent +
-                      (reg_rva == g_srv_luna_fast.ent_get_parent ? 0xa0u : 0xc8u));
+                  const uint8_t *target = SJ_ABI_RD(
+                      const uint8_t *, ent,
+                      (reg_rva == g_srv_luna_fast.ent_get_parent
+                           ? SJ_ENT_WIN_OFF_PARENT
+                           : SJ_ENT_WIN_OFF_PLATFORM));
                   if (!target) {
                     setnilV(base);
                     L->top = base + 1;
@@ -501,7 +504,7 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
                     sj_srv_warm_lua_caches(L);
                   const GCtab *ents = sj_current_plain_ents(L, g_srv_ents_key_ref);
                   if (ents) {
-                    uint32_t tguid = *(const uint32_t *)(target + 0x08);
+                    uint32_t tguid = SJ_ABI_RD(uint32_t, target, SJ_ENT_WIN_OFF_GUID);
                     cTValue *tv = sj_lj_tab_getu32_fast(ents, tguid);
                     if (tv)
                       copyTV(L, base, tv);
@@ -515,18 +518,18 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
                 typedef void (*ent_retire_fn)(void *ent);
                 uint8_t *ent = sj_srv_ent_resolve(obj);
                 if (ent) {
-                  /* STARVEJIT-2R: Klei increments sim->current_tick (+0x80) only AFTER
+                  SjEntityProxy *ep = (SjEntityProxy *)obj;
+                  /* STARVEJIT-2R: Klei increments cSimulation::sim_step only AFTER
                      cEntityManager::PostUpdate returns, so OnEntitySleep/Wake during
                      PostUpdate can call Retire() on a same-tick-freed proxy whose
-                     cached_tick == sim_gen. Always verify ent->mGUID (+0x08) ==
-                     proxy->expected_guid (+0x10) before calling cEntity::Retire. */
-                  if (*(const uint32_t *)(ent + 0x08) !=
-                      *(const uint32_t *)((const uint8_t *)obj + 0x10)) {
-                    *(void **)obj = NULL;
+                     sim_step == sim_gen. Always verify ent->mGUID == proxy->guid
+                     before calling cEntity::Retire. */
+                  if (SJ_ABI_RD(uint32_t, ent, SJ_ENT_WIN_OFF_GUID) != ep->guid) {
+                    ep->ent = NULL;
                   } else {
-                    const uint8_t *sim = *(const uint8_t *const *)((const uint8_t *)obj + 0x08);
-                    const uint8_t *st = sim ? *(const uint8_t *const *)(sim + 0xb8) : NULL;
-                    if (st && *(const int32_t *)(st + 0x20) != 2)
+                    const uint8_t *sim = (const uint8_t *)ep->sim;
+                    const uint8_t *st = sim ? SJ_ABI_RD(const uint8_t *, sim, SJ_SIM_WIN_OFF_GAME_PTR) : NULL;
+                    if (st && SJ_ABI_RD(int32_t, st, SJ_WIN_GAME_OFF_SIM_STATE) != 2)
                       ((ent_retire_fn)(g_srv_base + g_srv_rvas->direct.fn_ent_retire))(ent);
                   }
                 }
@@ -570,10 +573,10 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
                       (float)numberVnum(&base[1]), (float)numberVnum(&base[2]),
                       (float)numberVnum(&base[3]), (float)numberVnum(&base[4]));
                   if (reg_rva == g_srv_luna_fast.anim_set_addcol) {
-                    if (*(const uint32_t *)(comp + 0xac) != rgba)
+                    if (SJ_ABI_RD(uint32_t, comp, SJ_ANIM_WIN_OFF_ADD_COLOUR) != rgba)
                       ((anim_setcol_fn)(g_srv_base + g_srv_rvas->direct.fn_anim_set_addcol))(comp, rgba);
                   } else {
-                    if (*(const uint32_t *)(comp + 0xb0) != rgba)
+                    if (SJ_ABI_RD(uint32_t, comp, SJ_ANIM_WIN_OFF_MULT_COLOUR) != rgba)
                       ((anim_setcol_fn)(g_srv_base + g_srv_rvas->direct.fn_anim_set_multcol))(comp, rgba);
                   }
                 }
@@ -583,7 +586,7 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
                 typedef void (*anim_ovrcol_fn)(void *comp, const uint32_t *rgba_or_null);
                 if (top == base + 1 || (top >= base + 2 && tvisnil(&base[1]))) {
                   uint8_t *comp = sj_srv_comp_resolve(obj);
-                  if (comp && (comp[0xe0] & 0x02u) != 0u)
+                  if (comp && (comp[SJ_ANIM_WIN_OFF_OVERRIDE_FLAGS] & 0x02u) != 0u)
                     ((anim_ovrcol_fn)(g_srv_base + g_srv_rvas->direct.fn_anim_ovr_multcol))(comp, NULL);
                   L->top = base;
                   return 0;
@@ -595,7 +598,8 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
                     uint32_t rgba = sj_srv_pack_rgba_f4(
                         (float)numberVnum(&base[1]), (float)numberVnum(&base[2]),
                         (float)numberVnum(&base[3]), (float)numberVnum(&base[4]));
-                    if ((comp[0xe0] & 0x02u) == 0u || *(const uint32_t *)(comp + 0xc0) != rgba)
+                    if ((comp[SJ_ANIM_WIN_OFF_OVERRIDE_FLAGS] & 0x02u) == 0u ||
+                        SJ_ABI_RD(uint32_t, comp, SJ_WIN_ANIM_OFF_OVR_MULT_COLOUR) != rgba)
                       ((anim_ovrcol_fn)(g_srv_base + g_srv_rvas->direct.fn_anim_ovr_multcol))(comp, &rgba);
                   }
                   L->top = base;
@@ -623,7 +627,7 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
               /* Opt 9 v3: Zero-stack-shift net_entity (idx==27) value / set / set_local fast paths. */
               uint8_t *nv = (uint8_t *)obj;
               if (reg_rva == g_srv_luna_fast.nv_ent_value && top == base + 1) {
-                uint64_t nid = *(const uint64_t *)(nv + 0x40);
+                uint64_t nid = SJ_ABI_RD(uint64_t, nv, SJ_NETVAR_WIN_OFF_VAL);
                 if (nid == UINT64_MAX) {
                   setnilV(base);
                   L->top = base + 1;
@@ -634,14 +638,14 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
                 const GCtab *ents = sj_current_plain_ents(L, g_srv_ents_key_ref);
                 if (ents) {
                   typedef void *(*nm_get_ent_fn)(void *nm, uint64_t netid);
-                  void *nm = *(void *const *)(g_srv_base + g_srv_rvas->g_netmgr);
+                  void *nm = *SJ_ABI_PTR(void *const, g_srv_base, g_srv_rvas->g_netmgr);
                   uint8_t *ent = nm
                       ? (uint8_t *)((nm_get_ent_fn)(g_srv_base + g_srv_rvas->nv.nm_get_ent_by_netid))(nm, nid)
                       : NULL;
                   if (!ent) {
                     setnilV(base);
                   } else {
-                    uint32_t guid = *(const uint32_t *)(ent + 0x08);
+                    uint32_t guid = SJ_ABI_RD(uint32_t, ent, SJ_ENT_WIN_OFF_GUID);
                     cTValue *tv = sj_lj_tab_getu32_fast(ents, guid);
                     if (tv && !tvisnil(tv))
                       base[0].u64 = tv->u64;
@@ -666,17 +670,17 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
                     cTValue *etv = sj_srv_lj_tab_getstr_fast(tabV(&base[1]), key);
                     if (etv && tvisudata(etv)) {
                       GCudata *eud = udataV(etv);
-                      if (eud->len >= 0x18u) {
-                        const uint8_t *eraw = (const uint8_t *)uddata(eud);
-                        if (*(const void *const *)(eraw + 0x08) ==
+                      if (eud->len >= sizeof(SjLunaUserdata)) {
+                        const SjLunaUserdata *elud = (const SjLunaUserdata *)uddata(eud);
+                        if ((const void *)elud->class_tag ==
                             (const void *)(g_srv_base + g_srv_rvas->luna[SJ_WIN64_LUNA_ENTITY].tag_rva)) {
-                          void *eproxy = *(void *const *)(eraw + 0x00);
+                          void *eproxy = elud->obj;
                           if (eproxy) {
                             uint8_t *ent = sj_srv_ent_resolve(eproxy);
                             if (ent) {
-                              const uint8_t *nc = *(const uint8_t *const *)(ent + 0x1d0);
+                              const uint8_t *nc = SJ_ABI_RD(const uint8_t *, ent, SJ_ENT_WIN_OFF_NET_COMP);
                               if (nc)
-                                nid = *(const uint64_t *)(nc + 0x28);
+                                nid = SJ_ABI_RD(uint64_t, nc, SJ_WIN_NETCOMP_OFF_NET_ID);
                             }
                             resolved = 1;
                           }
@@ -687,16 +691,16 @@ static int sj_srv_luna_thunk_dispatch(lua_State *L, int idx)
                 }
                 if (resolved) {
                   if (reg_rva == g_srv_luna_fast.nv_ent_set) {
-                    if (*(const uint64_t *)(nv + 0x40) != nid) {
-                      *(uint64_t *)(nv + 0x40) = nid;
+                    if (SJ_ABI_RD(uint64_t, nv, SJ_NETVAR_WIN_OFF_VAL) != nid) {
+                      SJ_ABI_WR(uint64_t, nv, SJ_NETVAR_WIN_OFF_VAL, nid);
                       sj_srv_nv_mark_dirty(nv);
-                    } else if (nv[0x08] & 0x04u) {
+                    } else if (nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] & 0x04u) {
                       sj_srv_nv_mark_dirty(nv);
                     }
                   } else {
-                    *(uint64_t *)(nv + 0x40) = nid;
-                    if (nv[0x08] != 0x0bu)
-                      nv[0x08] |= 0x0cu;
+                    SJ_ABI_WR(uint64_t, nv, SJ_NETVAR_WIN_OFF_VAL, nid);
+                    if (nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] != 0x0bu)
+                      nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] |= 0x0cu;
                   }
                   L->top = base;
                   return 0;

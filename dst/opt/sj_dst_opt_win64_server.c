@@ -1,12 +1,13 @@
 /*
-** StarveJIT Win64 DST Unified C++ Engine Optimizations
+** StarveJIT Win64 DST Unified Dual-Profile C++ Engine Optimizations
 ** (dontstarve_dedicated_server_nullrenderer_x64.exe & dontstarve_steam_x64.exe
-**  — Build 765779, PE64/MSVC)
+**  — Builds 768999 / 768736 / 768513 / 765779, PE64/MSVC)
 **
 ** Single-TU unity driver including ordered modular .inc slices under
-** dst/opt/win64_engine/. Keeping all slices in one translation unit preserves
-** static globals, static inline inlining, and non-LTO -O2 codegen with
-** bit-identical machine code. See dst/opt/README.md for the Opt-number index.
+** dst/opt/win64_engine/ (canonical public header: sj_dst_opt_win64_engine.h;
+** compatibility alias: sj_dst_opt_win64_server.h). Keeping all slices in one
+** translation unit preserves static globals, static inline inlining, and
+** non-LTO -O2 codegen with bit-identical machine code. See dst/opt/README.md.
 */
 
 #include "win64_engine/01_layouts_and_patch.inc"

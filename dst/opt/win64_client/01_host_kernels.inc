@@ -1,17 +1,17 @@
 /*
-** StarveJIT Win64 DST Client C++ Engine Optimizations (build 765779)
-**
-** Verified against dontstarve_steam_x64.exe (PE TimeDateStamp 0x6b0f537a,
-** SizeOfImage 0x00773000, EntryPoint 0x004acb7c, ImageBase 0x140000000).
+** StarveJIT Win64 DST Client C++ Engine Optimizations
+** (builds 768999 / 768736 / 768513 / 765779 — dontstarve_steam_x64.exe)
 **
 ** Every target prologue, vtable slot, helper entrypoint, and byte-patch site
-** is verified byte-for-byte before modifying a single byte. Any mismatch
-** logs a warning and cleanly skips that optimization without crashing.
+** is verified byte-for-byte against the active build profile before modifying
+** a single byte. Any mismatch logs a warning and cleanly skips that
+** optimization without crashing.
 */
 
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../sj_dst_abi.h"
 
 #ifdef SJ_BULLET_ADJ_UNIT_TEST
 /* =========================================================================
@@ -673,20 +673,25 @@ static inline int sj_bt_effective_substep_cap(int cap, int explicit_cap,
 }
 
 /* --- Opt 2: cNetworkReplicaManager 3x64 OrderedList occupancy check ------ */
-/* Matches RemoveReplicaFromAllMaps (0x140240810): three 64-slot OrderedList
-   arrays at self+0x8a8, +0x12a8 (+0xa00), +0x1ca8 (+0x1400), stride 0x28,
-   with uint32_t OrderedList::size at slot+0x08. */
+/* Matches RemoveReplicaFromAllMaps: three 64-slot RakNet OrderedList arrays at
+   SJ_WCLI_WIN_OFF_RM3_VIS_MAPS_BASE (0x8a8), +0xa00, +0x1400, stride 0x28,
+   with uint32_t OrderedList::size at slot + 0x08. */
+#define SJ_WCLI_RM3_OLIST_OFF_SIZE   0x008u
+#define SJ_WCLI_RM3_OLIST_STRIDE     0x028u
+#define SJ_WCLI_RM3_VIS_MAP_SPAN     0xa00u
+#define SJ_WCLI_RM3_VIS_MAP_SPAN2   0x1400u
+
 static inline int sj_opt2_rm_has_any_entries(const void *self)
 {
   const uint8_t *base;
   uint32_t i;
   if (!self)
     return 0;
-  base = (const uint8_t *)self + 0x8a8;
-  for (i = 0; i < 64U; i++, base += 0x28) {
-    if (*(const uint32_t *)(base + 0x08) != 0U ||
-        *(const uint32_t *)(base + 0xa00 + 0x08) != 0U ||
-        *(const uint32_t *)(base + 0x1400 + 0x08) != 0U) {
+  base = SJ_ABI_CPTR(uint8_t, self, SJ_WCLI_WIN_OFF_RM3_VIS_MAPS_BASE);
+  for (i = 0; i < 64U; i++, base += SJ_WCLI_RM3_OLIST_STRIDE) {
+    if (SJ_ABI_RD(uint32_t, base, SJ_WCLI_RM3_OLIST_OFF_SIZE) != 0U ||
+        SJ_ABI_RD(uint32_t, base, SJ_WCLI_RM3_VIS_MAP_SPAN + SJ_WCLI_RM3_OLIST_OFF_SIZE) != 0U ||
+        SJ_ABI_RD(uint32_t, base, SJ_WCLI_RM3_VIS_MAP_SPAN2 + SJ_WCLI_RM3_OLIST_OFF_SIZE) != 0U) {
       return 1;
     }
   }

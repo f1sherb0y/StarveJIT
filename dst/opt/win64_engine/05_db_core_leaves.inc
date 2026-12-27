@@ -2,45 +2,41 @@
 ** Opt 10: Win64 Direct-Bridge (35 Verified Zero-Lua-Reentry C++ Leaves)
 ** ========================================================================= */
 
-/* Refresh EntityProxy cached entity pointer using cSimulation+0x80 generation. */
+/* Refresh EntityProxy cached entity pointer using cSimulation::sim_step generation. */
 static inline uint8_t *sj_srv_ent_resolve(void *proxy)
 {
-  uint8_t *p = (uint8_t *)proxy;
-  uint8_t *sim = *(uint8_t **)(p + 0x08);
+  SjEntityProxy *p = (SjEntityProxy *)proxy;
+  const uint8_t *sim = (const uint8_t *)p->sim;
   if (sim) {
-    uint32_t sim_gen = *(const uint32_t *)(sim + 0x80);
-    uint32_t cached_gen = *(const uint32_t *)(p + 0x14);
+    uint32_t sim_gen = *(const uint32_t *)(sim + SJ_SIM_WIN_OFF_SIM_STEP);
+    uint32_t cached_gen = p->sim_step;
     if (sim_gen > cached_gen) {
-      uint8_t *ent = *(uint8_t **)(p + 0x00);
-      if (ent) {
-        uint32_t expected_guid = *(const uint32_t *)(p + 0x10);
-        if (*(const uint32_t *)(ent + 0x08) != expected_guid)
-          *(void **)(p + 0x00) = NULL;
-      }
-      *(uint32_t *)(p + 0x14) = sim_gen;
+      const uint8_t *ent = (const uint8_t *)p->ent;
+      if (ent && *(const uint32_t *)(ent + SJ_ENT_WIN_OFF_GUID) != p->guid)
+        p->ent = NULL;
+      p->sim_step = sim_gen;
     }
   }
-  return *(uint8_t **)(p + 0x00);
+  return (uint8_t *)p->ent;
 }
 
 /* Refresh cComponentProxy cached component pointer (mirrors cComponentProxy::Resolve
-   without mutating proxy+0x08/+0x1c on stale GUID so pure-read leaves stay side-effect
+   without mutating proxy->comp/sim_step on stale GUID so pure-read leaves stay side-effect
    free and stock Resolve logs/clears stale proxies on deopt). */
 static inline uint8_t *sj_srv_comp_resolve(void *proxy)
 {
-  uint8_t *p = (uint8_t *)proxy;
-  uint8_t *comp = *(uint8_t **)(p + 0x08);
+  SjComponentProxy *p = (SjComponentProxy *)proxy;
+  uint8_t *comp = (uint8_t *)p->comp;
   if (comp) {
-    uint8_t *sim = *(uint8_t **)(p + 0x10);
+    const uint8_t *sim = (const uint8_t *)p->sim;
     if (sim) {
-      uint32_t sim_gen = *(const uint32_t *)(sim + 0x80);
-      uint32_t cached_gen = *(const uint32_t *)(p + 0x1c);
+      uint32_t sim_gen = *(const uint32_t *)(sim + SJ_SIM_WIN_OFF_SIM_STEP);
+      uint32_t cached_gen = p->sim_step;
       if (sim_gen > cached_gen) {
-        uint8_t *ent = *(uint8_t **)(comp + 0x18);
-        uint32_t expected_guid = *(const uint32_t *)(p + 0x18);
-        if (!ent || *(const uint32_t *)(ent + 0x08) != expected_guid)
+        const uint8_t *ent = *(const uint8_t *const *)(comp + SJ_WIN_COMP_OFF_OWNER_ENT);
+        if (!ent || *(const uint32_t *)(ent + SJ_ENT_WIN_OFF_GUID) != p->guid)
           return NULL;
-        *(uint32_t *)(p + 0x1c) = sim_gen;
+        p->sim_step = sim_gen;
       }
     }
   }
@@ -53,20 +49,20 @@ SJ_SRV_API int32_t sj_srv_dir_ent_get_guid(void *proxy, double *out)
   uint8_t *ent = sj_srv_ent_resolve(proxy);
   if (!ent)
     return 0; /* nil */
-  out[0] = (double)(*(const uint32_t *)(ent + 0x08));
+  out[0] = (double)(*(const uint32_t *)(ent + SJ_ENT_WIN_OFF_GUID));
   return 1;
 }
 
 SJ_SRV_API int32_t sj_srv_dir_ent_is_valid(void *proxy)
 {
   uint8_t *ent = sj_srv_ent_resolve(proxy);
-  return (ent != NULL && ent[0x20c] == 0) ? 1 : 0;
+  return (ent != NULL && ent[SJ_ENT_WIN_OFF_RETIRED] == 0) ? 1 : 0;
 }
 
 SJ_SRV_API int32_t sj_srv_dir_ent_is_awake(void *proxy)
 {
   uint8_t *ent = sj_srv_ent_resolve(proxy);
-  return (ent != NULL && ent[0x1c4] == 0) ? 1 : 0;
+  return (ent != NULL && ent[SJ_ENT_WIN_OFF_SLEEPING] == 0) ? 1 : 0;
 }
 
 static int32_t sj_srv_dir_ent_is_visible(void *proxy)
@@ -74,30 +70,28 @@ static int32_t sj_srv_dir_ent_is_visible(void *proxy)
   uint8_t *ent = sj_srv_ent_resolve(proxy);
   if (!ent)
     return -1; /* stock returns 0 values (nil), deopt to preserve */
-  return (ent[0x128] != 0) ? 1 : 0;
+  return (ent[SJ_ENT_WIN_OFF_VISIBLE] != 0) ? 1 : 0;
 }
 
 SJ_SRV_API int32_t sj_srv_dir_ent_has_tag(void *proxy, uint32_t hash)
 {
   uint8_t *ent = sj_srv_ent_resolve(proxy);
-  const uint8_t *ts;
+  const SjMsvcTagSet *ts;
   uint32_t cnt;
-  const uint32_t *data;
   if (!ent)
     return 0;
-  ts = ent + 0x150;
-  cnt = *(const uint32_t *)(ts + 0x40);
+  ts = (const SjMsvcTagSet *)(ent + SJ_ENT_WIN_OFF_TAGSET);
+  cnt = ts->count;
   if (cnt == 0)
     return 0;
-  data = *(const uint32_t *const *)(ts + 0x30);
-  return sj_srv_tagset_has_tag(data, cnt, hash);
+  return sj_srv_tagset_has_tag(ts->data, cnt, hash);
 }
 
 SJ_SRV_API int32_t sj_srv_dir_ent_set_in_limbo(void *proxy, int32_t val)
 {
   uint8_t *ent = sj_srv_ent_resolve(proxy);
   if (ent)
-    ent[0x1c8] = (val != 0) ? 1 : 0;
+    ent[SJ_ENT_WIN_OFF_IN_LIMBO] = (val != 0) ? 1 : 0;
   return 0;
 }
 
@@ -110,7 +104,7 @@ static int32_t sj_srv_dir_tr_get_wpos(void *proxy, double *out3)
   void *const *vtbl;
   const float *v;
   if (!comp) return -1;
-  node = comp + 0x20;
+  node = comp + SJ_WIN_TR_OFF_POS_PROVIDER_SUBOBJ;
   vtbl = *(void *const *const *)node;
   v = ((cnode_pos_fn)vtbl[7])(node); /* +0x38: GetWorldPosition */
   out3[0] = (double)v[0];
@@ -127,7 +121,7 @@ static int32_t sj_srv_dir_tr_get_lpos(void *proxy, double *out3)
   void *const *vtbl;
   const float *v;
   if (!comp) return -1;
-  node = comp + 0x20;
+  node = comp + SJ_WIN_TR_OFF_POS_PROVIDER_SUBOBJ;
   vtbl = *(void *const *const *)node;
   v = ((cnode_pos_fn)vtbl[6])(node); /* +0x30: GetLocalPosition */
   out3[0] = (double)v[0];
@@ -140,9 +134,9 @@ SJ_SRV_API int32_t sj_srv_dir_tr_get_scale(void *proxy, double *out3)
 {
   uint8_t *comp = sj_srv_comp_resolve(proxy);
   if (!comp) return -1;
-  out3[0] = (double)(*(const float *)(comp + 0x70));
-  out3[1] = (double)(*(const float *)(comp + 0x74));
-  out3[2] = (double)(*(const float *)(comp + 0x78));
+  out3[0] = (double)(*(const float *)(comp + SJ_TR_WIN_OFF_SCALE_X));
+  out3[1] = (double)(*(const float *)(comp + SJ_TR_WIN_OFF_SCALE_Y));
+  out3[2] = (double)(*(const float *)(comp + SJ_TR_WIN_OFF_SCALE_Z));
   return 0;
 }
 
@@ -151,12 +145,12 @@ static int32_t sj_srv_dir_tr_get_rot(void *proxy, double *out)
 #if SJ_DST_CONTRACT_TRANSFORM_VALIDATE_PROXY
   uint8_t *comp = sj_srv_comp_resolve(proxy);
 #else
-  uint8_t *comp = *(uint8_t **)((uint8_t *)proxy + 0x08);
+  uint8_t *comp = (uint8_t *)((SjComponentProxy *)proxy)->comp;
 #endif
   float deg2rad;
   if (!comp) return -1;
   deg2rad = *(const float *)(g_srv_base + g_srv_rvas->direct.const_deg2rad);
-  out[0] = (double)(*(const float *)(comp + 0x88) / deg2rad);
+  out[0] = (double)(*(const float *)(comp + SJ_TR_WIN_OFF_ROTATION) / deg2rad);
   return 1;
 }
 
@@ -166,8 +160,9 @@ static int32_t sj_srv_dir_tr_update(void *proxy)
   uint8_t *comp = sj_srv_comp_resolve(proxy);
   const uint8_t *ent;
   if (!comp) return -1;
-  ent = *(const uint8_t *const *)(comp + 0x18);
-  if (ent && *(void *const *)(ent + 0xd8) != *(void *const *)(ent + 0xe0))
+  ent = *(const uint8_t *const *)(comp + SJ_TR_WIN_OFF_OWNER_ENT);
+  if (ent && *(void *const *)(ent + SJ_WIN_ENT_OFF_FOLLOWERS_BEGIN) !=
+             *(void *const *)(ent + SJ_WIN_ENT_OFF_FOLLOWERS_END))
     return -1; /* STARVEJIT-AY: attached FollowerComponent::UpdatePosition can wake/sleep -> Lua */
   ((tr_upd_fn)(g_srv_base + g_srv_rvas->direct.fn_tr_update))(comp);
   return 0;
@@ -250,14 +245,14 @@ SJ_SRV_API int32_t sj_srv_dir_anim_is_cur(void *proxy, uint32_t hash)
 {
   uint8_t *comp = sj_srv_comp_resolve(proxy);
   if (!comp) return -1;
-  return (*(const uint32_t *)(comp + 0x30) == hash) ? 1 : 0;
+  return (*(const uint32_t *)(comp + SJ_ANIM_WIN_OFF_CUR_ANIM_HASH) == hash) ? 1 : 0;
 }
 
 SJ_SRV_API int32_t sj_srv_dir_anim_get_facing(void *proxy, double *out)
 {
   uint8_t *comp = sj_srv_comp_resolve(proxy);
   if (!comp) return -1;
-  out[0] = (double)(*(const int32_t *)(comp + 0x118));
+  out[0] = (double)(*(const int32_t *)(comp + SJ_ANIM_WIN_OFF_FACING));
   return 1;
 }
 
@@ -336,7 +331,7 @@ static int32_t sj_srv_dir_net_get_netid(void *proxy, double *out)
   void *rep;
   void *const *vtbl;
   if (!comp) return -1;
-  rep = comp + 0x20;
+  rep = comp + SJ_NETCOMP_WIN_OFF_REPLICA_SUBOBJ;
   vtbl = *(void *const *const *)rep;
   out[0] = (double)((net_id_fn)vtbl[3])(rep); /* +0x18 */
   return 1;
@@ -346,9 +341,9 @@ static int32_t sj_srv_dir_net_get_netid(void *proxy, double *out)
 static double sj_srv_dir_map_get_tile(void *proxy, double x, double y, double z)
 {
   typedef uint16_t (*map_tile_fn)(void *comp, const float pos[3]);
-  uint8_t *comp = *(uint8_t **)((uint8_t *)proxy + 0x08);
+  uint8_t *comp = (uint8_t *)((SjComponentProxy *)proxy)->comp;
   float pos[3];
-  if (!comp || !*(void *const *)(comp + 0x1a0))
+  if (!comp || !*(void *const *)(comp + SJ_WIN_MAP_OFF_GRID_PTR))
     return 0.0;
   pos[0] = (float)x;
   pos[1] = (float)y;
@@ -373,7 +368,7 @@ static int32_t sj_srv_dir_sim_get_tick(void *proxy, double *out)
 {
   uint8_t *sim = *(uint8_t **)proxy;
   if (!sim) return -1;
-  out[0] = (double)(*(const uint32_t *)(sim + 0x90));
+  out[0] = (double)(*(const uint32_t *)(sim + SJ_SIM_WIN_OFF_SIM_TICK));
   return 1;
 }
 
@@ -381,7 +376,7 @@ static int32_t sj_srv_dir_sim_get_step(void *proxy, double *out)
 {
   uint8_t *sim = *(uint8_t **)proxy;
   if (!sim) return -1;
-  out[0] = (double)(*(const uint32_t *)(sim + 0x80));
+  out[0] = (double)(*(const uint32_t *)(sim + SJ_SIM_WIN_OFF_SIM_STEP));
   return 1;
 }
 
@@ -398,10 +393,10 @@ static int32_t sj_srv_dir_sim_get_nents(void *proxy, double *out)
   uint8_t *em;
   uintptr_t b, e;
   if (!sim) return -1;
-  em = *(uint8_t **)(sim + 0x78);
+  em = *(uint8_t **)(sim + SJ_SIM_WIN_OFF_ENTITY_MGR);
   if (!em) return -1;
-  b = *(const uintptr_t *)(em + 0xe0);
-  e = *(const uintptr_t *)(em + 0xe8);
+  b = *(const uintptr_t *)(em + SJ_EM_WIN_OFF_ENTS_BEGIN);
+  e = *(const uintptr_t *)(em + SJ_EM_WIN_OFF_ENTS_END);
   out[0] = (double)((uint32_t)((e - b) >> 3));
   return 1;
 }
@@ -455,8 +450,8 @@ static void sj_srv_pw_ro_reset_if_g(global_State *g)
     sj_srv_pw_ro_reset();
 }
 
-/* Exact Win64 Build 765779 active-state predicate matching
-   cPhysicsComponent::UpdateActiveState (srv 0x09a040 / cli 0x0a5850, +0x1d..+0x52). */
+/* Exact Win64 multi-build active-state predicate matching
+   cPhysicsComponent::UpdateActiveState (+0x1d..+0x52). */
 SJ_SRV_API int sj_srv_phys_should_be_active(const uint8_t *phys)
 {
   const uint8_t *ent;
@@ -466,16 +461,16 @@ SJ_SRV_API int sj_srv_phys_should_be_active(const uint8_t *phys)
   if (!ent)
     return 0;
   if (*(const uint16_t *)(phys + SJ_PHYS_WIN_OFF_WAKE_CNT) == 0 &&
-      ent[0x1c4] != 0 &&
+      ent[SJ_ENT_WIN_OFF_SLEEPING] != 0 &&
       phys[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP] == 0)
     return 0;
-  if (*(void *const *)(ent + 0xa0) != NULL)
+  if (*(void *const *)(ent + SJ_ENT_WIN_OFF_PARENT) != NULL)
     return 0;
   return 1;
 }
 
 /* Exact Win64 Bullet membership check: btRigidBody::m_broadphaseHandle
-   is at body + 0xc8 on MSVC x64 (srv 0x09a040 / cli 0x0a5850, +0x54/+0x81). */
+   is at body + SJ_BT_BODY_WIN_OFF_BROADPHASE_HANDLE on MSVC x64. */
 SJ_SRV_API int sj_srv_phys_is_in_world_now(const uint8_t *phys)
 {
   const uint8_t *body;
@@ -484,7 +479,7 @@ SJ_SRV_API int sj_srv_phys_is_in_world_now(const uint8_t *phys)
   body = *(const uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_BODY);
   if (!body)
     return 0;
-  return (*(void *const *)(body + 0xc8) != NULL) ? 1 : 0;
+  return (*(void *const *)(body + SJ_BT_BODY_WIN_OFF_BROADPHASE_HANDLE) != NULL) ? 1 : 0;
 }
 
 /* Opt 64A / Opt 61B: Exact zero-Lua-reentry decision kernel for Direct-Bridge
@@ -612,11 +607,11 @@ static int sj_srv_phys_can_skip_wake_readonly(const uint8_t *comp)
       !g_srv_pw_ro_ents || !g_srv_pw_ro_str_onpw ||
       !g_srv_pw_ro_str_comps || !g_srv_pw_ro_stock_fn)
     return 0;
-  ent = *(const uint8_t *const *)(comp + 0x18);
+  ent = *(const uint8_t *const *)(comp + SJ_PHYS_WIN_OFF_OWNER_ENT);
   if (!ent) return 0;
-  sim = *(const uint8_t *const *)(ent + 0xf0);
+  sim = *(const uint8_t *const *)(ent + SJ_ENT_WIN_OFF_SIM);
   if (!sim) return 0;
-  L = *(lua_State *const *)(sim + 0xb0);
+  L = *(lua_State *const *)(sim + SJ_SIM_WIN_OFF_LUA_STATE);
   if (L != g_srv_pw_ro_L)
     return 0;
 
@@ -634,7 +629,7 @@ static int sj_srv_phys_can_skip_wake_readonly(const uint8_t *comp)
   if (tabref(g_srv_pw_ro_ents->metatable) != NULL)
     return 0;
 
-  guid = *(const uint32_t *)(ent + 0x08);
+  guid = *(const uint32_t *)(ent + SJ_ENT_WIN_OFF_GUID);
   tv = sj_lj_tab_getu32_fast(g_srv_pw_ro_ents, guid);
   if (!tv || tvisnil(tv))
     return 1; /* Ents[guid] == nil -> OnPhysicsWake is a no-op! */
@@ -976,7 +971,7 @@ static void sj_srv_phys_update_active_hook(void *comp, uint8_t notify_lua)
   if (!body)
     return;
 
-  in_bullet = (*(void *const *)(body + 0xc8) != NULL);
+  in_bullet = (*(void *const *)(body + SJ_BT_BODY_WIN_OFF_BROADPHASE_HANDLE) != NULL);
   want      = sj_srv_phys_should_be_active(p);
 
   if (want) {
@@ -988,10 +983,10 @@ static void sj_srv_phys_update_active_hook(void *comp, uint8_t notify_lua)
       } else if (!g_srv_phys_in_direct_bridge) {
         const uint8_t *ent = *(const uint8_t *const *)(p + SJ_PHYS_WIN_OFF_OWNER_ENT);
         if (ent) {
-          const uint8_t *sim = *(const uint8_t *const *)(ent + 0xf0);
-          lua_State *L = sim ? *(lua_State *const *)(sim + 0xb0) : NULL;
+          const uint8_t *sim = *(const uint8_t *const *)(ent + SJ_ENT_WIN_OFF_SIM);
+          lua_State *L = sim ? *(lua_State *const *)(sim + SJ_SIM_WIN_OFF_LUA_STATE) : NULL;
           if (L) {
-            uint32_t guid = *(const uint32_t *)(ent + 0x08);
+            uint32_t guid = *(const uint32_t *)(ent + SJ_ENT_WIN_OFF_GUID);
             if (!luaSJ_in_jit(L))
               sj_srv_pw_ro_try_init(L, guid);
             if (sj_srv_phys_can_skip_wake_readonly(p))
@@ -1067,7 +1062,8 @@ SJ_SRV_API int sj_srv_phys_vel_is_leaf_safe(int has_waker, int waker_enabled)
 static inline int sj_srv_phys_vel_safe(const uint8_t *phys)
 {
   const uint8_t *waker = *(const uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_WAKER);
-  return sj_srv_phys_vel_is_leaf_safe(waker != NULL, waker ? (waker[0x50] != 0) : 0);
+  return sj_srv_phys_vel_is_leaf_safe(
+      waker != NULL, waker ? (waker[SJ_WIN_PHYS_WAKER_OFF_ENABLED] != 0) : 0);
 }
 
 SJ_SRV_API int sj_srv_dir_setpos_is_leaf_safe_v2(int ent_registered, int em_sleep_on,
@@ -1085,15 +1081,17 @@ SJ_SRV_API int sj_srv_dir_setpos_is_leaf_safe_v2(int ent_registered, int em_slee
 
 static inline int sj_srv_ent_subtree_has_plat_children(const uint8_t *ent)
 {
-  void *const *cbeg = *(void *const *const *)(ent + 0x88);
-  void *const *cend = *(void *const *const *)(ent + 0x90);
+  void *const *cbeg = *(void *const *const *)(ent + SJ_ENT_WIN_OFF_CHILDREN_BEGIN);
+  void *const *cend = *(void *const *const *)(ent + SJ_ENT_WIN_OFF_CHILDREN_END);
   while (cbeg < cend) {
     const uint8_t *ch = (const uint8_t *)(*cbeg++);
     if (!ch) continue;
-    /* UpdateEntityPosition helper (srv 0x117690 / cli 0x124730) recurses into
-       mChildren (+0x88/+0x90) and loops each child's mPlatformChildren (+0xb0/+0xb8). */
-    if (*(void *const *)(ch + 0xb0) != *(void *const *)(ch + 0xb8) ||
-        *(void *const *)(ch + 0x88) != *(void *const *)(ch + 0x90))
+    /* UpdateEntityPosition helper recurses into mChildren and loops each child's
+       mPlatformChildren. */
+    if (*(void *const *)(ch + SJ_ENT_WIN_OFF_PLATFORM_CHILDREN_BEGIN) !=
+        *(void *const *)(ch + SJ_ENT_WIN_OFF_PLATFORM_CHILDREN_END) ||
+        *(void *const *)(ch + SJ_ENT_WIN_OFF_CHILDREN_BEGIN) !=
+        *(void *const *)(ch + SJ_ENT_WIN_OFF_CHILDREN_END))
       return 1;
   }
   return 0;
@@ -1102,43 +1100,44 @@ static inline int sj_srv_ent_subtree_has_plat_children(const uint8_t *ent)
 static inline int sj_srv_setpos_safe(const uint8_t *tr, const uint8_t *phys,
                                      float nx, float ny, float nz)
 {
-  const uint8_t *ent = tr ? *(const uint8_t *const *)(tr + 0x18) : NULL;
+  const uint8_t *ent = tr ? *(const uint8_t *const *)(tr + SJ_TR_WIN_OFF_OWNER_ENT) : NULL;
   const uint8_t *sim, *em;
   int ent_reg = 0, em_sleep = 0, has_parent = 0, has_plat_children = 0;
   float dx = 0.0f, dy = 0.0f, dz = 0.0f;
   int has_phys = 0, in_bullet = 0, want_active = 1, body_flag0 = 0;
 
   if (!ent) return 0;
-  /* STARVEJIT-31: UpdateEntityPosition (srv 0x117810 / cli 0x1248b0) -> helper
-     (srv 0x117690 / cli 0x124730) loops platform children [ent+0xb0..ent+0xb8]
+  /* STARVEJIT-31: UpdateEntityPosition -> helper loops platform children
      even when delta_sq <= 1.0f -> cPhysicsComponent::OffsetPosition ->
      UpdateActiveState -> lua_pcall("OnPhysicsSleep"). */
-  if (*(void *const *)(ent + 0xb0) != *(void *const *)(ent + 0xb8))
+  if (*(void *const *)(ent + SJ_ENT_WIN_OFF_PLATFORM_CHILDREN_BEGIN) !=
+      *(void *const *)(ent + SJ_ENT_WIN_OFF_PLATFORM_CHILDREN_END))
     return 0;
-  if (*(void *const *)(ent + 0xd8) != *(void *const *)(ent + 0xe0))
+  if (*(void *const *)(ent + SJ_WIN_ENT_OFF_FOLLOWERS_BEGIN) !=
+      *(void *const *)(ent + SJ_WIN_ENT_OFF_FOLLOWERS_END))
     return 0; /* STARVEJIT-AY: attached mFollowers -> FollowerComponent::UpdatePosition -> Lua */
-  ent_reg = (ent[0x1c9] != 0);
+  ent_reg = (ent[SJ_ENT_WIN_OFF_IN_SPATIAL_HASH] != 0);
   if (ent_reg && sj_srv_ent_subtree_has_plat_children(ent))
     has_plat_children = 1;
-  sim = *(const uint8_t *const *)(ent + 0xf0);
-  em  = sim ? *(const uint8_t *const *)(sim + 0x78) : NULL;
+  sim = *(const uint8_t *const *)(ent + SJ_ENT_WIN_OFF_SIM);
+  em  = sim ? *(const uint8_t *const *)(sim + SJ_SIM_WIN_OFF_ENTITY_MGR) : NULL;
   em_sleep = em ? (em[SJ_EM_WIN_OFF_SLEEP_ON] != 0) : 1;
-  has_parent = (*(void *const *)(ent + 0xa0) != NULL);
+  has_parent = (*(void *const *)(ent + SJ_ENT_WIN_OFF_PARENT) != NULL);
   /* STARVEJIT-63: cTransformComponent::SetPosition snapshots mWorldPos (+0x50..0x58),
      NOT mLocalPos (+0x38..0x40), before UpdateEntityPosition -> TrySleepEntity. */
-  dx = nx - *(const float *)(tr + 0x50);
-  dy = ny - *(const float *)(tr + 0x54);
-  dz = nz - *(const float *)(tr + 0x58);
+  dx = nx - *(const float *)(tr + SJ_WIN_TR_OFF_WORLD_POS_X);
+  dy = ny - *(const float *)(tr + SJ_WIN_TR_OFF_WORLD_POS_Y);
+  dz = nz - *(const float *)(tr + SJ_WIN_TR_OFF_WORLD_POS_Z);
 
   if (phys) {
     const uint8_t *body = *(const uint8_t *const *)(phys + SJ_PHYS_WIN_OFF_BODY);
     has_phys = 1;
     if (body) {
-      in_bullet = (*(void *const *)(body + 0xc8) != NULL);
-      body_flag0 = ((body[0xe8] & 1u) != 0);
+      in_bullet = (*(void *const *)(body + SJ_BT_BODY_WIN_OFF_BROADPHASE_HANDLE) != NULL);
+      body_flag0 = ((body[SJ_BT_BODY_WIN_OFF_COLLISION_FLAGS] & 1u) != 0);
       want_active = (phys[SJ_PHYS_WIN_OFF_ACTIVE] != 0) &&
                     ((*(const uint16_t *)(phys + SJ_PHYS_WIN_OFF_WAKE_CNT) != 0) ||
-                     (ent[0x1c4] == 0) ||
+                     (ent[SJ_ENT_WIN_OFF_SLEEPING] == 0) ||
                      (phys[SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP] != 0)) &&
                     !has_parent;
     }
@@ -1149,16 +1148,15 @@ static inline int sj_srv_setpos_safe(const uint8_t *tr, const uint8_t *phys,
 }
 
 /* v1.1.7 (Verifier #3): Mandatory leaf-C zero-Lua-reentry guard for
-   Transform:SetRotation (srv 0x089930 / cli 0x094de0) and SetFacingModel
-   (srv 0x08a140 / cli 0x095590 -> SetRotation).
+   Transform:SetRotation and SetFacingModel (-> SetRotation).
    Three Lua re-entry paths exist inside cTransformComponent::SetRotation:
-     1. ent->mPlatformChildren [ent+0xb0..ent+0xb8] non-empty ->
+     1. ent->mPlatformChildren non-empty ->
         cPhysicsComponent::OffsetPosition -> UpdateActiveState -> OnPhysicsSleep
-     2. ent->mPlatformChildren [ent+0xb0..ent+0xb8] non-empty ->
+     2. ent->mPlatformChildren non-empty ->
         cTransformComponent::OffsetPosition -> UpdateEntityPosition -> OnEntityWake/Sleep
-     3. ent's cPhysicsComponent (cached at tr+0x28) -> cPhysicsComponent::SetRotation ->
-        WakePhysicsWaker (srv 0x09acb0 / cli 0x0a65d0) -> cPhysicsWaker -> OnPhysicsWake
-        (only when phys->mWaker [phys+0x20] != NULL && waker->mEnabled [waker+0x50] != 0).
+     3. ent's cPhysicsComponent (cached at tr + SJ_WIN_TR_OFF_PHYS_COMP) ->
+        cPhysicsComponent::SetRotation -> WakePhysicsWaker -> cPhysicsWaker -> OnPhysicsWake
+        (only when phys->mWaker != NULL && waker->mEnabled != 0).
    Safe entities (empty mPlatformChildren and no enabled cPhysicsWaker) stay on
    the fast Direct-Bridge leaf path with zero FP overhead. */
 SJ_SRV_API int sj_srv_dir_setrot_is_leaf_safe(int has_platform_children,
@@ -1174,14 +1172,16 @@ SJ_SRV_API int sj_srv_dir_setrot_is_leaf_safe(int has_platform_children,
 
 static inline int sj_srv_setrot_safe(const uint8_t *tr)
 {
-  const uint8_t *ent = tr ? *(const uint8_t *const *)(tr + 0x18) : NULL;
+  const uint8_t *ent = tr ? *(const uint8_t *const *)(tr + SJ_TR_WIN_OFF_OWNER_ENT) : NULL;
   const uint8_t *phys;
   int has_plat_children, has_phys, vel_safe;
   if (!ent) return 0;
-  if (*(void *const *)(ent + 0xd8) != *(void *const *)(ent + 0xe0))
+  if (*(void *const *)(ent + SJ_WIN_ENT_OFF_FOLLOWERS_BEGIN) !=
+      *(void *const *)(ent + SJ_WIN_ENT_OFF_FOLLOWERS_END))
     return 0; /* STARVEJIT-AY: attached mFollowers -> FollowerComponent::UpdatePosition -> Lua */
-  has_plat_children = (*(void *const *)(ent + 0xb0) != *(void *const *)(ent + 0xb8)) ? 1 : 0;
-  phys = *(const uint8_t *const *)(tr + 0x28);
+  has_plat_children = (*(void *const *)(ent + SJ_ENT_WIN_OFF_PLATFORM_CHILDREN_BEGIN) !=
+                       *(void *const *)(ent + SJ_ENT_WIN_OFF_PLATFORM_CHILDREN_END)) ? 1 : 0;
+  phys = *(const uint8_t *const *)(tr + SJ_WIN_TR_OFF_PHYS_COMP);
   has_phys = (phys != NULL) ? 1 : 0;
   vel_safe = phys ? sj_srv_phys_vel_safe(phys) : 1;
   return sj_srv_dir_setrot_is_leaf_safe(has_plat_children, has_phys, vel_safe);
@@ -1191,65 +1191,65 @@ static inline int sj_srv_setrot_safe(const uint8_t *tr)
 SJ_SRV_API int sj_srv_nv_apply_f32(uint8_t *nv, float v, int is_local)
 {
   if (is_local) {
-    uint8_t fl = nv[0x08];
-    *(float *)(nv + 0x40) = v;
+    uint8_t fl = nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS];
+    *(float *)(nv + SJ_NETVAR_WIN_OFF_VAL) = v;
     if (fl != 0x0bu)
-      nv[0x08] = (uint8_t)(fl | 0x0cu);
+      nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] = (uint8_t)(fl | 0x0cu);
     return 0;
   }
-  if (*(float *)(nv + 0x40) != v) {
-    *(float *)(nv + 0x40) = v;
+  if (*(float *)(nv + SJ_NETVAR_WIN_OFF_VAL) != v) {
+    *(float *)(nv + SJ_NETVAR_WIN_OFF_VAL) = v;
     return 1;
   }
-  return (nv[0x08] & 0x04u) ? 1 : 0;
+  return (nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] & 0x04u) ? 1 : 0;
 }
 
 SJ_SRV_API int sj_srv_nv_apply_u8(uint8_t *nv, uint8_t v, int is_local)
 {
   if (is_local) {
-    uint8_t fl = nv[0x08];
-    nv[0x40] = v;
+    uint8_t fl = nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS];
+    nv[SJ_NETVAR_WIN_OFF_VAL] = v;
     if (fl != 0x0bu)
-      nv[0x08] = (uint8_t)(fl | 0x0cu);
+      nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] = (uint8_t)(fl | 0x0cu);
     return 0;
   }
-  if (nv[0x40] != v) {
-    nv[0x40] = v;
+  if (nv[SJ_NETVAR_WIN_OFF_VAL] != v) {
+    nv[SJ_NETVAR_WIN_OFF_VAL] = v;
     return 1;
   }
-  return (nv[0x08] & 0x04u) ? 1 : 0;
+  return (nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] & 0x04u) ? 1 : 0;
 }
 
 SJ_SRV_API int sj_srv_nv_apply_u16(uint8_t *nv, uint16_t v, int is_local)
 {
   if (is_local) {
-    uint8_t fl = nv[0x08];
-    *(uint16_t *)(nv + 0x40) = v;
+    uint8_t fl = nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS];
+    *(uint16_t *)(nv + SJ_NETVAR_WIN_OFF_VAL) = v;
     if (fl != 0x0bu)
-      nv[0x08] = (uint8_t)(fl | 0x0cu);
+      nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] = (uint8_t)(fl | 0x0cu);
     return 0;
   }
-  if (*(uint16_t *)(nv + 0x40) != v) {
-    *(uint16_t *)(nv + 0x40) = v;
+  if (*(uint16_t *)(nv + SJ_NETVAR_WIN_OFF_VAL) != v) {
+    *(uint16_t *)(nv + SJ_NETVAR_WIN_OFF_VAL) = v;
     return 1;
   }
-  return (nv[0x08] & 0x04u) ? 1 : 0;
+  return (nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] & 0x04u) ? 1 : 0;
 }
 
 SJ_SRV_API int sj_srv_nv_apply_u32(uint8_t *nv, uint32_t v, int is_local)
 {
   if (is_local) {
-    uint8_t fl = nv[0x08];
-    *(uint32_t *)(nv + 0x40) = v;
+    uint8_t fl = nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS];
+    *(uint32_t *)(nv + SJ_NETVAR_WIN_OFF_VAL) = v;
     if (fl != 0x0bu)
-      nv[0x08] = (uint8_t)(fl | 0x0cu);
+      nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] = (uint8_t)(fl | 0x0cu);
     return 0;
   }
-  if (*(uint32_t *)(nv + 0x40) != v) {
-    *(uint32_t *)(nv + 0x40) = v;
+  if (*(uint32_t *)(nv + SJ_NETVAR_WIN_OFF_VAL) != v) {
+    *(uint32_t *)(nv + SJ_NETVAR_WIN_OFF_VAL) = v;
     return 1;
   }
-  return (nv[0x08] & 0x04u) ? 1 : 0;
+  return (nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] & 0x04u) ? 1 : 0;
 }
 
 static inline void sj_srv_nv_mark_dirty(void *nv)
@@ -1278,14 +1278,14 @@ static int32_t sj_srv_dir_ent_hide(void *proxy)
 static int32_t sj_srv_dir_ent_set_cansleep(void *proxy, int32_t val)
 {
   uint8_t *ent = sj_srv_ent_resolve(proxy);
-  if (ent) ent[0x1c6] = (val && ent[0x1cb] != 0) ? 1 : 0;
+  if (ent) ent[SJ_ENT_WIN_OFF_CAN_SLEEP] = (val && ent[SJ_ENT_WIN_OFF_HAS_LOCAL_DIRTY_NV] != 0) ? 1 : 0;
   return 0;
 }
 
 static int32_t sj_srv_dir_ent_set_clickable(void *proxy, int32_t val)
 {
   uint8_t *ent = sj_srv_ent_resolve(proxy);
-  if (ent) ent[0x1c7] = val ? 1 : 0;
+  if (ent) ent[SJ_WIN_ENT_OFF_CLICKABLE] = val ? 1 : 0;
   return 0;
 }
 
@@ -1322,7 +1322,7 @@ static int32_t sj_srv_dir_ent_add_tag(void *proxy, const char *s)
     SjMsvcHashedString hs;
     hs.hash = 0;
     hs.pad04 = 0;
-    hs.debug_str = *(const char *const *)(g_srv_base + g_srv_rvas->direct.g_empty_debug_str);
+    hs.str = *(const char *const *)(g_srv_base + g_srv_rvas->direct.g_empty_debug_str);
     ((hs_fn)(g_srv_base + g_srv_rvas->direct.fn_hs_intern))(&hs, s);
     ((add_fn)(g_srv_base + g_srv_rvas->direct.fn_ent_add_tag))(ent, &hs);
   }
@@ -1352,7 +1352,7 @@ static int32_t sj_srv_dir_tr_set_pos(void *proxy, double x, double y, double z)
   pos[0] = (float)x; pos[1] = (float)y; pos[2] = (float)z;
   if (!isfinite(pos[0]) || !isfinite(pos[1]) || !isfinite(pos[2]))
     return -1; /* let stock log NaN/Inf warning */
-  phys = *(uint8_t **)(comp + 0x28);
+  phys = *(uint8_t **)(comp + SJ_WIN_TR_OFF_PHYS_COMP);
   if (!sj_srv_setpos_safe(comp, phys, pos[0], pos[1], pos[2]))
     return -1; /* Opt 64A: potential Lua wake/sleep callback -> deopt */
   if (phys)
@@ -1380,8 +1380,9 @@ static int32_t sj_srv_dir_tr_set_scale(void *proxy, double x, double y, double z
   const uint8_t *ent;
   float s[3];
   if (!comp) return -1;
-  ent = *(const uint8_t *const *)(comp + 0x18);
-  if (ent && *(void *const *)(ent + 0xd8) != *(void *const *)(ent + 0xe0))
+  ent = *(const uint8_t *const *)(comp + SJ_TR_WIN_OFF_OWNER_ENT);
+  if (ent && *(void *const *)(ent + SJ_WIN_ENT_OFF_FOLLOWERS_BEGIN) !=
+             *(void *const *)(ent + SJ_WIN_ENT_OFF_FOLLOWERS_END))
     return -1; /* STARVEJIT-AY: UpdateTransform loops ent->mFollowers -> SetPosition -> Lua */
   s[0] = (float)x; s[1] = (float)y; s[2] = (float)z;
   ((fn_t)(g_srv_base + g_srv_rvas->direct.fn_tr_set_scale))(comp, s);
@@ -1392,7 +1393,7 @@ static int32_t sj_srv_dir_tr_get_facing(void *proxy, double *out)
 {
   uint8_t *comp = sj_srv_comp_resolve(proxy);
   if (!comp) return -1;
-  out[0] = (double)(*(const int32_t *)(comp + 0x190));
+  out[0] = (double)(*(const int32_t *)(comp + SJ_TR_WIN_OFF_FACING));
   return 1;
 }
 
@@ -1410,9 +1411,9 @@ static int32_t sj_srv_dir_tr_set_facing_model(void *proxy, int32_t mode)
   typedef void (*fn_t)(void *, int32_t, uint8_t);
   uint8_t *comp = sj_srv_comp_resolve(proxy);
   if (!comp) return -1;
-  /* Exact match to cTransformComponent::SetFacingModel (srv 0x08a140 / cli 0x095590):
+  /* Exact match to cTransformComponent::SetFacingModel:
      when is_override == 0 and mFacingModel (+0x194) == mode, it returns immediately. */
-  if (*(const int32_t *)(comp + 0x194) == mode)
+  if (*(const int32_t *)(comp + SJ_WIN_TR_OFF_FACING_MODEL) == mode)
     return 0;
   if (!sj_srv_setrot_safe(comp))
     return -1; /* SetFacingModel calls SetRotation -> platform children / cPhysicsWaker */

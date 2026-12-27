@@ -27,7 +27,11 @@ static void *(*g_orig_anim_release)(void *, unsigned);
 static void sj_playback_on_sim(const uint8_t *sim)
 {
   if (!g_tween_draw_hooked) return;
-  LONG paused = sim && (sim[0x48] || sim[0x49] || sim[0x4a]) && !sim[0x4e];
+  LONG paused = sim &&
+                (sim[SJ_SIM_WIN_OFF_PAUSED] ||
+                 sim[SJ_WCLI_SIM_OFF_SERVER_PAUSED] ||
+                 sim[SJ_WCLI_SIM_OFF_DEBUG_PAUSED]) &&
+                !sim[SJ_WCLI_SIM_OFF_STEP_ONCE];
   __atomic_store_n(&g_tween_world_paused, paused, __ATOMIC_RELEASE);
 }
 

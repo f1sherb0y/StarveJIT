@@ -179,16 +179,16 @@ static void sj_mesh_effect(SjMeshEffects *fx, const uint8_t *node,
                            const void *params, uint8_t bloom)
 {
   SjMeshEffect *item = &fx->items[fx->count];
-  uint8_t flags = node[0x28];
+  uint8_t flags = SJ_ABI_RD(uint8_t, node, SJ_WCLI_OVRNODE_OFF_FLAGS);
   memcpy(item->params, params, sizeof(item->params));
   if (flags & 4) {
-    float light = node[0x29] / 255.f;
+    float light = SJ_ABI_RD(uint8_t, node, SJ_WCLI_OVRNODE_OFF_LIGHT_U8) / 255.f;
     if (!(item->params[1] > light)) item->params[1] = light;
   }
   if ((flags & 2) && bloom) item->params[2] = 0.f;
-  item->colour = flags & 8 ? (void *)(node+0x2c) : NULL;
+  item->colour = flags & 8 ? (void *)SJ_ABI_CPTR(uint8_t, node, SJ_WCLI_OVRNODE_OFF_COLOUR) : NULL;
   if (!item->colour && !memcmp(item->params, params, sizeof(item->params))) return;
-  item->symbol = sj_mesh_u32(node, 0x18);
+  item->symbol = sj_mesh_u32(node, SJ_WCLI_OVRNODE_OFF_FROM_HASH);
   ++fx->count;
 }
 
@@ -197,45 +197,48 @@ static void sj_mesh_effect(SjMeshEffects *fx, const uint8_t *node,
 static int sj_mesh_overrides(SjMeshKey *key, const void *map, SjMeshEffects *fx,
                              const void *params, uint8_t bloom)
 {
-  const uint8_t *stack[SJ_MESH_OVERRIDES], *head, *node;
-  uintptr_t count = sj_mesh_ptr(map, 16);
+  const SjMsvcProxyTree *tree = (const SjMsvcProxyTree *)map;
+  const SjMsvcTreeLinks *stack[SJ_MESH_OVERRIDES], *head, *node;
+  uintptr_t count = tree->size;
   unsigned depth = 0, visited = 0;
   fx->count = 0;
   key->changes = key->variant = 0;
   if (!count) return 1;
   if (count > SJ_MESH_OVERRIDES) return 0;
-  head = (const uint8_t *)sj_mesh_ptr(map, 8);
+  head = tree->head;
   if (!head) return 0;
-  node = (const uint8_t *)sj_mesh_ptr(head, 8);
+  node = head->parent;
   while (node != head || depth) {
+    const uint8_t *nbytes;
     uint8_t flags;
     while (node != head) {
       if (!node || depth + visited >= count) return 0;
       stack[depth++] = node;
-      node = (const uint8_t *)sj_mesh_ptr(node, 0);
+      node = node->left;
     }
     node = stack[--depth];
     ++visited;
-    flags = node[0x28];
+    nbytes = (const uint8_t *)node;
+    flags = SJ_ABI_RD(uint8_t, nbytes, SJ_WCLI_OVRNODE_OFF_FLAGS);
     if (!(flags & 1)) {
       if ((flags & 0xe0) || (!g_mesh_symbol_effects && flags != 0x10)) return 0;
-      if (flags & 0x0e) sj_mesh_effect(fx, node, params, bloom);
+      if (flags & 0x0e) sj_mesh_effect(fx, nbytes, params, bloom);
     }
     if (flags & 0x11) {
       SjMeshOverride *item = &key->change[key->changes++];
-      item->from = sj_mesh_u32(node, 0x18);
+      item->from = sj_mesh_u32(nbytes, SJ_WCLI_OVRNODE_OFF_FROM_HASH);
       if (flags & 1) {
         item->build = 0;
         item->to = 0;
       } else {
-        item->build = sj_mesh_ptr(node, 0x80);
-        item->to = sj_mesh_u32(node, 0x98);
+        item->build = sj_mesh_ptr(nbytes, SJ_WCLI_OVRNODE_OFF_BUILD_PTR);
+        item->to = sj_mesh_u32(nbytes, SJ_WCLI_OVRNODE_OFF_TO_HASH);
         if (!item->build) return 0;
       }
       key->variant = sj_uc_mix32(key->variant ^ item->from ^ sj_uc_mix32(item->to)
                                  ^ (uint32_t)(item->build >> 3));
     }
-    node = (const uint8_t *)sj_mesh_ptr(node, 16);
+    node = node->right;
   }
   return visited == count;
 }
@@ -245,13 +248,14 @@ static int sj_mesh_overrides(SjMeshKey *key, const void *map, SjMeshEffects *fx,
 ** layer. The engine can change the vector contents without reallocating. */
 static int sj_mesh_layers(SjMeshKey *key, const void *layers)
 {
-  uintptr_t begin = sj_mesh_ptr(layers, 8), end = sj_mesh_ptr(layers, 16);
+  const SjMsvcProxyVec *lvec = (const SjMsvcProxyVec *)layers;
+  uintptr_t begin = (uintptr_t)lvec->begin, end = (uintptr_t)lvec->end;
   uint32_t i;
-  if (end < begin || end - begin > SJ_MESH_LAYERS * 16 ||
-      (end - begin) % 16 || (!begin && end)) return 0;
-  key->hidden_count = (uint32_t)((end - begin) / 16);
+  if (end < begin || end - begin > SJ_MESH_LAYERS * sizeof(SjDstHashedString) ||
+      (end - begin) % sizeof(SjDstHashedString) || (!begin && end)) return 0;
+  key->hidden_count = (uint32_t)((end - begin) / sizeof(SjDstHashedString));
   for (i = 0; i < key->hidden_count; ++i) {
-    key->hidden[i] = sj_mesh_u32((const void *)begin, 16*i);
+    key->hidden[i] = sj_mesh_u32((const void *)begin, sizeof(SjDstHashedString) * i);
     if (i && key->hidden[i-1] >= key->hidden[i]) return 0;
     key->variant = sj_uc_mix32(key->variant ^ key->hidden[i]);
   }
@@ -341,8 +345,8 @@ static void sj_mesh_upload_hook(void *build, void *renderer, int count, const fl
   int i, compact;
   g_mesh_upload(build, renderer, count, raw);
   if (!g_mesh_enabled) return;
-  manager = sj_mesh_ptr(renderer, 0x1a8);
-  id = sj_mesh_u32(build, 0x80);
+  manager = sj_mesh_ptr(renderer, SJ_WCLI_RENDERER_OFF_RES_MGR_UPLOAD);
+  id = sj_mesh_u32(build, SJ_WCLI_BUILD_OFF_VBO_ID);
   compact = raw && count > 0 && (size_t)count <= SJ_SOURCE_LIMIT / sizeof(SjMeshVertex) &&
             sj_mesh_quads(raw, count);
   AcquireSRWLockExclusive(&g_source_lock);
@@ -359,7 +363,8 @@ static void sj_mesh_upload_hook(void *build, void *renderer, int count, const fl
   /* Ignore Builds exceeding the sampler budget. Some loaders finish the texture
   ** vector later, so an empty vector is rechecked at draw time. */
   if (manager && id != UINT32_MAX && raw && count > 0 &&
-      sj_mesh_ptr(build, 0x60) - sj_mesh_ptr(build, 0x58) <= 4*SJ_MESH_PAGES) {
+      sj_mesh_ptr(build, SJ_WCLI_BUILD_OFF_TEX_END) -
+      sj_mesh_ptr(build, SJ_WCLI_BUILD_OFF_TEX_BEGIN) <= 4*SJ_MESH_PAGES) {
     bytes = sizeof(*s) + (size_t)(compact ? count/3 : count) * sizeof(SjMeshVertex);
     if (bytes <= SJ_SOURCE_LIMIT - g_source_bytes) s = malloc(bytes);
     if (s) {
@@ -401,7 +406,7 @@ static void *sj_mesh_fast_hook(void *build, void *anim, void *renderer)
 static void sj_mesh_unload_hook(void *manager, void *asset)
 {
   if (g_mesh_enabled) {
-    uintptr_t build = asset ? sj_mesh_ptr(asset, 0x50) : 0;
+    uintptr_t build = asset ? sj_mesh_ptr(asset, SJ_WCLI_ASSET_OFF_BUILD_PTR) : 0;
     AcquireSRWLockExclusive(&g_source_lock);
     if (build && sj_mesh_ptr((void *)build, 0) == (uintptr_t)asset) {
       SjMeshSource **p = sj_source_find(build);
@@ -451,8 +456,8 @@ static void sj_mesh_discard(SjMeshEntry *e)
     e->ends = NULL;
   }
   if (e->vertices) {
-    if (sj_mesh_u32(g_mesh.renderer, 0x10) == e->vbo)
-      *(uint32_t *)((uint8_t *)g_mesh.renderer + 0x10) = UINT32_MAX;
+    if (sj_mesh_u32(g_mesh.renderer, SJ_WCLI_RENDERER_OFF_CUR_VBO0) == e->vbo)
+      SJ_ABI_WR(uint32_t, g_mesh.renderer, SJ_WCLI_RENDERER_OFF_CUR_VBO0, UINT32_MAX);
     g_mesh_api.release(g_mesh.manager, e->vbo);
     g_mesh.gpu_bytes -= e->vertices * sizeof(SjMeshVertex);
     --g_mesh.live;
@@ -467,7 +472,8 @@ static void sj_mesh_maintain(void *renderer)
 {
   unsigned i;
   if (!g_mesh.renderer || renderer != g_mesh.renderer || g_mesh.tick == *g_mesh_api.tick ||
-      !g_mesh_api.can_upload() || (void *)sj_mesh_ptr(renderer, 0x1a8) != g_mesh.manager)
+      !g_mesh_api.can_upload() ||
+      (void *)sj_mesh_ptr(renderer, SJ_WCLI_RENDERER_OFF_RES_MGR_UPLOAD) != g_mesh.manager)
     return;
   g_mesh.tick = *g_mesh_api.tick;
   g_mesh.spent = 0;
@@ -578,7 +584,8 @@ typedef struct {
 
 static uint32_t sj_mesh_pages(const void *build)
 {
-  uintptr_t begin = sj_mesh_ptr(build, 0x58), bytes = sj_mesh_ptr(build, 0x60) - begin;
+  uintptr_t begin = sj_mesh_ptr(build, SJ_WCLI_BUILD_OFF_TEX_BEGIN);
+  uintptr_t bytes = sj_mesh_ptr(build, SJ_WCLI_BUILD_OFF_TEX_END) - begin;
   return begin && bytes <= 4*SJ_MESH_PAGES && !(bytes % 4) ? (uint32_t)(bytes/4) : 0;
 }
 
@@ -598,15 +605,17 @@ static int sj_mesh_sampler(SjMeshBake *bake, uintptr_t build)
   }
   AcquireSRWLockExclusive(&g_source_lock);
   s = *sj_source_find(build);
-  if (s && s->manager == (uintptr_t)g_mesh.manager && s->id == sj_mesh_u32(b, 0x80)) {
+  if (s && s->manager == (uintptr_t)g_mesh.manager &&
+      s->id == sj_mesh_u32(b, SJ_WCLI_BUILD_OFF_VBO_ID)) {
     ++s->refs;
     bake->pinned[slot] = s;
   }
   ReleaseSRWLockExclusive(&g_source_lock);
   if (!bake->pinned[slot]) return -1;
   buffer = g_mesh_api.resource(g_mesh.manager, s->id);
-  if (!buffer || sj_mesh_u32(buffer, 12) != sizeof(SjMeshVertex) ||
-      sj_mesh_u32(buffer, 20) != 9 || sj_mesh_u32(buffer, 8) != s->count) return -1;
+  if (!buffer || sj_mesh_u32(buffer, SJ_WCLI_VBUF_OFF_VERT_STRIDE) != sizeof(SjMeshVertex) ||
+      sj_mesh_u32(buffer, SJ_WCLI_VBUF_OFF_VERT_FORMAT) != 9 ||
+      sj_mesh_u32(buffer, SJ_WCLI_VBUF_OFF_VERT_COUNT) != s->count) return -1;
   bake->atlas[slot] = build;
   bake->span[slot] = (uint8_t)pages;
   bake->pages += pages;
@@ -653,28 +662,28 @@ static uint32_t sj_mesh_bake(const SjMeshKey *key, SjMeshBake *bake)
 
   /* Match 0xf3500 traversal. No sorting, including within a single atlas. */
   for (i = key->count; i > 0; --i) {
-    const uint8_t *el = (const uint8_t *)key->elements + (i - 1) * 48;
+    const uint8_t *el = (const uint8_t *)key->elements + (i - 1) * SJ_TWEEN_ELEMENT_STRIDE;
     const uint32_t *range;
     uintptr_t build;
-    uint32_t symbol = sj_mesh_u32(el, 16), before = used;
+    uint32_t symbol = sj_mesh_u32(el, SJ_ANIM_ELEM_OFF_SYMBOL_HASH), before = used;
     const SjMeshSource *source;
     const SjMeshVertex *src;
     int sampler;
     uint32_t first, n, j;
     float m[16];
-    uint32_t layer = sj_mesh_u32(el, 0);
+    uint32_t layer = sj_mesh_u32(el, SJ_ANIM_ELEM_OFF_LAYER_HASH);
     bake->ends[key->count-i] = (uint16_t)used;
     for (j = 0; j < key->hidden_count && key->hidden[j] < layer; ++j) {}
     if (j < key->hidden_count && key->hidden[j] == layer) continue;
     build = sj_mesh_resolve(key, &symbol);
     if (!build) continue;
     /* The offset at 0xf2ca5 depends on the original symbol. */
-    if (sj_mesh_u32(el, 16) == 0x64c0fbaf) return 0;
-    range = g_mesh_api.symbol((void *)build, &symbol, sj_mesh_u32(el, 32));
+    if (sj_mesh_u32(el, SJ_ANIM_ELEM_OFF_SYMBOL_HASH) == SJ_ANIM_FLOAT_FX_SYM_HASH) return 0;
+    range = g_mesh_api.symbol((void *)build, &symbol, sj_mesh_u32(el, SJ_ANIM_ELEM_OFF_FRAME_NUM));
     /* Replacement symbols may have holes in their frame ranges. The
     ** stock loop skips these without incrementing the drawn count. */
     if (!range) continue;
-    if (sj_mesh_u32((const void *)build, 0x84) != UINT32_MAX && range[5]) return 0;
+    if (sj_mesh_u32((const void *)build, SJ_WCLI_BUILD_OFF_SEC_VBO_ID) != UINT32_MAX && range[5]) return 0;
     sampler = sj_mesh_sampler(bake, build);
     if (sampler < 0) return 0;
     source = bake->pinned[sampler];
@@ -817,7 +826,7 @@ static SjMeshEntry *sj_mesh_get(const SjMeshKey *key)
                             g_mesh.scratch, 0);
     /* Upload can change GL_ARRAY_BUFFER and recycle a released handle.
     ** Force the native renderer to rebind before the next submission. */
-    *(uint32_t *)((uint8_t *)g_mesh.renderer + 0x10) = UINT32_MAX;
+    SJ_ABI_WR(uint32_t, g_mesh.renderer, SJ_WCLI_RENDERER_OFF_CUR_VBO0, UINT32_MAX);
     if (vbo != UINT32_MAX) {
       if ((g_mesh_children || g_mesh_symbol_effects || g_mesh_stencil) && key->count > 1) {
         size_t bytes = key->count * sizeof(*slot->ends);
@@ -870,7 +879,7 @@ static int sj_mesh_bind_pages(const SjMeshEntry *e, void *r, void **bound,
   for (i = e->span[0]; i < e->pages; i += e->span[i]) {
     void *b = (void *)e->atlas[i];
     if (sj_mesh_pages(b) != e->span[i]) return 0;
-    if (!*((uint8_t *)b + 0xa8)) {
+    if (!SJ_ABI_RD(uint8_t, b, SJ_WCLI_BUILD_OFF_TEX_READY)) {
       g_mesh_api.textures(b, r, filter, mip);
       *bound = NULL;
     }
@@ -882,7 +891,7 @@ static int sj_mesh_bind_pages(const SjMeshEntry *e, void *r, void **bound,
   if (e->pages <= 2 && e->span[0] == e->pages) return 1;
   for (i = 0; i < e->pages; i += e->span[i]) {
     const void *b = (void *)e->atlas[i];
-    const void *textures = (void *)sj_mesh_ptr(b, 0x58);
+    const void *textures = (void *)sj_mesh_ptr(b, SJ_WCLI_BUILD_OFF_TEX_BEGIN);
     if (sj_mesh_pages(b) != e->span[i]) return 0;
     for (j = 0; j < e->span[i]; ++j) {
       handles[i+j] = sj_mesh_u32(textures, 4*j);
@@ -910,29 +919,31 @@ static _Thread_local unsigned g_mesh_depth;
 
 static int sj_mesh_child_mask(const SjMeshKey *k, const void *children, uint8_t *anchor)
 {
-  const void *head = (const void *)sj_mesh_ptr(children, 8);
-  uintptr_t count = sj_mesh_ptr(children, 16);
+  const SjMsvcProxyTree *ctree = (const SjMsvcProxyTree *)children;
+  const SjMsvcTreeLinks *head = ctree->head;
+  uintptr_t count = ctree->size;
   uint32_t i, n = 0;
   if (!count) return 0;
   if (!head || count > SJ_MESH_ELEMENTS) return -1;
   for (i = 0; i < k->count; ++i) {
-    const uint8_t *node = (const uint8_t *)sj_mesh_ptr(head, 8);
-    const void *el = (const void *)(k->elements + 48*(k->count-1-i));
-    uint32_t sym = sj_mesh_u32(el, 16);
+    const SjMsvcTreeLinks *node = head->parent;
+    const void *el = (const void *)(k->elements + SJ_TWEEN_ELEMENT_STRIDE*(k->count-1-i));
+    uint32_t sym = sj_mesh_u32(el, SJ_ANIM_ELEM_OFF_SYMBOL_HASH);
     unsigned depth = 0;
     anchor[i] = 0;
     while (node != head) {
       uint32_t hash;
-      if (!node || ++depth > 32 || node[0x49]) return -1;
-      hash = sj_mesh_u32(node, 0x18);
+      if (!node || ++depth > 32 || sj_msvc_tree_is_nil(node, SJ_WCLI_CMAPNODE_OFF_IS_NIL)) return -1;
+      hash = sj_mesh_u32(node, SJ_WCLI_CMAPNODE_OFF_SYM_HASH);
       if (hash == sym) {
-        if (sj_mesh_ptr(node, 0x30) != sj_mesh_ptr(node, 0x38)) {
+        if (sj_mesh_ptr(node, SJ_WCLI_CMAPNODE_OFF_VEC_BEGIN) !=
+            sj_mesh_ptr(node, SJ_WCLI_CMAPNODE_OFF_VEC_END)) {
           anchor[i] = 1;
           ++n;
         }
         break;
       }
-      node = (const uint8_t *)sj_mesh_ptr(node, sym < hash ? 0 : 16);
+      node = sym < hash ? node->left : node->right;
     }
   }
   return (int)n;
@@ -964,38 +975,44 @@ static _Thread_local SjMeshFamily *g_mesh_family;
 
 static unsigned sj_mesh_sibling_count(const void *map, uintptr_t child)
 {
-  const uint8_t *stack[SJ_MESH_OVERRIDES], *head, *node;
+  const SjMsvcProxyTree *ctree = (const SjMsvcProxyTree *)map;
+  const SjMsvcTreeLinks *stack[SJ_MESH_OVERRIDES], *head, *node;
   unsigned depth = 0, visited = 0;
-  uintptr_t count = sj_mesh_ptr(map, 16);
+  uintptr_t count = ctree->size;
   if (!count || count > SJ_MESH_OVERRIDES) return 0;
-  head = (const uint8_t *)sj_mesh_ptr(map, 8);
+  head = ctree->head;
   if (!head) return 0;
-  node = (const uint8_t *)sj_mesh_ptr(head, 8);
+  node = head->parent;
   while (node != head || depth) {
     uintptr_t begin, end;
     while (node != head) {
       if (!node || depth+visited >= count) return 0;
       stack[depth++] = node;
-      node = (const uint8_t *)sj_mesh_ptr(node, 0);
+      node = node->left;
     }
     node = stack[--depth];
     ++visited;
-    begin = sj_mesh_ptr(node, 0x30);
-    end = sj_mesh_ptr(node, 0x38);
+    begin = sj_mesh_ptr(node, SJ_WCLI_CMAPNODE_OFF_VEC_BEGIN);
+    end = sj_mesh_ptr(node, SJ_WCLI_CMAPNODE_OFF_VEC_END);
     if (begin && child >= begin && child < end && (end-begin)%SJ_MESH_CHILD_BYTES == 0 &&
         (child-begin)%SJ_MESH_CHILD_BYTES == 0 && end-begin <= SJ_MESH_CHILD_BYTES*4096)
       return (unsigned)((end-child)/SJ_MESH_CHILD_BYTES);
-    node = (const uint8_t *)sj_mesh_ptr(node, 16);
+    node = node->right;
   }
   return 0;
 }
 
 static int sj_mesh_plain_child(const uint8_t *d)
 {
-  return !d[0x11b] && !sj_mesh_ptr(d, 0xa0) && !sj_mesh_ptr(d, 0xb8) &&
-         sj_mesh_ptr(d, 0x78) == sj_mesh_ptr(d, 0x80) && !d[0x114] &&
-         sj_mesh_u32(d, 0xc0) == UINT32_MAX && sj_mesh_u32(d, 0xd0) == UINT32_MAX &&
-         sj_mesh_u32(d, 0xe0) == UINT32_MAX && sj_mesh_u32(d, 0xf0) == UINT32_MAX;
+  return !d[SJ_WCLI_CANIM_OFF_NONPLAIN_FLAG] &&
+         !sj_mesh_ptr(d, SJ_WCLI_CANIM_OFF_OVR_MAP) &&
+         !sj_mesh_ptr(d, SJ_WCLI_CANIM_OFF_CUSTOM_PTR) &&
+         sj_mesh_ptr(d, SJ_WCLI_CANIM_OFF_SUB_BEGIN) == sj_mesh_ptr(d, SJ_WCLI_CANIM_OFF_SUB_END) &&
+         !d[SJ_WCLI_CANIM_OFF_SPEC_FLAG] &&
+         sj_mesh_u32(d, SJ_WCLI_CANIM_OFF_ORDER0) == UINT32_MAX &&
+         sj_mesh_u32(d, SJ_WCLI_CANIM_OFF_ORDER1) == UINT32_MAX &&
+         sj_mesh_u32(d, SJ_WCLI_CANIM_OFF_ORDER2) == UINT32_MAX &&
+         sj_mesh_u32(d, SJ_WCLI_CANIM_OFF_ORDER3) == UINT32_MAX;
 }
 
 /* All inputs to the native frame lookup, colour, lighting, filtering,
@@ -1009,9 +1026,10 @@ static uint32_t sj_mesh_siblings(const uint8_t *first)
   for (n = 1; n < limit && n < SJ_MESH_OVERRIDES; ++n) {
     const uint8_t *d = first + SJ_MESH_CHILD_BYTES*n;
     if (!sj_mesh_plain_child(d) || memcmp(d, first, 0x19) ||
-        memcmp(d+0x108, first+0x108, 18) ||
-        memcmp(g_mesh_api.colour((void *)(first+0x1c)),
-               g_mesh_api.colour((void *)(d+0x1c)), 64)) break;
+        memcmp(SJ_ABI_CPTR(uint8_t, d, SJ_WCLI_CANIM_OFF_TAIL_CMP),
+               SJ_ABI_CPTR(uint8_t, first, SJ_WCLI_CANIM_OFF_TAIL_CMP), 18) ||
+        memcmp(g_mesh_api.colour((void *)SJ_ABI_CPTR(uint8_t, first, SJ_WCLI_CANIM_OFF_COLOUR_XF)),
+               g_mesh_api.colour((void *)SJ_ABI_CPTR(uint8_t, d, SJ_WCLI_CANIM_OFF_COLOUR_XF)), 64)) break;
   }
   return n > 1 ? n : 0;
 }
@@ -1022,7 +1040,8 @@ static void sj_mesh_child_key(SjMeshKey *key, const uint8_t *first, uint32_t n)
   key->siblings = n;
   key->variant = sj_uc_mix32(key->variant ^ n);
   for (i = 0; i < n; ++i) {
-    const uint8_t *xy = first+i*SJ_MESH_CHILD_BYTES+0x100;
+    const uint8_t *xy = SJ_ABI_CPTR(uint8_t, first + i * SJ_MESH_CHILD_BYTES,
+                                    SJ_WCLI_CANIM_OFF_LOCAL_XY);
     memcpy(key->xy[i], xy, sizeof(key->xy[i]));
     key->variant = sj_uc_mix32(key->variant ^ sj_mesh_u32(xy, 0)) ^ sj_mesh_u32(xy, 4);
   }
@@ -1033,8 +1052,8 @@ static void sj_mesh_child_key(SjMeshKey *key, const uint8_t *first, uint32_t n)
 static const SjMeshEffect *sj_mesh_effect_at(const SjMeshEffects *fx,
                                               const SjMeshKey *key, uint32_t i)
 {
-  const void *el = (const void *)(key->elements + 48*(key->count-1-i));
-  uint32_t symbol = sj_mesh_u32(el, 16), j;
+  const void *el = (const void *)(key->elements + SJ_TWEEN_ELEMENT_STRIDE*(key->count-1-i));
+  uint32_t symbol = sj_mesh_u32(el, SJ_ANIM_ELEM_OFF_SYMBOL_HASH), j;
   for (j = 0; j < fx->count; ++j)
     if (fx->items[j].symbol == symbol) return &fx->items[j];
   return NULL;
@@ -1062,7 +1081,7 @@ static void sj_mesh_submit(void *renderer, const SjMeshEntry *entry, const void 
   }
   g_mesh_api.push(renderer, 11, 3, params);
   g_mesh_api.push_matrix(renderer, 0, matrix);
-  *(uint32_t *)((uint8_t *)renderer + 0x14) = entry->vbo;
+  SJ_ABI_WR(uint32_t, renderer, SJ_WCLI_RENDERER_OFF_CUR_VBO1, entry->vbo);
   ++*g_mesh_api.draws;
   if (wide) {
     sj_mesh_draw_wide(renderer, world, n, shader, wide, first);
@@ -1071,7 +1090,8 @@ static void sj_mesh_submit(void *renderer, const SjMeshEntry *entry, const void 
     g_mesh_api.draw(renderer, world, first, n, 6);
     if (entry->pages == 2) ++g_mesh.dual;
   }
-  *(uint32_t *)((uint8_t *)renderer + 0x14) = sj_mesh_u32((void *)entry->atlas[0], 0x80);
+  SJ_ABI_WR(uint32_t, renderer, SJ_WCLI_RENDERER_OFF_CUR_VBO1,
+            sj_mesh_u32((void *)entry->atlas[0], SJ_WCLI_BUILD_OFF_VBO_ID));
   g_mesh_api.pop(renderer, 0);
   g_mesh_api.pop(renderer, 11);
 }
@@ -1084,10 +1104,15 @@ static int sj_mesh_stencil_pass(void *r, const float *params, const void *childr
   const uint8_t *state = r;
   return r && r == g_mesh.renderer && !g_stencil.first_error && !drawn &&
          sj_mesh_fade_frame(count) && params && params[0] == 1.f && params[2] == 0.f &&
-         children && !sj_mesh_ptr(children, 16) && sj_mesh_u32(r, 0x938) == 2 &&
-         sj_mesh_u32(r, 0x2c) == *g_mesh_api.shader && !state[0x11c] && state[0x11d] &&
-         !state[0x13d] && sj_mesh_u32(r, 0x140) == 8 && !sj_mesh_u32(r, 0x16c) &&
-         !sj_mesh_u32(r, 0x170) && sj_mesh_u32(r, 0x174) == 2 && sj_mesh_stock_world(r);
+         children && !((const SjMsvcProxyTree *)children)->size &&
+         sj_mesh_u32(r, SJ_WCLI_WIN_OFF_RENDERER_RENDER_PASS) == 2 &&
+         sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_CUR_SHADER_ID) == *g_mesh_api.shader &&
+         !state[SJ_WCLI_RENDERER_OFF_STENCIL_TEST] && state[SJ_WCLI_RENDERER_OFF_STENCIL_WRITE] &&
+         !state[SJ_WCLI_RENDERER_OFF_DEPTH_WRITE] &&
+         sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_BLEND_MODE) == 8 &&
+         !sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_SCISSOR_W) &&
+         !sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_SCISSOR_H) &&
+         sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_CULL_MODE) == 2 && sj_mesh_stock_world(r);
 }
 
 static int sj_mesh_composite_pass(void *r, const float *params, const void *children,
@@ -1097,10 +1122,16 @@ static int sj_mesh_composite_pass(void *r, const float *params, const void *chil
   return r && r == g_mesh.renderer && !g_stencil.first_error && !drawn &&
          sj_mesh_fade_frame(count) &&
          params && params[0] == 0.f && params[2] == 0.f &&
-         children && !sj_mesh_ptr(children, 16) && sj_mesh_u32(r, 0x938) == 2 &&
-         sj_mesh_u32(r, 0x2c) == *g_mesh_api.shader && state[0x11c] && !state[0x11d] &&
-         sj_mesh_u32(r, 0x120) == 3 && !state[0x13d] && sj_mesh_u32(r, 0x140) == 8 &&
-         !sj_mesh_u32(r, 0x16c) && !sj_mesh_u32(r, 0x170) && !sj_mesh_u32(r, 0x174) &&
+         children && !((const SjMsvcProxyTree *)children)->size &&
+         sj_mesh_u32(r, SJ_WCLI_WIN_OFF_RENDERER_RENDER_PASS) == 2 &&
+         sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_CUR_SHADER_ID) == *g_mesh_api.shader &&
+         state[SJ_WCLI_RENDERER_OFF_STENCIL_TEST] && !state[SJ_WCLI_RENDERER_OFF_STENCIL_WRITE] &&
+         sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_STENCIL_FUNC) == 3 &&
+         !state[SJ_WCLI_RENDERER_OFF_DEPTH_WRITE] &&
+         sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_BLEND_MODE) == 8 &&
+         !sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_SCISSOR_W) &&
+         !sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_SCISSOR_H) &&
+         !sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_CULL_MODE) &&
          sj_mesh_stock_world(r);
 }
 
@@ -1127,7 +1158,8 @@ static int sj_mesh_composite(void *r, const SjMeshEntry *e, const void *params,
     wide = sj_mesh_prepare(r, &shader);
     if (!wide) return 0;
   } else {
-    shader = g_mesh_api.resource((void *)sj_mesh_ptr(r, 0x1b8), *g_mesh_api.shader);
+    shader = g_mesh_api.resource((void *)sj_mesh_ptr(r, SJ_WCLI_RENDERER_OFF_RES_MGR_DRAW),
+                                 *g_mesh_api.shader);
     if (!shader) return 0;
   }
   if (!sj_mesh_bind_pages(e, r, bound, filter, mip)) return 0;
@@ -1135,11 +1167,12 @@ static int sj_mesh_composite(void *r, const SjMeshEntry *e, const void *params,
   g_mesh_set_stencil(r, 6, e->drawn+1, UINT32_MAX);
   g_mesh_api.push(r, 11, 3, params);
   g_mesh_api.push_matrix(r, 0, g_mesh_api.colour(copy));
-  *(uint32_t *)((uint8_t *)r + 0x14) = e->vbo;
+  SJ_ABI_WR(uint32_t, r, SJ_WCLI_RENDERER_OFF_CUR_VBO1, e->vbo);
   sj_mesh_begin(r, world, shader);
   ok = sj_composite_draw(e, wide, alpha / 255.f);
   g_mesh_api.pop(r, 7);
-  *(uint32_t *)((uint8_t *)r + 0x14) = sj_mesh_u32((void *)e->atlas[0], 0x80);
+  SJ_ABI_WR(uint32_t, r, SJ_WCLI_RENDERER_OFF_CUR_VBO1,
+            sj_mesh_u32((void *)e->atlas[0], SJ_WCLI_BUILD_OFF_VBO_ID));
   g_mesh_api.pop(r, 0);
   g_mesh_api.pop(r, 11);
   *bound = NULL;
@@ -1174,14 +1207,14 @@ static int sj_mesh_stencil_plan(SjMeshEntry *e)
   for (i = 0; i < key->count; ++i) {
     if (e->ends && e->ends[i] == (i ? e->ends[i-1] : 0)) continue;
     if (visible >= e->drawn) goto fail;
-    const uint8_t *el = (const uint8_t *)key->elements + (key->count-1-i)*48;
-    uint32_t symbol = sj_mesh_u32(el, 16), slot;
+    const uint8_t *el = (const uint8_t *)key->elements + (key->count-1-i)*SJ_TWEEN_ELEMENT_STRIDE;
+    uint32_t symbol = sj_mesh_u32(el, SJ_ANIM_ELEM_OFF_SYMBOL_HASH), slot;
     uintptr_t build = sj_mesh_resolve(key, &symbol);
     const uint32_t *range;
     for (slot = 0; slot < e->pages && e->atlas[slot] != build; slot += e->span[slot]) {}
     if (!build || slot >= e->pages) goto fail;
-    range = g_mesh_api.symbol((void *)build, &symbol, sj_mesh_u32(el, 32));
-    if (!range || (range[5] && sj_mesh_u32((void *)build, 0x84) != UINT32_MAX)) goto fail;
+    range = g_mesh_api.symbol((void *)build, &symbol, sj_mesh_u32(el, SJ_ANIM_ELEM_OFF_FRAME_NUM));
+    if (!range || (range[5] && sj_mesh_u32((void *)build, SJ_WCLI_BUILD_OFF_SEC_VBO_ID) != UINT32_MAX)) goto fail;
     plan[visible].first = range[2];
     plan[visible].n = range[3];
     plan[visible].slot = slot;
@@ -1203,7 +1236,8 @@ static int sj_mesh_write_stencil(void *r, SjMeshEntry *e, const void *params,
                                  void *colour, const void *world, void **bound,
                                  uint32_t filter, uint32_t mip, uint32_t *drawn)
 {
-  void *shader = g_mesh_api.resource((void *)sj_mesh_ptr(r, 0x1b8), *g_mesh_api.shader);
+  void *shader = g_mesh_api.resource((void *)sj_mesh_ptr(r, SJ_WCLI_RENDERER_OFF_RES_MGR_DRAW),
+                                     *g_mesh_api.shader);
   unsigned n;
   if (!shader || !g_mesh_bind_vertices || !sj_mesh_stencil_plan(e) ||
       !sj_mesh_bind_pages(e, r, bound, filter, mip)) return 0;
@@ -1212,11 +1246,12 @@ static int sj_mesh_write_stencil(void *r, SjMeshEntry *e, const void *params,
   g_mesh_set_stencil(r, 7, e->drawn+1, UINT32_MAX);
   g_mesh_api.push(r, 11, 3, params);
   g_mesh_api.push_matrix(r, 0, g_mesh_api.colour(colour));
-  *(uint32_t *)((uint8_t *)r + 0x14) = e->vbo;
+  SJ_ABI_WR(uint32_t, r, SJ_WCLI_RENDERER_OFF_CUR_VBO1, e->vbo);
   sj_mesh_begin(r, world, shader);
   n = sj_stencil_ids(e, g_mesh.checked_program, world);
   g_mesh_api.pop(r, 7);
-  *(uint32_t *)((uint8_t *)r + 0x14) = sj_mesh_u32((void *)e->atlas[0], 0x80);
+  SJ_ABI_WR(uint32_t, r, SJ_WCLI_RENDERER_OFF_CUR_VBO1,
+            sj_mesh_u32((void *)e->atlas[0], SJ_WCLI_BUILD_OFF_VBO_ID));
   g_mesh_api.pop(r, 0);
   g_mesh_api.pop(r, 11);
   *bound = NULL; /* Force stock traversal to load the first Build again. */
@@ -1241,10 +1276,14 @@ static int sj_mesh_empty_colour_pass(void *r, const float *params, void *colour,
   const float *matrix;
   if (!r || r != g_mesh.renderer || !params || !colour || !overrides || !children ||
       ((const uint8_t *)colour)[7] || params[0] != 0.f || params[2] != 0.f ||
-      sj_mesh_ptr(children, 16) || sj_mesh_u32(r, 0x938) != 2 ||
-      sj_mesh_u32(r, 0x2c) != *g_mesh_api.shader ||
-      sj_mesh_u32(r, 0x120) != 3 || ((const uint8_t *)r)[0x13d] ||
-      sj_mesh_u32(r, 0x16c) || sj_mesh_u32(r, 0x170) || sj_mesh_u32(r, 0x174))
+      ((const SjMsvcProxyTree *)children)->size ||
+      sj_mesh_u32(r, SJ_WCLI_WIN_OFF_RENDERER_RENDER_PASS) != 2 ||
+      sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_CUR_SHADER_ID) != *g_mesh_api.shader ||
+      sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_STENCIL_FUNC) != 3 ||
+      ((const uint8_t *)r)[SJ_WCLI_RENDERER_OFF_DEPTH_WRITE] ||
+      sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_SCISSOR_W) ||
+      sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_SCISSOR_H) ||
+      sj_mesh_u32(r, SJ_WCLI_RENDERER_OFF_CULL_MODE))
     return 0;
   if (!sj_mesh_overrides(&key, overrides, &fx, params, 0) || fx.count) return 0;
   matrix = g_mesh_api.colour(colour);
@@ -1278,12 +1317,12 @@ static uint32_t sj_mesh_draw(void *renderer, const uint8_t *frame, const void *p
   ** POS2D_UV and use MatrixW with the same sampler mapping. Keep the
   ** active pass and its shader, only share object-space geometry. */
   {
-    uint32_t shader = sj_mesh_u32(renderer, 0x2c);
+    uint32_t shader = sj_mesh_u32(renderer, SJ_WCLI_RENDERER_OFF_CUR_SHADER_ID);
     if (shader == UINT32_MAX ||
         (shader != *g_mesh_api.shader && shader != *g_mesh_api.bloom_shader))
       return 0;
   }
-  key.count = sj_mesh_u32(frame, 0x20);
+  key.count = sj_mesh_u32(frame, SJ_WCLI_AFRAME_OFF_ELEM_COUNT);
   if (!key.count || key.count > SJ_MESH_ELEMENTS) return 0;
   if (args->pass == SJ_MESH_COMPOSITE &&
       !sj_mesh_composite_pass(renderer, params, children, *drawn, key.count)) return 0;
@@ -1291,12 +1330,12 @@ static uint32_t sj_mesh_draw(void *renderer, const uint8_t *frame, const void *p
       !sj_mesh_stencil_pass(renderer, params, children, *drawn, key.count)) return 0;
   if (key.count == 1) {
     if (args->a26 || !g_mesh_siblings || !g_mesh_family) return 0;
-    siblings = sj_mesh_siblings(layers-0x70);
+    siblings = sj_mesh_siblings(layers - SJ_WCLI_CANIM_OFF_HIDDEN_LAYERS);
     if (!siblings) return 0;
   }
   for (i = 0; i < 8; ++i)
     if (order[i] != UINT32_MAX) return 0;
-  if ((!g_mesh_children && sj_mesh_ptr(children, 16)) ||
+  if ((!g_mesh_children && ((const SjMsvcProxyTree *)children)->size) ||
       !sj_mesh_pages(build) ||
       !sj_mesh_overrides(&key, overrides, &fx, params, (uint8_t)args->a18) ||
       !sj_mesh_layers(&key, layers)) return 0;
@@ -1304,14 +1343,14 @@ static uint32_t sj_mesh_draw(void *renderer, const uint8_t *frame, const void *p
   key.siblings = 0;
   if (siblings) {
     if (key.changes || key.hidden_count || fx.count) return 0;
-    sj_mesh_child_key(&key, layers-0x70, siblings);
+    sj_mesh_child_key(&key, layers - SJ_WCLI_CANIM_OFF_HIDDEN_LAYERS, siblings);
   }
   key.frame = (uintptr_t)frame;
   key.build = (uintptr_t)build;
-  key.elements = sj_mesh_ptr(frame, 0x18);
-  key.source = sj_mesh_u32(build, 0x80);
+  key.elements = sj_mesh_ptr(frame, SJ_WCLI_AFRAME_OFF_ELEMS_PTR);
+  key.source = sj_mesh_u32(build, SJ_WCLI_BUILD_OFF_VBO_ID);
   key.generation = InterlockedCompareExchange(&g_mesh_generation, 0, 0);
-  manager = (void *)sj_mesh_ptr(renderer, 0x1a8);
+  manager = (void *)sj_mesh_ptr(renderer, SJ_WCLI_RENDERER_OFF_RES_MGR_UPLOAD);
   /* Match the synchronous branch of CreateVertexBuffer at 0x380809.
   ** A queued upload is not usable by the draw immediately below. */
   if (!manager || !key.elements || key.source == UINT32_MAX || !g_mesh_api.can_upload() ||
@@ -1430,7 +1469,7 @@ static uint32_t sj_mesh_draw(void *renderer, const uint8_t *frame, const void *p
       g_mesh.skipped_preparations += siblings-1;
       return siblings;
     }
-    g_mesh_family->next = (uintptr_t)(layers-0x70) + SJ_MESH_CHILD_BYTES;
+    g_mesh_family->next = (uintptr_t)(layers - SJ_WCLI_CANIM_OFF_HIDDEN_LAYERS) + SJ_MESH_CHILD_BYTES;
     g_mesh_family->skip = siblings-1;
   }
   return 1;
