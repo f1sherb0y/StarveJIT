@@ -27,10 +27,21 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef STARVEJIT
+#define STARVEJIT 1
+#endif
+#define LUA_CORE
+
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
 #include "luajit.h"
+#include "lj_obj.h"
+#include "lj_gc.h"
+#include "lj_tab.h"
+#if LJ_HASFFI
+#include "lj_cdata.h"
+#endif
 
 #define CHECK(cond, msg) do { \
   if (!(cond)) { \
@@ -637,6 +648,254 @@ static void test_opt5a_gc_trmark(void)
          major_frames, kb1 - kb2);
 }
 
+/* 11. STARVEJIT-J5: lj_cdata_free & gc_finalize safety when ctype_state == NULL. */
+static void test_sentry_j5_cdata_free_null_cts(void)
+{
+#if LJ_HASFFI
+  lua_State *L = luaL_newstate();
+  global_State *g;
+  GCcdata dummy_cd;
+  GCcdata *cd_i64, *cd_cplx, *vcd;
+  GCSize total_before;
+  CHECK(L != NULL, "luaL_newstate j5");
+  g = G(L);
+  /* Exact DST state: luaL_newstate allocates GCROOT_FFI_FIN in cpluaopen while
+  ** leaving ctype_ctsG(g) == NULL because luaopen_ffi is never loaded in DST! */
+  CHECK(ctype_ctsG(g) == NULL, "expected NULL ctype_state without FFI open");
+
+  /* Case A: real GCcdata objects allocated via lj_cdata_new_ / lj_cdata_newv
+  ** (as done by bcread_kgc / lj_ir_kvalue IR_KINT64 without ctype_loadffi)
+  ** and swept by full GC while ctype_ctsG(g) == NULL! */
+  lua_gc(L, LUA_GCCOLLECT, 0);
+  total_before = g->gc.total;
+  cd_i64 = lj_cdata_new_(L, CTID_INT64, 8u);
+  *(uint64_t *)cdataptr(cd_i64) = U64x(deadbeef, cafebabe);
+  cd_cplx = lj_cdata_new_(L, CTID_COMPLEX_DOUBLE, 16u);
+  cd_cplx->marked |= LJ_GC_CDATA_FIN;
+  vcd = lj_cdata_newv(L, CTID_INT64, 16u, 3u);
+  vcd->marked |= LJ_GC_CDATA_FIN;
+  CHECK(ctype_ctsG(g) == NULL, "ctype_state must still be NULL");
+  lua_gc(L, LUA_GCCOLLECT, 0);
+  CHECK(gcref(g->gc.mmudata) == NULL, "J5 must not enqueue onto mmudata when cts is NULL");
+  CHECK(g->gc.total == total_before, "J5 sweep must free exact slab bytes when cts is NULL");
+
+  /* Case B: out-of-range non-builtin ctypeid header with NULL cts does not crash */
+  memset(&dummy_cd, 0, sizeof(dummy_cd));
+  dummy_cd.gct = ~LJ_TCDATA;
+  dummy_cd.marked = LJ_GC_CDATA_FIN;
+  dummy_cd.ctypeid = 999;
+  lj_cdata_free(g, &dummy_cd);
+  CHECK((dummy_cd.marked & LJ_GC_CDATA_FIN) == 0, "J5 must clear LJ_GC_CDATA_FIN when cts is NULL");
+  CHECK(gcref(g->gc.mmudata) == NULL, "J5 must not enqueue onto mmudata for invalid ctypeid");
+
+  /* Case C: partial init/teardown where GCROOT_FFI_FIN is also NULL */
+  {
+    GCRef saved_fin = g->gcroot[GCROOT_FFI_FIN];
+    setgcrefnull(g->gcroot[GCROOT_FFI_FIN]);
+    lj_gc_finalize_cdata(L);
+    g->gcroot[GCROOT_FFI_FIN] = saved_fin;
+  }
+
+  lua_close(L);
+  printf("  [OK] 11. STARVEJIT-J5 lj_cdata_free / finalize NULL ctype_state guard\n");
+#endif
+}
+
+typedef struct OOMWrapAlloc {
+  lua_Alloc orig_f;
+  void *orig_ud;
+  int fail_countdown;
+  int failed;
+} OOMWrapAlloc;
+
+static void *oom_wrap_allocf(void *ud, void *ptr, size_t osize, size_t nsize)
+{
+  OOMWrapAlloc *w = (OOMWrapAlloc *)ud;
+  if (nsize > osize && w->fail_countdown >= 0) {
+    if (w->fail_countdown == 0) {
+      w->failed++;
+      return NULL;
+    }
+    w->fail_countdown--;
+  }
+  return w->orig_f(w->orig_ud, ptr, osize, nsize);
+}
+
+typedef struct ResizeOOMArgs {
+  GCtab *t;
+  uint32_t asize;
+  uint32_t hbits;
+} ResizeOOMArgs;
+
+static int cpcall_tab_resize(lua_State *L)
+{
+  ResizeOOMArgs *a = (ResizeOOMArgs *)lua_touserdata(L, 1);
+  lj_tab_resize(L, a->t, a->asize, a->hbits);
+  return 0;
+}
+
+/* 12. STARVEJIT-T3/10K: lj_tab_resize re-entrant shrink & OOM size-class safety. */
+static void test_sentry_tab_resize_shrink_and_oom(void)
+{
+  lua_State *L = luaL_newstate();
+  OOMWrapAlloc wrap;
+  GCtab *t;
+  uint32_t orig_asize;
+  int rc;
+  CHECK(L != NULL, "luaL_newstate resize shrink");
+  luaL_openlibs(L);
+
+  /* Part A: Re-entrant array shrink from dlmalloc (>1600B, 260 elems) to 16B slab
+  ** (asize=2, cls=0) with under-sized hbits=1 forcing nested rehashtab calls! */
+  lua_createtable(L, 260, 16);
+  for (int i = 1; i <= 260; i++) {
+    lua_pushinteger(L, i * 10);
+    lua_rawseti(L, -2, i);
+  }
+  for (int i = 1; i <= 16; i++) {
+    char kbuf[32];
+    snprintf(kbuf, sizeof(kbuf), "hk_%d", i);
+    lua_pushinteger(L, i * 100);
+    lua_setfield(L, -2, kbuf);
+  }
+  t = tabV(L->top - 1);
+  CHECK(t->asize >= 261u, "expected >1600B dlmalloc array part");
+  lj_tab_resize(L, t, 2u, 1u);
+  for (int i = 1; i <= 260; i++) {
+    lua_rawgeti(L, -1, i);
+    CHECK(lua_tointeger(L, -1) == i * 10, "lost array element across re-entrant shrink");
+    lua_pop(L, 1);
+  }
+  for (int i = 1; i <= 16; i++) {
+    char kbuf[32];
+    snprintf(kbuf, sizeof(kbuf), "hk_%d", i);
+    lua_getfield(L, -1, kbuf);
+    CHECK(lua_tointeger(L, -1) == i * 100, "lost hash element across re-entrant shrink");
+    lua_pop(L, 1);
+  }
+  lua_pop(L, 1);
+  lua_gc(L, LUA_GCCOLLECT, 0);
+
+  /* Part B: OOM injection during separate array shrink (dlmalloc -> unallocated slab
+  ** or large hash allocation) must NEVER leave t->asize desynchronized from t->array! */
+  lua_createtable(L, 300, 0);
+  for (int i = 1; i <= 300; i++) {
+    lua_pushinteger(L, i);
+    lua_rawseti(L, -2, i);
+  }
+  t = tabV(L->top - 1);
+  orig_asize = t->asize;
+  CHECK(orig_asize >= 301u, "expected dlmalloc array for OOM test");
+
+  wrap.orig_f = lua_getallocf(L, &wrap.orig_ud);
+  wrap.fail_countdown = 0;  /* Fail the >1600B newnode alloc in lj_tab_resize(t, 2, 8)! */
+  wrap.failed = 0;
+  lua_setallocf(L, oom_wrap_allocf, &wrap);
+  {
+    ResizeOOMArgs args;
+    args.t = t;
+    args.asize = 2u;   /* 16B cls=0 newarray succeeds from warm slab freelist */
+    args.hbits = 8u;   /* 256*24 = 6144B newnode hits g->allocf -> OOM! */
+    rc = lua_cpcall(L, cpcall_tab_resize, &args);
+  }
+  lua_setallocf(L, wrap.orig_f, wrap.orig_ud);
+  CHECK(rc == LUA_ERRMEM && wrap.failed > 0, "expected LUA_ERRMEM on newnode OOM");
+  lua_pop(L, 1);  /* Pop LUA_ERRMEM error message pushed by lua_cpcall. */
+  CHECK(t->asize == orig_asize, "t->asize desynchronized from t->array on OOM!");
+  for (int i = 1; i <= 300; i++) {
+    lua_rawgeti(L, -1, i);
+    CHECK(lua_tointeger(L, -1) == i, "array corrupted after OOM rollback");
+    lua_pop(L, 1);
+  }
+  lua_pop(L, 1);
+  lua_gc(L, LUA_GCCOLLECT, 0);
+  lua_close(L);
+  printf("  [OK] 12. STARVEJIT-T3/10K lj_tab_resize re-entrant shrink & OOM size-class safety\n");
+}
+
+/* 13. STARVEJIT-V5/RJ/G0: Non-string collectable tombstone keys under !retire
+**     (sj_ccall_depth > 0) must stay marked until retired at a safe GC point. */
+static void test_sentry_deadkey_nonstring_retire_guard(void)
+{
+#if LJ_GC64
+  lua_State *L = luaL_newstate();
+  global_State *g;
+  GCtab *map_t;
+  CHECK(L != NULL, "luaL_newstate deadkey guard");
+  luaL_openlibs(L);
+  g = G(L);
+
+  /* Create map_t and promote to old generation. */
+  lua_createtable(L, 0, 16);
+  lua_pushvalue(L, -1);
+  lua_setglobal(L, "old_deadkey_map");
+  map_t = tabV(L->top - 1);
+  lua_pop(L, 1);
+  lua_gc(L, LUA_GCCOLLECT, 0);
+
+  /* Insert and delete non-string collectable keys (GCtab, GCfunc, GCudata). */
+  CHECK(luaL_dostring(L,
+    "do\n"
+    "  local m = old_deadkey_map\n"
+    "  for i = 1, 24 do\n"
+    "    local kt = { idx = i }\n"
+    "    local kf = function() return i end\n"
+    "    m[kt] = true\n"
+    "    m[kf] = i\n"
+    "    m[kt] = nil\n"
+    "    m[kf] = nil\n"
+    "  end\n"
+    "end\n") == 0, "populate deleted non-string keys");
+  for (int i = 0; i < 8; i++) {
+    lua_getglobal(L, "old_deadkey_map");
+    (void)lua_newuserdata(L, 24);
+    lua_pushboolean(L, 1);
+    lua_rawset(L, -3);
+    lua_pop(L, 1);
+  }
+  CHECK(luaL_dostring(L,
+    "for k in pairs(old_deadkey_map) do old_deadkey_map[k] = nil end") == 0,
+    "delete udata keys");
+
+  /* Simulate active JIT C-call frame on stack (sj_ccall_depth = 1 -> retire == 0)
+  ** across minor and incremental GC steps: every unretired tombstone GCobj MUST
+  ** stay marked and valid (matching ~itype(&n->key) == gcval(&n->key)->gch.gct)! */
+  g->sj_ccall_depth = 1;
+  lua_gc(L, LUA_GCSTEP, 200);
+  {
+    Node *node = noderef(map_t->node);
+    uint32_t i, seen_unretired = 0;
+    for (i = 0; i <= map_t->hmask; i++) {
+      Node *n = &node[i];
+      if (tvisnil(&n->val) && tvisgcv(&n->key)) {
+        GCobj *ko = gcval(&n->key);
+        CHECK(~itype(&n->key) == ko->gch.gct,
+              "unretired non-string tombstone key was prematurely swept/recycled!");
+        seen_unretired++;
+      }
+    }
+    CHECK(seen_unretired > 0, "expected unretired non-string tombstones while sj_ccall_depth==1");
+  }
+  g->sj_ccall_depth = 0;
+
+  /* Now at retire == 1 safepoint, full GC must retire all tombstones cleanly. */
+  lua_gc(L, LUA_GCCOLLECT, 0);
+  {
+    Node *node = noderef(map_t->node);
+    uint32_t i;
+    for (i = 0; i <= map_t->hmask; i++) {
+      Node *n = &node[i];
+      if (tvisnil(&n->val)) {
+        CHECK(!tvisgcv(&n->key), "tombstone key must be retired when sj_ccall_depth==0");
+      }
+    }
+  }
+
+  lua_close(L);
+  printf("  [OK] 13. STARVEJIT-V5/RJ/G0 non-string tombstone !retire mark & retire guard\n");
+#endif
+}
+
 int main(void)
 {
   test_c_api_write_barriers();
@@ -645,6 +904,9 @@ int main(void)
   test_weakkey_and_peer_mmudata();
   test_dst_gc_pacing_and_gates();
   test_opt5a_gc_trmark();
+  test_sentry_j5_cdata_free_null_cts();
+  test_sentry_tab_resize_shrink_and_oom();
+  test_sentry_deadkey_nonstring_retire_guard();
   printf("GC_TRACK_A_C_STRESS_OK\n");
   return 0;
 }

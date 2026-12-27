@@ -11,6 +11,7 @@
 
 #include "lj_obj.h"
 #include "lj_gc.h"
+#include "lj_err.h"
 #include "lj_func.h"
 #include "lj_trace.h"
 #ifdef STARVEJIT
@@ -120,7 +121,10 @@ void LJ_FASTCALL lj_func_freeuv(global_State *g, GCupval *uv)
 
 GCfunc *lj_func_newC(lua_State *L, MSize nelems, GCtab *env)
 {
-  GCfunc *fn = (GCfunc *)lj_mem_newgco_t(L, sizeCfunc(nelems), SJ_PROF_ALLOC_FUNC);
+  GCfunc *fn;
+  if (LJ_UNLIKELY(nelems > 255u))
+    lj_err_msg(L, LJ_ERR_UNPACK);
+  fn = (GCfunc *)lj_mem_newgco_t(L, sizeCfunc(nelems), SJ_PROF_ALLOC_FUNC);
   fn->c.gct = ~LJ_TFUNC;
   fn->c.ffid = FF_C;
   fn->c.nupvalues = (uint8_t)nelems;

@@ -350,6 +350,13 @@ static void sj_gcv_check_object(global_State *g, int mode, GCobj *o,
           if (!is_ffi_fin)
             sj_gcv_check_tv(g, mode, o, gct, mark, "tab.hash.key", &n->key);
           sj_gcv_check_tv(g, mode, o, gct, mark, "tab.hash.val", &n->val);
+        } else if (strict_all_nonwhite && !(t->marked & LJ_GC_WEAK) &&
+                   !is_ffi_fin && tvisgcv(&n->key)) {
+          /* Any unretired collectable tombstone key in a surviving non-weak
+          ** table MUST be marked non-white so sweep cannot recycle its slab
+          ** slot while n->key still holds a live GCobj tag+pointer. */
+          sj_gcv_check_tv(g, mode, o, gct, mark,
+                          "tab.hash.unretired_deadkey", &n->key);
         }
       }
     }
@@ -474,6 +481,19 @@ static void sj_gc_verify_graph(global_State *g, int mode)
     }
 #endif
 #if defined(STARVEJIT) && LJ_GC64
+    if (g->sj_tpl_active_probes && g->sj_tpl_probes) {
+      for (i = 0; i < SJ_PROTO_TPL_MAX_PROBES; i++) {
+        SJTplProbe *pr = &g->sj_tpl_probes[i];
+        if (pr->tab) {
+          uint32_t j;
+          sj_gcv_check_edge(g, mode, g, 0, 0, "sj_tpl_probes.tab",
+                            obj2gco(pr->tab));
+          for (j = 0; j < pr->k1_cnt; j++)
+            sj_gcv_check_edge(g, mode, g, 0, 0, "sj_tpl_probes.k1[]",
+                              obj2gco(pr->k1[j]));
+        }
+      }
+    }
     if (g->sj_tpl_pool) {
       for (i = 0; i < g->sj_tpl_count; i++) {
         if (g->sj_tpl_pool[i].gc_tpl)
@@ -548,6 +568,373 @@ static void sj_gc_verify_graph(global_State *g, int mode)
                        (check_black && isblack(obj2gco(T)));
         sj_gcv_check_trace(g, mode, T, strict_all_nonwhite, check_ch);
       }
+    }
+  }
+#endif
+
+  /* 7. Slab allocator structural & live-object disjointness audit. */
+#ifdef SJ_USE_SLAB
+  {
+    typedef struct SJGCVChunk {
+      uintptr_t lo;
+      uintptr_t hi;
+      SJSlabChunk *ch;
+      uint8_t *bmap;  /* 0=alloc_avail, 1=freelist, 2=unbumped, 3=claimed_live */
+      uint32_t cls;
+      uint32_t slot_sz;
+    } SJGCVChunk;
+
+    uint32_t cls, total_chunks = 0, ci = 0;
+    SJGCVChunk *all = NULL;
+    GG_State *GG = G2GG(g);
+
+    for (cls = 0; cls < SJ_SLAB_NCLASSES; cls++) {
+      SJSlabBin *bin = &g->sj_slab.bins[cls];
+      SJSlabChunk *ch;
+      uint32_t cnt = 0;
+      for (ch = GG->sj_slab_chunks[cls]; ch != NULL; ch = ch->next)
+        cnt++;
+      if (cnt != bin->nchunks) {
+        sj_gcv_fail(mode, "SLAB_NCHUNKS_MISMATCH", bin, 0, (uint8_t)cls,
+                    "bin->nchunks", (void *)(uintptr_t)cnt, 0,
+                    (uint8_t)bin->nchunks);
+      }
+      total_chunks += cnt;
+    }
+
+    if (total_chunks > 0) {
+      all = (SJGCVChunk *)calloc(total_chunks, sizeof(SJGCVChunk));
+    }
+    if (all != NULL) {
+      uint32_t a, b;
+      for (cls = 0; cls < SJ_SLAB_NCLASSES; cls++) {
+        uint32_t slot_sz = sj_slab_cls2sz[cls];
+        SJSlabChunk *ch;
+        for (ch = GG->sj_slab_chunks[cls]; ch != NULL; ch = ch->next) {
+          uintptr_t lo = (uintptr_t)((char *)ch + sizeof(SJSlabChunk));
+          uintptr_t hi = lo + (uintptr_t)ch->total_slots * slot_sz;
+          if (ch->total_slots == 0 || !checkptrGC((void *)lo) ||
+              !checkptrGC((void *)(hi - 1u))) {
+            sj_gcv_fail(mode, "SLAB_BAD_CHUNK_BOUNDS", ch, 0, (uint8_t)cls,
+                        "chunk", (void *)lo, 0, 0);
+          }
+          all[ci].lo = lo;
+          all[ci].hi = hi;
+          all[ci].ch = ch;
+          all[ci].bmap = (uint8_t *)calloc(ch->total_slots, 1);
+          all[ci].cls = cls;
+          all[ci].slot_sz = slot_sz;
+          ci++;
+        }
+      }
+      /* Sort chunks by lo ascending and verify zero overlap across ALL classes. */
+      for (a = 1; a < ci; a++) {
+        SJGCVChunk tmp = all[a];
+        b = a;
+        while (b > 0 && all[b - 1].lo > tmp.lo) {
+          all[b] = all[b - 1];
+          b--;
+        }
+        all[b] = tmp;
+      }
+      for (a = 1; a < ci; a++) {
+        if (all[a].lo < all[a - 1].hi) {
+          sj_gcv_fail(mode, "SLAB_OVERLAPPING_CHUNKS", all[a - 1].ch, 0,
+                      (uint8_t)all[a - 1].cls, "chunk_overlap",
+                      all[a].ch, 0, (uint8_t)all[a].cls);
+        }
+      }
+      /* Validate bump regions and freelists for every size class. */
+      for (cls = 0; cls < SJ_SLAB_NCLASSES; cls++) {
+        SJSlabBin *bin = &g->sj_slab.bins[cls];
+        uint32_t slot_sz = sj_slab_cls2sz[cls];
+        uint64_t max_slots = 0, seen_free = 0;
+        void *p;
+        for (a = 0; a < ci; a++) {
+          if (all[a].cls == cls)
+            max_slots += all[a].ch->total_slots;
+        }
+        if (bin->bump > bin->bump_end) {
+          sj_gcv_fail(mode, "SLAB_BAD_BUMP_ORDER", bin, 0, (uint8_t)cls,
+                      "bin->bump", bin->bump, 0, 0);
+        } else if (bin->bump < bin->bump_end) {
+          uintptr_t ba = (uintptr_t)bin->bump;
+          int found_bump = 0;
+          for (a = 0; a < ci; a++) {
+            if (all[a].cls == cls && ba >= all[a].lo && ba < all[a].hi) {
+              uint32_t sidx, k;
+              if ((uintptr_t)bin->bump_end != all[a].hi ||
+                  ((ba - all[a].lo) % slot_sz) != 0) {
+                sj_gcv_fail(mode, "SLAB_MISALIGNED_BUMP", bin, 0, (uint8_t)cls,
+                            "bin->bump", bin->bump, 0, 0);
+              }
+              sidx = (uint32_t)((ba - all[a].lo) / slot_sz);
+              if (all[a].bmap) {
+                for (k = sidx; k < all[a].ch->total_slots; k++)
+                  all[a].bmap[k] = 2u;
+              }
+              found_bump = 1;
+              break;
+            }
+          }
+          if (!found_bump) {
+            sj_gcv_fail(mode, "SLAB_ORPHAN_BUMP", bin, 0, (uint8_t)cls,
+                        "bin->bump", bin->bump, 0, 0);
+          }
+        }
+        for (p = bin->freelist; p != NULL; p = *(void **)p) {
+          uintptr_t addr = (uintptr_t)p;
+          uint32_t lo_i = 0, hi_i = ci;
+          int32_t hit = -1;
+          if (++seen_free > max_slots + 1u) {
+            sj_gcv_fail(mode, "SLAB_FREELIST_CYCLE", bin, 0, (uint8_t)cls,
+                        "bin->freelist", p, 0, 0);
+            break;
+          }
+          while (lo_i < hi_i) {
+            uint32_t mid = lo_i + ((hi_i - lo_i) >> 1);
+            if (all[mid].lo <= addr) lo_i = mid + 1u;
+            else hi_i = mid;
+          }
+          if (lo_i > 0 && addr < all[lo_i - 1u].hi)
+            hit = (int32_t)(lo_i - 1u);
+          if (hit < 0 || all[hit].cls != cls) {
+            sj_gcv_fail(mode, "SLAB_FOREIGN_FREELIST_PTR", bin, 0, (uint8_t)cls,
+                        "bin->freelist", p, 0,
+                        (uint8_t)(hit >= 0 ? all[hit].cls : 0xffu));
+            break;
+          }
+          if (((addr - all[hit].lo) % slot_sz) != 0) {
+            sj_gcv_fail(mode, "SLAB_MISALIGNED_FREELIST_PTR", bin, 0,
+                        (uint8_t)cls, "bin->freelist", p, 0, 0);
+            break;
+          }
+          if (all[hit].bmap) {
+            uint32_t sidx = (uint32_t)((addr - all[hit].lo) / slot_sz);
+            if (all[hit].bmap[sidx] == 2u)
+              sj_gcv_fail(mode, "SLAB_FREELIST_IN_BUMP", bin, 0, (uint8_t)cls,
+                          "bin->freelist", p, 0, 0);
+            else if (all[hit].bmap[sidx] == 1u)
+              sj_gcv_fail(mode, "SLAB_DUPLICATE_FREE_SLOT", bin, 0,
+                          (uint8_t)cls, "bin->freelist", p, 0, 0);
+            all[hit].bmap[sidx] = 1u;
+          }
+        }
+        if (seen_free != bin->free_cnt) {
+          sj_gcv_fail(mode, "SLAB_FREECNT_MISMATCH", bin, 0, (uint8_t)cls,
+                      "bin->free_cnt", (void *)(uintptr_t)seen_free, 0,
+                      (uint8_t)bin->free_cnt);
+        }
+      }
+
+      /* Cross-check every GC object & table/stack buffer against slab slots. */
+      #define SJ_GCV_CLAIM_SLAB(ptr_, sz_, parent_, pgct_, pmark_, edge_, uniq_) \
+        do { \
+          const void *qp_ = (ptr_); \
+          size_t qsz_ = (size_t)(sz_); \
+          if (qp_ != NULL && qsz_ > 0) { \
+            uintptr_t qa_ = (uintptr_t)qp_; \
+            uint32_t lo_i = 0, hi_i = ci; \
+            int32_t hit = -1; \
+            while (lo_i < hi_i) { \
+              uint32_t mid = lo_i + ((hi_i - lo_i) >> 1); \
+              if (all[mid].lo <= qa_) lo_i = mid + 1u; \
+              else hi_i = mid; \
+            } \
+            if (lo_i > 0 && qa_ < all[lo_i - 1u].hi) \
+              hit = (int32_t)(lo_i - 1u); \
+            if (qsz_ <= SJ_SLAB_MAX_SIZE) { \
+              uint32_t ecls_ = sj_slab_sz2cls[(qsz_ + 7u) >> 3]; \
+              if (hit >= 0) { \
+                if (all[hit].cls != ecls_ || \
+                    ((qa_ - all[hit].lo) % all[hit].slot_sz) != 0) { \
+                  sj_gcv_fail(mode, "SLAB_LIVE_OBJ_WRONG_CLASS", \
+                              (parent_), (pgct_), (pmark_), (edge_), \
+                              qp_, (uint8_t)all[hit].cls, (uint8_t)ecls_); \
+                } else if (all[hit].bmap) { \
+                  uint32_t sidx_ = (uint32_t)((qa_ - all[hit].lo) / all[hit].slot_sz); \
+                  uint8_t st_ = all[hit].bmap[sidx_]; \
+                  if (st_ == 1u || st_ == 2u) { \
+                    sj_gcv_fail(mode, "SLAB_LIVE_OBJ_IS_FREE", \
+                                (parent_), (pgct_), (pmark_), (edge_), \
+                                qp_, st_, (uint8_t)ecls_); \
+                  } else if ((uniq_) && st_ == 3u) { \
+                    sj_gcv_fail(mode, "SLAB_ALIASING_LIVE_OBJS", \
+                                (parent_), (pgct_), (pmark_), (edge_), \
+                                qp_, st_, (uint8_t)ecls_); \
+                  } \
+                  all[hit].bmap[sidx_] = 3u; \
+                } \
+              } \
+            } else if (hit >= 0) { \
+              sj_gcv_fail(mode, "SLAB_LARGE_OBJ_IN_SLAB_CHUNK", \
+                          (parent_), (pgct_), (pmark_), (edge_), \
+                          qp_, (uint8_t)all[hit].cls, 0xffu); \
+            } \
+          } \
+        } while (0)
+
+      #if LJ_HASFFI
+      static const int8_t sj_gcv_ctsz[] = {
+        #define SJ_GCV_CTSZ(nm, sz, ct, inf) (int8_t)(sz),
+        CTTYDEF(SJ_GCV_CTSZ)
+        #undef SJ_GCV_CTSZ
+        -1
+      };
+      #define SJ_GCV_CLAIM_CDATA(co_, cgct_, cmark_) \
+        do { \
+          GCcdata *ccd_ = gco2cd(co_); \
+          if (cdataisv(ccd_)) { \
+            SJ_GCV_CLAIM_SLAB(memcdatav(ccd_), sizecdatav(ccd_), \
+                              (co_), (cgct_), (cmark_), "cdatav", 1); \
+          } else { \
+            CTState *ccts_ = ctype_ctsG(g); \
+            if (ccts_ != NULL && ccts_->tab != NULL && \
+                ccd_->ctypeid > 0 && ccd_->ctypeid < ccts_->sizetab) { \
+              CType *cct_ = ctype_raw(ccts_, ccd_->ctypeid); \
+              CTSize csz_ = ctype_hassize(cct_->info) ? cct_->size : CTSIZE_PTR; \
+              SJ_GCV_CLAIM_SLAB(ccd_, sizeof(GCcdata) + csz_, \
+                                (co_), (cgct_), (cmark_), "cdata", 1); \
+            } else if (ccd_->ctypeid > CTID_NONE && \
+                       ccd_->ctypeid < (CTypeID)(sizeof(sj_gcv_ctsz) - 1u) && \
+                       sj_gcv_ctsz[ccd_->ctypeid] >= 0) { \
+              SJ_GCV_CLAIM_SLAB(ccd_, \
+                sizeof(GCcdata) + (size_t)(uint8_t)sj_gcv_ctsz[ccd_->ctypeid], \
+                (co_), (cgct_), (cmark_), "cdata", 1); \
+            } \
+          } \
+        } while (0)
+      #else
+      #define SJ_GCV_CLAIM_CDATA(co_, cgct_, cmark_) ((void)0)
+      #endif
+
+      #define SJ_GCV_CLAIM_GCOBJ(obj_) \
+        do { \
+          GCobj *co_ = (obj_); \
+          uint8_t cgct_ = co_->gch.gct; \
+          uint8_t cmark_ = co_->gch.marked; \
+          if (co_ == obj2gco(&g->strempty)) break; \
+          if (cgct_ == (uint8_t)~LJ_TTAB) { \
+            GCtab *ct_ = gco2tab(co_); \
+            if (ct_->colo & SJ_TAB_COLO_SHAPE) { \
+              SJ_GCV_CLAIM_SLAB(ct_, sizetabcoloshape((uint32_t)ct_->colo & 0x1fu), \
+                                co_, cgct_, cmark_, "tab.coloshape", 1); \
+              if (sj_tab_is_shaped(ct_)) { \
+                if (ct_->colo < 0) \
+                  SJ_GCV_CLAIM_SLAB(tvref(ct_->array), \
+                    (size_t)sj_shape_caps[sj_tab_shape_capcls(ct_)] * sizeof(TValue), \
+                    co_, cgct_, cmark_, "tab.shape_slots", 1); \
+              } else { \
+                if (ct_->hmask > 0) \
+                  SJ_GCV_CLAIM_SLAB(noderef(ct_->node), \
+                    (size_t)(ct_->hmask + 1u) * sizeof(Node), \
+                    co_, cgct_, cmark_, "tab.node", 1); \
+                if (ct_->asize > 0) \
+                  SJ_GCV_CLAIM_SLAB(tvref(ct_->array), \
+                    (size_t)ct_->asize * sizeof(TValue), \
+                    co_, cgct_, cmark_, "tab.array", 1); \
+              } \
+            } else if (sj_tab_is_shaped(ct_)) { \
+              SJ_GCV_CLAIM_SLAB(ct_, sizeof(GCtab), co_, cgct_, cmark_, "tab", 1); \
+              if (tvref(ct_->array) != NULL) \
+                SJ_GCV_CLAIM_SLAB(tvref(ct_->array), \
+                  (size_t)sj_shape_caps[sj_tab_shape_capcls(ct_)] * sizeof(TValue), \
+                  co_, cgct_, cmark_, "tab.shape_slots", 1); \
+            } else if (ct_->colo & SJ_TAB_COLO_HASH) { \
+              SJ_GCV_CLAIM_SLAB(ct_, sizetabcolohash((uint32_t)ct_->colo & 0x3fu), \
+                                co_, cgct_, cmark_, "tab.colohash", 1); \
+              if (ct_->hmask > 0 && ct_->colo < 0) \
+                SJ_GCV_CLAIM_SLAB(noderef(ct_->node), \
+                  (size_t)(ct_->hmask + 1u) * sizeof(Node), \
+                  co_, cgct_, cmark_, "tab.node", 1); \
+              if (ct_->asize > 0) \
+                SJ_GCV_CLAIM_SLAB(tvref(ct_->array), \
+                  (size_t)ct_->asize * sizeof(TValue), \
+                  co_, cgct_, cmark_, "tab.array", 1); \
+            } else { \
+              size_t tsz_ = (LJ_MAX_COLOSIZE != 0 && ct_->colo) \
+                ? sizetabcolo((uint32_t)ct_->colo & 0x7fu) : sizeof(GCtab); \
+              SJ_GCV_CLAIM_SLAB(ct_, tsz_, co_, cgct_, cmark_, "tab", 1); \
+              if (ct_->hmask > 0) \
+                SJ_GCV_CLAIM_SLAB(noderef(ct_->node), \
+                  (size_t)(ct_->hmask + 1u) * sizeof(Node), \
+                  co_, cgct_, cmark_, "tab.node", 1); \
+              if (ct_->asize > 0 && LJ_MAX_COLOSIZE != 0 && ct_->colo <= 0) \
+                SJ_GCV_CLAIM_SLAB(tvref(ct_->array), \
+                  (size_t)ct_->asize * sizeof(TValue), \
+                  co_, cgct_, cmark_, "tab.array", 1); \
+            } \
+          } else if (cgct_ == (uint8_t)~LJ_TFUNC) { \
+            GCfunc *cfn_ = gco2func(co_); \
+            size_t fsz_ = isluafunc(cfn_) \
+              ? sizeLfunc((MSize)funcproto(cfn_)->sizeuv) \
+              : sizeCfunc((MSize)cfn_->c.nupvalues); \
+            SJ_GCV_CLAIM_SLAB(cfn_, fsz_, co_, cgct_, cmark_, "func", 1); \
+          } else if (cgct_ == (uint8_t)~LJ_TUPVAL) { \
+            SJ_GCV_CLAIM_SLAB(co_, sizeof(GCupval), co_, cgct_, cmark_, "upval", 1); \
+          } else if (cgct_ == (uint8_t)~LJ_TUDATA) { \
+            SJ_GCV_CLAIM_SLAB(co_, sizeudata(gco2ud(co_)), co_, cgct_, cmark_, "udata", 1); \
+          } else if (cgct_ == (uint8_t)~LJ_TTHREAD) { \
+            lua_State *cth_ = gco2th(co_); \
+            if (cth_ != mainthread(g)) \
+              SJ_GCV_CLAIM_SLAB(cth_, sizeof(lua_State), co_, cgct_, cmark_, "thread", 1); \
+            if (tvref(cth_->stack) != NULL && cth_->stacksize > 0) \
+              SJ_GCV_CLAIM_SLAB(tvref(cth_->stack), \
+                (size_t)cth_->stacksize * sizeof(TValue), \
+                co_, cgct_, cmark_, "thread.stack", 1); \
+          } else if (cgct_ == (uint8_t)~LJ_TPROTO) { \
+            GCproto *cpt_ = gco2pt(co_); \
+            SJ_GCV_CLAIM_SLAB(cpt_, cpt_->sizept, co_, cgct_, cmark_, "proto", 1); \
+            if (cpt_->kext != NULL && cpt_->sizekext > 0) \
+              SJ_GCV_CLAIM_SLAB(cpt_->kext, \
+                (size_t)cpt_->sizekext * sizeof(TValue), \
+                co_, cgct_, cmark_, "proto.kext", 1); \
+          } else if (cgct_ == (uint8_t)~LJ_TSTR) { \
+            SJ_GCV_CLAIM_SLAB(co_, lj_str_size(gco2str(co_)->len), \
+                              co_, cgct_, cmark_, "str", 1); \
+          } else if (LJ_HASFFI && cgct_ == (uint8_t)~LJ_TCDATA) { \
+            SJ_GCV_CLAIM_CDATA(co_, cgct_, cmark_); \
+          } \
+        } while (0)
+
+      /* Note: g->gc.root terminates through mainthread(g)->nextgc (userdata list). */
+      for (o = gcref(g->gc.root); o != NULL; o = gcnext(o))
+        SJ_GCV_CLAIM_GCOBJ(o);
+      {
+        GCobj *mmroot = gcref(g->gc.mmudata);
+        if (mmroot) {
+          GCobj *u = mmroot;
+          do {
+            u = gcnext(u);
+            SJ_GCV_CLAIM_GCOBJ(u);
+          } while (u != mmroot);
+        }
+      }
+      {
+        GCupval *uv;
+        for (uv = uvnext(&g->uvhead); uv != &g->uvhead; uv = uvnext(uv))
+          SJ_GCV_CLAIM_GCOBJ(obj2gco(uv));
+      }
+      if (g->str.tab != NULL && g->str.mask != ~(MSize)0) {
+        MSize si;
+        SJ_GCV_CLAIM_SLAB(g->str.tab, (size_t)(g->str.mask + 1u) * sizeof(GCRef),
+                          g, 0, 0, "g->str.tab", 1);
+        for (si = 0; si <= g->str.mask; si++) {
+          GCobj *so = (GCobj *)(gcrefu(g->str.tab[si]) & ~(uintptr_t)1);
+          while (so != NULL) {
+            SJ_GCV_CLAIM_GCOBJ(so);
+            so = gcnext(so);
+          }
+        }
+      }
+
+      #undef SJ_GCV_CLAIM_GCOBJ
+      #undef SJ_GCV_CLAIM_CDATA
+      #undef SJ_GCV_CLAIM_SLAB
+
+      for (a = 0; a < ci; a++)
+        free(all[a].bmap);
+      free(all);
     }
   }
 #endif

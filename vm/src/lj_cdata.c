@@ -59,26 +59,62 @@ GCcdata *lj_cdata_newx(CTState *cts, CTypeID id, CTSize sz, CTInfo info)
     return lj_cdata_newv(cts->L, id, sz, ctype_align(info));
 }
 
+/* Resolve fixed size of predefined CTypeIDs allocated via lj_cdata_new_
+** (e.g. bcread_kgc or lj_ir_kvalue IR_KINT64) before CTState is initialized. */
+static CTSize sj_cdata_builtin_size(CTypeID id, int *ok)
+{
+  static const int8_t builtin_sz[] = {
+#define CTTY_SZ_DEF(name, sz, ct, info) (int8_t)(sz),
+    CTTYDEF(CTTY_SZ_DEF)
+#undef CTTY_SZ_DEF
+    -1
+  };
+  if (id > CTID_NONE &&
+      id < (CTypeID)(sizeof(builtin_sz) / sizeof(builtin_sz[0]) - 1) &&
+      builtin_sz[id] >= 0) {
+    *ok = 1;
+    return (CTSize)(uint8_t)builtin_sz[id];
+  }
+  *ok = 0;
+  return 0;
+}
+
 /* Free a C data object. */
 void LJ_FASTCALL lj_cdata_free(global_State *g, GCcdata *cd)
 {
   if (LJ_UNLIKELY(cd->marked & LJ_GC_CDATA_FIN)) {
-    GCobj *root;
-    makewhite(g, obj2gco(cd));
-    markfinalized(obj2gco(cd));
-    if ((root = gcref(g->gc.mmudata)) != NULL) {
-      setgcrefr(cd->nextgc, root->gch.nextgc);
-      setgcref(root->gch.nextgc, obj2gco(cd));
-      setgcref(g->gc.mmudata, obj2gco(cd));
-    } else {
-      setgcref(cd->nextgc, obj2gco(cd));
-      setgcref(g->gc.mmudata, obj2gco(cd));
+    if (LJ_LIKELY(ctype_ctsG(g) != NULL &&
+                  tabref(g->gcroot[GCROOT_FFI_FIN]) != NULL)) {
+      GCobj *root;
+      makewhite(g, obj2gco(cd));
+      markfinalized(obj2gco(cd));
+      if ((root = gcref(g->gc.mmudata)) != NULL) {
+        setgcrefr(cd->nextgc, root->gch.nextgc);
+        setgcref(root->gch.nextgc, obj2gco(cd));
+        setgcref(g->gc.mmudata, obj2gco(cd));
+      } else {
+        setgcref(cd->nextgc, obj2gco(cd));
+        setgcref(g->gc.mmudata, obj2gco(cd));
+      }
+      return;
     }
-  } else if (LJ_LIKELY(!cdataisv(cd))) {
-    CType *ct = ctype_raw(ctype_ctsG(g), cd->ctypeid);
-    CTSize sz = ctype_hassize(ct->info) ? ct->size : CTSIZE_PTR;
-    lj_assertG(ctype_hassize(ct->info) || ctype_isfunc(ct->info) ||
-	       ctype_isextern(ct->info), "free of ctype without a size");
+    cd->marked &= (uint8_t)~LJ_GC_CDATA_FIN;
+  }
+  if (LJ_LIKELY(!cdataisv(cd))) {
+    CTState *cts = ctype_ctsG(g);
+    CTSize sz;
+    if (LJ_LIKELY(cts != NULL && cts->tab != NULL &&
+                  cd->ctypeid > 0 && cd->ctypeid < cts->sizetab)) {
+      CType *ct = ctype_raw(cts, cd->ctypeid);
+      sz = ctype_hassize(ct->info) ? ct->size : CTSIZE_PTR;
+      lj_assertG(ctype_hassize(ct->info) || ctype_isfunc(ct->info) ||
+                 ctype_isextern(ct->info), "free of ctype without a size");
+    } else {
+      int ok = 0;
+      sz = sj_cdata_builtin_size(cd->ctypeid, &ok);
+      if (LJ_UNLIKELY(!ok))
+        return;
+    }
     lj_mem_free(g, cd, sizeof(GCcdata) + sz);
   } else {
     lj_mem_free(g, memcdatav(cd), sizecdatav(cd));

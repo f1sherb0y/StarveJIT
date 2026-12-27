@@ -30,6 +30,12 @@ GCudata *lj_udata_new(lua_State *L, MSize sz, GCtab *env)
   setgcrefr(ud->nextgc, mainthread(g)->nextgc);
   setgcref(mainthread(g)->nextgc, obj2gco(ud));
   g->gcgen.young_objs++;
+#ifdef STARVEJIT
+  if (LJ_UNLIKELY(g->gc.state == GCSsweep &&
+                  mref(g->gc.sweep, GCRef) == &mainthread(g)->nextgc)) {
+    setmref(g->gc.sweep, &ud->nextgc);
+  }
+#endif
   if (LJ_UNLIKELY(g->gc.state == GCSseparate &&
                   mref(g->gcgen.sep_p, GCRef) == &mainthread(g)->nextgc)) {
     /* Keep GCSseparate cursor past newly allocated live userdata (S_new). */
@@ -47,15 +53,22 @@ GCudata *lj_udata_new_nothrow(lua_State *L, MSize sz, GCtab *mt, GCtab *env)
   if (LJ_UNLIKELY(totalsz < sizeof(GCudata)))
     return NULL;
 #ifdef SJ_USE_SLAB
-  if (LJ_LIKELY((GCSize)(totalsz - 1u) < (GCSize)SJ_SLAB_MAX_SIZE))
+  if (LJ_LIKELY((GCSize)(totalsz - 1u) < (GCSize)SJ_SLAB_MAX_SIZE)) {
     ud = (GCudata *)sj_slab_alloc_fast(g, totalsz);
-  else
+    if (LJ_UNLIKELY(ud == NULL))
+      return NULL;
+  } else
 #endif
+  {
     ud = (GCudata *)g->allocf(g->allocd, NULL, 0, totalsz);
-  if (LJ_UNLIKELY(ud == NULL))
-    return NULL;
-  lj_assertG(checkptrGC(ud),
-             "allocated memory address %p outside required range", ud);
+    if (LJ_UNLIKELY(ud == NULL))
+      return NULL;
+    if (LJ_UNLIKELY(!checkptrGC(ud) ||
+                    !checkptrGC((char *)ud + totalsz - 1u))) {
+      g->allocf(g->allocd, ud, totalsz, 0);
+      return NULL;
+    }
+  }
   g->gc.total += totalsz;
   if (LJ_UNLIKELY(sj_prof_alloc_flag))
     sj_prof_on_alloc(L, (size_t)totalsz, SJ_PROF_ALLOC_UDATA);

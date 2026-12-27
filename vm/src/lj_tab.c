@@ -924,6 +924,35 @@ TValue *sj_tab_shape_setstr(lua_State *L, GCtab *t, const GCstr *key)
   }
 }
 
+/* Non-throwing slab/allocf helpers with mandatory 47-bit GC64 range validation. */
+static LJ_AINLINE void *sj_tab_mem_alloc_nothrow(global_State *g, GCSize sz)
+{
+  void *p;
+#ifdef SJ_USE_SLAB
+  if (LJ_LIKELY((GCSize)(sz - 1u) < (GCSize)SJ_SLAB_MAX_SIZE))
+    return sj_slab_alloc_fast(g, sz);
+#endif
+  p = g->allocf(g->allocd, NULL, 0, sz);
+  if (LJ_UNLIKELY(p != NULL &&
+                  (!checkptrGC(p) || !checkptrGC((char *)p + sz - 1u)))) {
+    g->allocf(g->allocd, p, sz, 0);
+    return NULL;
+  }
+  return p;
+}
+
+static LJ_AINLINE void sj_tab_mem_free_raw_nothrow(global_State *g, void *p,
+                                                   GCSize sz)
+{
+#ifdef SJ_USE_SLAB
+  if (LJ_LIKELY((GCSize)(sz - 1u) < (GCSize)SJ_SLAB_MAX_SIZE)) {
+    sj_slab_free_raw(g, p, sz);
+    return;
+  }
+#endif
+  g->allocf(g->allocd, p, sz, 0);
+}
+
 /* Non-throwing helpers for Tier-2 JIT IR_NEWREF (return NULL ONLY on OOM!). */
 int sj_tab_unshape_nothrow(lua_State *L, GCtab *t)
 {
@@ -934,12 +963,7 @@ int sj_tab_unshape_nothrow(lua_State *L, GCtab *t)
   hbits = sj_shape_hbits(sj_tab_shape(t));
   if (hbits) {
     GCSize nsz = (GCSize)(1u << hbits) * (GCSize)sizeof(Node);
-#ifdef SJ_USE_SLAB
-    if (hbits <= SJ_SLAB_MAX_HBITS)
-      node = (Node *)sj_slab_alloc_nothrow(g, nsz);
-    else
-#endif
-      node = (Node *)g->allocf(g->allocd, NULL, 0, nsz);
+    node = (Node *)sj_tab_mem_alloc_nothrow(g, nsz);
     if (LJ_UNLIKELY(!node)) return 0;
     g->gc.total += nsz;
     sj_prof_on_alloc(L, (size_t)nsz, SJ_PROF_ALLOC_TAB_DATA);
@@ -982,11 +1006,7 @@ static int sj_tab_try_promote_empty_to_shape_nothrow(lua_State *L, GCtab *t, con
   if (!root) return 0;
   next = sj_shape_transition(g, root, (GCstr *)key);
   if (!next) return 0;
-#ifdef SJ_USE_SLAB
-  slots = (TValue *)sj_slab_alloc_nothrow(g, ssz);
-#else
-  slots = (TValue *)g->allocf(g->allocd, NULL, 0, ssz);
-#endif
+  slots = (TValue *)sj_tab_mem_alloc_nothrow(g, ssz);
   if (LJ_UNLIKELY(!slots)) return 0;
   g->gc.total += ssz;
   sj_prof_on_alloc(L, (size_t)ssz, SJ_PROF_ALLOC_TAB_DATA);
@@ -1043,11 +1063,7 @@ static TValue *sj_tab_shape_setstr_nothrow(lua_State *L, GCtab *t, const GCstr *
       int was_colo = sj_tab_shape_is_colo(t);
       TValue *new_slots;
       uint32_t i;
-#ifdef SJ_USE_SLAB
-      new_slots = (TValue *)sj_slab_alloc_nothrow(g, newsz);
-#else
-      new_slots = (TValue *)g->allocf(g->allocd, NULL, 0, newsz);
-#endif
+      new_slots = (TValue *)sj_tab_mem_alloc_nothrow(g, newsz);
       if (LJ_UNLIKELY(!new_slots)) return NULL;
       g->gc.total += newsz;
       sj_prof_on_alloc(L, (size_t)newsz, SJ_PROF_ALLOC_TAB_DATA);
@@ -2206,6 +2222,9 @@ void lj_tab_resize(lua_State *L, GCtab *t, uint32_t asize, uint32_t hbits)
     sj_tab_unshape(L, t);
   }
 #endif
+  if (asize > LJ_MAX_ASIZE || hbits > LJ_MAX_HBITS)
+    lj_err_msg(L, LJ_ERR_TABOV);
+  {
   Node *oldnode = noderef(t->node);
   uint32_t oldasize = t->asize;
   uint32_t oldhmask = t->hmask;
@@ -2223,8 +2242,6 @@ void lj_tab_resize(lua_State *L, GCtab *t, uint32_t asize, uint32_t hbits)
   if (asize > oldasize) {  /* Array part grows? */
     TValue *array;
     uint32_t i;
-    if (asize > LJ_MAX_ASIZE)
-      lj_err_msg(L, LJ_ERR_TABOV);
     if (LJ_MAX_COLOSIZE != 0 && t->colo > 0
 #if defined(STARVEJIT) && LJ_GC64
         && !(t->colo & SJ_TAB_COLO_HASH)
@@ -2245,45 +2262,130 @@ void lj_tab_resize(lua_State *L, GCtab *t, uint32_t asize, uint32_t hbits)
     t->asize = asize;
     for (i = oldasize; i < asize; i++)  /* Clear newly allocated slots. */
       setnilV(&array[i]);
-  }
-  /* Create new (empty) hash part. */
-  if (hbits) {
-    newhpart(L, t, hbits);
-    clearhpart(t);
-  } else {
-    global_State *g = G(L);
-    setmref(t->node, &g->nilnode);
+    if (hbits) {
+      newhpart(L, t, hbits);
+      clearhpart(t);
+    } else {
+      global_State *g = G(L);
+      setmref(t->node, &g->nilnode);
 #if defined(STARVEJIT) && LJ_GC64
-    t->sj_freetop_ofs = 0;
-    t->sj_str_bloom = 0;
+      t->sj_freetop_ofs = 0;
+      t->sj_str_bloom = 0;
 #elif LJ_GC64
-    setmref(t->freetop, &g->nilnode);
+      setmref(t->freetop, &g->nilnode);
 #endif
-    t->hmask = 0;
-  }
+      t->hmask = 0;
+    }
 #if defined(STARVEJIT) && LJ_GC64
-  if (old_colo_hash)
-    t->colo = (int8_t)(t->colo | (int8_t)0x80);  /* Mark colocated hash separated. */
+    if (old_colo_hash)
+      t->colo = (int8_t)(t->colo | (int8_t)0x80);  /* Mark colocated hash separated. */
 #endif
-  if (asize < oldasize) {  /* Array part shrinks? */
-    TValue *array = tvref(t->array);
-    uint32_t i;
-    t->asize = asize;  /* Note: This 'shrinks' even colocated arrays. */
+  } else {
+    /* Array part stays same or shrinks. Keep t->array and t->asize strictly
+    ** size-consistent BEFORE calling lj_tab_setinth so OOM or re-entrant
+    ** rehashtab can never free oldarray under the shrunk t->asize size class! */
+    global_State *g = G(L);
+    TValue *oldarray = tvref(t->array);
+    int sep_shrink = (asize < oldasize) &&
+      (LJ_MAX_COLOSIZE == 0 || t->colo <= 0
+#if defined(STARVEJIT) && LJ_GC64
+       || (t->colo & SJ_TAB_COLO_HASH)
+#endif
+      );
+    if (sep_shrink) {
+      GCSize asz = (GCSize)asize * (GCSize)sizeof(TValue);
+      uint32_t hsize = hbits ? (1u << hbits) : 0u;
+      GCSize nsz = (GCSize)hsize * (GCSize)sizeof(Node);
+      TValue *newarray = NULL;
+      Node *newnode = NULL;
+      uint32_t i;
 #ifdef STARVEJIT
-    for (i = asize ? asize : 1; i < oldasize; i++)  /* Reinsert old array values (1-based). */
+      if (asize > 0) {
+        newarray = (TValue *)sj_tab_mem_alloc_nothrow(g, asz);
+        if (LJ_UNLIKELY(newarray == NULL))
+          lj_err_mem(L);
+      }
+      if (hbits > 0) {
+        newnode = (Node *)sj_tab_mem_alloc_nothrow(g, nsz);
+        if (LJ_UNLIKELY(newnode == NULL)) {
+          if (newarray != NULL)
+            sj_tab_mem_free_raw_nothrow(g, newarray, asz);
+          lj_err_mem(L);
+        }
+      }
+      g->gc.total += asz + nsz;
+      if (asz + nsz > 0)
+        sj_prof_on_alloc(L, (size_t)(asz + nsz), SJ_PROF_ALLOC_TAB_DATA);
 #else
-    for (i = asize; i < oldasize; i++)  /* Reinsert old array values. */
+      if (asize > 0)
+        newarray = lj_mem_newvec_t(L, asize, TValue, SJ_PROF_ALLOC_TAB_DATA);
+      if (hbits > 0)
+        newnode = lj_mem_newvec_t(L, hsize, Node, SJ_PROF_ALLOC_TAB_DATA);
 #endif
-      if (!tvisnil(&array[i]))
-	copyTV(L, lj_tab_setinth(L, t, (int32_t)i), &array[i]);
-    /* Physically shrink only separated arrays (or hash-colocated tables). */
-    if (LJ_MAX_COLOSIZE != 0 && (t->colo <= 0
+      if (asize > 0)
+        memcpy(newarray, oldarray, (size_t)asize * sizeof(TValue));
+      setmref(t->array, newarray);
+      t->asize = asize;
+      if (hbits > 0) {
+        setmref(t->node, newnode);
+        setfreetop(t, newnode, &newnode[hsize]);
 #if defined(STARVEJIT) && LJ_GC64
-        || (t->colo & SJ_TAB_COLO_HASH)
+        t->sj_str_bloom = 0;
 #endif
-       ))
-      setmref(t->array, lj_mem_realloc(L, array,
-	      oldasize*sizeof(TValue), asize*sizeof(TValue)));
+        t->hmask = hsize - 1u;
+        clearhpart(t);
+      } else {
+        setmref(t->node, &g->nilnode);
+#if defined(STARVEJIT) && LJ_GC64
+        t->sj_freetop_ofs = 0;
+        t->sj_str_bloom = 0;
+#elif LJ_GC64
+        setmref(t->freetop, &g->nilnode);
+#endif
+        t->hmask = 0;
+      }
+#if defined(STARVEJIT) && LJ_GC64
+      if (old_colo_hash)
+        t->colo = (int8_t)(t->colo | (int8_t)0x80);
+#endif
+#ifdef STARVEJIT
+      for (i = asize ? asize : 1; i < oldasize; i++)
+#else
+      for (i = asize; i < oldasize; i++)
+#endif
+        if (!tvisnil(&oldarray[i]))
+          copyTV(L, lj_tab_setinth(L, t, (int32_t)i), &oldarray[i]);
+      lj_mem_freevec(G(L), oldarray, oldasize, TValue);
+    } else {
+      if (hbits) {
+        newhpart(L, t, hbits);
+        clearhpart(t);
+      } else {
+        setmref(t->node, &g->nilnode);
+#if defined(STARVEJIT) && LJ_GC64
+        t->sj_freetop_ofs = 0;
+        t->sj_str_bloom = 0;
+#elif LJ_GC64
+        setmref(t->freetop, &g->nilnode);
+#endif
+        t->hmask = 0;
+      }
+#if defined(STARVEJIT) && LJ_GC64
+      if (old_colo_hash)
+        t->colo = (int8_t)(t->colo | (int8_t)0x80);
+#endif
+      if (asize < oldasize) {  /* Colocated array logical shrink. */
+        uint32_t i;
+        t->asize = asize;
+#ifdef STARVEJIT
+        for (i = asize ? asize : 1; i < oldasize; i++)
+#else
+        for (i = asize; i < oldasize; i++)
+#endif
+          if (!tvisnil(&oldarray[i]))
+            copyTV(L, lj_tab_setinth(L, t, (int32_t)i), &oldarray[i]);
+      }
+    }
   }
   if (oldhmask > 0) {  /* Reinsert pairs from old hash part. */
     global_State *g;
@@ -2310,6 +2412,7 @@ void lj_tab_resize(lua_State *L, GCtab *t, uint32_t asize, uint32_t hbits)
     if (!old_colo_hash)
 #endif
       lj_mem_freevec(g, oldnode, oldhmask+1, Node);
+  }
   }
 }
 
@@ -4034,11 +4137,7 @@ LUA_API void *starvejit_tab_new_1kv_nothrow(lua_State *L, void *str_ptr,
   g = G(L);
 #if LJ_GC64
   totalsz = (GCSize)sizetabcolohash(1u);
-#if defined(SJ_USE_SLAB)
-  t = (GCtab *)sj_slab_alloc_nothrow(g, totalsz);
-#else
-  t = (GCtab *)g->allocf(g->allocd, NULL, 0, totalsz);
-#endif
+  t = (GCtab *)sj_tab_mem_alloc_nothrow(g, totalsz);
   if (LJ_UNLIKELY(!t))
     return NULL;
   lj_assertG(checkptrGC(t),
@@ -4078,27 +4177,6 @@ LUA_API void *starvejit_tab_new_1kv_nothrow(lua_State *L, void *str_ptr,
   UNUSED(totalsz); UNUSED(node); UNUSED(n); UNUSED(t); UNUSED(g);
   return NULL;
 #endif
-}
-
-static LJ_AINLINE void *sj_tab_mem_alloc_nothrow(global_State *g, GCSize sz)
-{
-#ifdef SJ_USE_SLAB
-  if (LJ_LIKELY((GCSize)(sz - 1u) < (GCSize)SJ_SLAB_MAX_SIZE))
-    return sj_slab_alloc_fast(g, sz);
-#endif
-  return g->allocf(g->allocd, NULL, 0, sz);
-}
-
-static LJ_AINLINE void sj_tab_mem_free_raw_nothrow(global_State *g, void *p,
-                                                   GCSize sz)
-{
-#ifdef SJ_USE_SLAB
-  if (LJ_LIKELY((GCSize)(sz - 1u) < (GCSize)SJ_SLAB_MAX_SIZE)) {
-    sj_slab_free_raw(g, p, sz);
-    return;
-  }
-#endif
-  g->allocf(g->allocd, p, sz, 0);
 }
 
 /* Non-throwing array-table constructor for IR_CALLXS (SJ_DRET_TAB).

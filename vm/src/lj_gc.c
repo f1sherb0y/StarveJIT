@@ -338,19 +338,27 @@ size_t lj_gc_separateudata(global_State *g, int all)
 
 /* -- Propagation phase --------------------------------------------------- */
 
+#if defined(STARVEJIT) && LJ_GC64
+/* Never change a slot while generated code or recorder may retain a pointer to it. */
+static LJ_AINLINE int gc_can_retire_deadkey(global_State *g)
+{
+#if LJ_HASJIT
+  return !tvref(g->jit_base) && !g->sj_ccall_depth &&
+         G2J(g)->state == LJ_TRACE_IDLE;
+#else
+  UNUSED(g);
+  return 1;
+#endif
+}
+#endif
+
 /* Traverse a table. */
 static int gc_traverse_tab(global_State *g, GCtab *t)
 {
   int weak = 0;
   GCtab *mt = tabref(t->metatable);
 #if defined(STARVEJIT) && LJ_GC64
-  /* Never change a slot while generated code may retain a pointer to it. */
-#if LJ_HASJIT
-  int retire = !tvref(g->jit_base) && !g->sj_ccall_depth &&
-               G2J(g)->state == LJ_TRACE_IDLE;
-#else
-  int retire = 1;
-#endif
+  int retire = gc_can_retire_deadkey(g);
 #endif
   if (mt) {
     cTValue *mode;
@@ -417,11 +425,12 @@ static int gc_traverse_tab(global_State *g, GCtab *t)
 	  gc_marktv(g, &n->val);
 	}
 #if defined(STARVEJIT) && LJ_GC64
-        /* A minor sweep can reuse a deleted string's address for a key
-        ** with a different hash. Retire the key before either sweep, or
-        ** keep the string alive while a trace can still use this slot. */
+        /* A minor or incremental sweep can reuse any deleted collectable
+        ** key's slab slot (tab/func/udata/thread/proto/cdata/str). Retire
+        ** the key before either sweep, or keep the collectable key alive
+        ** while a trace, recorder, or JIT C-call may still use this slot. */
         else if (retire) sj_tab_deadkey(&n->key);
-        else if (tvisstr(&n->key)) gc_mark_str(strV(&n->key));
+        else if (tvisgcv(&n->key)) gc_marktv(g, &n->key);
 #endif
       } while (++n < nend);
     }
@@ -1120,6 +1129,9 @@ static int gc_mayclear(cTValue *o, int val)
 ** and tagged LJ_GC_NOIMMFREE. */
 static void gc_clearweak_presep(global_State *g, GCobj *o)
 {
+#if defined(STARVEJIT) && LJ_GC64
+  int retire = gc_can_retire_deadkey(g);
+#endif
   while (o) {
     GCtab *t = gco2tab(o);
     lj_assertG((t->marked & LJ_GC_WEAK), "clear of non-weak table");
@@ -1147,9 +1159,17 @@ static void gc_clearweak_presep(global_State *g, GCobj *o)
       MSize i, hmask = t->hmask;
       for (i = 0; i <= hmask; i++) {
 	Node *n = &node[i];
-	if (tvisnil(&n->val)) continue;
+	if (tvisnil(&n->val)) {
+#if defined(STARVEJIT) && LJ_GC64
+	  if (retire) sj_tab_deadkey(&n->key);
+#endif
+	  continue;
+	}
 	if ((t->marked & LJ_GC_WEAKVAL) && gc_mayclear(&n->val, 1)) {
 	  setnilV(&n->val);
+#if defined(STARVEJIT) && LJ_GC64
+	  if (retire) sj_tab_deadkey(&n->key);
+#endif
 	  continue;
 	}
 	if ((t->marked & LJ_GC_WEAKKEY) && tvisgcv(&n->key)) {
@@ -1161,6 +1181,9 @@ static void gc_clearweak_presep(global_State *g, GCobj *o)
 	      udataV(&n->key)->marked |= LJ_GC_NOIMMFREE;
 	    } else {
 	      setnilV(&n->val);
+#if defined(STARVEJIT) && LJ_GC64
+	      if (retire) sj_tab_deadkey(&n->key);
+#endif
 	    }
 	  }
 	}
@@ -1173,7 +1196,11 @@ static void gc_clearweak_presep(global_State *g, GCobj *o)
 /* Clear collected entries from weak tables. */
 static void gc_clearweak(global_State *g, GCobj *o)
 {
+#if defined(STARVEJIT) && LJ_GC64
+  int retire = gc_can_retire_deadkey(g);
+#else
   UNUSED(g);
+#endif
   while (o) {
     GCtab *t = gco2tab(o);
     lj_assertG((t->marked & LJ_GC_WEAK), "clear of non-weak table");
@@ -1212,13 +1239,37 @@ static void gc_clearweak(global_State *g, GCobj *o)
 	  }
 	}
 #if defined(STARVEJIT) && LJ_GC64
-        if (tvisnil(&n->val)) sj_tab_deadkey(&n->key);
+        if (tvisnil(&n->val) &&
+            (retire || (tvisgcv(&n->key) && iswhite(gcV(&n->key)))))
+          sj_tab_deadkey(&n->key);
 #endif
       }
     }
     o = gcref(t->gclist);
   }
 }
+
+#if LJ_HASFFI && defined(STARVEJIT) && LJ_GC64
+/* Retire dead cdata keys in GCROOT_FFI_FIN whose finalizers have already
+** cleared n->val to nil (excluded from g->gc.weak so active finalizers stay). */
+static void gc_clear_ffifin_deadkeys(global_State *g)
+{
+  GCtab *fint = tabref(g->gcroot[GCROOT_FFI_FIN]);
+  if (fint && fint->hmask > 0) {
+    int retire = gc_can_retire_deadkey(g);
+    Node *node = noderef(fint->node);
+    MSize i, hmask = fint->hmask;
+    for (i = 0; i <= hmask; i++) {
+      Node *n = &node[i];
+      if (tvisnil(&n->val) && tvisgcv(&n->key) &&
+          (retire || (iswhite(gcV(&n->key)) &&
+                      !(gcV(&n->key)->gch.marked & LJ_GC_CDATA_FIN)))) {
+        sj_tab_deadkey(&n->key);
+      }
+    }
+  }
+}
+#endif
 
 /* Call a userdata or cdata finalizer. Returns lj_vm_pcall error code. */
 static int gc_call_finalizer(global_State *g, lua_State *L,
@@ -1269,20 +1320,23 @@ static void gc_finalize(lua_State *L)
     setgcrefr(gcref(g->gc.mmudata)->gch.nextgc, o->gch.nextgc);
 #if LJ_HASFFI
   if (o->gch.gct == ~LJ_TCDATA) {
-    TValue tmp, *tv;
+    GCtab *fint = tabref(g->gcroot[GCROOT_FFI_FIN]);
     /* Add cdata back to the GC list and make it white. */
     setgcrefr(o->gch.nextgc, g->gc.root);
     setgcref(g->gc.root, o);
     g->gcgen.young_objs++;
     makewhite(g, o);
     o->gch.marked &= (uint8_t)~LJ_GC_CDATA_FIN;
-    /* Resolve finalizer. */
-    setcdataV(L, &tmp, gco2cd(o));
-    tv = lj_tab_set(L, tabref(g->gcroot[GCROOT_FFI_FIN]), &tmp);
-    if (!tvisnil(tv)) {
-      copyTV(L, &tmp, tv);
-      setnilV(tv);  /* Clear entry in finalizer table. */
-      gc_call_finalizer(g, L, &tmp, o);
+    /* Resolve finalizer if FFI finalizer table is present. */
+    if (LJ_LIKELY(fint != NULL)) {
+      TValue tmp, *tv;
+      setcdataV(L, &tmp, gco2cd(o));
+      tv = lj_tab_set(L, fint, &tmp);
+      if (!tvisnil(tv)) {
+	copyTV(L, &tmp, tv);
+	setnilV(tv);  /* Clear entry in finalizer table. */
+	gc_call_finalizer(g, L, &tmp, o);
+      }
     }
     return;
   }
@@ -1342,8 +1396,10 @@ void lj_gc_finalize_cdata(lua_State *L)
 {
   global_State *g = G(L);
   GCtab *t = tabref(g->gcroot[GCROOT_FFI_FIN]);
-  Node *node = noderef(t->node);
+  Node *node;
   ptrdiff_t i;
+  if (LJ_UNLIKELY(t == NULL)) return;
+  node = noderef(t->node);
   setgcrefnull(t->metatable);  /* Mark finalizer table as disabled. */
   for (i = (ptrdiff_t)t->hmask; i >= 0; i--)
     if (!tvisnil(&node[i].val) && tviscdata(&node[i].key)) {
@@ -1527,7 +1583,7 @@ static void gc_minor(lua_State *L)
     }
   }
 
-  /* 4. Traverse all live old weak tables. */
+  /* 4. Traverse all live old weak tables (plus gray GCROOT_FFI_FIN). */
   {
     GCobj *ow = gcref(g->gcgen.oldweak);
     setgcrefnull(g->gcgen.oldweak);
@@ -1542,6 +1598,16 @@ static void gc_minor(lua_State *L)
 	black2gray(ow);  /* Still weak -> linked onto g->gc.weak. */
       ow = next;
     }
+#if LJ_HASFFI
+    {
+      GCtab *fint = tabref(g->gcroot[GCROOT_FFI_FIN]);
+      if (fint != NULL && isgray(obj2gco(fint))) {
+        gray2black(obj2gco(fint));
+        if (gc_traverse_tab(g, fint) > 0)
+          black2gray(obj2gco(fint));
+      }
+    }
+#endif
   }
 
   /* 5. Mark open upvalues (gray open upvalues may reference young values). */
@@ -1589,14 +1655,15 @@ static void gc_minor(lua_State *L)
 
   /* 9. All marking done: clear weak tables and preserve them in oldweak. */
   gc_clearweak(g, gcref(g->gc.weak));
+#if LJ_HASFFI && defined(STARVEJIT) && LJ_GC64
+  gc_clear_ffifin_deadkeys(g);
+#endif
   setgcrefr(g->gcgen.oldweak, g->gc.weak);
   setgcrefnull(g->gc.weak);
 
 #ifdef SJ_VERIFIER
   sj_gc_verify_graph(g, SJ_GCV_POST_MINOR);
 #endif
-
-  lj_buf_shrink(L, &g->tmpbuf);
 
   /* 10. Sweep ONLY the young generation! */
 #ifdef STARVEJIT
@@ -1618,10 +1685,9 @@ static void gc_minor(lua_State *L)
 #endif
   g->gcgen.young_objs = 0;
 
-  if (g->str.num <= (g->str.mask >> 2) && g->str.mask > LJ_MIN_STRTAB*2-1)
-    lj_str_resize(L, g->str.mask >> 1);
-
-  /* 11. Adaptive nursery survival feedback, estimate, and next state. */
+  /* 11. Adaptive nursery survival feedback, estimate, and next state
+  **     (transition g->gc.state BEFORE optional buffer/strtab shrinks so OOM
+  **      can never strand the collector in GCSatomic!). */
   {
     GCSize total_after = g->gc.total;
     if (young_alloc >= GC_MINOR_MIN) {
@@ -1646,6 +1712,10 @@ static void gc_minor(lua_State *L)
   if (LJ_UNLIKELY(sj_t0))
     sj_prof_gc_minor_end(g, sj_t0, sj_c0, sj_b0, sj_mp);
 #endif
+
+  if (g->str.num <= (g->str.mask >> 2) && g->str.mask > LJ_MIN_STRTAB*2-1)
+    lj_str_resize(L, g->str.mask >> 1);
+  lj_buf_shrink(L, &g->tmpbuf);
 }
 
 /* -- Collector ----------------------------------------------------------- */
@@ -1816,14 +1886,16 @@ static void atomic2(global_State *g, lua_State *L)
 
   /* All marking done, clear weak tables. */
   gc_clearweak(g, gcref(g->gc.weak));
+#if LJ_HASFFI && defined(STARVEJIT) && LJ_GC64
+  gc_clear_ffifin_deadkeys(g);
+#endif
 
 #ifdef SJ_VERIFIER
   sj_gc_verify_graph(g, SJ_GCV_POST_ATOMIC);
 #endif
 
-  lj_buf_shrink(L, &g->tmpbuf);  /* Shrink temp buffer. */
-
-  /* Prepare for sweep phase. */
+  /* Prepare for sweep phase BEFORE shrinking temp buffer so OOM in
+  ** lj_buf_shrink can never skip the white flip or strand GCSatomic2. */
   g->gc.currentwhite = (uint8_t)otherwhite(g);  /* Flip current white. */
   g->strempty.marked = g->gc.currentwhite;
   setmref(g->gc.sweep, &g->gc.root);
@@ -1842,10 +1914,13 @@ static void atomic2(global_State *g, lua_State *L)
     if (g->gcgen.strdirty)
       memset(g->gcgen.strdirty, 0, g->gcgen.strdirty_words * sizeof(uint32_t));
   }
+  g->gc.state = GCSsweepstring;
+  g->gc.sweepstr = 0;
 #ifdef STARVEJIT
   if (LJ_UNLIKELY(sj_t0))
     sj_prof_gc_end(g, SJ_PROF_GC_ATOMIC, sj_t0, sj_c0, sj_b0);
 #endif
+  lj_buf_shrink(L, &g->tmpbuf);  /* Shrink temp buffer. */
 }
 
 /* GC state machine. Returns a cost estimate for each step performed. */
@@ -1939,8 +2014,6 @@ static size_t gc_onestep(lua_State *L)
 	gc_mark_start(g);  /* Immediately begin major mark phase. */
 	return GCSWEEPMAX*GCSWEEPCOST;
       }
-      if (g->str.num <= (g->str.mask >> 2) && g->str.mask > LJ_MIN_STRTAB*2-1)
-	lj_str_resize(L, g->str.mask >> 1);  /* Shrink string table. */
       if (g->gc.genflags & LJ_GC_GEN_SWEEP2GEN) {
 	g->gc.genflags = (uint8_t)((g->gc.genflags & ~LJ_GC_GEN_SWEEP2GEN) |
 				   LJ_GC_GEN_ACTIVE);
@@ -1958,6 +2031,8 @@ static size_t gc_onestep(lua_State *L)
 	g->gc.state = GCSpause;  /* End of GC cycle. */
 	g->gc.debt = 0;
       }
+      if (g->str.num <= (g->str.mask >> 2) && g->str.mask > LJ_MIN_STRTAB*2-1)
+	lj_str_resize(L, g->str.mask >> 1);  /* Shrink string table. */
     }
     return GCSWEEPMAX*GCSWEEPCOST;
     }
@@ -2852,10 +2927,12 @@ void sj_slab_trim(global_State *g)
         ents[j] = tmp;
       }
     }
-    /* Pass 1: count free slots per chunk. */
+    /* Pass 1: count aligned free slots per chunk. */
     for (p = bin->freelist; p != NULL; p = *(void **)p) {
-      int32_t idx = sj_slab_trim_find(ents, n, (uintptr_t)p);
-      if (idx >= 0)
+      uintptr_t addr = (uintptr_t)p;
+      int32_t idx = sj_slab_trim_find(ents, n, addr);
+      if (LJ_LIKELY(idx >= 0 && ((addr - ents[idx].lo) % slot_sz) == 0 &&
+                    (!ents[idx].is_bump || addr < bump_addr)))
         ents[idx].free_seen++;
     }
     for (i = 0; i < n; i++) {

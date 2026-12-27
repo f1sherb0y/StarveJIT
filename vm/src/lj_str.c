@@ -177,7 +177,32 @@ void lj_str_resize(lua_State *L, MSize newmask)
     g->gcgen.strdirty_words = newwords;
   }
 
-  newtab = lj_mem_newvec_t(L, newmask+1, GCRef, SJ_PROF_ALLOC_STR);
+  if (newmask < g->str.mask) {
+    /* Shrinking during GC must never throw LUA_ERRMEM mid-collector: keep
+    ** the existing table if OOM occurs while allocating the smaller array. */
+    GCSize ntsz = (GCSize)(newmask + 1u) * (GCSize)sizeof(GCRef);
+#ifdef SJ_USE_SLAB
+    if ((GCSize)(ntsz - 1u) < (GCSize)SJ_SLAB_MAX_SIZE)
+      newtab = (GCRef *)sj_slab_alloc_fast(g, ntsz);
+    else
+#endif
+      newtab = (GCRef *)g->allocf(g->allocd, NULL, 0, ntsz);
+    if (LJ_UNLIKELY(newtab == NULL))
+      return;
+    if (LJ_UNLIKELY(!checkptrGC(newtab) ||
+                    !checkptrGC((char *)newtab + ntsz - 1u))) {
+#ifdef SJ_USE_SLAB
+      if ((GCSize)(ntsz - 1u) < (GCSize)SJ_SLAB_MAX_SIZE)
+        sj_slab_free_raw(g, newtab, ntsz);
+      else
+#endif
+        g->allocf(g->allocd, newtab, ntsz, 0);
+      return;
+    }
+    g->gc.total += ntsz;
+  } else {
+    newtab = lj_mem_newvec_t(L, newmask+1, GCRef, SJ_PROF_ALLOC_STR);
+  }
   memset(newtab, 0, (newmask+1)*sizeof(GCRef));
   memset(g->gcgen.strdirty, 0, newwords * sizeof(uint32_t));
 
@@ -257,8 +282,48 @@ void lj_str_resize(lua_State *L, MSize newmask)
   g->str.tab = newtab;
   g->str.mask = newmask;
   if (newwords < g->gcgen.strdirty_words) {
-    lj_mem_reallocvec(L, g->gcgen.strdirty, g->gcgen.strdirty_words, newwords, uint32_t);
-    g->gcgen.strdirty_words = newwords;
+    /* Non-throwing shrink of strdirty bitmap: keep existing larger buffer on OOM. */
+    MSize oldwords = g->gcgen.strdirty_words;
+    GCSize osz = (GCSize)oldwords * (GCSize)sizeof(uint32_t);
+    GCSize nsz = (GCSize)newwords * (GCSize)sizeof(uint32_t);
+#ifdef SJ_USE_SLAB
+    int o_slab = ((GCSize)(osz - 1u) < (GCSize)SJ_SLAB_MAX_SIZE);
+    int n_slab = ((GCSize)(nsz - 1u) < (GCSize)SJ_SLAB_MAX_SIZE);
+    if (o_slab && n_slab) {
+      uint32_t ocls = sj_slab_sz2cls[(osz + 7u) >> 3];
+      uint32_t ncls = sj_slab_sz2cls[(nsz + 7u) >> 3];
+      if (ocls != ncls) {
+        uint32_t *nb = (uint32_t *)sj_slab_alloc_fast(g, nsz);
+        if (nb) {
+          memcpy(nb, g->gcgen.strdirty, (size_t)nsz);
+          sj_slab_free_raw(g, g->gcgen.strdirty, osz);
+          g->gcgen.strdirty = nb;
+          g->gcgen.strdirty_words = newwords;
+          g->gc.total = (g->gc.total - osz) + nsz;
+        }
+      } else {
+        g->gcgen.strdirty_words = newwords;
+        g->gc.total = (g->gc.total - osz) + nsz;
+      }
+    } else if (!o_slab && n_slab) {
+      uint32_t *nb = (uint32_t *)sj_slab_alloc_fast(g, nsz);
+      if (nb) {
+        memcpy(nb, g->gcgen.strdirty, (size_t)nsz);
+        g->allocf(g->allocd, g->gcgen.strdirty, osz, 0);
+        g->gcgen.strdirty = nb;
+        g->gcgen.strdirty_words = newwords;
+        g->gc.total = (g->gc.total - osz) + nsz;
+      }
+    } else
+#endif
+    {
+      uint32_t *nb = (uint32_t *)g->allocf(g->allocd, g->gcgen.strdirty, osz, nsz);
+      if (nb) {
+        g->gcgen.strdirty = nb;
+        g->gcgen.strdirty_words = newwords;
+        g->gc.total = (g->gc.total - osz) + nsz;
+      }
+    }
   }
 }
 

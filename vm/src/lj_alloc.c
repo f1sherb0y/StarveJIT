@@ -169,6 +169,13 @@ static void *mmap_plain(size_t size)
 {
   DWORD olderr = GetLastError();
   void *ptr = LJ_WIN_VALLOC(0, size, MEM_RESERVE|MEM_COMMIT, PAGE_READWRITE);
+#if LJ_GC64
+  if (ptr && ((((uintptr_t)ptr) >> 47) != 0 ||
+              (size > 0 && ((((uintptr_t)ptr) + size - 1u) >> 47) != 0))) {
+    VirtualFree(ptr, 0, MEM_RELEASE);
+    ptr = NULL;
+  }
+#endif
   SetLastError(olderr);
   return ptr ? ptr : MFAIL;
 }
@@ -179,6 +186,13 @@ static void *direct_mmap(size_t size)
   DWORD olderr = GetLastError();
   void *ptr = LJ_WIN_VALLOC(0, size, MEM_RESERVE|MEM_COMMIT|MEM_TOP_DOWN,
 			    PAGE_READWRITE);
+#if LJ_GC64
+  if (ptr && ((((uintptr_t)ptr) >> 47) != 0 ||
+              (size > 0 && ((((uintptr_t)ptr) + size - 1u) >> 47) != 0))) {
+    VirtualFree(ptr, 0, MEM_RELEASE);
+    ptr = NULL;
+  }
+#endif
   SetLastError(olderr);
   return ptr ? ptr : MFAIL;
 }
