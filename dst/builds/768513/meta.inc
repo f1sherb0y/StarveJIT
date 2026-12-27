@@ -29,95 +29,596 @@
 #define SJ_DST_WIN64_PHYS_SETSHAPE_DUP_LEN          46u
 
 /* Typed ABI Layout: cPhysicsComponent (Linux x86-64 SysV) */
-#define SJ_PHYS_LIN_OFF_OWNER_ENT          0x18u
-#define SJ_PHYS_LIN_OFF_WAKER              0x58u
-#define SJ_PHYS_LIN_OFF_RELATED_BEGIN      0x28u
-#define SJ_PHYS_LIN_OFF_RELATED_END        0x30u
-#define SJ_PHYS_LIN_OFF_TRANSFORM          0x60u
-#define SJ_PHYS_LIN_OFF_RADIUS             0x68u
-#define SJ_PHYS_LIN_OFF_MASS               0x6cu
-#define SJ_PHYS_LIN_OFF_HEIGHT             0x70u
-#define SJ_PHYS_LIN_OFF_WORLD              0x78u
-#define SJ_PHYS_LIN_OFF_MOTOR_X            0x8cu
-#define SJ_PHYS_LIN_OFF_MOTOR_Y            0x90u
-#define SJ_PHYS_LIN_OFF_MOTOR_Z            0x94u
-#define SJ_PHYS_LIN_OFF_BODY               0xb0u
-#define SJ_PHYS_LIN_OFF_SHAPE              0xc0u
-#define SJ_PHYS_LIN_OFF_SEC_WORLD_OBJ      0xc8u
-#define SJ_PHYS_LIN_OFF_MOTION_STATE       0xd0u
-#define SJ_PHYS_LIN_OFF_ACTIVE             0xdcu
-#define SJ_PHYS_LIN_OFF_KEEP_ON_SLEEP      0xddu
-#define SJ_PHYS_LIN_OFF_WAKE_CNT           0xdeu
-#define SJ_PHYS_LIN_OFF_CMASK              0xe4u
-#define SJ_PHYS_LIN_OFF_LOCAL_CMASK        0xe6u
-#define SJ_PHYS_LIN_OFF_CGROUP             0xe8u
-#define SJ_PHYS_LIN_OFF_PRIOR_REP_FLAGS    0xeau
-#define SJ_PHYS_LIN_OFF_DIRTY_REP_FLAGS    0xecu
+#define SJ_PHYS_LIN_OFF_OWNER_ENT                  0x18u
+#define SJ_PHYS_LIN_OFF_WAKER                      0x58u
+#define SJ_PHYS_LIN_OFF_RELATED_BEGIN              0x28u
+#define SJ_PHYS_LIN_OFF_RELATED_END                0x30u
+#define SJ_PHYS_LIN_OFF_TRANSFORM                  0x60u
+#define SJ_PHYS_LIN_OFF_RADIUS                     0x68u
+#define SJ_PHYS_LIN_OFF_MASS                       0x6cu
+#define SJ_PHYS_LIN_OFF_HEIGHT                     0x70u
+#define SJ_PHYS_LIN_OFF_DAMPING                    0x74u
+#define SJ_PHYS_LIN_OFF_WORLD                      0x78u
+#define SJ_PHYS_LIN_OFF_FRICTION                   0x88u
+#define SJ_PHYS_LIN_OFF_MOTOR_X                    0x8cu
+#define SJ_PHYS_LIN_OFF_MOTOR_Y                    0x90u
+#define SJ_PHYS_LIN_OFF_MOTOR_Z                    0x94u
+#define SJ_PHYS_LIN_OFF_SAVED_MOTOR_X              0x98u
+#define SJ_PHYS_LIN_OFF_SAVED_MOTOR_Y              0x9cu
+#define SJ_PHYS_LIN_OFF_SAVED_MOTOR_Z              0xa0u
+#define SJ_PHYS_LIN_OFF_BODY                       0xb0u
+#define SJ_PHYS_LIN_OFF_SHAPE                      0xc0u
+#define SJ_PHYS_LIN_OFF_SEC_WORLD_OBJ              0xc8u
+#define SJ_PHYS_LIN_OFF_MOTION_STATE               0xd0u
+#define SJ_PHYS_LIN_OFF_RESTITUTION                0xd8u
+#define SJ_PHYS_LIN_OFF_ACTIVE                     0xdcu
+#define SJ_PHYS_LIN_OFF_KEEP_ON_SLEEP              0xddu
+#define SJ_PHYS_LIN_OFF_WAKE_CNT                   0xdeu
+#define SJ_PHYS_LIN_OFF_CMASK                      0xe4u
+#define SJ_PHYS_LIN_OFF_LOCAL_CMASK                0xe6u
+#define SJ_PHYS_LIN_OFF_CGROUP                     0xe8u
+#define SJ_PHYS_LIN_OFF_PRIOR_REP_FLAGS            0xeau
+#define SJ_PHYS_LIN_OFF_DIRTY_REP_FLAGS            0xecu
 
 /* Typed ABI Layout: cPhysicsComponent (Win64 MSVC x64) */
-#define SJ_PHYS_WIN_OFF_OWNER_ENT          0x18u
-#define SJ_PHYS_WIN_OFF_WAKER              0x60u
-#define SJ_PHYS_WIN_OFF_RELATED_BEGIN      0x30u
-#define SJ_PHYS_WIN_OFF_RELATED_END        0x38u
-#define SJ_PHYS_WIN_OFF_TRANSFORM          0x68u
-#define SJ_PHYS_WIN_OFF_RADIUS             0x70u
-#define SJ_PHYS_WIN_OFF_MASS               0x74u
-#define SJ_PHYS_WIN_OFF_HEIGHT             0x78u
-#define SJ_PHYS_WIN_OFF_WORLD              0x80u
-#define SJ_PHYS_WIN_OFF_MOTOR_X            0x94u
-#define SJ_PHYS_WIN_OFF_MOTOR_Y            0x98u
-#define SJ_PHYS_WIN_OFF_MOTOR_Z            0x9cu
-#define SJ_PHYS_WIN_OFF_BODY               0xb8u
-#define SJ_PHYS_WIN_OFF_SHAPE              0xc8u
-#define SJ_PHYS_WIN_OFF_SEC_WORLD_OBJ      0xd0u
-#define SJ_PHYS_WIN_OFF_MOTION_STATE       0xd8u
-#define SJ_PHYS_WIN_OFF_ACTIVE             0xe4u
-#define SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP      0xe5u
-#define SJ_PHYS_WIN_OFF_WAKE_CNT           0xe6u
-#define SJ_PHYS_WIN_OFF_CMASK              0xecu
-#define SJ_PHYS_WIN_OFF_LOCAL_CMASK        0xeeu
-#define SJ_PHYS_WIN_OFF_CGROUP             0xf0u
-#define SJ_PHYS_WIN_OFF_PRIOR_REP_FLAGS    0xf2u
-#define SJ_PHYS_WIN_OFF_DIRTY_REP_FLAGS    0xf4u
+#define SJ_PHYS_WIN_OFF_OWNER_ENT                  0x18u
+#define SJ_PHYS_WIN_OFF_WAKER                      0x60u
+#define SJ_PHYS_WIN_OFF_RELATED_BEGIN              0x30u
+#define SJ_PHYS_WIN_OFF_RELATED_END                0x38u
+#define SJ_PHYS_WIN_OFF_TRANSFORM                  0x68u
+#define SJ_PHYS_WIN_OFF_RADIUS                     0x70u
+#define SJ_PHYS_WIN_OFF_MASS                       0x74u
+#define SJ_PHYS_WIN_OFF_HEIGHT                     0x78u
+#define SJ_PHYS_WIN_OFF_DAMPING                    0x7cu
+#define SJ_PHYS_WIN_OFF_WORLD                      0x80u
+#define SJ_PHYS_WIN_OFF_FRICTION                   0x90u
+#define SJ_PHYS_WIN_OFF_MOTOR_X                    0x94u
+#define SJ_PHYS_WIN_OFF_MOTOR_Y                    0x98u
+#define SJ_PHYS_WIN_OFF_MOTOR_Z                    0x9cu
+#define SJ_PHYS_WIN_OFF_SAVED_MOTOR_X              0xa0u
+#define SJ_PHYS_WIN_OFF_SAVED_MOTOR_Y              0xa4u
+#define SJ_PHYS_WIN_OFF_SAVED_MOTOR_Z              0xa8u
+#define SJ_PHYS_WIN_OFF_BODY                       0xb8u
+#define SJ_PHYS_WIN_OFF_SHAPE                      0xc8u
+#define SJ_PHYS_WIN_OFF_SEC_WORLD_OBJ              0xd0u
+#define SJ_PHYS_WIN_OFF_MOTION_STATE               0xd8u
+#define SJ_PHYS_WIN_OFF_RESTITUTION                0xe0u
+#define SJ_PHYS_WIN_OFF_ACTIVE                     0xe4u
+#define SJ_PHYS_WIN_OFF_KEEP_ON_SLEEP              0xe5u
+#define SJ_PHYS_WIN_OFF_WAKE_CNT                   0xe6u
+#define SJ_PHYS_WIN_OFF_CMASK                      0xecu
+#define SJ_PHYS_WIN_OFF_LOCAL_CMASK                0xeeu
+#define SJ_PHYS_WIN_OFF_CGROUP                     0xf0u
+#define SJ_PHYS_WIN_OFF_PRIOR_REP_FLAGS            0xf2u
+#define SJ_PHYS_WIN_OFF_DIRTY_REP_FLAGS            0xf4u
 
 /* Typed ABI Layout: cAnimStateComponent (Linux x86-64 SysV) */
-#define SJ_ANIM_LIN_OFF_HIDDEN_BEGIN       0x170u
-#define SJ_ANIM_LIN_OFF_HIDDEN_END         0x178u
-#define SJ_ANIM_LIN_OFF_HIDDEN_CAP         0x180u
-#define SJ_ANIM_LIN_OFF_SORT_ORDER         0x1bau
+#define SJ_ANIM_LIN_OFF_OWNER_ENT                  0x018u
+#define SJ_ANIM_LIN_OFF_TIME                       0x028u
+#define SJ_ANIM_LIN_OFF_DT_MULTIPLIER              0x02cu
+#define SJ_ANIM_LIN_OFF_CUR_ANIM_HASH              0x030u
+#define SJ_ANIM_LIN_OFF_BANK_HASH                  0x040u
+#define SJ_ANIM_LIN_OFF_BUILD_HASH                 0x050u
+#define SJ_ANIM_LIN_OFF_SKIN_BUILD_HASH            0x060u
+#define SJ_ANIM_LIN_OFF_PLAY_MODE                  0x090u
+#define SJ_ANIM_LIN_OFF_RAY_TEST_ON_BB             0x098u
+#define SJ_ANIM_LIN_OFF_PAUSED                     0x099u
+#define SJ_ANIM_LIN_OFF_PRIOR_REP_FLAGS            0x09cu
+#define SJ_ANIM_LIN_OFF_DIRTY_REP_FLAGS            0x0a0u
+#define SJ_ANIM_LIN_OFF_REP_TIME                   0x0a4u
+#define SJ_ANIM_LIN_OFF_ADD_COLOUR                 0x0acu
+#define SJ_ANIM_LIN_OFF_MULT_COLOUR                0x0b0u
+#define SJ_ANIM_LIN_OFF_HUE                        0x0b4u
+#define SJ_ANIM_LIN_OFF_SATURATION                 0x0b6u
+#define SJ_ANIM_LIN_OFF_BRIGHTNESS                 0x0b8u
+#define SJ_ANIM_LIN_OFF_OVERRIDE_FLAGS             0x0e0u
+#define SJ_ANIM_LIN_OFF_DRAWABLE                   0x0f0u
+#define SJ_ANIM_LIN_OFF_FACING                     0x110u
+#define SJ_ANIM_LIN_OFF_ANIMATE_WHILE_PAUSED       0x128u
+#define SJ_ANIM_LIN_OFF_HIDDEN_BEGIN               0x170u
+#define SJ_ANIM_LIN_OFF_HIDDEN_END                 0x178u
+#define SJ_ANIM_LIN_OFF_HIDDEN_CAP                 0x180u
+#define SJ_ANIM_LIN_OFF_SORT_ORDER                 0x1bau
 
 /* Typed ABI Layout: cAnimStateComponent (Win64 MSVC x64) */
-#define SJ_ANIM_WIN_OFF_HIDDEN_BEGIN       0x180u
-#define SJ_ANIM_WIN_OFF_HIDDEN_END         0x188u
-#define SJ_ANIM_WIN_OFF_HIDDEN_CAP         0x190u
-#define SJ_ANIM_WIN_OFF_SORT_ORDER         0x1b2u
-#define SJ_ANIM_WIN_OFF_PAUSED             0x099u
-#define SJ_ANIM_WIN_OFF_DT_MULTIPLIER      0x02cu
-#define SJ_ANIM_WIN_OFF_DRAWABLE           0x0f0u
-#define SJ_ANIM_WIN_OFF_ANIMATE_WHILE_PAUSED 0x130u
-#define SJ_ANIM_WIN_OFF_TIME               0x028u
+#define SJ_ANIM_WIN_OFF_OWNER_ENT                  0x018u
+#define SJ_ANIM_WIN_OFF_TIME                       0x028u
+#define SJ_ANIM_WIN_OFF_DT_MULTIPLIER              0x02cu
+#define SJ_ANIM_WIN_OFF_CUR_ANIM_HASH              0x030u
+#define SJ_ANIM_WIN_OFF_BANK_HASH                  0x040u
+#define SJ_ANIM_WIN_OFF_BUILD_HASH                 0x050u
+#define SJ_ANIM_WIN_OFF_SKIN_BUILD_HASH            0x060u
+#define SJ_ANIM_WIN_OFF_PLAY_MODE                  0x090u
+#define SJ_ANIM_WIN_OFF_RAY_TEST_ON_BB             0x098u
+#define SJ_ANIM_WIN_OFF_PAUSED                     0x099u
+#define SJ_ANIM_WIN_OFF_PRIOR_REP_FLAGS            0x09cu
+#define SJ_ANIM_WIN_OFF_DIRTY_REP_FLAGS            0x0a0u
+#define SJ_ANIM_WIN_OFF_REP_TIME                   0x0a4u
+#define SJ_ANIM_WIN_OFF_ADD_COLOUR                 0x0acu
+#define SJ_ANIM_WIN_OFF_MULT_COLOUR                0x0b0u
+#define SJ_ANIM_WIN_OFF_HUE                        0x0b4u
+#define SJ_ANIM_WIN_OFF_SATURATION                 0x0b6u
+#define SJ_ANIM_WIN_OFF_BRIGHTNESS                 0x0b8u
+#define SJ_ANIM_WIN_OFF_OVERRIDE_FLAGS             0x0e0u
+#define SJ_ANIM_WIN_OFF_DRAWABLE                   0x0f0u
+#define SJ_ANIM_WIN_OFF_FACING                     0x118u
+#define SJ_ANIM_WIN_OFF_ANIMATE_WHILE_PAUSED       0x130u
+#define SJ_ANIM_WIN_OFF_HIDDEN_BEGIN               0x180u
+#define SJ_ANIM_WIN_OFF_HIDDEN_END                 0x188u
+#define SJ_ANIM_WIN_OFF_HIDDEN_CAP                 0x190u
+#define SJ_ANIM_WIN_OFF_SORT_ORDER                 0x1b2u
+
+/* Typed ABI Layout: cDrawableAnim (Linux x86-64 SysV) */
+#define SJ_DRAWABLE_ANIM_LIN_OFF_INHERIT_SORT      0x00au
+#define SJ_DRAWABLE_ANIM_LIN_OFF_LAYER             0x04cu
+#define SJ_DRAWABLE_ANIM_LIN_OFF_CUR_ANIM_DEF      0x0c8u
 
 /* Typed ABI Layout: cDrawableAnim (Win64 MSVC x64) */
-#define SJ_DRAWABLE_ANIM_WIN_OFF_UI        0x164u
-#define SJ_DRAWABLE_ANIM_WIN_OFF_TIME      0x154u
+#define SJ_DRAWABLE_ANIM_WIN_OFF_INHERIT_SORT      0x00au
+#define SJ_DRAWABLE_ANIM_WIN_OFF_LAYER             0x04cu
+#define SJ_DRAWABLE_ANIM_WIN_OFF_CUR_ANIM_DEF      0x0d0u
+#define SJ_DRAWABLE_ANIM_WIN_OFF_UI                0x164u
+#define SJ_DRAWABLE_ANIM_WIN_OFF_TIME              0x154u
 
 /* Typed ABI Layout: cEntityManager (Linux x86-64 SysV) */
-#define SJ_EM_LIN_OFF_COMPLIST_BEGIN       0x110u
-#define SJ_EM_LIN_OFF_COMPLIST_END         0x118u
-#define SJ_EM_LIN_OFF_FACTORY_MUTEX        0x130u
-#define SJ_EM_LIN_OFF_FACTORIES_BEGIN      0x160u
-#define SJ_EM_LIN_OFF_FACTORIES_END        0x168u
-#define SJ_EM_LIN_OFF_ENT_CHUNKS           0x180u
-#define SJ_EM_LIN_OFF_ENT_CHUNK_CNT        0x190u
-#define SJ_EM_LIN_OFF_SPATIAL_HASH         0x1b0u
-#define SJ_EM_LIN_OFF_AWAKE_SPATIAL_HASH   0x1b8u
-#define SJ_EM_LIN_OFF_SLEEP_ON             0x220u
-#define SJ_EM_LIN_OFF_SLEEP_DIRTY          0x221u
+#define SJ_EM_LIN_OFF_NEXT_GUID                    0x008u
+#define SJ_EM_LIN_OFF_NEXT_LOCAL_GUID              0x00cu
+#define SJ_EM_LIN_OFF_SIM                          0x010u
+#define SJ_EM_LIN_OFF_WALL_UPDATE_LISTS_BEGIN      0x030u
+#define SJ_EM_LIN_OFF_WALL_UPDATE_LISTS_END        0x038u
+#define SJ_EM_LIN_OFF_UPDATE_LISTS_BEGIN           0x048u
+#define SJ_EM_LIN_OFF_UPDATE_LISTS_END             0x050u
+#define SJ_EM_LIN_OFF_POST_UPDATE_LISTS_BEGIN      0x078u
+#define SJ_EM_LIN_OFF_POST_UPDATE_LISTS_END        0x080u
+#define SJ_EM_LIN_OFF_ENTS_BEGIN                   0x0a8u
+#define SJ_EM_LIN_OFF_ENTS_END                     0x0b0u
+#define SJ_EM_LIN_OFF_NEW_ENTS_BEGIN               0x0d8u
+#define SJ_EM_LIN_OFF_NEW_ENTS_END                 0x0e0u
+#define SJ_EM_LIN_OFF_AWAKE_ENTS_BEGIN             0x0f8u
+#define SJ_EM_LIN_OFF_AWAKE_ENTS_END               0x100u
+#define SJ_EM_LIN_OFF_COMPLIST_BEGIN               0x110u
+#define SJ_EM_LIN_OFF_COMPLIST_END                 0x118u
+#define SJ_EM_LIN_OFF_FACTORY_MUTEX                0x130u
+#define SJ_EM_LIN_OFF_FACTORIES_BEGIN              0x160u
+#define SJ_EM_LIN_OFF_FACTORIES_END                0x168u
+#define SJ_EM_LIN_OFF_ENT_CHUNKS                   0x180u
+#define SJ_EM_LIN_OFF_ENT_CHUNK_CNT                0x190u
+#define SJ_EM_LIN_OFF_SPATIAL_HASH                 0x1b0u
+#define SJ_EM_LIN_OFF_AWAKE_SPATIAL_HASH           0x1b8u
+#define SJ_EM_LIN_OFF_SLEEP_ON                     0x220u
+#define SJ_EM_LIN_OFF_SLEEP_DIRTY                  0x221u
 
 /* Typed ABI Layout: cEntityManager (Win64 MSVC x64) */
-#define SJ_EM_WIN_OFF_SPATIAL_HASH         0x208u
-#define SJ_EM_WIN_OFF_SLEEP_ON             0x268u
-#define SJ_EM_WIN_OFF_SLEEP_DIRTY          0x269u
+#define SJ_EM_WIN_OFF_NEXT_GUID                    0x008u
+#define SJ_EM_WIN_OFF_NEXT_LOCAL_GUID              0x00cu
+#define SJ_EM_WIN_OFF_SIM                          0x010u
+#define SJ_EM_WIN_OFF_UPDATE_LISTS_BEGIN           0x040u
+#define SJ_EM_WIN_OFF_UPDATE_LISTS_END             0x048u
+#define SJ_EM_WIN_OFF_WALL_UPDATE_LISTS_BEGIN      0x060u
+#define SJ_EM_WIN_OFF_WALL_UPDATE_LISTS_END        0x068u
+#define SJ_EM_WIN_OFF_POST_UPDATE_LISTS_BEGIN      0x0a0u
+#define SJ_EM_WIN_OFF_POST_UPDATE_LISTS_END        0x0a8u
+#define SJ_EM_WIN_OFF_ENTS_BEGIN                   0x0e0u
+#define SJ_EM_WIN_OFF_ENTS_END                     0x0e8u
+#define SJ_EM_WIN_OFF_NEW_ENTS_BEGIN               0x120u
+#define SJ_EM_WIN_OFF_NEW_ENTS_END                 0x128u
+#define SJ_EM_WIN_OFF_SPATIAL_HASH                 0x208u
+#define SJ_EM_WIN_OFF_SLEEP_ON                     0x268u
+#define SJ_EM_WIN_OFF_SLEEP_DIRTY                  0x269u
+
+/* Typed ABI Layout: cEntity (Linux x86-64 SysV) */
+#define SJ_ENT_LIN_OFF_GUID                        0x008u
+#define SJ_ENT_LIN_OFF_NAME_STR                    0x010u
+#define SJ_ENT_LIN_OFF_PREFAB_STR                  0x030u
+#define SJ_ENT_LIN_OFF_PREFAB_HASH                 0x050u
+#define SJ_ENT_LIN_OFF_CHILDREN_BEGIN              0x070u
+#define SJ_ENT_LIN_OFF_CHILDREN_END                0x078u
+#define SJ_ENT_LIN_OFF_PARENT                      0x088u
+#define SJ_ENT_LIN_OFF_PLATFORM_CHILDREN_BEGIN     0x090u
+#define SJ_ENT_LIN_OFF_PLATFORM_CHILDREN_END       0x098u
+#define SJ_ENT_LIN_OFF_PLATFORM                    0x0a8u
+#define SJ_ENT_LIN_OFF_SIM                         0x0c8u
+#define SJ_ENT_LIN_OFF_COMPS_BEGIN                 0x0d0u
+#define SJ_ENT_LIN_OFF_COMPS_END                   0x0d8u
+#define SJ_ENT_LIN_OFF_SCENE_NODE                  0x0e8u
+#define SJ_ENT_LIN_OFF_UI_NODE                     0x0f0u
+#define SJ_ENT_LIN_OFF_VISIBLE                     0x0f8u
+#define SJ_ENT_LIN_OFF_SELECTED                    0x0f9u
+#define SJ_ENT_LIN_OFF_TAGSET                      0x120u
+#define SJ_ENT_LIN_OFF_TAGS_DIRTY                  0x168u
+#define SJ_ENT_LIN_OFF_NETVARS_TREE                0x180u
+#define SJ_ENT_LIN_OFF_NV_EVER_DIRTY               0x1a8u
+#define SJ_ENT_LIN_OFF_NV_DIRTY_REARM              0x1a9u
+#define SJ_ENT_LIN_OFF_SLEEPING                    0x1acu
+#define SJ_ENT_LIN_OFF_CAN_SLEEP                   0x1aeu
+#define SJ_ENT_LIN_OFF_IN_LIMBO                    0x1b0u
+#define SJ_ENT_LIN_OFF_IN_SPATIAL_HASH             0x1b1u
+#define SJ_ENT_LIN_OFF_HAS_LOCAL_DIRTY_NV          0x1b3u
+#define SJ_ENT_LIN_OFF_NET_COMP                    0x1b8u
+#define SJ_ENT_LIN_OFF_TRANSFORM_COMP              0x1c0u
+#define SJ_ENT_LIN_OFF_ANIMSTATE_COMP              0x1c8u
+#define SJ_ENT_LIN_OFF_POS_SOURCE_COMP             0x1d8u
+#define SJ_ENT_LIN_OFF_CACHED_POS_X                0x1e8u
+#define SJ_ENT_LIN_OFF_CACHED_POS_Y                0x1ecu
+#define SJ_ENT_LIN_OFF_CACHED_POS_Z                0x1f0u
+#define SJ_ENT_LIN_OFF_RETIRED                     0x1f4u
+
+/* Typed ABI Layout: cEntity (Win64 MSVC x64) */
+#define SJ_ENT_WIN_OFF_GUID                        0x008u
+#define SJ_ENT_WIN_OFF_NAME_STR                    0x010u
+#define SJ_ENT_WIN_OFF_PREFAB_STR                  0x038u
+#define SJ_ENT_WIN_OFF_PREFAB_HASH                 0x060u
+#define SJ_ENT_WIN_OFF_CHILDREN_BEGIN              0x088u
+#define SJ_ENT_WIN_OFF_CHILDREN_END                0x090u
+#define SJ_ENT_WIN_OFF_PARENT                      0x0a0u
+#define SJ_ENT_WIN_OFF_PLATFORM_CHILDREN_BEGIN     0x0b0u
+#define SJ_ENT_WIN_OFF_PLATFORM_CHILDREN_END       0x0b8u
+#define SJ_ENT_WIN_OFF_PLATFORM                    0x0c8u
+#define SJ_ENT_WIN_OFF_SIM                         0x0f0u
+#define SJ_ENT_WIN_OFF_COMPS_BEGIN                 0x100u
+#define SJ_ENT_WIN_OFF_COMPS_END                   0x108u
+#define SJ_ENT_WIN_OFF_SCENE_NODE                  0x118u
+#define SJ_ENT_WIN_OFF_UI_NODE                     0x120u
+#define SJ_ENT_WIN_OFF_VISIBLE                     0x128u
+#define SJ_ENT_WIN_OFF_SELECTED                    0x129u
+#define SJ_ENT_WIN_OFF_TAGSET                      0x150u
+#define SJ_ENT_WIN_OFF_TAGS_DIRTY                  0x198u
+#define SJ_ENT_WIN_OFF_NETVARS_TREE                0x1b0u
+#define SJ_ENT_WIN_OFF_NV_EVER_DIRTY               0x1c0u
+#define SJ_ENT_WIN_OFF_NV_DIRTY_REARM              0x1c1u
+#define SJ_ENT_WIN_OFF_SLEEPING                    0x1c4u
+#define SJ_ENT_WIN_OFF_CAN_SLEEP                   0x1c6u
+#define SJ_ENT_WIN_OFF_IN_LIMBO                    0x1c8u
+#define SJ_ENT_WIN_OFF_IN_SPATIAL_HASH             0x1c9u
+#define SJ_ENT_WIN_OFF_HAS_LOCAL_DIRTY_NV          0x1cbu
+#define SJ_ENT_WIN_OFF_NET_COMP                    0x1d0u
+#define SJ_ENT_WIN_OFF_TRANSFORM_COMP              0x1d8u
+#define SJ_ENT_WIN_OFF_ANIMSTATE_COMP              0x1e0u
+#define SJ_ENT_WIN_OFF_POS_SOURCE_COMP             0x1f0u
+#define SJ_ENT_WIN_OFF_CACHED_POS_X                0x200u
+#define SJ_ENT_WIN_OFF_CACHED_POS_Y                0x204u
+#define SJ_ENT_WIN_OFF_CACHED_POS_Z                0x208u
+#define SJ_ENT_WIN_OFF_RETIRED                     0x20cu
+
+/* Typed ABI Layout: cTransformComponent (Linux x86-64 SysV) */
+#define SJ_TR_LIN_OFF_OWNER_ENT                    0x018u
+#define SJ_TR_LIN_OFF_FOLLOWER_COMP                0x030u
+#define SJ_TR_LIN_OFF_LOCAL_POS_X                  0x038u
+#define SJ_TR_LIN_OFF_LOCAL_POS_Y                  0x03cu
+#define SJ_TR_LIN_OFF_LOCAL_POS_Z                  0x040u
+#define SJ_TR_LIN_OFF_SCALE_X                      0x070u
+#define SJ_TR_LIN_OFF_SCALE_Y                      0x074u
+#define SJ_TR_LIN_OFF_SCALE_Z                      0x078u
+#define SJ_TR_LIN_OFF_ROTATION                     0x088u
+#define SJ_TR_LIN_OFF_LOCAL_MAT                    0x090u
+#define SJ_TR_LIN_OFF_LOCAL_INV_MAT                0x0d0u
+#define SJ_TR_LIN_OFF_WORLD_MAT                    0x110u
+#define SJ_TR_LIN_OFF_WORLD_INV_MAT                0x150u
+#define SJ_TR_LIN_OFF_FACING                       0x190u
+#define SJ_TR_LIN_OFF_ON_PLATFORM                  0x19cu
+#define SJ_TR_LIN_OFF_PRIOR_REP_FLAGS              0x1b8u
+#define SJ_TR_LIN_OFF_DIRTY_REP_FLAGS              0x1bau
+
+/* Typed ABI Layout: cTransformComponent (Win64 MSVC x64) */
+#define SJ_TR_WIN_OFF_OWNER_ENT                    0x018u
+#define SJ_TR_WIN_OFF_FOLLOWER_COMP                0x030u
+#define SJ_TR_WIN_OFF_LOCAL_POS_X                  0x038u
+#define SJ_TR_WIN_OFF_LOCAL_POS_Y                  0x03cu
+#define SJ_TR_WIN_OFF_LOCAL_POS_Z                  0x040u
+#define SJ_TR_WIN_OFF_SCALE_X                      0x070u
+#define SJ_TR_WIN_OFF_SCALE_Y                      0x074u
+#define SJ_TR_WIN_OFF_SCALE_Z                      0x078u
+#define SJ_TR_WIN_OFF_ROTATION                     0x088u
+#define SJ_TR_WIN_OFF_LOCAL_MAT                    0x090u
+#define SJ_TR_WIN_OFF_LOCAL_INV_MAT                0x0d0u
+#define SJ_TR_WIN_OFF_WORLD_MAT                    0x110u
+#define SJ_TR_WIN_OFF_WORLD_INV_MAT                0x150u
+#define SJ_TR_WIN_OFF_FACING                       0x190u
+#define SJ_TR_WIN_OFF_ON_PLATFORM                  0x19cu
+#define SJ_TR_WIN_OFF_PRIOR_REP_FLAGS              0x1b8u
+#define SJ_TR_WIN_OFF_DIRTY_REP_FLAGS              0x1bau
+
+/* Typed ABI Layout: cNetworkComponent (Linux x86-64 SysV) */
+#define SJ_NETCOMP_LIN_OFF_OWNER_ENT               0x018u
+#define SJ_NETCOMP_LIN_OFF_REPLICA_SUBOBJ          0x020u
+#define SJ_NETCOMP_LIN_OFF_VIS_MASK                0x1b0u
+#define SJ_NETCOMP_LIN_OFF_BITSTREAM               0x1e8u
+#define SJ_NETCOMP_LIN_OFF_LAST_SER_MODE           0x308u
+
+/* Typed ABI Layout: cNetworkComponent (Win64 MSVC x64) */
+#define SJ_NETCOMP_WIN_OFF_OWNER_ENT               0x018u
+#define SJ_NETCOMP_WIN_OFF_REPLICA_SUBOBJ          0x020u
+#define SJ_NETCOMP_WIN_OFF_VIS_MASK                0x1b0u
+#define SJ_NETCOMP_WIN_OFF_BITSTREAM               0x1e8u
+#define SJ_NETCOMP_WIN_OFF_LAST_SER_MODE           0x308u
+
+/* Typed ABI Layout: cNetVar (Linux x86-64 SysV) */
+#define SJ_NETVAR_LIN_OFF_DIRTY_FLAGS              0x08u
+#define SJ_NETVAR_LIN_OFF_EVENT_STR                0x10u
+#define SJ_NETVAR_LIN_OFF_EVENT_LEN                0x18u
+#define SJ_NETVAR_LIN_OFF_OWNER_ENT                0x30u
+#define SJ_NETVAR_LIN_OFF_VAL                      0x38u
+#define SJ_NETVAR_LIN_OFF_USHORTARRAY_BEGIN        0x40u
+#define SJ_NETVAR_LIN_OFF_USHORTARRAY_END          0x48u
+#define SJ_NETVAR_LIN_OFF_USHORTARRAY_CAP          0x50u
+
+/* Typed ABI Layout: cNetVar (Win64 MSVC x64) */
+#define SJ_NETVAR_WIN_OFF_DIRTY_FLAGS              0x08u
+#define SJ_NETVAR_WIN_OFF_EVENT_STR                0x10u
+#define SJ_NETVAR_WIN_OFF_EVENT_LEN                0x28u
+#define SJ_NETVAR_WIN_OFF_OWNER_ENT                0x38u
+#define SJ_NETVAR_WIN_OFF_VAL                      0x40u
+#define SJ_NETVAR_WIN_OFF_USHORTARRAY_BEGIN        0x50u
+#define SJ_NETVAR_WIN_OFF_USHORTARRAY_END          0x58u
+#define SJ_NETVAR_WIN_OFF_USHORTARRAY_CAP          0x60u
+
+/* Typed ABI Layout: cSoundEmitterComponent (Linux x86-64 SysV) */
+#define SJ_SOUND_LIN_OFF_OWNER_ENT                 0x18u
+#define SJ_SOUND_LIN_OFF_EVENTS_BEGIN              0x20u
+#define SJ_SOUND_LIN_OFF_EVENTS_END                0x28u
+#define SJ_SOUND_LIN_OFF_ENABLED                   0x80u
+#define SJ_SOUND_LIN_OFF_MUTED                     0x81u
+#define SJ_SOUND_LIN_OFF_PRIOR_REP_FLAGS           0x82u
+#define SJ_SOUND_LIN_OFF_DIRTY_REP_FLAGS           0x83u
+#define SJ_SOUND_LIN_OFF_PARAM_SOUNDS              0x88u
+#define SJ_SOUND_LIN_OFF_ACTIVE_SOUNDS             0x90u
+#define SJ_SOUND_LIN_OFF_VOLUME_MULT               0x98u
+
+/* Typed ABI Layout: cSoundEmitterComponent (Win64 MSVC x64) */
+#define SJ_SOUND_WIN_OFF_OWNER_ENT                 0x18u
+#define SJ_SOUND_WIN_OFF_EVENTS_BEGIN              0x28u
+#define SJ_SOUND_WIN_OFF_EVENTS_END                0x30u
+#define SJ_SOUND_WIN_OFF_ENABLED                   0x78u
+#define SJ_SOUND_WIN_OFF_MUTED                     0x79u
+#define SJ_SOUND_WIN_OFF_PRIOR_REP_FLAGS           0x7au
+#define SJ_SOUND_WIN_OFF_DIRTY_REP_FLAGS           0x7bu
+#define SJ_SOUND_WIN_OFF_PARAM_SOUNDS              0x80u
+#define SJ_SOUND_WIN_OFF_ACTIVE_SOUNDS             0x88u
+#define SJ_SOUND_WIN_OFF_VOLUME_MULT               0x90u
+
+/* Typed ABI Layout: cLightComponent (Linux x86-64 SysV) */
+#define SJ_LIGHT_LIN_OFF_OWNER_ENT                 0x18u
+#define SJ_LIGHT_LIN_OFF_CALC_RADIUS               0x20u
+#define SJ_LIGHT_LIN_OFF_FALLOFF                   0x24u
+#define SJ_LIGHT_LIN_OFF_INTENSITY                 0x28u
+#define SJ_LIGHT_LIN_OFF_RADIUS                    0x2cu
+#define SJ_LIGHT_LIN_OFF_COLOUR_RGB                0x30u
+#define SJ_LIGHT_LIN_OFF_ENABLED                   0x34u
+#define SJ_LIGHT_LIN_OFF_DISABLE_ON_REMOVE         0x35u
+#define SJ_LIGHT_LIN_OFF_CLIENT_MODULATED          0x36u
+#define SJ_LIGHT_LIN_OFF_PRIOR_REP_FLAGS           0x37u
+#define SJ_LIGHT_LIN_OFF_DIRTY_REP_FLAGS           0x38u
+
+/* Typed ABI Layout: cLightComponent (Win64 MSVC x64) */
+#define SJ_LIGHT_WIN_OFF_OWNER_ENT                 0x18u
+#define SJ_LIGHT_WIN_OFF_CALC_RADIUS               0x20u
+#define SJ_LIGHT_WIN_OFF_FALLOFF                   0x24u
+#define SJ_LIGHT_WIN_OFF_INTENSITY                 0x28u
+#define SJ_LIGHT_WIN_OFF_RADIUS                    0x2cu
+#define SJ_LIGHT_WIN_OFF_COLOUR_RGB                0x30u
+#define SJ_LIGHT_WIN_OFF_ENABLED                   0x34u
+#define SJ_LIGHT_WIN_OFF_DISABLE_ON_REMOVE         0x35u
+#define SJ_LIGHT_WIN_OFF_CLIENT_MODULATED          0x36u
+#define SJ_LIGHT_WIN_OFF_PRIOR_REP_FLAGS           0x37u
+#define SJ_LIGHT_WIN_OFF_DIRTY_REP_FLAGS           0x38u
+
+/* Typed ABI Layout: cFollowerComponent (Linux x86-64 SysV) */
+#define SJ_FOLLOWER_LIN_OFF_OWNER_ENT              0x18u
+#define SJ_FOLLOWER_LIN_OFF_SYMBOL_HASH            0x20u
+#define SJ_FOLLOWER_LIN_OFF_OFFSET_X               0x30u
+#define SJ_FOLLOWER_LIN_OFF_OFFSET_Y               0x34u
+#define SJ_FOLLOWER_LIN_OFF_OFFSET_Z               0x38u
+#define SJ_FOLLOWER_LIN_OFF_TARGET_GUID            0x4cu
+#define SJ_FOLLOWER_LIN_OFF_TARGET_ENT             0x50u
+#define SJ_FOLLOWER_LIN_OFF_OFFSET_DIRTY           0x5au
+#define SJ_FOLLOWER_LIN_OFF_OWNER_TRANSFORM        0x60u
+#define SJ_FOLLOWER_LIN_OFF_PRIOR_REP_FLAGS        0x70u
+#define SJ_FOLLOWER_LIN_OFF_DIRTY_REP_FLAGS        0x71u
+
+/* Typed ABI Layout: cFollowerComponent (Win64 MSVC x64) */
+#define SJ_FOLLOWER_WIN_OFF_OWNER_ENT              0x18u
+#define SJ_FOLLOWER_WIN_OFF_SYMBOL_HASH            0x20u
+#define SJ_FOLLOWER_WIN_OFF_OFFSET_X               0x30u
+#define SJ_FOLLOWER_WIN_OFF_OFFSET_Y               0x34u
+#define SJ_FOLLOWER_WIN_OFF_OFFSET_Z               0x38u
+#define SJ_FOLLOWER_WIN_OFF_TARGET_GUID            0x4cu
+#define SJ_FOLLOWER_WIN_OFF_TARGET_ENT             0x50u
+#define SJ_FOLLOWER_WIN_OFF_OFFSET_DIRTY           0x5au
+#define SJ_FOLLOWER_WIN_OFF_OWNER_TRANSFORM        0x60u
+#define SJ_FOLLOWER_WIN_OFF_PRIOR_REP_FLAGS        0x70u
+#define SJ_FOLLOWER_WIN_OFF_DIRTY_REP_FLAGS        0x71u
+
+/* Typed ABI Layout: cMiniMapEntityComponent (Linux x86-64 SysV) */
+#define SJ_MINIMAP_LIN_OFF_PRIORITY                0x20u
+#define SJ_MINIMAP_LIN_OFF_ICON_HASH               0x28u
+#define SJ_MINIMAP_LIN_OFF_ENABLED                 0x38u
+#define SJ_MINIMAP_LIN_OFF_PRIOR_REP_FLAGS         0x39u
+#define SJ_MINIMAP_LIN_OFF_DIRTY_REP_FLAGS         0x3au
+#define SJ_MINIMAP_LIN_OFF_CAN_USE_CACHE           0x3eu
+#define SJ_MINIMAP_LIN_OFF_IS_PROXY                0x3fu
+
+/* Typed ABI Layout: cMiniMapEntityComponent (Win64 MSVC x64) */
+#define SJ_MINIMAP_WIN_OFF_PRIORITY                0x20u
+#define SJ_MINIMAP_WIN_OFF_ICON_HASH               0x28u
+#define SJ_MINIMAP_WIN_OFF_ENABLED                 0x38u
+#define SJ_MINIMAP_WIN_OFF_PRIOR_REP_FLAGS         0x39u
+#define SJ_MINIMAP_WIN_OFF_DIRTY_REP_FLAGS         0x3au
+#define SJ_MINIMAP_WIN_OFF_CAN_USE_CACHE           0x3eu
+#define SJ_MINIMAP_WIN_OFF_IS_PROXY                0x3fu
+
+/* Typed ABI Layout: cUITransformComponent (Linux x86-64 SysV) */
+#define SJ_UITR_LIN_OFF_OWNER_ENT                  0x018u
+#define SJ_UITR_LIN_OFF_H_ANCHOR                   0x060u
+#define SJ_UITR_LIN_OFF_V_ANCHOR                   0x064u
+#define SJ_UITR_LIN_OFF_SCALE_MODE                 0x068u
+#define SJ_UITR_LIN_OFF_LOCAL_POS_X                0x06cu
+#define SJ_UITR_LIN_OFF_LOCAL_POS_Y                0x070u
+#define SJ_UITR_LIN_OFF_LOCAL_POS_Z                0x074u
+#define SJ_UITR_LIN_OFF_SCALE_X                    0x084u
+#define SJ_UITR_LIN_OFF_SCALE_Y                    0x088u
+#define SJ_UITR_LIN_OFF_SCALE_Z                    0x08cu
+#define SJ_UITR_LIN_OFF_ROTATION                   0x090u
+#define SJ_UITR_LIN_OFF_FACING                     0x094u
+#define SJ_UITR_LIN_OFF_MAX_PROP_UPSCALE           0x198u
+#define SJ_UITR_LIN_OFF_SCISSOR_PTR                0x1a0u
+#define SJ_UITR_LIN_OFF_DIRTY_FLAGS                0x1b0u
+
+/* Typed ABI Layout: cUITransformComponent (Win64 MSVC x64) */
+#define SJ_UITR_WIN_OFF_OWNER_ENT                  0x018u
+#define SJ_UITR_WIN_OFF_H_ANCHOR                   0x048u
+#define SJ_UITR_WIN_OFF_V_ANCHOR                   0x04cu
+#define SJ_UITR_WIN_OFF_SCALE_MODE                 0x050u
+#define SJ_UITR_WIN_OFF_LOCAL_POS_X                0x054u
+#define SJ_UITR_WIN_OFF_LOCAL_POS_Y                0x058u
+#define SJ_UITR_WIN_OFF_LOCAL_POS_Z                0x05cu
+#define SJ_UITR_WIN_OFF_SCALE_X                    0x06cu
+#define SJ_UITR_WIN_OFF_SCALE_Y                    0x070u
+#define SJ_UITR_WIN_OFF_SCALE_Z                    0x074u
+#define SJ_UITR_WIN_OFF_ROTATION                   0x078u
+#define SJ_UITR_WIN_OFF_FACING                     0x07cu
+#define SJ_UITR_WIN_OFF_MAX_PROP_UPSCALE           0x180u
+#define SJ_UITR_WIN_OFF_SCISSOR_PTR                0x188u
+#define SJ_UITR_WIN_OFF_DIRTY_FLAGS                0x198u
+
+/* Typed ABI Layout: SpatialHash (Linux x86-64 SysV) */
+#define SJ_SH_LIN_OFF_CELLS_BEGIN                  0x00u
+#define SJ_SH_LIN_OFF_CELLS_END                    0x08u
+#define SJ_SH_LIN_OFF_ENT_MAP                      0x20u
+#define SJ_SH_LIN_OFF_CELL_SIZE                    0x48u
+
+/* Typed ABI Layout: SpatialHash (Win64 MSVC x64) */
+#define SJ_SH_WIN_OFF_CELLS_BEGIN                  0x08u
+#define SJ_SH_WIN_OFF_CELLS_END                    0x10u
+#define SJ_SH_WIN_OFF_ENT_MAP                      0x28u
+#define SJ_SH_WIN_OFF_CELL_SIZE                    0x38u
+
+/* Typed ABI Layout: cSimulation (Linux x86-64 SysV) */
+#define SJ_SIM_LIN_OFF_TIME_SCALE                  0x074u
+#define SJ_SIM_LIN_OFF_PAUSED                      0x078u
+#define SJ_SIM_LIN_OFF_ENTITY_MGR                  0x0a0u
+#define SJ_SIM_LIN_OFF_SIM_STEP                    0x0a8u
+#define SJ_SIM_LIN_OFF_SIM_TICK                    0x0b8u
+#define SJ_SIM_LIN_OFF_STATIC_TICK                 0x0c8u
+#define SJ_SIM_LIN_OFF_LUA_STATE                   0x0d8u
+#define SJ_SIM_LIN_OFF_GAME_PTR                    0x0e0u
+#define SJ_SIM_LIN_OFF_FIXED_SIM_ACC               0x2a4u
+
+/* Typed ABI Layout: cSimulation (Win64 MSVC x64) */
+#define SJ_SIM_WIN_OFF_TIME_SCALE                  0x044u
+#define SJ_SIM_WIN_OFF_PAUSED                      0x048u
+#define SJ_SIM_WIN_OFF_ENTITY_MGR                  0x078u
+#define SJ_SIM_WIN_OFF_SIM_STEP                    0x080u
+#define SJ_SIM_WIN_OFF_SIM_TICK                    0x090u
+#define SJ_SIM_WIN_OFF_STATIC_TICK                 0x0a0u
+#define SJ_SIM_WIN_OFF_LUA_STATE                   0x0b0u
+#define SJ_SIM_WIN_OFF_GAME_PTR                    0x0b8u
+#define SJ_SIM_WIN_OFF_FIXED_SIM_ACC               0x238u
+
+/* Typed ABI Layout: btRigidBody (Linux x86-64 SysV) */
+#define SJ_BT_BODY_LIN_OFF_WORLD_TRANSFORM         0x008u
+#define SJ_BT_BODY_LIN_OFF_INTERP_WORLD_TRANSFORM  0x048u
+#define SJ_BT_BODY_LIN_OFF_INTERP_LIN_VEL          0x088u
+#define SJ_BT_BODY_LIN_OFF_INTERP_ANG_VEL          0x098u
+#define SJ_BT_BODY_LIN_OFF_BROADPHASE_HANDLE       0x0c0u
+#define SJ_BT_BODY_LIN_OFF_COLLISION_SHAPE         0x0c8u
+#define SJ_BT_BODY_LIN_OFF_COLLISION_FLAGS         0x0e0u
+#define SJ_BT_BODY_LIN_OFF_ISLAND_TAG              0x0e4u
+#define SJ_BT_BODY_LIN_OFF_ACTIVATION_STATE        0x0ecu
+#define SJ_BT_BODY_LIN_OFF_DEACTIVATION_TIME       0x0f0u
+#define SJ_BT_BODY_LIN_OFF_FRICTION                0x0f4u
+#define SJ_BT_BODY_LIN_OFF_RESTITUTION             0x0f8u
+#define SJ_BT_BODY_LIN_OFF_INTERNAL_TYPE           0x100u
+#define SJ_BT_BODY_LIN_OFF_HIT_FRACTION            0x110u
+#define SJ_BT_BODY_LIN_OFF_CCD_MOTION_THRESHOLD    0x118u
+#define SJ_BT_BODY_LIN_OFF_LINEAR_VELOCITY         0x154u
+#define SJ_BT_BODY_LIN_OFF_ANGULAR_VELOCITY        0x164u
+#define SJ_BT_BODY_LIN_OFF_LINEAR_DAMPING          0x1d8u
+#define SJ_BT_BODY_LIN_OFF_ANGULAR_DAMPING         0x1dcu
+#define SJ_BT_BODY_LIN_OFF_ADDITIONAL_DAMPING      0x1e0u
+#define SJ_BT_BODY_LIN_OFF_LIN_SLEEP_THRESH        0x1f4u
+#define SJ_BT_BODY_LIN_OFF_ANG_SLEEP_THRESH        0x1f8u
+#define SJ_BT_BODY_LIN_OFF_MOTION_STATE            0x200u
+
+/* Typed ABI Layout: btRigidBody (Win64 MSVC x64) */
+#define SJ_BT_BODY_WIN_OFF_WORLD_TRANSFORM         0x010u
+#define SJ_BT_BODY_WIN_OFF_INTERP_WORLD_TRANSFORM  0x050u
+#define SJ_BT_BODY_WIN_OFF_INTERP_LIN_VEL          0x090u
+#define SJ_BT_BODY_WIN_OFF_INTERP_ANG_VEL          0x0a0u
+#define SJ_BT_BODY_WIN_OFF_BROADPHASE_HANDLE       0x0c8u
+#define SJ_BT_BODY_WIN_OFF_COLLISION_SHAPE         0x0d0u
+#define SJ_BT_BODY_WIN_OFF_COLLISION_FLAGS         0x0e8u
+#define SJ_BT_BODY_WIN_OFF_ISLAND_TAG              0x0ecu
+#define SJ_BT_BODY_WIN_OFF_ACTIVATION_STATE        0x0f4u
+#define SJ_BT_BODY_WIN_OFF_DEACTIVATION_TIME       0x0f8u
+#define SJ_BT_BODY_WIN_OFF_FRICTION                0x0fcu
+#define SJ_BT_BODY_WIN_OFF_RESTITUTION             0x100u
+#define SJ_BT_BODY_WIN_OFF_INTERNAL_TYPE           0x108u
+#define SJ_BT_BODY_WIN_OFF_HIT_FRACTION            0x118u
+#define SJ_BT_BODY_WIN_OFF_CCD_MOTION_THRESHOLD    0x120u
+#define SJ_BT_BODY_WIN_OFF_LINEAR_VELOCITY         0x160u
+#define SJ_BT_BODY_WIN_OFF_ANGULAR_VELOCITY        0x170u
+#define SJ_BT_BODY_WIN_OFF_LINEAR_DAMPING          0x1f0u
+#define SJ_BT_BODY_WIN_OFF_ANGULAR_DAMPING         0x1f4u
+#define SJ_BT_BODY_WIN_OFF_ADDITIONAL_DAMPING      0x1f8u
+#define SJ_BT_BODY_WIN_OFF_LIN_SLEEP_THRESH        0x20cu
+#define SJ_BT_BODY_WIN_OFF_ANG_SLEEP_THRESH        0x210u
+#define SJ_BT_BODY_WIN_OFF_MOTION_STATE            0x218u
+
+/* Typed ABI Layout: btDiscreteDynamicsWorld (Linux x86-64 SysV) */
+#define SJ_BT_WORLD_LIN_OFF_COL_OBJS_COUNT         0x00cu
+#define SJ_BT_WORLD_LIN_OFF_COL_OBJS_DATA          0x018u
+#define SJ_BT_WORLD_LIN_OFF_DISPATCH_INFO_CCD      0x040u
+#define SJ_BT_WORLD_LIN_OFF_BROADPHASE             0x060u
+#define SJ_BT_WORLD_LIN_OFF_NON_STATIC_BODIES_COUNT 0x144u
+#define SJ_BT_WORLD_LIN_OFF_NON_STATIC_BODIES_DATA 0x150u
+#define SJ_BT_WORLD_LIN_OFF_LOCAL_TIME             0x170u
+#define SJ_BT_WORLD_LIN_OFF_SYNC_ALL_MOTION_STATES 0x17au
+#define SJ_BT_WORLD_LIN_OFF_LATENCY_MOTION_STATE   0x1a4u
+
+/* Typed ABI Layout: btDiscreteDynamicsWorld (Win64 MSVC x64) */
+#define SJ_BT_WORLD_WIN_OFF_COL_OBJS_COUNT         0x00cu
+#define SJ_BT_WORLD_WIN_OFF_COL_OBJS_DATA          0x018u
+#define SJ_BT_WORLD_WIN_OFF_DISPATCH_INFO_CCD      0x040u
+#define SJ_BT_WORLD_WIN_OFF_BROADPHASE             0x060u
+#define SJ_BT_WORLD_WIN_OFF_NON_STATIC_BODIES_COUNT 0x144u
+#define SJ_BT_WORLD_WIN_OFF_NON_STATIC_BODIES_DATA 0x150u
+#define SJ_BT_WORLD_WIN_OFF_LOCAL_TIME             0x170u
+#define SJ_BT_WORLD_WIN_OFF_SYNC_ALL_MOTION_STATES 0x17au
+#define SJ_BT_WORLD_WIN_OFF_LATENCY_MOTION_STATE   0x1a4u
+
+/* Typed ABI Layout: btBroadphaseProxy (Linux x86-64 SysV) */
+#define SJ_BT_PROXY_LIN_OFF_CLIENT_OBJECT          0x00u
+#define SJ_BT_PROXY_LIN_OFF_COLLISION_FILTER_GROUP 0x08u
+#define SJ_BT_PROXY_LIN_OFF_COLLISION_FILTER_MASK  0x0au
+
+/* Typed ABI Layout: btBroadphaseProxy (Win64 MSVC x64) */
+#define SJ_BT_PROXY_WIN_OFF_CLIENT_OBJECT          0x00u
+#define SJ_BT_PROXY_WIN_OFF_COLLISION_FILTER_GROUP 0x08u
+#define SJ_BT_PROXY_WIN_OFF_COLLISION_FILTER_MASK  0x0au
+
+/* Typed ABI Layout: cWin64Client (Win64 MSVC x64) */
+#define SJ_WCLI_WIN_OFF_NETMGR_IS_CLIENT           0x0308u
+#define SJ_WCLI_WIN_OFF_NETMGR_IS_SERVER           0x0309u
+#define SJ_WCLI_WIN_OFF_NETMGR_DONE_LOADING_MAP    0x0500u
+#define SJ_WCLI_WIN_OFF_NETMGR_IS_HOSTING          0x1a58u
+#define SJ_WCLI_WIN_OFF_RM3_RAKPEER                0x0008u
+#define SJ_WCLI_WIN_OFF_RM3_CUR_DEALLOC_REP        0x0078u
+#define SJ_WCLI_WIN_OFF_RM3_WORLDS                 0x0088u
+#define SJ_WCLI_WIN_OFF_RM3_VIS_MAPS_BASE          0x08a8u
+#define SJ_WCLI_WIN_OFF_GAME_STATIC_SCHEDULER      0x0050u
+#define SJ_WCLI_WIN_OFF_GAME_FRAME_INTERVAL        0x01d0u
+#define SJ_WCLI_WIN_OFF_GAME_NETBOOK_MODE          0x01d4u
+#define SJ_WCLI_WIN_OFF_RENDERER_MATRIX_DEPTH      0x0870u
+#define SJ_WCLI_WIN_OFF_RENDERER_MATRIX_VIEWS      0x0874u
+#define SJ_WCLI_WIN_OFF_RENDERER_RENDER_PASS       0x0938u
+#define SJ_WCLI_WIN_OFF_SHADER_VS_STAGE            0x0008u
+#define SJ_WCLI_WIN_OFF_SHADER_PS_STAGE            0x0060u
+#define SJ_WCLI_WIN_OFF_SHADER_GL_PROGRAM          0x00ecu
+#define SJ_WCLI_WIN_OFF_SHADER_UNIFORM_DEFS        0x0158u
+#define SJ_WCLI_WIN_OFF_UNIFORM_TABLE_PTR          0x0188u
+#define SJ_WCLI_WIN_OFF_UNIFORM_BUCKETS            0x8010u
+#define SJ_WCLI_WIN_OFF_UNIFORM_NUM_BUCKETS        0x8018u
+#define SJ_WCLI_WIN_OFF_UNIFORM_STACKS_BEGIN       0x8388u
 
 /* Disassembler-Verified Linux Hook Prologues & Stolen Lengths */
 #define SJ_LIN_SIG_FMOD_GETSTATE_PLT        0xf3, 0x0f, 0x1e, 0xfa, 0xf2, 0xff, 0x25, 0x85, 0x64, 0x4e, 0x00

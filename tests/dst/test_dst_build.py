@@ -5,7 +5,10 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import shutil
+import struct
+import subprocess
 import tempfile
 from pathlib import Path
 import sys
@@ -23,7 +26,12 @@ from tools.dst_build.codegen import (  # noqa: E402
     render_win64_client_inc,
 )
 from tools.dst_build.compare_builds import compare_build_bundles  # noqa: E402
-from tools.dst_build.pe_elf import PE64Image  # noqa: E402
+from tools.dst_build.layouts import (  # noqa: E402
+    CLASS_FIELD_SPECS,
+    LAYOUT_CLASS_PREFIXES,
+    eval_linux_rva_dict,
+)
+from tools.dst_build.pe_elf import ELF64Image, PE64Image  # noqa: E402
 from tools.dst_build.port import port_dst_build  # noqa: E402
 from tools.dst_build.prologues import (  # noqa: E402
     LINUX_PROLOGUE_SPECS,
@@ -45,6 +53,7 @@ from tools.dst_build.verify_all import (  # noqa: E402
     parse_c_byte_list,
     preprocess_sj_conditionals,
     verify_runtime_profiles,
+    verify_struct_layouts,
     verify_win64_client_exclusive,
 )
 
@@ -394,6 +403,276 @@ class DstBuildToolTests(TestCase):
             self.assertTrue(bun_999.meta["contracts"]["addcomp_reuses_existing_proxy"])
             self.assertEqual(bun_999.meta["layouts"]["cEntityManager"]["linux_x64"]["sleep_on"], "0x238")
             self.assertEqual(bun_999.meta["layouts"]["cEntityManager"]["win64_msvc"]["sleep_on"], "0x288")
+
+    def test_expanded_layouts_and_meta_codegen_determinism_across_all_builds(self) -> None:
+        abi_hdr = (ROOT / "dst/opt/sj_dst_abi.h").read_text(encoding="utf-8")
+        self.assertIn("#define SJ_ENT_NV_REARM_CLEAN_VAL", abi_hdr)
+
+        for cls_name, (prefix, _) in LAYOUT_CLASS_PREFIXES.items():
+            abis = CLASS_FIELD_SPECS[cls_name]
+            if "linux_x64" in abis and "win64_msvc" in abis:
+                lin_fields = {sp.field for sp in abis["linux_x64"]}
+                win_fields = {sp.field for sp in abis["win64_msvc"]}
+                for shared_field in sorted(lin_fields & win_fields):
+                    unified_macro = f"{prefix}_OFF_{shared_field.upper()}"
+                    self.assertRegex(
+                        abi_hdr,
+                        re.compile(rf"^\s*#\s*define\s+{re.escape(unified_macro)}\b", re.M),
+                        f"Missing platform-unified macro {unified_macro} in dst/opt/sj_dst_abi.h",
+                    )
+
+        for bid in list_known_builds(ROOT):
+            bundle = load_build(bid, repo=ROOT)
+            layouts = bundle.meta["layouts"]
+            self.assertEqual(set(layouts.keys()), set(LAYOUT_CLASS_PREFIXES.keys()), bid)
+            for cls_name, abis in CLASS_FIELD_SPECS.items():
+                for abi_name, specs in abis.items():
+                    self.assertIn(abi_name, layouts[cls_name], f"{bid}:{cls_name}")
+                    expected_fields = {sp.field for sp in specs}
+                    self.assertEqual(
+                        set(layouts[cls_name][abi_name].keys()),
+                        expected_fields,
+                        f"{bid}:{cls_name}.{abi_name}",
+                    )
+            rendered_a = render_meta_inc(bundle)
+            rendered_b = render_meta_inc(bundle)
+            self.assertEqual(rendered_a, rendered_b, bid)
+            self.assertEqual(rendered_a, (bundle.build_dir / "meta.inc").read_text(encoding="utf-8"), bid)
+
+        b999 = load_build("768999", repo=ROOT)
+        self.assertEqual(b999.meta["layouts"]["cEntity"]["linux_x64"]["nv_dirty_rearm"], "0x1a9")
+        self.assertEqual(b999.meta["layouts"]["cEntity"]["win64_msvc"]["nv_dirty_rearm"], "0x1c1")
+
+    def test_layout_verifier_fails_closed_on_tampered_offset_and_mutated_binary(self) -> None:
+        cand_roots = [
+            os.environ.get("STARVEJIT_DST_BUILDS_DIR", ""),
+            "/mnt/data/starvejit-768999-work/builds",
+            "/tmp/starvejit-pr.3ViahEpG/builds",
+        ]
+        builds_dir = next((Path(p) for p in cand_roots if p and (Path(p) / "768999").is_dir()), None)
+        if builds_dir is None:
+            self.skipTest("Local 768999 3-role DST binary set not present")
+        p999 = discover_binary_triple(dst_dir=builds_dir / "768999")
+        if not all(p.is_file() for p in p999.values()):
+            self.skipTest("Incomplete 768999 3-role binaries")
+
+        bundle = load_build("768999", repo=ROOT)
+        lin_img = ELF64Image(p999["linux_server"])
+        srv_img = PE64Image(p999["windows_server"])
+        cli_img = PE64Image(p999["windows_client"])
+
+        # 1. Tampered offset in build.json must fail closed naming the exact class.field
+        bad_bundle = copy.deepcopy(bundle)
+        bad_bundle.meta["layouts"]["cEntity"]["linux_x64"]["nv_dirty_rearm"] = "0x1ab"
+        bad_bundle.meta["layouts"]["btRigidBody"]["win64_msvc"]["linear_velocity"] = "0x16c"
+        _, errs_json = verify_struct_layouts(bad_bundle, p999, lin_img, srv_img, cli_img)
+        joined_json = "\n".join(errs_json)
+        self.assertIn("linux_server layout cEntity.nv_dirty_rearm=0x1ab", joined_json)
+        self.assertIn("windows_server layout btRigidBody.linear_velocity=0x16c", joined_json)
+        self.assertIn("windows_client layout btRigidBody.linear_velocity=0x16c", joined_json)
+
+        # 2. Mutated displacement byte inside temporary binary copies must fail closed!
+        with tempfile.TemporaryDirectory() as td:
+            tdir = Path(td)
+            tmp_lin = tdir / p999["linux_server"].name
+            tmp_srv = tdir / p999["windows_server"].name
+            shutil.copy2(p999["linux_server"], tmp_lin)
+            shutil.copy2(p999["windows_server"], tmp_srv)
+
+            lr = eval_linux_rva_dict(bundle.bindings["linux_engine_rvas"])
+            lin_fn_rva = lr["DST_OFF_ENT_POST_SERIALIZE"]
+            t_va_l, _, t_raw_l, _ = lin_img.sec_map[".text"]
+            lin_off0 = t_raw_l + (lin_fn_rva - t_va_l)
+            lin_bytes = bytearray(tmp_lin.read_bytes())
+            old_disp_l = struct.pack("<I", 0x1A9)
+            new_disp_l = struct.pack("<I", 0x1AF)
+            window_l = bytes(lin_bytes[lin_off0 : lin_off0 + 0x350])
+            self.assertIn(old_disp_l, window_l)
+            lin_bytes[lin_off0 : lin_off0 + 0x350] = window_l.replace(old_disp_l, new_disp_l)
+            tmp_lin.write_bytes(lin_bytes)
+
+            srv_fn_rva = int(bundle.bindings["win64_engine_profiles"]["windows_server"]["rm3"]["ent_postser_fn"], 16)
+            t_va_w, _, t_raw_w, _ = srv_img.sec_map[".text"]
+            srv_off0 = t_raw_w + (srv_fn_rva - t_va_w)
+            srv_bytes = bytearray(tmp_srv.read_bytes())
+            old_disp_w = struct.pack("<I", 0x1C1)
+            new_disp_w = struct.pack("<I", 0x1C7)
+            window_w = bytes(srv_bytes[srv_off0 : srv_off0 + 0x350])
+            self.assertIn(old_disp_w, window_w)
+            srv_bytes[srv_off0 : srv_off0 + 0x350] = window_w.replace(old_disp_w, new_disp_w)
+            tmp_srv.write_bytes(srv_bytes)
+
+            tampered_paths = {
+                "linux_server": tmp_lin,
+                "windows_server": tmp_srv,
+                "windows_client": p999["windows_client"],
+            }
+            _, errs_bin = verify_struct_layouts(
+                bundle,
+                tampered_paths,
+                ELF64Image(tmp_lin),
+                PE64Image(tmp_srv),
+                cli_img,
+            )
+            joined_bin = "\n".join(errs_bin)
+            self.assertIn("linux_server layout cEntity.nv_dirty_rearm=0x1a9", joined_bin)
+            self.assertIn("windows_server layout cEntity.nv_dirty_rearm=0x1c1", joined_bin)
+
+    def test_sj_dst_abi_header_compiles_cleanly_on_linux_gcc_and_win64_mingw(self) -> None:
+        c_src = r"""
+#include "sj_dst_abi.h"
+
+#ifdef _WIN32
+_Static_assert(sizeof(SjDstPtrVec) == 32, "Win64 SjDstPtrVec");
+_Static_assert(sizeof(SjDstSsoStr) == 40, "Win64 SjDstSsoStr");
+_Static_assert(sizeof(SjDstLunaReg) == 24, "Win64 SjDstLunaReg");
+_Static_assert(SJ_ENT_OFF_NV_DIRTY_REARM == SJ_ENT_WIN_OFF_NV_DIRTY_REARM, "Win64 alias");
+_Static_assert(SJ_BT_BODY_OFF_LINEAR_VELOCITY == SJ_BT_BODY_WIN_OFF_LINEAR_VELOCITY, "Win64 bt alias");
+#else
+_Static_assert(sizeof(SjDstPtrVec) == 24, "Linux SjDstPtrVec");
+_Static_assert(sizeof(SjDstSsoStr) == 32, "Linux SjDstSsoStr");
+_Static_assert(sizeof(SjDstLunaReg) == 32, "Linux SjDstLunaReg");
+_Static_assert(SJ_ENT_OFF_NV_DIRTY_REARM == SJ_ENT_LIN_OFF_NV_DIRTY_REARM, "Linux alias");
+_Static_assert(SJ_BT_BODY_OFF_LINEAR_VELOCITY == SJ_BT_BODY_LIN_OFF_LINEAR_VELOCITY, "Linux bt alias");
+#endif
+
+int main(void)
+{
+  uint8_t fake_ent[0x240];
+  void *items[3] = { (void *)0x11, (void *)0x22, (void *)0x33 };
+  SjDstPtrVec vec;
+  SjGccRbTreeHeader gcc_tree;
+  SjGccRbNode gcc_n1;
+  SjMsvcTreeHeader msvc_tree;
+  SjMsvcTreeNode msvc_head, msvc_n1;
+  SjDstSsoStr sso;
+  SjLunaUserdata ud;
+  SjEntityProxy ep;
+  SjComponentProxy cp;
+  SjDstHashedString hs;
+  SjDstTagSet ts;
+  SjDstSpatialCell cell;
+
+  memset(fake_ent, 0, sizeof(fake_ent));
+  memset(&vec, 0, sizeof(vec));
+  memset(&gcc_tree, 0, sizeof(gcc_tree));
+  memset(&gcc_n1, 0, sizeof(gcc_n1));
+  memset(&msvc_tree, 0, sizeof(msvc_tree));
+  memset(&msvc_head, 0, sizeof(msvc_head));
+  memset(&msvc_n1, 0, sizeof(msvc_n1));
+  memset(&sso, 0, sizeof(sso));
+  memset(&ud, 0, sizeof(ud));
+  memset(&ep, 0, sizeof(ep));
+  memset(&cp, 0, sizeof(cp));
+  memset(&hs, 0, sizeof(hs));
+  memset(&ts, 0, sizeof(ts));
+  memset(&cell, 0, sizeof(cell));
+
+  SJ_ABI_WR(uint32_t, fake_ent, SJ_ENT_OFF_GUID, 0x12345678u);
+  SJ_ABI_WR(uint8_t, fake_ent, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
+  sj_abi_wr_f32(fake_ent, SJ_ENT_OFF_CACHED_POS_X, 42.5f);
+  if (SJ_ABI_RD(uint32_t, fake_ent, SJ_ENT_OFF_GUID) != 0x12345678u)
+    return 1;
+  if (sj_abi_rd_u8(fake_ent, SJ_ENT_OFF_NV_DIRTY_REARM) != 0x02u)
+    return 2;
+  if (sj_abi_rd_f32(fake_ent, SJ_ENT_OFF_CACHED_POS_X) != 42.5f)
+    return 3;
+
+  vec.begin = &items[0];
+  vec.end = &items[3];
+  vec.cap = &items[3];
+  if (sj_dst_vec_count(&vec) != 3u || sj_dst_vec_empty(&vec))
+    return 4;
+
+  sj_abi_wr_ptr(fake_ent, SJ_ENT_OFF_COMPS_BEGIN, &items[0]);
+  sj_abi_wr_ptr(fake_ent, SJ_ENT_OFF_COMPS_END, &items[2]);
+  if (sj_abi_vec_count(fake_ent, SJ_ENT_OFF_COMPS_BEGIN, SJ_ENT_OFF_COMPS_END) != 2u)
+    return 5;
+
+  gcc_tree.header.parent = &gcc_n1;
+  gcc_tree.header.left = &gcc_n1;
+  gcc_tree.header.right = &gcc_n1;
+  gcc_tree.node_count = 1u;
+  gcc_n1.parent = &gcc_tree.header;
+  if (sj_gcc_rbtree_first(&gcc_tree) != &gcc_n1 ||
+      sj_gcc_rbtree_next(&gcc_tree, &gcc_n1) != NULL)
+    return 6;
+
+  msvc_head.is_nil = 1u;
+  msvc_head.left = &msvc_n1;
+  msvc_head.right = &msvc_n1;
+  msvc_head.parent = &msvc_n1;
+  msvc_n1.is_nil = 0u;
+  msvc_n1.parent = &msvc_head;
+  msvc_n1.left = &msvc_head;
+  msvc_n1.right = &msvc_head;
+  msvc_tree.head = &msvc_head;
+  msvc_tree.size = 1u;
+  if (sj_msvc_tree_first(&msvc_tree) != &msvc_n1 ||
+      sj_msvc_tree_next(&msvc_tree, &msvc_n1) != NULL)
+    return 7;
+
+#ifdef _WIN32
+  memcpy(sso.raw.bx.buf, "wilson", 7);
+  sso.raw.len = 6u;
+  sso.raw.res = 15u;
+#else
+  memcpy(sso.u.local_buf, "wilson", 7);
+  sso.data = sso.u.local_buf;
+  sso.len = 6u;
+#endif
+  if (sj_dst_sso_len(&sso) != 6u || strcmp(sj_dst_sso_cstr(&sso), "wilson") != 0)
+    return 8;
+
+  if (!sj_phys_related_empty(fake_ent))
+    return 9;
+
+  /* Exercise representative unified macros across all shared classes */
+  {
+    size_t sum = (size_t)SJ_TR_OFF_LOCAL_POS_X + SJ_PHYS_OFF_WAKER +
+                 SJ_ANIM_OFF_DRAWABLE + SJ_DRAWABLE_ANIM_OFF_LAYER +
+                 SJ_NETCOMP_OFF_VIS_MASK + SJ_NETVAR_OFF_VAL +
+                 SJ_SOUND_OFF_VOLUME_MULT + SJ_LIGHT_OFF_RADIUS +
+                 SJ_FOLLOWER_OFF_OFFSET_X + SJ_MINIMAP_OFF_ICON_HASH +
+                 SJ_UITR_OFF_ROTATION + SJ_EM_OFF_SPATIAL_HASH +
+                 SJ_SH_OFF_CELL_SIZE + SJ_SIM_OFF_LUA_STATE +
+                 SJ_BT_BODY_OFF_LINEAR_VELOCITY + SJ_BT_WORLD_OFF_BROADPHASE +
+                 SJ_BT_PROXY_OFF_COLLISION_FILTER_MASK;
+    if (sum == 0u)
+      return 10;
+  }
+  (void)ud; (void)ep; (void)cp; (void)hs; (void)ts; (void)cell;
+  return 0;
+}
+"""
+        inc_dir = str(ROOT / "dst/opt")
+        with tempfile.TemporaryDirectory() as td:
+            tdir = Path(td)
+            src_file = tdir / "test_abi.c"
+            src_file.write_text(c_src, encoding="utf-8")
+
+            for extra_defs in ([], ["-DSTARVEJIT_OPT_UNIT_TEST"]):
+                out_bin = tdir / "test_abi_lin"
+                subprocess.run(
+                    ["gcc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", *extra_defs,
+                     f"-I{inc_dir}", str(src_file), "-o", str(out_bin)],
+                    check=True,
+                )
+                subprocess.run([str(out_bin)], check=True)
+
+            mingw = shutil.which("x86_64-w64-mingw32-gcc")
+            self.assertIsNotNone(mingw, "x86_64-w64-mingw32-gcc is required for Win64 ABI compile check")
+            for extra_defs in (
+                [],
+                ["-DSTARVEJIT_WIN64_SRV_UNIT_TEST"],
+                ["-DSTARVEJIT_WIN64_CLI_UNIT_TEST"],
+            ):
+                out_exe = tdir / "test_abi_win.exe"
+                subprocess.run(
+                    [str(mingw), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", *extra_defs,
+                     f"-I{inc_dir}", str(src_file), "-o", str(out_exe)],
+                    check=True,
+                )
 
 
 if __name__ == "__main__":

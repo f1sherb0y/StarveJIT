@@ -17,7 +17,7 @@ Obtain the three official 64-bit executables from the **exact same DST build** (
 
 ## Step 2: Auto-Port & Audit Candidate Profile (`cli.py port`)
 
-All per-build binary identities, typed ABI struct layouts (`cPhysicsComponent`, `cAnimStateComponent`, `cDrawableAnim`, `cEntityManager`), calling/callback contracts (`SJ_DST_CONTRACT_*`), disassembler-verified hook prologues & `callorig`/`detour` stolen lengths (`SJ_LIN_SIG_*`, `SJ_LIN_STOLEN_*`, `SJ_WIN_SIG_*`, `SJ_WIN_STOLEN_*`), Lua 5.1 C-API / oracle hook tables, 33 `Luna<T>` registration tables, Linux PIE RVAs, Dual-Profile Win64 RVAs, and Win64 Client-exclusive RVAs are centralized in:
+All per-build binary identities, 19-class disassembler-verified C++ ABI struct layouts (`cEntity`, `cTransformComponent`, `cPhysicsComponent`, `cAnimStateComponent`, `cDrawableAnim`, `cNetworkComponent`, `cNetVar`, `cSoundEmitterComponent`, `cLightComponent`, `cFollowerComponent`, `cMiniMapEntityComponent`, `cUITransformComponent`, `cEntityManager`, `SpatialHash`, `cSimulation`, Bullet `btRigidBody`/`btDiscreteDynamicsWorld`/`btBroadphaseProxy`, and `cWin64Client` — consumed via `meta.inc` and unified cross-platform `dst/opt/sj_dst_abi.h`), calling/callback contracts (`SJ_DST_CONTRACT_*`), disassembler-verified hook prologues & `callorig`/`detour` stolen lengths (`SJ_LIN_SIG_*`, `SJ_LIN_STOLEN_*`, `SJ_WIN_SIG_*`, `SJ_WIN_STOLEN_*`), Lua 5.1 C-API / oracle hook tables, 33 `Luna<T>` registration tables, Linux PIE RVAs, Dual-Profile Win64 RVAs, and Win64 Client-exclusive RVAs are centralized in:
 - `dst/builds/<build>/build.json`
 - `dst/builds/<build>/bindings.json`
 
@@ -37,7 +37,7 @@ All per-build binary identities, typed ABI struct layouts (`cPhysicsComponent`, 
    `cli.py port` automatically:
    - Aligns `.eh_frame`/`.pdata` FDEs, all 33 `Luna<T>` method tables, ELF PLT / PE IAT imports, contiguous `.data.rel.ro`/`.rdata` vtables, normalized call/RIP-displacement graphs, and mid-function basic-block patch sites across all 3 roles.
    - Derives vtable-slot targets (`dtor0`/`vtbl[1] dtor1`, `NetVar` slots, Bullet slots, `cUITransform::OnAddedToEntity` Check C allowlist) and Win64 client IAT / RIP-relative `.data` globals structurally.
-   - Extracts all struct field layouts (`cPhysicsComponent`, `cAnimStateComponent`, `cDrawableAnim`, `cEntityManager`), detects C++ behavioral contracts (`SJ_DST_CONTRACT_*`), and computes disassembler-verified hook prologues and relocation-safe `callorig`/`detour` stolen lengths (eliminating `#if SJ_DST_TARGET_BUILD_NUM` prologue churn in `dst/opt/`).
+   - Extracts and fail-closed verifies all 19 C++ struct field layouts (`tools/dst_build/layouts.py`, emitting `SJ_<CLASS>_LIN_OFF_*` and `SJ_<CLASS>_WIN_OFF_*` into `meta.inc` for `dst/opt/sj_dst_abi.h`), detects C++ behavioral contracts (`SJ_DST_CONTRACT_*`), and computes disassembler-verified hook prologues and relocation-safe `callorig`/`detour` stolen lengths (eliminating `#if SJ_DST_TARGET_BUILD_NUM` prologue churn in `dst/opt/`).
    - Runs `run_full_build_verification` + Win64 C-signature checks + a **normalized semantic disassembly diff** across every hooked/Direct-Bridge function (masking out pure address shifts, profiler `__LINE__` constants, and migrated struct offsets).
 
 2. **Fail-closed semantic review:**

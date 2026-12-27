@@ -8,6 +8,7 @@ import struct
 import subprocess
 from typing import Dict, List, Optional, Set, Tuple
 
+from .layouts import verify_all_struct_layouts
 from .pe_elf import ELF64Image, PE64Image
 from .prologues import disassemble_windows_batch, verify_build_prologues, verify_stolen_window
 from .schema import BuildBundle, DEFAULT_REPO, get_supported_build_ids, hex_int, verify_triple_identities
@@ -115,7 +116,7 @@ def preprocess_sj_conditionals(src: str, defs: Dict[str, int]) -> str:
     }
 
     def eval_cond(expr: str) -> Optional[bool]:
-        if not re.search(r"\bSJ_(?:DST|PHYS|ANIM|EM|LIN|WIN)_\w+\b", expr):
+        if not re.search(r"\bSJ_[A-Z0-9_]+\b", expr):
             return None
         py = expr
         py = re.sub(
@@ -925,190 +926,12 @@ def verify_struct_layouts(
     cli_img: PE64Image,
 ) -> Tuple[int, List[str]]:
     """
-    Verify every typed C++ struct field offset in build.json (`cPhysicsComponent` and
-    `cAnimStateComponent`) against actual disassembled instruction displacements across
-    Linux Dedicated Server, Win64 Dedicated Server, and Win64 Client binaries.
+    Verify every typed C++ struct field offset in build.json across all 19 engine,
+    component, simulation, Bullet, and Win64 client subsystems against actual
+    disassembled instruction displacements in `linux_server`, `windows_server`,
+    and `windows_client`.
     """
-    errors: List[str] = []
-    checks = 0
-
-    lr: Dict[str, int] = {}
-    for k, expr in bundle.bindings["linux_engine_rvas"]:
-        e = re.sub(r"\b(0x[0-9a-fA-F]+|\d+)[uUlL]*\b", r"\1", expr)
-        for ok, ov in list(lr.items()):
-            e = re.sub(rf"\b{ok}\b", str(ov), e)
-        try:
-            lr[k] = int(eval(e, {"__builtins__": {}}, {}))
-        except Exception:
-            pass
-
-    def luna_mfunc(img, role: str, cls_name: str, method_name: str) -> int:
-        reg_rva = hex_int(bundle.bindings["luna_tables"][role][cls_name]["reg_table_rva"])
-        ents, _ = img.parse_luna_reg_table(reg_rva)
-        return next(e["mfunc_rva"] for e in (ents or []) if e["name"] == method_name)
-
-    phys_lin = {k: hex_int(v) for k, v in bundle.meta["layouts"]["cPhysicsComponent"]["linux_x64"].items()}
-    phys_win = {k: hex_int(v) for k, v in bundle.meta["layouts"]["cPhysicsComponent"]["win64_msvc"].items()}
-    anim_lin = {k: hex_int(v) for k, v in bundle.meta["layouts"]["cAnimStateComponent"]["linux_x64"].items()}
-    anim_win = {k: hex_int(v) for k, v in bundle.meta["layouts"]["cAnimStateComponent"]["win64_msvc"].items()}
-    em_lin = {k: hex_int(v) for k, v in bundle.meta["layouts"]["cEntityManager"]["linux_x64"].items()}
-    em_win = {k: hex_int(v) for k, v in bundle.meta["layouts"]["cEntityManager"]["win64_msvc"].items()}
-    has_related = bool(bundle.meta["contracts"]["phys_setshape_checks_related_list"])
-
-    disp_cache: Dict[Tuple[str, int, int], Set[int]] = {}
-
-    def get_disps(role: str, path: pathlib.Path, rva: int, base: int, max_bytes: int = 0x260) -> Set[int]:
-        key = (role, rva, max_bytes)
-        if key not in disp_cache:
-            disp_cache[key] = _fn_mem_disps(path, rva, base=base, max_bytes=max_bytes)
-        return disp_cache[key]
-
-    def check_waker(role: str, setter: int, base: int, expected: int) -> None:
-        nonlocal checks
-        checks += 1
-        offsets = _waker_loads(role_paths[role], setter, base)
-        if offsets != {expected}:
-            errors.append(
-                f"{role} cPhysicsComponent.waker expected {expected:#x}, "
-                f"observed {[hex(x) for x in sorted(offsets)]} via SetMotorVel {setter:#x}"
-            )
-
-    check_waker("linux_server", lr["DST_OFF_DB_PHYSICS_SETMVEL_FN"], 0, phys_lin["waker"])
-    lin_phys_postser = lin_img.read_ptr_rva(lr["DST_OFF_VTBL_COMP_PHYSICS"] + 0xB0) or 0
-    lin_checks = [
-        ("cPhysicsComponent.owner_ent", phys_lin["owner_ent"], lr["DST_OFF_PHYS_UPDATE_ACTIVE"]),
-        ("cPhysicsComponent.transform", phys_lin["transform"], lr["DST_OFF_DB_PHYSICS_SETMVEL_FN"]),
-        ("cPhysicsComponent.radius", phys_lin["radius"], luna_mfunc(lin_img, "linux_server", "Physics", "GetRadius")),
-        ("cPhysicsComponent.mass", phys_lin["mass"], luna_mfunc(lin_img, "linux_server", "Physics", "GetMass")),
-        ("cPhysicsComponent.height", phys_lin["height"], luna_mfunc(lin_img, "linux_server", "Physics", "GetHeight")),
-        ("cPhysicsComponent.world", phys_lin["world"], lr["DST_OFF_PHYS_ADD_TO_WORLD"]),
-        ("cPhysicsComponent.motor_x", phys_lin["motor_x"], luna_mfunc(lin_img, "linux_server", "Physics", "GetMotorVel")),
-        ("cPhysicsComponent.motor_y", phys_lin["motor_y"], luna_mfunc(lin_img, "linux_server", "Physics", "GetMotorVel")),
-        ("cPhysicsComponent.motor_z", phys_lin["motor_z"], luna_mfunc(lin_img, "linux_server", "Physics", "GetMotorVel")),
-        ("cPhysicsComponent.body", phys_lin["body"], lr["DST_OFF_PHYS_UPDATE_ACTIVE"]),
-        ("cPhysicsComponent.shape", phys_lin["shape"], lr["DST_OFF_DB_PHYSICS_SETSHAPE_FN"]),
-        ("cPhysicsComponent.sec_world_obj", phys_lin["sec_world_obj"], lr["DST_OFF_PHYS_REM_FROM_WORLD"]),
-        ("cPhysicsComponent.motion_state", phys_lin["motion_state"], lr["DST_OFF_DB_PHYSICS_SETSHAPE_FN"]),
-        ("cPhysicsComponent.active", phys_lin["active"], luna_mfunc(lin_img, "linux_server", "Physics", "IsActive")),
-        ("cPhysicsComponent.keep_on_sleep", phys_lin["keep_on_sleep"], lr["DST_OFF_PHYS_UPDATE_ACTIVE"]),
-        ("cPhysicsComponent.wake_cnt", phys_lin["wake_cnt"], lr["DST_OFF_PHYS_UPDATE_ACTIVE"]),
-        ("cPhysicsComponent.cmask", phys_lin["cmask"], luna_mfunc(lin_img, "linux_server", "Physics", "GetCollisionMask")),
-        ("cPhysicsComponent.local_cmask", phys_lin["local_cmask"], lr["DST_OFF_PHYS_ADD_TO_WORLD"]),
-        ("cPhysicsComponent.cgroup", phys_lin["cgroup"], luna_mfunc(lin_img, "linux_server", "Physics", "GetCollisionGroup")),
-        ("cPhysicsComponent.prior_rep_flags", phys_lin["prior_rep_flags"], lin_phys_postser),
-        ("cPhysicsComponent.dirty_rep_flags", phys_lin["dirty_rep_flags"], lin_phys_postser),
-        ("cAnimStateComponent.hidden_begin", anim_lin["hidden_begin"], lr["DST_OFF_DB_ANIM_HIDE_FN"]),
-        ("cAnimStateComponent.hidden_end", anim_lin["hidden_end"], lr["DST_OFF_DB_ANIM_HIDE_FN"]),
-        ("cAnimStateComponent.hidden_cap", anim_lin["hidden_cap"], lr["DST_OFF_DB_ANIM_HIDE_FN"]),
-        ("cAnimStateComponent.sort_order", anim_lin["sort_order"], lr["DST_OFF_DB_ANIM_SETSORTORD_FN"]),
-    ]
-    if has_related:
-        lin_checks.extend(
-            [
-                ("cPhysicsComponent.related_begin", phys_lin["related_begin"], lr["DST_OFF_PHYS_DTOR"]),
-                ("cPhysicsComponent.related_end", phys_lin["related_end"], lr["DST_OFF_PHYS_DTOR"]),
-            ]
-        )
-
-    for label, exp_off, fn_rva in lin_checks:
-        checks += 1
-        ds = get_disps("linux_server", role_paths["linux_server"], fn_rva, 0)
-        if exp_off not in ds:
-            errors.append(
-                f"linux_server layout {label}=0x{exp_off:x} not found in fn 0x{fn_rva:x} "
-                f"(disps={[hex(x) for x in sorted(ds)]})"
-            )
-
-    lin_em_checks = [
-        ("cEntityManager.complist_begin", em_lin["complist_begin"], lr["DST_OFF_ENT_ADD_PHYSICS"], 0x450),
-        ("cEntityManager.complist_end", em_lin["complist_end"], lr["DST_OFF_ENT_ADD_PHYSICS"], 0x450),
-        ("cEntityManager.factory_mutex", em_lin["factory_mutex"], lr["DST_OFF_ENT_ADD_PHYSICS"], 0x450),
-        ("cEntityManager.factories_begin", em_lin["factories_begin"], lr["DST_OFF_ENT_ADD_PHYSICS"], 0x450),
-        ("cEntityManager.factories_end", em_lin["factories_end"], lr["DST_OFF_ENT_ADD_PHYSICS"], 0x450),
-        ("cEntityManager.ent_chunks", em_lin["ent_chunks"], lr["DST_OFF_EM_CREATE_ENTITY"], 0x450),
-        ("cEntityManager.ent_chunk_cnt", em_lin["ent_chunk_cnt"], lr["DST_OFF_EM_CREATE_ENTITY"], 0x450),
-        ("cEntityManager.spatial_hash", em_lin["spatial_hash"], lr["DST_OFF_EM_CHECK_SLEEPERS"], 0x450),
-        ("cEntityManager.awake_spatial_hash", em_lin["awake_spatial_hash"], lr["DST_OFF_EM_SET_SLEEPING"], 0x450),
-        ("cEntityManager.sleep_on", em_lin["sleep_on"], lr["DST_OFF_POSTUPDATE"], 0x260),
-        ("cEntityManager.sleep_dirty", em_lin["sleep_dirty"], lr["DST_OFF_EM_CHECK_SLEEPERS"], 0x450),
-    ]
-    for label, exp_off, fn_rva, mb in lin_em_checks:
-        checks += 1
-        ds = get_disps("linux_server", role_paths["linux_server"], fn_rva, 0, max_bytes=mb)
-        if exp_off not in ds:
-            errors.append(
-                f"linux_server layout {label}=0x{exp_off:x} not found in fn 0x{fn_rva:x} "
-                f"(disps={[hex(x) for x in sorted(ds)]})"
-            )
-
-    for role, pe_img in (("windows_server", srv_img), ("windows_client", cli_img)):
-        wp = bundle.bindings["win64_engine_profiles"][role]
-        check_waker(role, hex_int(wp["direct"]["fn_phys_set_mvel"]), pe_img.img_base, phys_win["waker"])
-        w_postser = pe_img.read_ptr_rva(hex_int(wp["rm3"]["vtbl_comp_physics"]) + 0xB0) or 0
-        w_checks = [
-            ("cPhysicsComponent.owner_ent", phys_win["owner_ent"], hex_int(wp["bullet"]["phys_update_active"])),
-            ("cPhysicsComponent.transform", phys_win["transform"], hex_int(wp["direct"]["fn_phys_set_mvel"])),
-            ("cPhysicsComponent.radius", phys_win["radius"], luna_mfunc(pe_img, role, "Physics", "GetRadius")),
-            ("cPhysicsComponent.mass", phys_win["mass"], luna_mfunc(pe_img, role, "Physics", "GetMass")),
-            ("cPhysicsComponent.height", phys_win["height"], luna_mfunc(pe_img, role, "Physics", "GetHeight")),
-            ("cPhysicsComponent.world", phys_win["world"], hex_int(wp["bullet"]["phys_add_to_world"])),
-            ("cPhysicsComponent.motor_x", phys_win["motor_x"], luna_mfunc(pe_img, role, "Physics", "GetMotorVel")),
-            ("cPhysicsComponent.motor_y", phys_win["motor_y"], luna_mfunc(pe_img, role, "Physics", "GetMotorVel")),
-            ("cPhysicsComponent.motor_z", phys_win["motor_z"], luna_mfunc(pe_img, role, "Physics", "GetMotorVel")),
-            ("cPhysicsComponent.body", phys_win["body"], hex_int(wp["bullet"]["phys_update_active"])),
-            ("cPhysicsComponent.shape", phys_win["shape"], hex_int(wp["direct"]["fn_phys_set_shape"])),
-            ("cPhysicsComponent.sec_world_obj", phys_win["sec_world_obj"], hex_int(wp["bullet"]["phys_rem_from_world"])),
-            ("cPhysicsComponent.motion_state", phys_win["motion_state"], hex_int(wp["direct"]["fn_phys_set_shape"])),
-            ("cPhysicsComponent.active", phys_win["active"], luna_mfunc(pe_img, role, "Physics", "IsActive")),
-            ("cPhysicsComponent.keep_on_sleep", phys_win["keep_on_sleep"], hex_int(wp["bullet"]["phys_update_active"])),
-            ("cPhysicsComponent.wake_cnt", phys_win["wake_cnt"], hex_int(wp["bullet"]["phys_update_active"])),
-            ("cPhysicsComponent.cmask", phys_win["cmask"], luna_mfunc(pe_img, role, "Physics", "GetCollisionMask")),
-            ("cPhysicsComponent.local_cmask", phys_win["local_cmask"], hex_int(wp["bullet"]["phys_add_to_world"])),
-            ("cPhysicsComponent.cgroup", phys_win["cgroup"], luna_mfunc(pe_img, role, "Physics", "GetCollisionGroup")),
-            ("cPhysicsComponent.prior_rep_flags", phys_win["prior_rep_flags"], w_postser),
-            ("cPhysicsComponent.dirty_rep_flags", phys_win["dirty_rep_flags"], w_postser),
-            ("cAnimStateComponent.hidden_begin", anim_win["hidden_begin"], hex_int(wp["direct"]["fn_anim_hide"])),
-            ("cAnimStateComponent.hidden_end", anim_win["hidden_end"], hex_int(wp["direct"]["fn_anim_hide"])),
-            ("cAnimStateComponent.hidden_cap_vec_base", anim_win["hidden_cap"] - 0x18, hex_int(wp["direct"]["fn_anim_hide"])),
-            ("cAnimStateComponent.sort_order", anim_win["sort_order"], hex_int(wp["direct"]["fn_anim_set_sortord"])),
-            ("cAnimStateComponent.paused", anim_win["paused"], hex_int(wp["direct"]["fn_anim_set_paused"])),
-            ("cAnimStateComponent.dt_multiplier", anim_win["dt_multiplier"], hex_int(wp["direct"]["fn_anim_set_dtmult"])),
-            ("cAnimStateComponent.drawable", anim_win["drawable"], hex_int(wp["direct"]["fn_anim_set_frame"])),
-        ]
-        if role == "windows_client":
-            w_checks.append(("cAnimStateComponent.animate_while_paused",
-                             anim_win["animate_while_paused"],
-                             hex_int(bundle.bindings["win64_client_exclusive"]["rvas"]["anim_while_paused"])))
-        if has_related:
-            w_checks.extend(
-                [
-                    ("cPhysicsComponent.related_begin", phys_win["related_begin"], hex_int(wp["bullet"]["phys_setshape_dup"])),
-                    ("cPhysicsComponent.related_end", phys_win["related_end"], hex_int(wp["bullet"]["phys_setshape_dup"])),
-                ]
-            )
-        for label, exp_off, fn_rva in w_checks:
-            checks += 1
-            ds = get_disps(role, role_paths[role], fn_rva, pe_img.img_base)
-            if exp_off not in ds:
-                errors.append(
-                    f"{role} layout {label}=0x{exp_off:x} not found in fn 0x{fn_rva:x} "
-                    f"(disps={[hex(x) for x in sorted(ds)]})"
-                )
-        w_em_checks = [
-            ("cEntityManager.spatial_hash", em_win["spatial_hash"], hex_int(wp["spatial"]["em_find_entities"]), 0x260),
-            ("cEntityManager.sleep_on", em_win["sleep_on"], hex_int(wp["core"]["entmgr_postupdate"]), 0x260),
-            ("cEntityManager.sleep_dirty", em_win["sleep_dirty"], hex_int(wp["core"]["em_flush_pending"]), 0x600),
-        ]
-        for label, exp_off, fn_rva, mb in w_em_checks:
-            checks += 1
-            ds = get_disps(role, role_paths[role], fn_rva, pe_img.img_base, max_bytes=mb)
-            if exp_off not in ds:
-                errors.append(
-                    f"{role} layout {label}=0x{exp_off:x} not found in fn 0x{fn_rva:x} "
-                    f"(disps={[hex(x) for x in sorted(ds)]})"
-                )
-
-    return checks, errors
+    return verify_all_struct_layouts(bundle, role_paths, lin_img, srv_img, cli_img, _waker_loads)
 
 
 def run_full_build_verification(
