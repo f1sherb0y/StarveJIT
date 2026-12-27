@@ -5,6 +5,34 @@ typedef void (*em_wall_update_fn)(void *mgr, float dt);
 static em_wall_update_fn g_orig_em_wall_update = NULL;
 static int g_sim_update_clock_hooked = 0;
 
+/* cGame, cEntityManager update-list, RakNet Replica3/SerializeParameters & network vtable ABI */
+#define SJ_GAME_LIN_OFF_RUN_STATE               0x038u /* uint32_t cGame run state (0x1b2608) */
+#define SJ_EM_LIN_OFF_PAUSE_UPDATE_LISTS_BEGIN  0x090u /* cEntityManager::mPauseUpdateLists.begin */
+#define SJ_EM_LIN_OFF_PAUSE_UPDATE_LISTS_END    0x098u /* cEntityManager::mPauseUpdateLists.end */
+#define SJ_COMP_UPD_LIST_LIN_OFF_AWAKE_VEC      0x020u /* SjGccVec mAwakeComps (0x1b2614) */
+#define SJ_COMP_UPD_LIST_LIN_OFF_BATCH_FN       0x038u /* void (*)(float dt) batch wall update */
+#define SJ_COMP_UPD_LIST_LIN_OFF_USE_AWAKE      0x040u /* uint8_t mUseAwakeOnly */
+#define SJ_COMP_LIN_VOFF_WALL_UPDATE            0x010u /* vtbl byte off: WallUpdate */
+#define SJ_COMP_LIN_VOFF_UPDATE                 0x018u /* vtbl byte off: Update */
+#define SJ_COMP_LIN_VOFF_PAUSE_UPDATE           0x030u /* vtbl byte off: PauseUpdate */
+#define SJ_COMP_LIN_VSLOT_GET_NET_IF            17u    /* vtbl[0x88 / 8]: GetNetworkInterface */
+#define SJ_NETIF_LIN_VSLOT_USES_U32_SIZE        19u    /* vtbl[0x98 / 8]: Uses32BitSize */
+#define SJ_NETIF_LIN_VSLOT_SERIALIZE            20u    /* vtbl[0xa0 / 8]: Serialize */
+#define SJ_NETIF_LIN_VSLOT_POST_SERIALIZE       22u    /* vtbl[0xb0 / 8]: PostSerialize */
+#define SJ_NM_LIN_OFF_SHUTTING_DOWN             0x2d0u /* uint8_t NetworkManager::mShuttingDown */
+#define SJ_RAK_BS_LIN_OFF_READ_OFF              0x008u /* uint32_t BitStream::readOffset (0x2ecde0) */
+#define SJ_RAK_REPLICA3_LIN_OFF_NETID           0x008u /* uint64_t NetworkIDObject::networkID */
+#define SJ_RAK_REPLICA3_LIN_OFF_FORCE_SEND      0x178u /* uint8_t Replica3::forceSendUntilNextUpdate */
+#define SJ_RAK_SERPARAM_LIN_OFF_RELIABILITY     0x134u /* uint32_t SerializeParameters::pro[0].reliability */
+#define SJ_RAK_SERPARAM_LIN_OFF_ORDER_CHAN      0x13cu /* uint32_t SerializeParameters::pro[0].orderingChannel */
+#define SJ_RAK_SERPARAM_LIN_OFF_WHEN_LAST_SER   0x150u /* uint64_t SerializeParameters::whenLastSerialized */
+#define SJ_ENT_LIN_OFF_PREV_SER_TAGS_VEC        0x170u /* const SjGccVec* mPrevSerializedTags (0x1aa7e0) */
+#define SJ_NETCOMP_LIN_VTBL_OFF_REPLICA3        0x150UL /* Replica3 secondary vtable inside cNetworkComponent */
+#define SJ_REPLICA3_LIN_VOFF_GET_NETID          0x020UL
+#define SJ_REPLICA3_LIN_VOFF_QUERY_SER          0x0a0UL
+#define SJ_REPLICA3_LIN_VOFF_POST_SER           0x0a8UL
+#define SJ_REPLICA3_LIN_VOFF_SERIALIZE          0x0b0UL
+
 #if defined(STARVEJIT_OPT_UNIT_TEST) || defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES)
 SJ_OPT_API int sj_entity_sleep_skip_decide(int stock_ok, int has_any_field,
                                            int has_sleep_listener,
@@ -517,7 +545,7 @@ static int sj_try_skip_on_entity_sleep(const uint8_t *sim, uint32_t guid)
     "emitter", "OnEntitySleep", "sleepstatepending",
     "PushEvent", "PushEvent_Internal", "_DisableBrain_Internal"
   };
-  lua_State *L = *(lua_State *const *)(sim + 0xd8);
+  lua_State *L = (lua_State *)sj_abi_rd_ptr(sim, SJ_SIM_OFF_LUA_STATE);
   SjFlushWakeBatch *b = g_flush_wake_batch;
   int top, skip = 0;
   if (!L) return 0;
@@ -704,15 +732,14 @@ static int sj_try_skip_on_entity_sleep(const uint8_t *sim, uint32_t guid)
 
 static int sj_on_entity_sleep_intercept(void *ent)
 {
-  const uint8_t *e = (const uint8_t *)ent;
   uint32_t guid;
-  if (!e)
+  if (!ent)
     return 0;
-  guid = *(const uint32_t *)(e + 0x08);
+  guid = SJ_ABI_RD(uint32_t, ent, SJ_ENT_OFF_GUID);
 
 #if defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES) && defined(STARVEJIT_HAS_R12_TABLE_HELPERS)
   if (g_opt_spawn_entity_v2 && g_opt_event_wake_skip) {
-    const uint8_t *sim = *(const uint8_t *const *)(e + 0xc8);
+    const uint8_t *sim = (const uint8_t *)sj_abi_rd_ptr(ent, SJ_ENT_OFF_SIM);
     if (sim && sj_try_skip_on_entity_sleep(sim, guid))
       return 1;
   }
@@ -856,7 +883,7 @@ static int sj_try_skip_on_entity_wake(const uint8_t *sim, uint32_t guid)
     "emitter", "OnEntityWake", "sleepstatepending",
     "PushEvent", "PushEvent_Internal", "_EnableBrain_Internal", "IsInLimbo"
   };
-  lua_State *L = *(lua_State *const *)(sim + 0xd8);
+  lua_State *L = (lua_State *)sj_abi_rd_ptr(sim, SJ_SIM_OFF_LUA_STATE);
   SjFlushWakeBatch *b = g_flush_wake_batch;
   int top, skip = 0;
   if (!L) return 0;
@@ -1028,7 +1055,7 @@ SJ_OPT_API int sj_opt_ut_try_skip_on_entity_mode(const uint8_t *sim, uint32_t gu
                                                  int reset_wk_keys,
                                                  int *out_pw_class_found)
 {
-  lua_State *L = sim ? *(lua_State *const *)(sim + 0xd8) : NULL;
+  lua_State *L = sim ? (lua_State *)sj_abi_rd_ptr(sim, SJ_SIM_OFF_LUA_STATE) : NULL;
   SjFlushWakeBatch batch;
   SjFlushWakeBatch *saved_b = g_flush_wake_batch;
   int saved_v4 = g_opt_empu_v4;
@@ -1072,10 +1099,9 @@ static int sj_on_entity_wake_intercept(void *ent)
   int skip = 0;
 #if defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES)
   if (g_opt_event_wake_skip && ent) {
-    const uint8_t *e = (const uint8_t *)ent;
-    const uint8_t *sim = *(const uint8_t *const *)(e + 0xc8);
+    const uint8_t *sim = (const uint8_t *)sj_abi_rd_ptr(ent, SJ_ENT_OFF_SIM);
     if (sim)
-      skip = sj_try_skip_on_entity_wake(sim, *(const uint32_t *)(e + 0x08));
+      skip = sj_try_skip_on_entity_wake(sim, SJ_ABI_RD(uint32_t, ent, SJ_ENT_OFF_GUID));
   }
 #else
   (void)ent;
@@ -1115,31 +1141,33 @@ static void sj_em_update_hook(void *mgr, float dt)
     return;
   }
   m = (uint8_t *)mgr;
-  sim = *(uint8_t **)(m + 0x10);
-  sim_state = sim ? *(uint8_t **)(sim + 0xe0) : NULL;
+  sim = (uint8_t *)sj_abi_rd_ptr(m, SJ_EM_OFF_SIM);
+  sim_state = sim ? (uint8_t *)sj_abi_rd_ptr(sim, SJ_SIM_OFF_GAME_PTR) : NULL;
   if (!sim_state) {
     g_orig_em_update(mgr, dt);
     return;
   }
-  st = *(const uint32_t *)(sim_state + 0x38);
+  st = SJ_ABI_RD(uint32_t, sim_state, SJ_GAME_LIN_OFF_RUN_STATE);
   if (st == 1u || st == 2u) {
-    /* Pause/loading mode (0x1b2614..0x1b26ea): [m+0x90..0x98], vtbl[0x30] (40/42 noop!). */
-    m[SJ_EM_LIN_OFF_SLEEP_ON] = 0u;
-    cl_it  = *(void ***)(m + 0x90);
-    cl_end = *(void ***)(m + 0x98);
+    SJ_ABI_WR(uint8_t, m, SJ_EM_OFF_SLEEP_ON, 0u);
+    cl_it  = sj_abi_vec_begin(m, SJ_EM_LIN_OFF_PAUSE_UPDATE_LISTS_BEGIN);
+    cl_end = sj_abi_vec_end(m, SJ_EM_LIN_OFF_PAUSE_UPDATE_LISTS_END);
     noop_fn = (void *)(g_opt_pie + DST_OFF_COMP_UPD2_NOOP);
-    voff = 0x30u;
+    voff = SJ_COMP_LIN_VOFF_PAUSE_UPDATE;
   } else {
-    /* Normal gameplay mode (0x1b26f0..0x1b2783): [m+0x48..0x50], vtbl[0x18] (30/42 noop!). */
-    cl_it  = *(void ***)(m + 0x48);
-    cl_end = *(void ***)(m + 0x50);
+    cl_it  = sj_abi_vec_begin(m, SJ_EM_OFF_UPDATE_LISTS_BEGIN);
+    cl_end = sj_abi_vec_end(m, SJ_EM_OFF_UPDATE_LISTS_END);
     noop_fn = (void *)(g_opt_pie + DST_OFF_COMP_UPD_NOOP);
-    voff = 0x18u;
+    voff = SJ_COMP_LIN_VOFF_UPDATE;
   }
   for (; cl_it < cl_end; cl_it++) {
     uint8_t *cl = (uint8_t *)(*cl_it);
-    void **beg = (cl[0x40] != 0u) ? *(void ***)(cl + 0x20) : *(void ***)(cl + 0x08);
-    void **end = (cl[0x40] != 0u) ? *(void ***)(cl + 0x28) : *(void ***)(cl + 0x10);
+    const SjGccVec *v = SJ_ABI_CPTR(
+        SjGccVec, cl,
+        (SJ_ABI_RD(uint8_t, cl, SJ_COMP_UPD_LIST_LIN_OFF_USE_AWAKE) != 0u)
+            ? SJ_COMP_UPD_LIST_LIN_OFF_AWAKE_VEC
+            : SJ_COMP_POOL_LIN_OFF_VEC);
+    void **beg = v->begin, **end = v->end;
     if (sj_em_complist_is_noop_vfn(beg, end, voff, noop_fn))
       continue;
     for (; beg < end; beg++) {
@@ -1150,7 +1178,7 @@ static void sj_em_update_hook(void *mgr, float dt)
     }
   }
   if (st == 1u || st == 2u)
-    m[SJ_EM_LIN_OFF_SLEEP_ON] = 1u;
+    SJ_ABI_WR(uint8_t, m, SJ_EM_OFF_SLEEP_ON, 1u);
 }
 
 static void sj_em_wall_update_hook(void *mgr, float dt)
@@ -1160,36 +1188,37 @@ static void sj_em_wall_update_hook(void *mgr, float dt)
     typedef void (*batch_wupd_fn)(float dt);
     typedef void (*check_slp_fn)(void *em);
     uint8_t *m = (uint8_t *)mgr;
-    uint8_t *sim = *(uint8_t **)(m + 0x10);
-    uint8_t *sim_state = sim ? *(uint8_t **)(sim + 0xe0) : NULL;
+    uint8_t *sim = (uint8_t *)sj_abi_rd_ptr(m, SJ_EM_OFF_SIM);
+    uint8_t *sim_state = sim ? (uint8_t *)sj_abi_rd_ptr(sim, SJ_SIM_OFF_GAME_PTR) : NULL;
     if (sim_state) {
-      uint32_t st = *(const uint32_t *)(sim_state + 0x38);
+      uint32_t st = SJ_ABI_RD(uint32_t, sim_state, SJ_GAME_LIN_OFF_RUN_STATE);
       if (st != 1u && st != 2u) {
-        void **cl_it  = *(void ***)(m + 0x30);
-        void **cl_end = *(void ***)(m + 0x38);
+        void **cl_it  = sj_abi_vec_begin(m, SJ_EM_OFF_WALL_UPDATE_LISTS_BEGIN);
+        void **cl_end = sj_abi_vec_end(m, SJ_EM_OFF_WALL_UPDATE_LISTS_END);
         void *noop_w = (void *)(g_opt_pie + DST_OFF_COMP_WALLUPD_NOOP);
         void *tr_w   = (void *)(g_opt_pie + DST_OFF_TRANSFORM_WALLUPD_FN);
-        m[SJ_EM_LIN_OFF_SLEEP_ON] = 0u;
+        SJ_ABI_WR(uint8_t, m, SJ_EM_OFF_SLEEP_ON, 0u);
         for (; cl_it < cl_end; cl_it++) {
           uint8_t *cl = (uint8_t *)(*cl_it);
+          const SjGccVec *v;
           void **beg, **end;
-          if (cl[0x40] != 0u) {
-            void *batch_fn = *(void **)(cl + 0x38);
+          if (SJ_ABI_RD(uint8_t, cl, SJ_COMP_UPD_LIST_LIN_OFF_USE_AWAKE) != 0u) {
+            void *batch_fn = sj_abi_rd_ptr(cl, SJ_COMP_UPD_LIST_LIN_OFF_BATCH_FN);
             if (batch_fn) {
               ((batch_wupd_fn)batch_fn)(dt);
               continue;
             }
-            beg = *(void ***)(cl + 0x20);
-            end = *(void ***)(cl + 0x28);
+            v = SJ_ABI_CPTR(SjGccVec, cl, SJ_COMP_UPD_LIST_LIN_OFF_AWAKE_VEC);
           } else {
-            beg = *(void ***)(cl + 0x08);
-            end = *(void ***)(cl + 0x10);
+            v = SJ_ABI_CPTR(SjGccVec, cl, SJ_COMP_POOL_LIN_OFF_VEC);
           }
-          if (sj_em_complist_is_noop_vfn(beg, end, 0x10u, noop_w))
+          beg = v->begin;
+          end = v->end;
+          if (sj_em_complist_is_noop_vfn(beg, end, SJ_COMP_LIN_VOFF_WALL_UPDATE, noop_w))
             continue;
           for (; beg < end; beg++) {
             uint8_t *c = (uint8_t *)(*beg);
-            void *fn = (*(void *const *const *)c)[0x10 / sizeof(void *)];
+            void *fn = (*(void *const *const *)c)[SJ_COMP_LIN_VOFF_WALL_UPDATE / sizeof(void *)];
             if (fn == noop_w)
               continue;
             if (fn == tr_w && sj_transform_wall_update_is_noop(c))
@@ -1197,7 +1226,7 @@ static void sj_em_wall_update_hook(void *mgr, float dt)
             ((comp_wupd_fn)fn)(c, dt);
           }
         }
-        m[SJ_EM_LIN_OFF_SLEEP_ON] = 1u;
+        SJ_ABI_WR(uint8_t, m, SJ_EM_OFF_SLEEP_ON, 1u);
       }
       ((check_slp_fn)(g_opt_pie + DST_OFF_EM_CHECK_SLEEPERS))(mgr);
       return;
@@ -1264,7 +1293,7 @@ static void sj_rm3_preser_on_rm_reset_r34(void)
 static void sj_rm3_preser_on_deref_r34(void *rep)
 {
   if (g_opt_opt75c_r34 && g_rm3_preser_state_r34.cnt > 0u && rep &&
-      ((const uint8_t *)rep)[0x178] != 0u) {
+      SJ_ABI_RD(uint8_t, rep, SJ_RAK_REPLICA3_LIN_OFF_FORCE_SEND) != 0u) {
     sj_rm3_preser_remove_r34(&g_rm3_preser_state_r34, rep);
   }
 }
@@ -1273,15 +1302,14 @@ static void sj_rm3_preser_on_deref_r34(void *rep)
 __attribute__((visibility("hidden"), used, noinline))
 void sj_rm3_clear_preser_r34(void *world_ptr)
 {
-  uint8_t *w = (uint8_t *)world_ptr;
-  if (!w) return;
+  if (!world_ptr) return;
   if (__builtin_expect(!g_opt_opt75c_r34, 0)) {
-    uint32_t n = *(const uint32_t *)(w + 0x18);
-    void *const *arr = *(void *const *const *)(w + 0x10);
+    uint32_t n = SJ_ABI_RD(uint32_t, world_ptr, SJ_RM3_WORLD_LIN_OFF_REPS_CNT);
+    void *const *arr = (void *const *)sj_abi_rd_ptr(world_ptr, SJ_RM3_WORLD_LIN_OFF_REPS_ARR);
     uint32_t i;
     for (i = 0u; i < n; i++) {
-      uint8_t *r = (uint8_t *)arr[i];
-      if (r) r[0x178] = 0u;
+      if (arr[i])
+        SJ_ABI_WR(uint8_t, arr[i], SJ_RAK_REPLICA3_LIN_OFF_FORCE_SEND, 0u);
     }
     g_rm3_preser_state_r34.cnt = 0u;
     g_rm3_preser_state_r34.any_set = 0;
@@ -1297,8 +1325,8 @@ void sj_rm3_clear_preser_r34(void *world_ptr)
   if (!g_rm3_preser_state_r34.any_set)
     return;
   {
-    uint32_t n = *(const uint32_t *)(w + 0x18);
-    void *const *arr = *(void *const *const *)(w + 0x10);
+    uint32_t n = SJ_ABI_RD(uint32_t, world_ptr, SJ_RM3_WORLD_LIN_OFF_REPS_CNT);
+    void *const *arr = (void *const *)sj_abi_rd_ptr(world_ptr, SJ_RM3_WORLD_LIN_OFF_REPS_ARR);
     (void)sj_rm3_preser_drain_r34(&g_rm3_preser_state_r34, arr, n);
   }
 }
@@ -1311,21 +1339,21 @@ static int sj_rm3_send_serialize_hook(void *conn, void *lsr, void *sp,
                                       uint64_t a4, int a5, void *rm3, uint64_t a7)
 {
   uint8_t *rep_raw = lsr ? *(uint8_t *const *)lsr : NULL;
-  int was_preser;
-  int rc;
+  int was_preser, rc;
   if (g_opt_rm3_serialize_fast && lsr && sp) {
     uint8_t *rep = rep_raw;
-    if (rep && *(void *const *)rep == (void *)(g_opt_pie + DST_OFF_NETCOMP_VTBL + 0x150UL)) {
-      uint8_t *net = rep - 0x20;
+    if (rep && *(void *const *)rep ==
+            (void *)(g_opt_pie + DST_OFF_NETCOMP_VTBL + SJ_NETCOMP_LIN_VTBL_OFF_REPLICA3)) {
+      uint8_t *net = rep - SJ_NETCOMP_OFF_REPLICA_SUBOBJ;
       const uint8_t *nm = *(const uint8_t *const *)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
-      const uint8_t *ent = *(const uint8_t *const *)(net + 0x18);
-      int has_nid = (*(const uint64_t *)(rep + 0x08) != UINT64_MAX);
-      int force_send = (rep[0x178] != 0u);
-      int is_initial = (*(const uint64_t *)((const uint8_t *)sp + 0x150) == 0ULL);
-      int nm_sd = (!nm || nm[0x2d0] != 0u);
-      int ent_inv = (!ent || ent[0x1f4] != 0u);
-      uint32_t last_mode = *(const uint32_t *)(net + 0x308);
-      uint32_t bs_bits = *(const uint32_t *)(net + 0x1e8);
+      const uint8_t *ent = (const uint8_t *)sj_abi_rd_ptr(net, SJ_NETCOMP_OFF_OWNER_ENT);
+      int has_nid = (SJ_ABI_RD(uint64_t, rep, SJ_RAK_REPLICA3_LIN_OFF_NETID) != UINT64_MAX);
+      int force_send = (SJ_ABI_RD(uint8_t, rep, SJ_RAK_REPLICA3_LIN_OFF_FORCE_SEND) != 0u);
+      int is_initial = (SJ_ABI_RD(uint64_t, sp, SJ_RAK_SERPARAM_LIN_OFF_WHEN_LAST_SER) == 0ULL);
+      int nm_sd = (!nm || SJ_ABI_RD(uint8_t, nm, SJ_NM_LIN_OFF_SHUTTING_DOWN) != 0u);
+      int ent_inv = (!ent || SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_RETIRED) != 0u);
+      uint32_t last_mode = SJ_ABI_RD(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE);
+      uint32_t bs_bits = SJ_ABI_RD(uint32_t, net, SJ_NETCOMP_OFF_BITSTREAM + SJ_RAK_BS_LIN_OFF_BITS_USED);
       int all_clean = 0;
       if (last_mode == 0u && bs_bits == 0u && has_nid && !force_send &&
           !is_initial && !nm_sd && !ent_inv) {
@@ -1336,24 +1364,23 @@ static int sj_rm3_send_serialize_hook(void *conn, void *lsr, void *sp,
                                                nm_sd, ent_inv, last_mode, bs_bits,
                                                all_clean);
         if (dec == 1)
-          return 1; /* Already serialized clean this tick -> RM3SR_DO_NOT_SERIALIZE */
+          return 1;
         if (dec == 2) {
-          *(uint32_t *)(net + 0x308) = 2u;
-          return 1; /* Proven 0 bits written -> mark mode=2 & skip! */
+          SJ_ABI_WR(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE, 2u);
+          return 1;
         }
       }
     }
   }
-  was_preser = (rep_raw && rep_raw[0x178] != 0u) ? 1 : 0;
+  was_preser = (rep_raw && SJ_ABI_RD(uint8_t, rep_raw, SJ_RAK_REPLICA3_LIN_OFF_FORCE_SEND) != 0u) ? 1 : 0;
   rc = g_orig_rm3_send_serialize(conn, lsr, sp, a4, a5, rm3, a7);
-  if (g_opt_opt75c_r34 && rep_raw && !was_preser && rep_raw[0x178] != 0u)
+  if (g_opt_opt75c_r34 && rep_raw && !was_preser &&
+      SJ_ABI_RD(uint8_t, rep_raw, SJ_RAK_REPLICA3_LIN_OFF_FORCE_SEND) != 0u)
     sj_rm3_preser_record_r34(&g_rm3_preser_state_r34, rep_raw);
   return rc;
 }
 
-/* Opt 63D: Fast cNetworkComponent::PostSerialize (vtbl[0xa8] = 0xe3910 -> 0xe3830).
-   Eliminates component vtbl[0x88]/vtbl[0xb0] loops on clean components, skips
-   cEntity::PostSerialize when clean, and inlines BitStream::Reset (0x2ecde0). */
+/* Opt 63D: Fast cNetworkComponent::PostSerialize (vtbl[0xa8] = 0xe3910 -> 0xe3830). */
 typedef void (*netcomp_postser_fn)(void *rep);
 static netcomp_postser_fn g_orig_netcomp_postser = NULL;
 
@@ -1369,29 +1396,32 @@ static void sj_netcomp_post_serialize_hook(void *rep)
     return;
   }
   {
-    uint8_t *net = (uint8_t *)rep - 0x20;
+    uint8_t *net = (uint8_t *)rep - SJ_NETCOMP_OFF_REPLICA_SUBOBJ;
     const uint8_t *nm = *(const uint8_t *const *)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
     uint8_t *ent;
-    if (!nm || nm[0x2d0] != 0u)
+    uint8_t *bs;
+    if (!nm || SJ_ABI_RD(uint8_t, nm, SJ_NM_LIN_OFF_SHUTTING_DOWN) != 0u)
       return;
-    ent = *(uint8_t **)(net + 0x18);
-    if (!ent || ent[0x1f4] != 0u)
+    ent = (uint8_t *)sj_abi_rd_ptr(net, SJ_NETCOMP_OFF_OWNER_ENT);
+    if (!ent || SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_RETIRED) != 0u)
       return;
-    /* Opt 71E-1: O(1) clean PostSerialize skip when incremental sync wrote 0 bits
-       and entity tags/NetVars are clean! */
+    bs = SJ_ABI_PTR(uint8_t, net, SJ_NETCOMP_OFF_BITSTREAM);
+    /* Opt 71E-1: O(1) clean PostSerialize skip preserving RM3 0x1a9 = 0x02 re-arm! */
     if (g_opt_rm3_full_r28 &&
-        sj_netcomp_postser_can_skip_clean_r28(*(const uint32_t *)(net + 0x308),
-                                              *(const uint32_t *)(net + 0x1e8),
-                                              ent[0x168], sj_ent_pending_flags(ent))) {
-      ent[0x1a9] = 0x02u;
-      *(uint32_t *)(net + 0x308) = 0u;
-      *(uint32_t *)(net + 0x1e8) = 0u;
-      *(uint32_t *)(net + 0x1f0) = 0u;
+        sj_netcomp_postser_can_skip_clean_r28(
+            SJ_ABI_RD(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE),
+            SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED),
+            SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_TAGS_DIRTY),
+            sj_ent_pending_flags(ent))) {
+      SJ_ABI_WR(uint8_t, ent, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
+      SJ_ABI_WR(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE, 0u);
+      SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED, 0u);
+      SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_READ_OFF, 0u);
       return;
     }
     {
-      void **cbeg = *(void ***)(ent + 0xd0);
-      void **cend = *(void ***)(ent + 0xd8);
+      void **cbeg = sj_abi_vec_begin(ent, SJ_ENT_OFF_COMPS_BEGIN);
+      void **cend = sj_abi_vec_end(ent, SJ_ENT_OFF_COMPS_END);
       for (; cbeg < cend; cbeg++) {
         uint8_t *comp = (uint8_t *)(*cbeg);
         if (g_opt_rm3_ser_v3) {
@@ -1402,31 +1432,27 @@ static void sj_netcomp_post_serialize_hook(void *rep)
         }
         {
           void *const *vtbl = *(void *const *const *)comp;
-          void *net_if = ((comp_getnet_fn)vtbl[0x88 / sizeof(void *)])(comp);
+          void *net_if = ((comp_getnet_fn)vtbl[SJ_COMP_LIN_VSLOT_GET_NET_IF])(comp);
           if (net_if) {
             void *const *nvtbl = *(void *const *const *)net_if;
-            ((comp_postser_fn)nvtbl[0xb0 / sizeof(void *)])(net_if);
+            ((comp_postser_fn)nvtbl[SJ_NETIF_LIN_VSLOT_POST_SERIALIZE])(net_if);
           }
         }
       }
     }
-    if (ent[0x168] != 0u || sj_ent_pending_flags(ent) != 0u)
+    if (SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_TAGS_DIRTY) != 0u || sj_ent_pending_flags(ent) != 0u)
       ((ent_postser_fn)(g_opt_pie + DST_OFF_ENT_POST_SERIALIZE))(ent);
     else
-      ent[0x1a9] = 0x02u;
-    if (*(uint32_t *)(net + 0x308) != 0u) {
-      *(uint32_t *)(net + 0x308) = 0u;
-      /* Exact inline BitStream::Reset (0x2ecde0): numberOfBitsUsed=0, readOffset=0. */
-      *(uint32_t *)(net + 0x1e8) = 0u;
-      *(uint32_t *)(net + 0x1f0) = 0u;
+      SJ_ABI_WR(uint8_t, ent, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
+    if (SJ_ABI_RD(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE) != 0u) {
+      SJ_ABI_WR(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE, 0u);
+      SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED, 0u);
+      SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_READ_OFF, 0u);
     }
   }
 }
 
-/* Opt 67A: Fast cNetworkComponent::Serialize (0xe3a50) for incremental sync
-   (is_initial == 0 && last_mode == 0). Eliminates virtual GetNetworkInterface /
-   Uses32BitSize / Serialize calls & BitStream writes on clean components and
-   defers/drops trailing zero-length headers! */
+/* Opt 67A: Fast cNetworkComponent::Serialize (0xe3a50) for incremental & full sync. */
 typedef int (*netcomp_ser_impl_fn)(void *net, void *sp);
 static netcomp_ser_impl_fn g_orig_netcomp_serialize = NULL;
 
@@ -1434,11 +1460,11 @@ static inline void sj_bs_write_aligned_zeros(uint8_t *bs, uint32_t nbytes)
 {
   typedef void (*bs_write_bits_fn)(void *bs, const uint8_t *in, uint32_t bits, uint8_t right_align);
   static const uint8_t k_zeros[4] = { 0u, 0u, 0u, 0u };
-  uint32_t bits = (*(uint32_t *)(bs + 0x00) + 7u) & ~7u;
-  uint32_t alloc = *(const uint32_t *)(bs + 0x04);
-  uint8_t *data = *(uint8_t **)(bs + 0x10);
+  uint32_t bits = (SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED) + 7u) & ~7u;
+  uint32_t alloc = SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_ALLOC);
+  uint8_t *data = (uint8_t *)sj_abi_rd_ptr(bs, SJ_RAK_BS_LIN_OFF_DATA);
   uint32_t nbits = nbytes << 3;
-  *(uint32_t *)(bs + 0x00) = bits;
+  SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED, bits);
   if (data && bits + nbits <= alloc) {
     uint8_t *dst = data + (bits >> 3);
     dst[0] = 0u;
@@ -1447,7 +1473,7 @@ static inline void sj_bs_write_aligned_zeros(uint8_t *bs, uint32_t nbytes)
       dst[2] = 0u;
       dst[3] = 0u;
     }
-    *(uint32_t *)(bs + 0x00) = bits + nbits;
+    SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED, bits + nbits);
   } else {
     ((bs_write_bits_fn)(g_opt_pie + DST_OFF_BS_WRITE_BITS))(bs, k_zeros, nbits, 1u);
   }
@@ -1474,58 +1500,55 @@ static int sj_netcomp_serialize_hook(void *net_ptr, void *sp_ptr)
   if (!g_opt_rm3_ser_v3 || !net || !sp)
     return g_orig_netcomp_serialize(net_ptr, sp_ptr);
 
-  /* Opt 71E-2: Also accelerate initial full-sync (whenLastSerialized == 0)
-     when g_opt_rm3_full_r28 is enabled (skips 32/44 non-networked components
-     and uses inline length header backpatching!). */
-  is_initial = (*(const uint64_t *)(sp + 0x150) == 0ULL) ? 1 : 0;
+  bs = SJ_ABI_PTR(uint8_t, net, SJ_NETCOMP_OFF_BITSTREAM);
+  is_initial = (SJ_ABI_RD(uint64_t, sp, SJ_RAK_SERPARAM_LIN_OFF_WHEN_LAST_SER) == 0ULL) ? 1 : 0;
   if ((is_initial && !g_opt_rm3_full_r28) ||
-      *(const uint32_t *)(net + 0x308) != 0u ||
-      *(const uint32_t *)(net + 0x1e8) != 0u ||
+      SJ_ABI_RD(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE) != 0u ||
+      SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED) != 0u ||
       *(const uint8_t *)(g_opt_pie + DST_OFF_BS_NETORDER_GUARD) == 0u) {
     return g_orig_netcomp_serialize(net_ptr, sp_ptr);
   }
 
   nm = *(const uint8_t *const *)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
-  if (!nm || nm[0x2d0] != 0u)
+  if (!nm || SJ_ABI_RD(uint8_t, nm, SJ_NM_LIN_OFF_SHUTTING_DOWN) != 0u)
     return 5; /* RM3SR_DO_NOT_SERIALIZE */
 
-  ent = *(uint8_t **)(net + 0x18);
+  ent = (uint8_t *)sj_abi_rd_ptr(net, SJ_NETCOMP_OFF_OWNER_ENT);
   if (!ent)
     return g_orig_netcomp_serialize(net_ptr, sp_ptr);
 
   is_net_order = (*(const uint8_t *)(g_opt_pie + DST_OFF_BS_NETORDER_FLAG) != 0u) ? 1 : 0;
-  bs = net + 0x1e8;
-  *(uint32_t *)(net + 0x308) = is_initial ? 1u : 2u; /* 1=initial, 2=incremental */
+  SJ_ABI_WR(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE, is_initial ? 1u : 2u);
 
   /* 1. Entity tags & NetVars section (16-bit header). */
-  if (!is_initial && ent[0x168] == 0u && (sj_ent_pending_flags(ent) & 0xfeu) == 0u) {
+  if (!is_initial && SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_TAGS_DIRTY) == 0u &&
+      (sj_ent_pending_flags(ent) & 0xfeu) == 0u) {
     pending_hdrs[n_pending++] = 0u;
   } else {
     uint32_t hdr_pos = 0u, bits_before, bits_after;
     sj_bs_write_aligned_zeros(bs, 2u);
-    bits_before = *(const uint32_t *)(bs + 0x00);
+    bits_before = SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED);
     ((ent_ser_fn)(g_opt_pie + DST_OFF_ENT_SERIALIZE_FN))(ent, bs, (uint8_t)is_initial);
-    bits_after = *(const uint32_t *)(bs + 0x00);
+    bits_after = SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED);
     if (bits_after != bits_before) {
       uint32_t delta = bits_after - bits_before;
       if (delta <= 0xffffu) {
-        sj_rm3_bitstream_write_len_hdr(*(uint8_t **)(bs + 0x10), hdr_pos, delta, 0, is_net_order);
+        sj_rm3_bitstream_write_len_hdr((uint8_t *)sj_abi_rd_ptr(bs, SJ_RAK_BS_LIN_OFF_DATA),
+                                       hdr_pos, delta, 0, is_net_order);
         last_nonzero_bits = bits_after;
       } else {
-        /* Rare >64Kbit overflow: rewind exactly like stock 0xe3bbe. */
-        *(uint32_t *)(bs + 0x00) = bits_before;
+        SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED, bits_before);
       }
     }
   }
 
-  /* 2. Component loop: skip non-networked, defer clean networked headers (incremental only),
-        serialize dirty/initial networked components with inline length backpatch. */
-  cbeg = *(void ***)(ent + 0xd0);
-  cend = *(void ***)(ent + 0xd8);
+  /* 2. Component loop */
+  cbeg = sj_abi_vec_begin(ent, SJ_ENT_OFF_COMPS_BEGIN);
+  cend = sj_abi_vec_end(ent, SJ_ENT_OFF_COMPS_END);
   for (; cbeg < cend; cbeg++) {
     uint8_t *comp = (uint8_t *)(*cbeg);
     void *const *vtbl = *(void *const *const *)comp;
-    void *getnet = vtbl[0x88 / sizeof(void *)];
+    void *getnet = vtbl[SJ_COMP_LIN_VSLOT_GET_NET_IF];
     if (getnet == (void *)(g_opt_pie + DST_OFF_COMP_GETNET_NULL))
       continue;
     if (!is_initial && sj_netcomp_comp_is_clean_r20(comp, g_opt_pie)) {
@@ -1541,7 +1564,6 @@ static int sj_netcomp_serialize_hook(void *net_ptr, void *sp_ptr)
         continue;
       }
     }
-    /* Dirty/initial or unknown networked component: resolve net_if & flush pending zero headers. */
     {
       uint8_t *net_if = (getnet == (void *)(g_opt_pie + DST_OFF_COMP_GETNET_SELF))
           ? comp
@@ -1556,27 +1578,23 @@ static int sj_netcomp_serialize_hook(void *net_ptr, void *sp_ptr)
       }
       {
         void *const *nvtbl = *(void *const *const *)net_if;
-        void *u32_fn = nvtbl[0x98 / sizeof(void *)];
-        int is32;
-        uint32_t hdr_pos, bits_before, bits_after;
-        if (u32_fn == (void *)(g_opt_pie + DST_OFF_COMP_USES32_FALSE))
-          is32 = 0;
-        else if (u32_fn == (void *)(g_opt_pie + DST_OFF_COMP_USES32_TRUE))
-          is32 = 1;
-        else
-          is32 = (((comp_uses32_fn)u32_fn)(net_if) != 0u) ? 1 : 0;
-        hdr_pos = (*(const uint32_t *)(bs + 0x00) + 7u) & ~7u;
+        void *u32_fn = nvtbl[SJ_NETIF_LIN_VSLOT_USES_U32_SIZE];
+        int is32 = (u32_fn == (void *)(g_opt_pie + DST_OFF_COMP_USES32_FALSE)) ? 0
+                 : (u32_fn == (void *)(g_opt_pie + DST_OFF_COMP_USES32_TRUE))  ? 1
+                 : ((((comp_uses32_fn)u32_fn)(net_if) != 0u) ? 1 : 0);
+        uint32_t hdr_pos = (SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED) + 7u) & ~7u;
+        uint32_t bits_before, bits_after;
         sj_bs_write_aligned_zeros(bs, is32 ? 4u : 2u);
-        bits_before = *(const uint32_t *)(bs + 0x00);
-        ((comp_ser_fn)nvtbl[0xa0 / sizeof(void *)])(net_if, bs, (uint8_t)is_initial);
-        bits_after = *(const uint32_t *)(bs + 0x00);
+        bits_before = SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED);
+        ((comp_ser_fn)nvtbl[SJ_NETIF_LIN_VSLOT_SERIALIZE])(net_if, bs, (uint8_t)is_initial);
+        bits_after = SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED);
         if (bits_after != bits_before) {
           uint32_t delta = bits_after - bits_before;
           if (!is32 && delta > 0xffffu) {
-            *(uint32_t *)(bs + 0x00) = bits_before;
+            SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED, bits_before);
           } else {
-            sj_rm3_bitstream_write_len_hdr(*(uint8_t **)(bs + 0x10), hdr_pos,
-                                           delta, is32, is_net_order);
+            sj_rm3_bitstream_write_len_hdr((uint8_t *)sj_abi_rd_ptr(bs, SJ_RAK_BS_LIN_OFF_DATA),
+                                           hdr_pos, delta, is32, is_net_order);
             last_nonzero_bits = bits_after;
           }
         }
@@ -1584,16 +1602,15 @@ static int sj_netcomp_serialize_hook(void *net_ptr, void *sp_ptr)
     }
   }
 
-  /* 3. Trim all trailing zero-length headers (pending_hdrs never written!). */
-  *(uint32_t *)(bs + 0x00) = last_nonzero_bits;
+  /* 3. Trim all trailing zero-length headers. */
+  SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED, last_nonzero_bits);
   if (last_nonzero_bits == 0u)
     return 5; /* RM3SR_DO_NOT_SERIALIZE */
 
-  /* Exact match to 0xe3d78..0xe3da7: copy cached BitStream into sp->outputBitstream[0]. */
   ((bs_write_bits_fn)(g_opt_pie + DST_OFF_BS_WRITE_BITS))(
-      sp, *(const uint8_t *const *)(bs + 0x10), last_nonzero_bits, 0u);
-  *(uint32_t *)(sp + 0x134) = 3u;
-  *(uint32_t *)(sp + 0x13c) = 0u;
+      sp, (const uint8_t *)sj_abi_rd_ptr(bs, SJ_RAK_BS_LIN_OFF_DATA), last_nonzero_bits, 0u);
+  SJ_ABI_WR(uint32_t, sp, SJ_RAK_SERPARAM_LIN_OFF_RELIABILITY, 3u);
+  SJ_ABI_WR(uint32_t, sp, SJ_RAK_SERPARAM_LIN_OFF_ORDER_CHAN, 0u);
   return 1;
 }
 
@@ -1606,24 +1623,26 @@ static uint8_t sj_ent_serialize_tags_hook(void *ent_ptr, void *bs_ptr, uint8_t f
   typedef void (*bs_add_bits_realloc_fn)(void *bs, uint32_t bits_to_write);
   uint8_t *ent = (uint8_t *)ent_ptr;
   uint8_t *bs = (uint8_t *)bs_ptr;
+  const SjDstTagSet *ts;
   uint32_t n_cur, n_prev = 0u, bits_used, alloc_bits, need_bits;
   const uint32_t *cur, *prev_beg = NULL;
-  const uint8_t *prev_vec;
+  const SjGccVec *prev_vec;
   int has_prev_vec = 0, is_net_order, res;
 
   if (!g_opt_rm3_full_r28 || !ent || !bs ||
       *(const uint8_t *)(g_opt_pie + DST_OFF_BS_NETORDER_GUARD) == 0u)
     return g_orig_ent_serialize_tags(ent_ptr, bs_ptr, full_sync);
 
-  cur = *(const uint32_t *const *)(ent + 0x150);
-  n_cur = *(const uint32_t *)(ent + 0x160);
+  ts = SJ_ABI_CPTR(SjDstTagSet, ent, SJ_ENT_OFF_TAGSET);
+  cur = ts->data;
+  n_cur = ts->count;
   if (n_cur > 63u)
     return g_orig_ent_serialize_tags(ent_ptr, bs_ptr, full_sync);
 
-  prev_vec = *(const uint8_t *const *)(ent + 0x170);
+  prev_vec = (const SjGccVec *)sj_abi_rd_ptr(ent, SJ_ENT_LIN_OFF_PREV_SER_TAGS_VEC);
   if (prev_vec != NULL) {
-    const uint32_t *pb = *(const uint32_t *const *)(prev_vec + 0x00);
-    const uint32_t *pe = *(const uint32_t *const *)(prev_vec + 0x08);
+    const uint32_t *pb = (const uint32_t *)prev_vec->begin;
+    const uint32_t *pe = (const uint32_t *)prev_vec->end;
     has_prev_vec = 1;
     if (pb && pe >= pb) {
       size_t diff = (size_t)(pe - pb);
@@ -1634,39 +1653,39 @@ static uint8_t sj_ent_serialize_tags_hook(void *ent_ptr, void *bs_ptr, uint8_t f
     }
   }
 
-  bits_used = *(const uint32_t *)(bs + 0x00);
-  alloc_bits = *(const uint32_t *)(bs + 0x04);
+  bits_used = SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED);
+  alloc_bits = SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_ALLOC);
   need_bits = 8u + n_cur * 32u;
   if (bits_used + need_bits > alloc_bits) {
     ((bs_add_bits_realloc_fn)(g_opt_pie + DST_OFF_BS_ADD_BITS_REALLOC_FN))(bs, need_bits);
-    alloc_bits = *(const uint32_t *)(bs + 0x04);
+    alloc_bits = SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_ALLOC);
   }
   is_net_order = (*(const uint8_t *)(g_opt_pie + DST_OFF_BS_NETORDER_FLAG) != 0u) ? 1 : 0;
   res = sj_ent_serialize_tags_encode_r28(
       cur, n_cur, prev_beg, n_prev, has_prev_vec,
-      ent[0x168], (uint8_t)(ent[0x1a8] & 1u), full_sync, is_net_order,
-      *(uint8_t **)(bs + 0x10), alloc_bits, &bits_used);
+      SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_TAGS_DIRTY),
+      (uint8_t)(SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_NV_EVER_DIRTY) & 1u),
+      full_sync, is_net_order,
+      (uint8_t *)sj_abi_rd_ptr(bs, SJ_RAK_BS_LIN_OFF_DATA), alloc_bits, &bits_used);
   if (res < 0)
     return g_orig_ent_serialize_tags(ent_ptr, bs_ptr, full_sync);
-  *(uint32_t *)(bs + 0x00) = bits_used;
+  SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED, bits_used);
   return (uint8_t)res;
 }
 
-/* Opt 71E-4: Fast BitStream::Write(BitStream*) wrapper for SendSerializeIfChanged
-   (4 rel32 call sites: 0x30bd42, 0x30bdcc, 0x30be21, 0x30be90). */
+/* Opt 71E-4: Fast BitStream::Write(BitStream*) wrapper for SendSerializeIfChanged */
 static void sj_bs_write_bs_fast_r28(void *dst_ptr, void *src_ptr)
 {
   typedef void (*bs_write_bs_fn)(void *dst, void *src);
   if (g_opt_rm3_full_r28 && dst_ptr && src_ptr) {
-    uint8_t *dst = (uint8_t *)dst_ptr;
-    uint8_t *src = (uint8_t *)src_ptr;
-    if (sj_bs_fast_copy_reset_r28(*(uint8_t **)(dst + 0x10),
-                                  *(const uint32_t *)(dst + 0x04),
-                                  (uint32_t *)(dst + 0x00),
-                                  (uint32_t *)(dst + 0x08),
-                                  *(const uint8_t *const *)(src + 0x10),
-                                  *(const uint32_t *)(src + 0x00),
-                                  (uint32_t *)(src + 0x08))) {
+    if (sj_bs_fast_copy_reset_r28(
+            (uint8_t *)sj_abi_rd_ptr(dst_ptr, SJ_RAK_BS_LIN_OFF_DATA),
+            SJ_ABI_RD(uint32_t, dst_ptr, SJ_RAK_BS_LIN_OFF_BITS_ALLOC),
+            SJ_ABI_PTR(uint32_t, dst_ptr, SJ_RAK_BS_LIN_OFF_BITS_USED),
+            SJ_ABI_PTR(uint32_t, dst_ptr, SJ_RAK_BS_LIN_OFF_READ_OFF),
+            (const uint8_t *)sj_abi_rd_ptr(src_ptr, SJ_RAK_BS_LIN_OFF_DATA),
+            SJ_ABI_RD(uint32_t, src_ptr, SJ_RAK_BS_LIN_OFF_BITS_USED),
+            SJ_ABI_PTR(uint32_t, src_ptr, SJ_RAK_BS_LIN_OFF_READ_OFF))) {
       return;
     }
   }
@@ -1698,13 +1717,14 @@ static int install_opt_rm3_serialize_fast(void)
   static const uint8_t p_u32_true[10] = {
     0xf3,0x0f,0x1e,0xfa, 0xb8,0x01,0x00,0x00,0x00,0xc3
   };
+  const uintptr_t rep3_vtbl = DST_OFF_NETCOMP_VTBL + SJ_NETCOMP_LIN_VTBL_OFF_REPLICA3;
   void *o_ssic = NULL;
   int ok = 0;
-  if (!opt_verify_vtable_slot(DST_OFF_NETCOMP_VTBL + 0x150UL + 0x20UL,
+  if (!opt_verify_vtable_slot(rep3_vtbl + SJ_REPLICA3_LIN_VOFF_GET_NETID,
                               DST_OFF_RM3_NETCOMP_GETNID, "rm3_nc_getnid") ||
-      !opt_verify_vtable_slot(DST_OFF_NETCOMP_VTBL + 0x150UL + 0xa0UL,
+      !opt_verify_vtable_slot(rep3_vtbl + SJ_REPLICA3_LIN_VOFF_QUERY_SER,
                               DST_OFF_RM3_NETCOMP_QSER, "rm3_nc_qser") ||
-      !opt_verify_vtable_slot(DST_OFF_NETCOMP_VTBL + 0x150UL + 0xb0UL,
+      !opt_verify_vtable_slot(rep3_vtbl + SJ_REPLICA3_LIN_VOFF_SERIALIZE,
                               DST_OFF_RM3_NETCOMP_SER, "rm3_nc_ser") ||
       !opt_verify_bytes(DST_OFF_COMP_GETNET_NULL, p_getnet_null, sizeof(p_getnet_null), "comp_getnet_null") ||
       !opt_verify_bytes(DST_OFF_COMP_GETNET_SELF, p_getnet_self, sizeof(p_getnet_self), "comp_getnet_self"))
@@ -1718,12 +1738,12 @@ static int install_opt_rm3_serialize_fast(void)
   }
   /* Opt 63D: Patch cNetworkComponent::Replica3 PostSerialize vtable slot [0xa8]. */
   if (g_opt_rm3_ser_v2 &&
-      opt_verify_vtable_slot(DST_OFF_NETCOMP_VTBL + 0x150UL + 0xa8UL,
+      opt_verify_vtable_slot(rep3_vtbl + SJ_REPLICA3_LIN_VOFF_POST_SER,
                              DST_OFF_RM3_NETCOMP_POSTSER, "rm3_nc_postser") &&
       opt_verify_bytes(DST_OFF_RM3_NETCOMP_POSTSER, p_nc_postser,
                        sizeof(p_nc_postser), "rm3_nc_postser_thunk")) {
     void *o_postser = NULL;
-    if (opt_patch_vtable_slot(DST_OFF_NETCOMP_VTBL + 0x150UL + 0xa8UL,
+    if (opt_patch_vtable_slot(rep3_vtbl + SJ_REPLICA3_LIN_VOFF_POST_SER,
                               DST_OFF_RM3_NETCOMP_POSTSER,
                               (void *)sj_netcomp_post_serialize_hook,
                               &o_postser, "rm3_nc_postser_r20")) {

@@ -1,6 +1,74 @@
+#include "../sj_dst_abi.h"
+
 /* =========================================================================
 ** Opt 14: cSimulation::FixedUpdate 1-Sim-Tick / 60Hz-Frame Backlog Pacing
 ** ========================================================================= */
+
+/* Linux cSimulation::FixedUpdate (0x1a2b50) internal pause/step/acc & NetworkManager flags */
+#define SJ_SIM_LIN_OFF_STEP_ONCE            0x079u /* uint8_t (after SJ_SIM_LIN_OFF_PAUSED 0x78) */
+#define SJ_SIM_LIN_OFF_STEP_PENDING         0x07au /* uint8_t */
+#define SJ_SIM_LIN_OFF_SIM_ACC              0x2a0u /* float (before SJ_SIM_LIN_OFF_FIXED_SIM_ACC 0x2a4) */
+#define SJ_SIM_LIN_OFF_RESET_PENDING        0x2b8u /* uint8_t */
+#define SJ_NM_LIN_OFF_REPLICA_MGR           0x250u /* ReplicaManager3* (NetworkManager+0x250) */
+#define SJ_NM_LIN_OFF_IS_SERVER             0x2d1u /* uint8_t (NetworkManager+0x2d1) */
+#define SJ_NM_LIN_OFF_LOADING_MAP           0x1a48u /* uint8_t (0x1a2b50: cmpb $0, 0x1a48(%rax)) */
+
+/* Base cComponent & cComponentList/Pool ABI (verified at 0x1b3340, 0x1b5870, 0x1b99f8, 0x1b9cb0) */
+#define SJ_COMP_LIN_OFF_IN_AWAKE            0x08u /* uint8_t (0x1b3340: cmpb $0, 0x8(%rsi)) */
+#define SJ_COMP_LIN_OFF_AWAKE_VEC           0x10u /* SjGccVec* pool awake vector */
+#define SJ_COMP_LIN_OFF_OWNER_ENT           0x18u /* cEntity* (matches SJ_*_LIN_OFF_OWNER_ENT) */
+#define SJ_COMP_LIN_VSLOT_GET_TYPE_ID       7u    /* vtbl[7]: uint32_t GetTypeID() const */
+#define SJ_COMP_LIN_VSLOT_POSTFLUSH         9u    /* vtbl[9]: void PostFlush() (0x1a9d90) */
+#define SJ_COMP_POOL_LIN_OFF_VEC            0x08u /* SjGccVec after uint32_t type_id + 4B pad */
+#define SJ_COMP_ALLOC_LIN_VSLOT_FREE        3u    /* vtbl[3]: cComponentAllocator::Free */
+#define SJ_ITANIUM_VTBL_OFF_DTOR_D1         0x00u /* Itanium ABI complete-object destructor slot */
+#define SJ_ITANIUM_VTBL_OFF_DTOR_D0         0x08u /* Itanium ABI deleting destructor slot */
+
+/* Internal cEntity & cEntityManager lifecycle fields not in 19-class top-level meta.inc */
+#define SJ_ENT_LIN_OFF_FLUSHED              0x1aau /* uint8_t cEntity::mFlushed (0x1a9d90: movb $1, 0x1aa) */
+#define SJ_ENT_LIN_OFF_AWAKE_SH_NODE        0x1d0u /* void* key in em->mAwakeSpatialHash (0x1b9ac0) */
+#define SJ_EM_LIN_OFF_COMP_POOLS_VEC        0x018u /* SjGccVec<cComponentPool*> (0x1b9cb0) */
+#define SJ_EM_LIN_OFF_PENDING_REM_BEGIN     0x0c0u /* void** mPendingRemoval.begin (0x1b9a93) */
+#define SJ_EM_LIN_OFF_PENDING_REM_END       0x0c8u /* void** mPendingRemoval.end (0x1b9a93) */
+
+/* RakNet Replica3 / RM3World / DataStructures::List Linux x64 ABI (0x30d8f0, 0x30c7f0) */
+#define SJ_RAK_REPLICA3_LIN_OFF_NIDM        0x010u /* NetworkIDObject::networkIDManager */
+#define SJ_RAK_REPLICA3_LIN_OFF_RM3         0x048u /* Replica3::replicaManager (0x30d910: [rdi+0x48]) */
+#define SJ_RM3_LIN_OFF_WORLDS               0x088u /* ReplicaManager3::worlds[worldId] */
+#define SJ_RM3_LIN_OFF_PEND_VIS_MAPS        0x08a8u /* per-slot 0x28B pending OrderedList */
+#define SJ_RM3_LIN_OFF_CONS_VIS_MAPS        0x12a8u /* per-slot 0x28B constructed OrderedList */
+#define SJ_RM3_LIN_OFF_ALR_VIS_MAPS         0x1ca8u /* per-slot 0x28B already-serialized OrderedList */
+#define SJ_RM3_VIS_MAP_STRIDE               0x028u
+#define SJ_RM3_WORLD_LIN_OFF_CONNS_ARR      0x00u
+#define SJ_RM3_WORLD_LIN_OFF_CONNS_CNT      0x08u
+#define SJ_RM3_WORLD_LIN_OFF_REPS_ARR       0x10u
+#define SJ_RM3_WORLD_LIN_OFF_REPS_CNT       0x18u
+#define SJ_RAK_LIST_LIN_OFF_ARR             0x00u
+#define SJ_RAK_LIST_LIN_OFF_SIZE            0x08u
+
+/* SpatialHash std::map<void*, uint64_t> RB-tree node (48B = 0x30, slabbed in Opt 70B-2) */
+typedef struct SjGccShMapNode {
+  SjGccRbNode rb;       /* +0x00..+0x1f */
+  void       *key;      /* +0x20 */
+  uint64_t    cell_key; /* +0x28 ((uint64_t)cz << 32 | (uint32_t)cx) */
+} SjGccShMapNode;
+
+_Static_assert(sizeof(SjGccShMapNode) == 0x30, "SjGccShMapNode must be 0x30 bytes");
+_Static_assert(offsetof(SjGccShMapNode, key) == 0x20, "SjGccShMapNode.key offset");
+_Static_assert(offsetof(SjGccShMapNode, cell_key) == 0x28, "SjGccShMapNode.cell_key offset");
+
+/* cEntityManager::mFactories sorted 24-byte entry (SJ_EM_LIN_OFF_FACTORIES_BEGIN..END) */
+typedef struct SjEmFactoryEntry {
+  uint32_t type_id; /* +0x00 */
+  uint32_t pad04;   /* +0x04 */
+  void    *meta;    /* +0x08 */
+  void    *factory; /* +0x10 */
+} SjEmFactoryEntry;
+
+_Static_assert(sizeof(SjEmFactoryEntry) == 24, "SjEmFactoryEntry must be 24 bytes");
+_Static_assert(offsetof(SjEmFactoryEntry, factory) == 0x10, "SjEmFactoryEntry.factory offset");
+_Static_assert(SJ_EM_LIN_OFF_AWAKE_ENTS_BEGIN + offsetof(SjGccVec, end) ==
+               SJ_EM_LIN_OFF_AWAKE_ENTS_END, "mAwakeEntities SjGccVec layout");
 
 #ifndef STARVEJIT_OPT_UNIT_TEST
 typedef struct SjFixedUpdatePacer {
@@ -69,13 +137,15 @@ SJ_OPT_API float sj_fixed_update_pace(SjFixedUpdatePacer *pacer, void *sim,
 
 static uint8_t sj_fixed_update_hook(void *sim, float dt, uint8_t arg2)
 {
-  const uint8_t *s = (const uint8_t *)sim;
   const uint8_t *nm = *(const uint8_t *const *)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
-  int paused_or_reset = (s[0x78] != 0 || s[0x79] != 0 || s[0x7a] != 0 ||
-                         s[0x2b8] != 0 || (nm != NULL && nm[0x1a48] != 0));
-  float time_scale = *(const float *)(s + 0x74);
-  float sim_acc    = *(const float *)(s + 0x2a0);
-  float static_acc = *(const float *)(s + 0x2a4);
+  int paused_or_reset = (SJ_ABI_RD(uint8_t, sim, SJ_SIM_OFF_PAUSED) != 0 ||
+                         SJ_ABI_RD(uint8_t, sim, SJ_SIM_LIN_OFF_STEP_ONCE) != 0 ||
+                         SJ_ABI_RD(uint8_t, sim, SJ_SIM_LIN_OFF_STEP_PENDING) != 0 ||
+                         SJ_ABI_RD(uint8_t, sim, SJ_SIM_LIN_OFF_RESET_PENDING) != 0 ||
+                         (nm != NULL && SJ_ABI_RD(uint8_t, nm, SJ_NM_LIN_OFF_LOADING_MAP) != 0));
+  float time_scale = SJ_ABI_RD(float, sim, SJ_SIM_OFF_TIME_SCALE);
+  float sim_acc    = SJ_ABI_RD(float, sim, SJ_SIM_LIN_OFF_SIM_ACC);
+  float static_acc = SJ_ABI_RD(float, sim, SJ_SIM_OFF_FIXED_SIM_ACC);
   float paced_dt = sj_fixed_update_pace(&g_fixed_update_pacer, sim, dt,
                                         time_scale, sim_acc, static_acc,
                                         paused_or_reset);
@@ -440,23 +510,21 @@ static void sj_awake_on_em_clear(void *mgr)
 
 static int sj_awake_remove_hook(void *mgr, void *ent)
 {
-  uint8_t *m = (uint8_t *)mgr;
-  void **begin = *(void ***)(m + 0xf8);
-  void ***end_ptr = (void ***)(m + 0x100);
+  SjGccVec *awake_vec = SJ_ABI_PTR(SjGccVec, mgr, SJ_EM_LIN_OFF_AWAKE_ENTS_BEGIN);
   if (g_awake_idx.mgr != mgr) {
     sj_awake_idx_clear(&g_awake_idx);
     g_awake_idx.mgr = mgr;
   }
-  return sj_awake_idx_remove(&g_awake_idx, begin, end_ptr, ent);
+  return sj_awake_idx_remove(&g_awake_idx, awake_vec->begin, &awake_vec->end, ent);
 }
 
 static int sj_awake_add_hook(void *mgr, void *ent)
 {
   typedef void (*vec_realloc_ins_fn)(void *vec, void **pos, void **val_ptr);
-  uint8_t *m = (uint8_t *)mgr;
-  void **begin = *(void ***)(m + 0xf8);
-  void **end   = *(void ***)(m + 0x100);
-  void **cap   = *(void ***)(m + 0x108);
+  SjGccVec *awake_vec = SJ_ABI_PTR(SjGccVec, mgr, SJ_EM_LIN_OFF_AWAKE_ENTS_BEGIN);
+  void **begin = awake_vec->begin;
+  void **end   = awake_vec->end;
+  void **cap   = awake_vec->cap;
   size_t len = (end > begin) ? (size_t)(end - begin) : 0;
 
   if (g_awake_idx.mgr != mgr) {
@@ -465,17 +533,16 @@ static int sj_awake_add_hook(void *mgr, void *ent)
   }
   if (g_awake_idx.tracked_count != len)
     sj_awake_idx_rebuild(&g_awake_idx, (void *const *)begin, len);
-
   if (sj_awake_idx_contains(&g_awake_idx, (void *const *)begin, len, ent))
     return 0;
 
   if (end != cap) {
     *end = ent;
-    *(void ***)(m + 0x100) = end + 1;
+    awake_vec->end = end + 1;
   } else {
     void *tmp = ent;
     ((vec_realloc_ins_fn)(g_opt_pie + DST_OFF_DIRTY_NV_VEC_REALLOC))(
-        (void *)(m + 0xf8), end, &tmp);
+        (void *)awake_vec, end, &tmp);
   }
   sj_awake_idx_record_add(&g_awake_idx, ent, (uint32_t)len);
   return 1;
@@ -512,8 +579,8 @@ static int install_opt_awake_index(void)
        !opt_verify_bytes(DST_OFF_EM_CLEAR, p_clear, sizeof(p_clear), "em_clear")))
     return 0;
   if (!g_em_dtor_hooked &&
-      (!opt_verify_vtable_slot(DST_OFF_EM_VTBL + 0x00, DST_OFF_EM_DTOR, "em_dtor") ||
-       !opt_verify_vtable_slot(DST_OFF_EM_VTBL + 0x08, DST_OFF_EM_DEL_DTOR, "em_del_dtor")))
+      (!opt_verify_vtable_slot(DST_OFF_EM_VTBL + SJ_ITANIUM_VTBL_OFF_DTOR_D1, DST_OFF_EM_DTOR, "em_dtor") ||
+       !opt_verify_vtable_slot(DST_OFF_EM_VTBL + SJ_ITANIUM_VTBL_OFF_DTOR_D0, DST_OFF_EM_DEL_DTOR, "em_del_dtor")))
     return 0;
 
   st_sleep = opt_tramp_alloc(48);
@@ -600,24 +667,22 @@ static int install_opt_awake_index(void)
 SJ_OPT_API void sj_ent_post_flush_fast(void *ent, void *noop_fn)
 {
   typedef void (*comp_pf_fn)(void *comp);
-  uint8_t *e = (uint8_t *)ent;
-  void **it = *(void ***)(e + 0xd0);
-  void **end = *(void ***)(e + 0xd8);
+  void **it = sj_abi_vec_begin(ent, SJ_ENT_OFF_COMPS_BEGIN);
+  void **end = sj_abi_vec_end(ent, SJ_ENT_OFF_COMPS_END);
   while (it < end) {
     void *comp = *it++;
     void *fn;
     if (it < end) {
       __builtin_prefetch(*it, 0, 1);
-      if (it + 1 < end)
-        __builtin_prefetch(*(it + 1), 0, 1);
+      if (it + 1 < end) __builtin_prefetch(*(it + 1), 0, 1);
     }
-    fn = (*(void *const *const *)comp)[9];
+    fn = (*(void *const *const *)comp)[SJ_COMP_LIN_VSLOT_POSTFLUSH];
     if (fn != noop_fn) {
       ((comp_pf_fn)fn)(comp);
-      end = *(void ***)(e + 0xd8);
+      end = sj_abi_vec_end(ent, SJ_ENT_OFF_COMPS_END);
     }
   }
-  e[0x1aa] = 1u;
+  SJ_ABI_WR(uint8_t, ent, SJ_ENT_LIN_OFF_FLUSHED, 1u);
 }
 
 static void sj_ent_post_flush_hook(void *ent)
@@ -733,45 +798,29 @@ SJ_OPT_API const SjCompVtblAwakeSlot *sj_comp_vtbl_awake_lookup(
 {
   uint32_t h;
   const SjCompVtblAwakeSlot *s;
-  if (!slots || !mgr || !vtbl)
-    return NULL;
+  if (!slots || !mgr || !vtbl) return NULL;
   h = sj_comp_vtbl_cache_hash(mgr, vtbl);
   s = &slots[h];
-  if (s->mgr == mgr && s->vtbl == vtbl && s->vec != NULL)
-    return s;
+  if (s->mgr == mgr && s->vtbl == vtbl && s->vec != NULL) return s;
   s = &slots[(h + 1u) & (SJ_COMP_VTBL_CACHE_SIZE - 1u)];
-  if (s->mgr == mgr && s->vtbl == vtbl && s->vec != NULL)
-    return s;
-  return NULL;
+  return (s->mgr == mgr && s->vtbl == vtbl && s->vec != NULL) ? s : NULL;
 }
 
 SJ_OPT_API void sj_comp_vtbl_awake_insert(SjCompVtblAwakeSlot *slots,
                                           const void *mgr, const void *vtbl,
                                           void *vec, SjAwakeIndex *ai)
 {
-  uint32_t h, h2;
-  if (!slots || !mgr || !vtbl || !vec)
-    return;
+  uint32_t h, h2, dst;
+  if (!slots || !mgr || !vtbl || !vec) return;
   h = sj_comp_vtbl_cache_hash(mgr, vtbl);
   h2 = (h + 1u) & (SJ_COMP_VTBL_CACHE_SIZE - 1u);
-  if (slots[h].vec == NULL ||
-      (slots[h].mgr == mgr && slots[h].vtbl == vtbl)) {
-    slots[h].mgr = mgr;
-    slots[h].vtbl = vtbl;
-    slots[h].vec = vec;
-    slots[h].ai = ai;
-  } else if (slots[h2].vec == NULL ||
-             (slots[h2].mgr == mgr && slots[h2].vtbl == vtbl)) {
-    slots[h2].mgr = mgr;
-    slots[h2].vtbl = vtbl;
-    slots[h2].vec = vec;
-    slots[h2].ai = ai;
-  } else {
-    slots[h].mgr = mgr;
-    slots[h].vtbl = vtbl;
-    slots[h].vec = vec;
-    slots[h].ai = ai;
-  }
+  dst = (slots[h].vec == NULL || (slots[h].mgr == mgr && slots[h].vtbl == vtbl)) ? h
+      : (slots[h2].vec == NULL || (slots[h2].mgr == mgr && slots[h2].vtbl == vtbl)) ? h2
+      : h;
+  slots[dst].mgr = mgr;
+  slots[dst].vtbl = vtbl;
+  slots[dst].vec = vec;
+  slots[dst].ai = ai;
 }
 
 static void sj_comp_awake_clear_all(void)
@@ -790,44 +839,22 @@ static SjAwakeIndex *sj_comp_awake_get_index(void *vec)
 {
   if (g_opt_empu_v3) {
     uint32_t hit = sj_comp_awake_ht_lookup(g_comp_awake_ht, vec);
-    if (hit != 0u)
-      return &g_comp_awake_pools[hit - 1u].idx;
-    if (g_comp_awake_pool_cnt < SJ_COMP_AWAKE_MAX_POOLS) {
-      uint32_t pidx = g_comp_awake_pool_cnt++;
-      SjCompAwakePool *p = &g_comp_awake_pools[pidx];
-      p->vec = vec;
-      if (!p->idx.slots) {
-        memset(&p->idx, 0, sizeof(p->idx));
-        p->idx.mgr = vec;
-      } else {
-        sj_awake_idx_clear(&p->idx);
-        p->idx.mgr = vec;
-      }
-      sj_comp_awake_ht_insert(g_comp_awake_ht, vec, pidx);
-      return &p->idx;
-    }
-    return NULL;
-  }
-  {
+    if (hit != 0u) return &g_comp_awake_pools[hit - 1u].idx;
+  } else {
     uint32_t i;
     for (i = 0; i < g_comp_awake_pool_cnt; i++) {
-      if (g_comp_awake_pools[i].vec == vec)
-        return &g_comp_awake_pools[i].idx;
+      if (g_comp_awake_pools[i].vec == vec) return &g_comp_awake_pools[i].idx;
     }
-    if (g_comp_awake_pool_cnt < SJ_COMP_AWAKE_MAX_POOLS) {
-      uint32_t pidx = g_comp_awake_pool_cnt++;
-      SjCompAwakePool *p = &g_comp_awake_pools[pidx];
-      p->vec = vec;
-      if (!p->idx.slots) {
-        memset(&p->idx, 0, sizeof(p->idx));
-        p->idx.mgr = vec;
-      } else {
-        sj_awake_idx_clear(&p->idx);
-        p->idx.mgr = vec;
-      }
-      sj_comp_awake_ht_insert(g_comp_awake_ht, vec, pidx);
-      return &p->idx;
-    }
+  }
+  if (g_comp_awake_pool_cnt < SJ_COMP_AWAKE_MAX_POOLS) {
+    uint32_t pidx = g_comp_awake_pool_cnt++;
+    SjCompAwakePool *p = &g_comp_awake_pools[pidx];
+    p->vec = vec;
+    if (!p->idx.slots) memset(&p->idx, 0, sizeof(p->idx));
+    else               sj_awake_idx_clear(&p->idx);
+    p->idx.mgr = vec;
+    sj_comp_awake_ht_insert(g_comp_awake_ht, vec, pidx);
+    return &p->idx;
   }
   return NULL;
 }
@@ -837,37 +864,27 @@ void sj_comp_remove_from_awake_hook(void *mgr, void *comp_ptr);
 __attribute__((visibility("hidden"), used, noinline))
 void sj_comp_remove_from_awake_hook(void *mgr, void *comp_ptr)
 {
-  uint8_t *comp = (uint8_t *)comp_ptr;
-  uint8_t *vec;
-  void **begin;
-  void ***end_ptr;
+  SjGccVec *vec;
   SjAwakeIndex *ai;
   (void)mgr;
 
-  if (!comp || comp[0x08] == 0)
+  if (!comp_ptr || SJ_ABI_RD(uint8_t, comp_ptr, SJ_COMP_LIN_OFF_IN_AWAKE) == 0)
     return;
-  vec = *(uint8_t **)(comp + 0x10);
+  vec = (SjGccVec *)sj_abi_rd_ptr(comp_ptr, SJ_COMP_LIN_OFF_AWAKE_VEC);
   if (!vec) {
-    comp[0x08] = 0;
+    SJ_ABI_WR(uint8_t, comp_ptr, SJ_COMP_LIN_OFF_IN_AWAKE, 0u);
     return;
   }
-  begin   = *(void ***)(vec + 0x00);
-  end_ptr = (void ***)(vec + 0x08);
   ai = sj_comp_awake_get_index(vec);
   if (ai) {
-    sj_awake_idx_remove(ai, begin, end_ptr, comp_ptr);
+    sj_awake_idx_remove(ai, vec->begin, &vec->end, comp_ptr);
   } else {
-    void **end = *end_ptr;
-    void **p;
-    for (p = begin; p < end; p++) {
-      if (*p == comp_ptr) {
-        *p = *(end - 1);
-        *end_ptr = end - 1;
-        break;
-      }
+    void **end = vec->end, **p;
+    for (p = vec->begin; p < end; p++) {
+      if (*p == comp_ptr) { *p = *(end - 1); vec->end = end - 1; break; }
     }
   }
-  comp[0x08] = 0;
+  SJ_ABI_WR(uint8_t, comp_ptr, SJ_COMP_LIN_OFF_IN_AWAKE, 0u);
 }
 
 /* Stock 0x1b3340 is a pure leaf function; Build 765779 callers (e.g. 0x1bb270)
@@ -878,39 +895,23 @@ static void sj_comp_remove_from_awake_tramp(void)
 {
   __asm__ volatile(
     "endbr64\n\t"
-    "push %%rdx\n\t"
-    "push %%r8\n\t"
-    "push %%r9\n\t"
-    "push %%r10\n\t"
-    "push %%r11\n\t"
+    "push %%rdx\n\tpush %%r8\n\tpush %%r9\n\tpush %%r10\n\tpush %%r11\n\t"
     "sub $0x80, %%rsp\n\t"
-    "movdqu %%xmm0, 0x00(%%rsp)\n\t"
-    "movdqu %%xmm1, 0x10(%%rsp)\n\t"
-    "movdqu %%xmm2, 0x20(%%rsp)\n\t"
-    "movdqu %%xmm3, 0x30(%%rsp)\n\t"
-    "movdqu %%xmm4, 0x40(%%rsp)\n\t"
-    "movdqu %%xmm5, 0x50(%%rsp)\n\t"
-    "movdqu %%xmm6, 0x60(%%rsp)\n\t"
-    "movdqu %%xmm7, 0x70(%%rsp)\n\t"
+    "movdqu %%xmm0, 0x00(%%rsp)\n\tmovdqu %%xmm1, 0x10(%%rsp)\n\t"
+    "movdqu %%xmm2, 0x20(%%rsp)\n\tmovdqu %%xmm3, 0x30(%%rsp)\n\t"
+    "movdqu %%xmm4, 0x40(%%rsp)\n\tmovdqu %%xmm5, 0x50(%%rsp)\n\t"
+    "movdqu %%xmm6, 0x60(%%rsp)\n\tmovdqu %%xmm7, 0x70(%%rsp)\n\t"
 #ifdef SJ_DST_VARIANT
     "call " SJ_VARIANT_STR(sj_comp_remove_from_awake_hook) "\n\t"
 #else
     "call sj_comp_remove_from_awake_hook\n\t"
 #endif
-    "movdqu 0x00(%%rsp), %%xmm0\n\t"
-    "movdqu 0x10(%%rsp), %%xmm1\n\t"
-    "movdqu 0x20(%%rsp), %%xmm2\n\t"
-    "movdqu 0x30(%%rsp), %%xmm3\n\t"
-    "movdqu 0x40(%%rsp), %%xmm4\n\t"
-    "movdqu 0x50(%%rsp), %%xmm5\n\t"
-    "movdqu 0x60(%%rsp), %%xmm6\n\t"
-    "movdqu 0x70(%%rsp), %%xmm7\n\t"
+    "movdqu 0x00(%%rsp), %%xmm0\n\tmovdqu 0x10(%%rsp), %%xmm1\n\t"
+    "movdqu 0x20(%%rsp), %%xmm2\n\tmovdqu 0x30(%%rsp), %%xmm3\n\t"
+    "movdqu 0x40(%%rsp), %%xmm4\n\tmovdqu 0x50(%%rsp), %%xmm5\n\t"
+    "movdqu 0x60(%%rsp), %%xmm6\n\tmovdqu 0x70(%%rsp), %%xmm7\n\t"
     "add $0x80, %%rsp\n\t"
-    "pop %%r11\n\t"
-    "pop %%r10\n\t"
-    "pop %%r9\n\t"
-    "pop %%r8\n\t"
-    "pop %%rdx\n\t"
+    "pop %%r11\n\tpop %%r10\n\tpop %%r9\n\tpop %%r8\n\tpop %%rdx\n\t"
     "ret\n\t"
     ::: "memory"
   );
@@ -925,84 +926,69 @@ SJ_OPT_API int sj_empu_should_defer_add_awake_r30(int in_flush_phase_a,
 
 static void sj_comp_add_to_awake_hook(void *mgr, void *comp_ptr)
 {
-  uint8_t *comp = (uint8_t *)comp_ptr;
   uint64_t pt0 = __builtin_expect(g_opt_profile_cpp && g_prof_empu.active, 0) ? sj_prof_now_ns() : 0;
-  if (!comp || comp[0x08] != 0)
+  if (!comp_ptr || SJ_ABI_RD(uint8_t, comp_ptr, SJ_COMP_LIN_OFF_IN_AWAKE) != 0)
     return;
-  /* Opt 73C-2: During FlushPendingEntities Phase A (mgr[0x220]==0), defer
-     per-component AddToAwakeList for newly spawned entities (ent[0x1aa]==0)
+  /* Opt 73C-2: During FlushPendingEntities Phase A (SLEEP_ON == 0), defer
+     per-component AddToAwakeList for newly spawned entities (FLUSHED == 0)
      so Phase B sj_em_phase_b_batch_awake appends all components in one pass! */
   if (g_opt_empu_emwu_r30 && g_flush_wake_batch != NULL && mgr) {
-    const uint8_t *ent = *(const uint8_t *const *)(comp + 0x18);
+    const void *ent = sj_abi_rd_ptr(comp_ptr, SJ_COMP_LIN_OFF_OWNER_ENT);
     if (ent && sj_empu_should_defer_add_awake_r30(
-            ((const uint8_t *)mgr)[SJ_EM_LIN_OFF_SLEEP_ON] == 0u ? 1 : 0,
+            SJ_ABI_RD(uint8_t, mgr, SJ_EM_OFF_SLEEP_ON) == 0u ? 1 : 0,
             g_opt_empu_v6_phase_b_ok,
-            ent[0x1aa]))
+            SJ_ABI_RD(uint8_t, ent, SJ_ENT_LIN_OFF_FLUSHED)))
       return;
   }
   if (__builtin_expect(pt0 != 0, 0)) g_prof_empu.n_add_awake++;
   /* Opt 57A + Opt 59B-3: Direct fast-append both when comp->mAwakeVec (+0x10)
      is already bound AND when newly spawned (NULL) via (mgr, vtbl) cache! */
   if (g_opt_empu_v3) {
-    uint8_t *vec = *(uint8_t **)(comp + 0x10);
+    SjGccVec *vec = (SjGccVec *)sj_abi_rd_ptr(comp_ptr, SJ_COMP_LIN_OFF_AWAKE_VEC);
     SjAwakeIndex *cached_ai = NULL;
     int bound_from_cache = 0;
     if (!vec && g_opt_empu_v4 && mgr) {
-      const void *vtbl = *(void *const *)comp;
       const SjCompVtblAwakeSlot *sl =
-          sj_comp_vtbl_awake_lookup(g_comp_vtbl_awake, mgr, vtbl);
-      if (sl) {
-        vec = (uint8_t *)sl->vec;
-        cached_ai = sl->ai;
-        bound_from_cache = 1;
-      }
+          sj_comp_vtbl_awake_lookup(g_comp_vtbl_awake, mgr, *(void *const *)comp_ptr);
+      if (sl) { vec = (SjGccVec *)sl->vec; cached_ai = sl->ai; bound_from_cache = 1; }
     }
-    if (vec) {
-      void **end = *(void ***)(vec + 0x08);
-      void **cap = *(void ***)(vec + 0x10);
-      if (end < cap) {
-        void **begin = *(void ***)(vec + 0x00);
-        size_t old_len = (end >= begin) ? (size_t)(end - begin) : 0;
-        SjAwakeIndex *ai;
-        if (bound_from_cache)
-          *(void **)(comp + 0x10) = vec;
-        *end = comp_ptr;
-        *(void ***)(vec + 0x08) = end + 1;
-        comp[0x08] = 1;
-        ai = cached_ai ? cached_ai : sj_comp_awake_get_index(vec);
-        if (ai && ai->tracked_count == old_len) {
-          if (g_opt_empu_v5 && !ai->slots) {
-            size_t vec_cap = (cap > begin) ? (size_t)(cap - begin) : 0;
-            uint32_t want = (vec_cap > 512u && vec_cap < (1u << 20))
-                ? (uint32_t)(vec_cap * 2u) : 1024u;
-            sj_awake_idx_rehash(ai, want);
-          }
-          sj_awake_idx_record_add(ai, comp_ptr, (uint32_t)old_len);
+    if (vec && vec->end < vec->cap) {
+      void **begin = vec->begin, **end = vec->end, **cap = vec->cap;
+      size_t old_len = (end >= begin) ? (size_t)(end - begin) : 0;
+      SjAwakeIndex *ai;
+      if (bound_from_cache)
+        sj_abi_wr_ptr(comp_ptr, SJ_COMP_LIN_OFF_AWAKE_VEC, vec);
+      *end = comp_ptr;
+      vec->end = end + 1;
+      SJ_ABI_WR(uint8_t, comp_ptr, SJ_COMP_LIN_OFF_IN_AWAKE, 1u);
+      ai = cached_ai ? cached_ai : sj_comp_awake_get_index(vec);
+      if (ai && ai->tracked_count == old_len) {
+        if (g_opt_empu_v5 && !ai->slots) {
+          size_t vec_cap = (cap > begin) ? (size_t)(cap - begin) : 0;
+          uint32_t want = (vec_cap > 512u && vec_cap < (1u << 20))
+              ? (uint32_t)(vec_cap * 2u) : 1024u;
+          sj_awake_idx_rehash(ai, want);
         }
-        if (__builtin_expect(pt0 != 0, 0)) {
-          g_prof_empu.n_add_awake_fast++;
-          g_prof_empu.ns_add_awake += sj_prof_now_ns() - pt0;
-        }
-        return;
+        sj_awake_idx_record_add(ai, comp_ptr, (uint32_t)old_len);
       }
+      if (__builtin_expect(pt0 != 0, 0)) {
+        g_prof_empu.n_add_awake_fast++;
+        g_prof_empu.ns_add_awake += sj_prof_now_ns() - pt0;
+      }
+      return;
     }
   }
   g_orig_comp_add_awake(mgr, comp_ptr);
-  if (comp[0x08] != 0) {
-    uint8_t *vec = *(uint8_t **)(comp + 0x10);
+  if (SJ_ABI_RD(uint8_t, comp_ptr, SJ_COMP_LIN_OFF_IN_AWAKE) != 0) {
+    SjGccVec *vec = (SjGccVec *)sj_abi_rd_ptr(comp_ptr, SJ_COMP_LIN_OFF_AWAKE_VEC);
     if (vec) {
       SjAwakeIndex *ai = sj_comp_awake_get_index(vec);
       if (g_opt_empu_v4 && mgr)
-        sj_comp_vtbl_awake_insert(g_comp_vtbl_awake, mgr, *(void *const *)comp,
-                                  vec, ai);
+        sj_comp_vtbl_awake_insert(g_comp_vtbl_awake, mgr, *(void *const *)comp_ptr, vec, ai);
       if (ai) {
-        void **begin = *(void ***)(vec + 0x00);
-        void **end   = *(void ***)(vec + 0x08);
-        size_t len   = (end > begin) ? (size_t)(end - begin) : 0;
-        if (len > 0 && begin[len - 1] == comp_ptr &&
-            ai->tracked_count == len - 1u) {
+        size_t len = sj_dst_vec_count(vec);
+        if (len > 0 && vec->begin[len - 1] == comp_ptr && ai->tracked_count == len - 1u)
           sj_awake_idx_record_add(ai, comp_ptr, (uint32_t)(len - 1u));
-        }
       }
     }
   }
@@ -1025,13 +1011,13 @@ SJ_OPT_API size_t sj_phase_d_compact_sorted_ptrs(
   if (n == 0 || k == 0)
     return n;
 
-  first_guid = *(const uint32_t *)((const uint8_t *)rem_sorted[0] + 0x08);
+  first_guid = SJ_ABI_RD(uint32_t, rem_sorted[0], SJ_ENT_OFF_GUID);
   lo = 0;
   hi = n;
   while (lo < hi) {
     size_t mid = lo + ((hi - lo) >> 1);
-    const uint8_t *e = (const uint8_t *)get_ent(arr[mid]);
-    if (*(const uint32_t *)(e + 0x08) < first_guid)
+    const void *e = get_ent(arr[mid]);
+    if (SJ_ABI_RD(uint32_t, e, SJ_ENT_OFF_GUID) < first_guid)
       lo = mid + 1u;
     else
       hi = mid;
@@ -1044,12 +1030,12 @@ SJ_OPT_API size_t sj_phase_d_compact_sorted_ptrs(
     r = lo;
     j = 0;
     while (j < k && r < n) {
-      uint32_t tg = *(const uint32_t *)((const uint8_t *)rem_sorted[j] + 0x08);
+      uint32_t tg = SJ_ABI_RD(uint32_t, rem_sorted[j], SJ_ENT_OFF_GUID);
       size_t s_lo = r, s_hi = n;
       while (s_lo < s_hi) {
         size_t mid = s_lo + ((s_hi - s_lo) >> 1);
-        const uint8_t *e = (const uint8_t *)get_ent(arr[mid]);
-        if (*(const uint32_t *)(e + 0x08) < tg)
+        const void *e = get_ent(arr[mid]);
+        if (SJ_ABI_RD(uint32_t, e, SJ_ENT_OFF_GUID) < tg)
           s_lo = mid + 1u;
         else
           s_hi = mid;
@@ -1066,18 +1052,17 @@ SJ_OPT_API size_t sj_phase_d_compact_sorted_ptrs(
       {
         size_t j_end = j + 1u;
         while (j_end < k &&
-               *(const uint32_t *)((const uint8_t *)rem_sorted[j_end] + 0x08) == tg) {
+               SJ_ABI_RD(uint32_t, rem_sorted[j_end], SJ_ENT_OFF_GUID) == tg)
           j_end++;
-        }
         while (r < n) {
-          const uint8_t *e = (const uint8_t *)get_ent(arr[r]);
-          uint32_t g = *(const uint32_t *)(e + 0x08);
+          const void *e = get_ent(arr[r]);
+          uint32_t g = SJ_ABI_RD(uint32_t, e, SJ_ENT_OFF_GUID);
           size_t jj;
           int matched = 0;
           if (g != tg)
             break;
           for (jj = j; jj < j_end; jj++) {
-            if (rem_sorted[jj] == (const void *)e) {
+            if (rem_sorted[jj] == e) {
               matched = 1;
               break;
             }
@@ -1107,27 +1092,24 @@ SJ_OPT_API size_t sj_phase_d_compact_sorted_ptrs(
   w = lo;
   j = 0;
   for (r = lo; r < n; r++) {
-    const uint8_t *e = (const uint8_t *)get_ent(arr[r]);
-    uint32_t g = *(const uint32_t *)(e + 0x08);
-    while (j < k &&
-           *(const uint32_t *)((const uint8_t *)rem_sorted[j] + 0x08) < g) {
+    const void *e = get_ent(arr[r]);
+    uint32_t g = SJ_ABI_RD(uint32_t, e, SJ_ENT_OFF_GUID);
+    while (j < k && SJ_ABI_RD(uint32_t, rem_sorted[j], SJ_ENT_OFF_GUID) < g)
       j++;
-    }
     if (j >= k) {
       size_t tail = n - r;
       if (w != r)
         memmove(arr + w, arr + r, tail * sizeof(void *));
       return w + tail;
     }
-    if (rem_sorted[j] == (const void *)e) {
+    if (rem_sorted[j] == e) {
       if (out_removed && io_rem_cnt)
         out_removed[(*io_rem_cnt)++] = arr[r];
     } else {
       size_t jj = j + 1u;
       int matched = 0;
-      while (jj < k &&
-             *(const uint32_t *)((const uint8_t *)rem_sorted[jj] + 0x08) == g) {
-        if (rem_sorted[jj] == (const void *)e) {
+      while (jj < k && SJ_ABI_RD(uint32_t, rem_sorted[jj], SJ_ENT_OFF_GUID) == g) {
+        if (rem_sorted[jj] == e) {
           matched = 1;
           break;
         }
@@ -1146,22 +1128,19 @@ SJ_OPT_API size_t sj_phase_d_compact_sorted_ptrs(
   return w;
 }
 
-static const void *sj_pd_get_ent_self(const void *elem)
-{
-  return elem;
-}
+static const void *sj_pd_get_ent_self(const void *elem) { return elem; }
 
 static const void *sj_pd_get_ent_from_comp(const void *elem)
 {
-  return *(const void *const *)((const uint8_t *)elem + 0x18);
+  return sj_abi_rd_ptr(elem, SJ_COMP_LIN_OFF_OWNER_ENT);
 }
 
 static int sj_pd_ent_guid_cmp(const void *pa, const void *pb)
 {
   const uint8_t *a = *(const uint8_t *const *)pa;
   const uint8_t *b = *(const uint8_t *const *)pb;
-  uint32_t ga = *(const uint32_t *)(a + 0x08);
-  uint32_t gb = *(const uint32_t *)(b + 0x08);
+  uint32_t ga = SJ_ABI_RD(uint32_t, a, SJ_ENT_OFF_GUID);
+  uint32_t gb = SJ_ABI_RD(uint32_t, b, SJ_ENT_OFF_GUID);
   if (ga < gb) return -1;
   if (ga > gb) return 1;
   return (a < b) ? -1 : ((a > b) ? 1 : 0);
@@ -1171,61 +1150,57 @@ static void sj_pd_remove_from_sh(uint8_t *sh, void *key,
                                  uintptr_t find_cell_rva,
                                  uintptr_t vec_erase_rva)
 {
-  typedef uint8_t *(*find_cell_fn)(void *beg, void *end, const uint64_t *cell_key);
+  typedef SjDstSpatialCell *(*find_cell_fn)(void *beg, void *end, const uint64_t *cell_key);
   typedef void (*vec_erase_fn)(void *vec, void **pos);
   typedef void *(*rb_erase_fn)(void *node, void *header);
   typedef void (*op_del_fn)(void *p);
 
-  uint8_t *header = sh + 0x20;
-  uint8_t *node = *(uint8_t **)(sh + 0x28);
-  uint8_t *y = header;
+  SjGccRbTreeHeader *tree = SJ_ABI_PTR(SjGccRbTreeHeader, sh, SJ_SH_OFF_ENT_MAP);
+  SjGccRbNode *header = &tree->header;
+  SjGccRbNode *node = header->parent;
+  SjGccRbNode *y = header;
   g_sh_rb_hint_node_r31 = NULL;
   sj_fe_global_inval_r34();
   if (!node) return;
 
   while (node) {
-    if (*(void **)(node + 0x20) >= key) {
+    if (((const SjGccShMapNode *)node)->key >= key) {
       y = node;
-      node = *(uint8_t **)(node + 0x10);
+      node = node->left;
     } else {
-      node = *(uint8_t **)(node + 0x18);
+      node = node->right;
     }
   }
-  if (y == header || *(void **)(y + 0x20) != key)
+  if (y == header || ((const SjGccShMapNode *)y)->key != key)
     return;
 
   {
-    uint64_t cell_key = *(const uint64_t *)(y + 0x28);
-    uint8_t *cell_beg = *(uint8_t **)(sh + 0x00);
-    uint8_t *cell_end = *(uint8_t **)(sh + 0x08);
-    uint8_t *cell;
+    uint64_t cell_key = ((const SjGccShMapNode *)y)->cell_key;
+    SjDstSpatialCell *cell_beg = (SjDstSpatialCell *)sj_abi_rd_ptr(sh, SJ_SH_OFF_CELLS_BEGIN);
+    SjDstSpatialCell *cell_end = (SjDstSpatialCell *)sj_abi_rd_ptr(sh, SJ_SH_OFF_CELLS_END);
+    SjDstSpatialCell *cell;
     if (g_opt_empu_v5) {
       int32_t cx = (int32_t)(cell_key & 0xffffffffULL);
       int32_t cz = (int32_t)(cell_key >> 32);
       cell = g_opt_empu_flush_r29
-          ? (uint8_t *)(uintptr_t)sj_sh_cell_ht64_find_r29(
+          ? (SjDstSpatialCell *)(uintptr_t)sj_sh_cell_ht64_find_r29(
                 &g_sh_cell_ht64, sh,
-                (const SjSpatialCell *)cell_beg, (const SjSpatialCell *)cell_end,
-                cx, cz)
-          : (uint8_t *)(uintptr_t)sj_sh_cell_mru_find(
+                (const SjSpatialCell *)cell_beg, (const SjSpatialCell *)cell_end, cx, cz)
+          : (SjDstSpatialCell *)(uintptr_t)sj_sh_cell_mru_find(
                 &g_sh_cell_mru, sh,
-                (const SjSpatialCell *)cell_beg, (const SjSpatialCell *)cell_end,
-                cx, cz);
+                (const SjSpatialCell *)cell_beg, (const SjSpatialCell *)cell_end, cx, cz);
       if (!cell) cell = cell_end;
     } else {
-      cell = ((find_cell_fn)(g_opt_pie + find_cell_rva))(
-          cell_beg, cell_end, &cell_key);
+      cell = ((find_cell_fn)(g_opt_pie + find_cell_rva))(cell_beg, cell_end, &cell_key);
     }
     if (cell < cell_end) {
       if (g_opt_empu_emwu_r30 || g_opt_phys_empu_r18 || g_opt_empu_v6) {
-        (void)sj_sh_cell_erase(*(void ***)(cell + 0x08),
-                                    (void ***)(cell + 0x10), key);
+        (void)sj_sh_cell_erase(cell->ents.begin, &cell->ents.end, key);
       } else {
-        void **p = *(void ***)(cell + 0x08);
-        void **e = *(void ***)(cell + 0x10);
+        void **p = cell->ents.begin, **e = cell->ents.end;
         for (; p < e; p++) {
           if (*p == key) {
-            ((vec_erase_fn)(g_opt_pie + vec_erase_rva))(cell + 0x08, p);
+            ((vec_erase_fn)(g_opt_pie + vec_erase_rva))(&cell->ents, p);
             break;
           }
         }
@@ -1233,37 +1208,27 @@ static void sj_pd_remove_from_sh(uint8_t *sh, void *key,
     }
   }
   {
-    void *erased = ((rb_erase_fn)(g_opt_pie + DST_OFF_RBTREE_ERASE_REBAL))(
-        y, header);
+    void *erased = ((rb_erase_fn)(g_opt_pie + DST_OFF_RBTREE_ERASE_REBAL))(y, header);
     if (g_slab_sh_rbnode_active)
       sj_sh_rbnode_free(erased);
     else
       ((op_del_fn)(g_opt_pie + DST_OFF_OP_DELETE))(erased);
-    *(uint64_t *)(sh + 0x40) -= 1ULL;
+    tree->node_count -= 1u;
   }
 }
 
 static void *sj_find_comp_factory(uint8_t *mgr, uint32_t type_id)
 {
-  /* Binary search mgr->mFactories ([mgr+0x160..+0x168], 24-byte entries: u32 id, pad, ptr, factory*). */
-  const uint8_t *beg = *(const uint8_t *const *)(mgr + SJ_EM_LIN_OFF_FACTORIES_BEGIN);
-  const uint8_t *end = *(const uint8_t *const *)(mgr + SJ_EM_LIN_OFF_FACTORIES_END);
-  size_t lo = 0, hi = (size_t)(end - beg) / 24u;
+  const SjEmFactoryEntry *beg = (const SjEmFactoryEntry *)sj_abi_rd_ptr(mgr, SJ_EM_LIN_OFF_FACTORIES_BEGIN);
+  const SjEmFactoryEntry *end = (const SjEmFactoryEntry *)sj_abi_rd_ptr(mgr, SJ_EM_LIN_OFF_FACTORIES_END);
+  size_t count = (end >= beg) ? (size_t)(end - beg) : 0u;
+  size_t lo = 0, hi = count;
   while (lo < hi) {
     size_t mid = lo + ((hi - lo) >> 1);
-    const uint8_t *e = beg + mid * 24u;
-    uint32_t id = *(const uint32_t *)e;
-    if (id < type_id)
-      lo = mid + 1u;
-    else
-      hi = mid;
+    if (beg[mid].type_id < type_id) lo = mid + 1u;
+    else                            hi = mid;
   }
-  if (lo < (size_t)(end - beg) / 24u) {
-    const uint8_t *e = beg + lo * 24u;
-    if (*(const uint32_t *)e == type_id)
-      return *(void *const *)(e + 0x10);
-  }
-  return NULL;
+  return (lo < count && beg[lo].type_id == type_id) ? beg[lo].factory : NULL;
 }
 
 /* Opt 51B: O(N) sorted pointer list compaction & RM3::Dereference fast-path. */
@@ -1378,51 +1343,42 @@ static void sj_rm3_preser_on_deref_r34(void *rep);
 static void sj_rm3_dereference_hook(void *rm_ptr, void *rep, uint8_t world_id)
 {
   typedef void (*deref_conn_fn)(void *conn, void *replica, void *rm);
-  uint8_t *rm = (uint8_t *)rm_ptr;
-  uint8_t *world = *(uint8_t **)(rm + 0x88 + (size_t)world_id * 8u);
+  uint8_t *world = (uint8_t *)sj_abi_rd_ptr(
+      rm_ptr, SJ_RM3_LIN_OFF_WORLDS + (size_t)world_id * sizeof(void *));
   uint32_t conn_cnt, i;
   int in_batch;
 
   sj_rm3_preser_on_deref_r34(rep);
-  if (!world)
-    return;
+  if (!world) return;
 
   in_batch = (world_id == 0 && rm_ptr == g_pd_rm3 && g_pd_reps_cnt > 0 &&
               sj_rm3_bsearch_ptr(g_pd_reps, g_pd_reps_cnt, rep)) ? 1 : 0;
+  if (in_batch && g_pd_rm3_conns_compacted) return;
 
-  /* Opt 57C: When BOTH userReplicaList AND all connections' 4 LSR lists were
-     already batch-compacted in Phase D Pass 3, return immediately in O(1)! */
-  if (in_batch && g_pd_rm3_conns_compacted)
-    return;
-
-  /* Step 1: Remove rep from world->userReplicaList ([world+0x10], [world+0x18]).
-     Skip O(N) scan completely when already batch-compacted in Phase D Pass 3! */
   if (!in_batch) {
-    uint32_t n = *(uint32_t *)(world + 0x18);
+    uint32_t n = SJ_ABI_RD(uint32_t, world, SJ_RM3_WORLD_LIN_OFF_REPS_CNT);
     if (n > 0) {
-      void **arr = *(void ***)(world + 0x10);
+      void **arr = (void **)sj_abi_rd_ptr(world, SJ_RM3_WORLD_LIN_OFF_REPS_ARR);
       uint32_t idx;
       for (idx = 0; idx < n; idx++) {
         if (arr[idx] == rep) {
           uint32_t tail = n - 1u - idx;
           if (tail > 0)
             memmove(arr + idx, arr + idx + 1u, (size_t)tail * sizeof(void *));
-          *(uint32_t *)(world + 0x18) = n - 1u;
+          SJ_ABI_WR(uint32_t, world, SJ_RM3_WORLD_LIN_OFF_REPS_CNT, n - 1u);
           break;
         }
       }
     }
   }
 
-  /* Step 2: Dereference from every active connection's constructed list. */
-  conn_cnt = *(uint32_t *)(world + 0x08);
+  conn_cnt = SJ_ABI_RD(uint32_t, world, SJ_RM3_WORLD_LIN_OFF_CONNS_CNT);
   if (conn_cnt > 0) {
-    deref_conn_fn deref_conn =
-        (deref_conn_fn)(g_opt_pie + DST_OFF_RM3_DEREF_CONSTRUCTED);
+    deref_conn_fn deref_conn = (deref_conn_fn)(g_opt_pie + DST_OFF_RM3_DEREF_CONSTRUCTED);
     for (i = 0; i < conn_cnt; i++) {
-      void **conns = *(void ***)(world + 0x00);
+      void **conns = (void **)sj_abi_rd_ptr(world, SJ_RM3_WORLD_LIN_OFF_CONNS_ARR);
       deref_conn(conns[i], rep, rm_ptr);
-      conn_cnt = *(uint32_t *)(world + 0x08);
+      conn_cnt = SJ_ABI_RD(uint32_t, world, SJ_RM3_WORLD_LIN_OFF_CONNS_CNT);
     }
   }
 }
@@ -1471,75 +1427,63 @@ static int install_opt_rm3_deref(void)
    pre-sized linear append loop). */
 static void sj_em_phase_b_batch_awake(void *mgr, void *cl_ptr)
 {
-  uint8_t *cl = (uint8_t *)cl_ptr;
+  const SjGccVec *cl_vec;
   void **beg, **end, **it;
-  uint8_t *vec = NULL;
+  SjGccVec *vec = NULL;
   SjAwakeIndex *ai = NULL;
-  size_t rem_cnt;
 
-  if (!cl) return;
-  beg = *(void ***)(cl + 0x08);
-  end = *(void ***)(cl + 0x10);
+  if (!cl_ptr) return;
+  cl_vec = SJ_ABI_CPTR(SjGccVec, cl_ptr, SJ_COMP_POOL_LIN_OFF_VEC);
+  beg = cl_vec->begin;
+  end = cl_vec->end;
   if (!beg || beg >= end) return;
 
   for (it = beg; it < end; it++) {
     uint8_t *comp = (uint8_t *)(*it);
-    uint8_t *ent;
-    if (!comp || comp[0x08] != 0)
+    const uint8_t *ent;
+    if (!comp || SJ_ABI_RD(uint8_t, comp, SJ_COMP_LIN_OFF_IN_AWAKE) != 0)
       continue;
-    ent = *(uint8_t **)(comp + 0x18);
-    if (!ent || ent[0x1ac] != 0 || (g_opt_empu_emwu_r30 && ent[0x1f4] != 0))
+    ent = (const uint8_t *)sj_abi_rd_ptr(comp, SJ_COMP_LIN_OFF_OWNER_ENT);
+    if (!ent || SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_SLEEPING) != 0 ||
+        (g_opt_empu_emwu_r30 && SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_RETIRED) != 0))
       continue;
 
-    /* Resolve (vec, ai) ONCE for the entire component pool. */
     if (!vec) {
-      vec = *(uint8_t **)(comp + 0x10);
+      vec = (SjGccVec *)sj_abi_rd_ptr(comp, SJ_COMP_LIN_OFF_AWAKE_VEC);
       if (!vec && mgr) {
         const SjCompVtblAwakeSlot *sl =
             sj_comp_vtbl_awake_lookup(g_comp_vtbl_awake, mgr, *(void *const *)comp);
-        if (sl) {
-          vec = (uint8_t *)sl->vec;
-          ai = sl->ai;
-        }
+        if (sl) { vec = (SjGccVec *)sl->vec; ai = sl->ai; }
       }
       if (!vec) {
         sj_comp_add_to_awake_hook(mgr, comp);
-        vec = *(uint8_t **)(comp + 0x10);
+        vec = (SjGccVec *)sj_abi_rd_ptr(comp, SJ_COMP_LIN_OFF_AWAKE_VEC);
         if (vec) ai = sj_comp_awake_get_index(vec);
         continue;
       }
       if (!ai) ai = sj_comp_awake_get_index(vec);
-      /* Pre-size awake hash index once for the remaining batch. */
       if (ai) {
-        void **vb = *(void ***)(vec + 0x00);
-        void **ve = *(void ***)(vec + 0x08);
-        size_t cur_len = (ve >= vb) ? (size_t)(ve - vb) : 0;
-        rem_cnt = (size_t)(end - it);
+        size_t cur_len = sj_dst_vec_count(vec);
+        size_t rem_cnt = (size_t)(end - it);
         if (ai->tracked_count == cur_len &&
             (!ai->slots || (cur_len + rem_cnt) * 2u >= ai->cap)) {
           uint32_t want = (uint32_t)((cur_len + rem_cnt) * 2u + 64u);
           if (want < 1024u) want = 1024u;
-          if (want < (1u << 22))
-            sj_awake_idx_rehash(ai, want);
+          if (want < (1u << 22)) sj_awake_idx_rehash(ai, want);
         }
       }
     }
 
-    {
-      void **ve = *(void ***)(vec + 0x08);
-      void **vc = *(void ***)(vec + 0x10);
-      if (ve < vc) {
-        void **vb = *(void ***)(vec + 0x00);
-        size_t old_len = (ve >= vb) ? (size_t)(ve - vb) : 0;
-        *(void **)(comp + 0x10) = vec;
-        *ve = comp;
-        *(void ***)(vec + 0x08) = ve + 1;
-        comp[0x08] = 1;
-        if (ai && ai->tracked_count == old_len)
-          sj_awake_idx_record_add(ai, comp, (uint32_t)old_len);
-      } else {
-        sj_comp_add_to_awake_hook(mgr, comp);
-      }
+    if (vec->end < vec->cap) {
+      size_t old_len = sj_dst_vec_count(vec);
+      sj_abi_wr_ptr(comp, SJ_COMP_LIN_OFF_AWAKE_VEC, vec);
+      *vec->end = comp;
+      vec->end++;
+      SJ_ABI_WR(uint8_t, comp, SJ_COMP_LIN_OFF_IN_AWAKE, 1u);
+      if (ai && ai->tracked_count == old_len)
+        sj_awake_idx_record_add(ai, comp, (uint32_t)old_len);
+    } else {
+      sj_comp_add_to_awake_hook(mgr, comp);
     }
   }
 }
@@ -1551,16 +1495,13 @@ SJ_OPT_API int sj_em_phase_d_dispatch(void *mgr, void (*notify)(void *, uint32_t
   typedef void (*alloc_free_vfn)(void *alloc, void *comp);
 
   uint8_t *m = (uint8_t *)mgr;
-  void **pend_beg = *(void ***)(m + 0xc0);
-  void **pend_end = *(void ***)(m + 0xc8);
+  void **pend_beg = sj_abi_vec_begin(m, SJ_EM_LIN_OFF_PENDING_REM_BEGIN);
+  void **pend_end = sj_abi_vec_end(m, SJ_EM_LIN_OFF_PENDING_REM_END);
   size_t k = (pend_end > pend_beg) ? (size_t)(pend_end - pend_beg) : 0;
-  void *stack_sorted[256];
-  void *stack_tofree[256];
-  void **rem_sorted = stack_sorted;
-  void **to_free = stack_tofree;
-  size_t buf_cap = 256u;
+  void *stack_sorted[256], *stack_tofree[256];
+  void **rem_sorted = stack_sorted, **to_free = stack_tofree;
+  size_t buf_cap = 256u, i, unique_k = 0;
   int heap_bufs = 0;
-  size_t i, unique_k = 0;
 
   if (k < (g_opt_empu_v2 ? 1u : 2u))
     return 0;
@@ -1576,75 +1517,49 @@ SJ_OPT_API int sj_em_phase_d_dispatch(void *mgr, void (*notify)(void *, uint32_t
     size_t want = k + 64u;
     void **ns = (void **)malloc(want * sizeof(void *));
     void **nf = (void **)malloc(want * sizeof(void *));
-    if (!ns || !nf) {
-      free(ns);
-      free(nf);
-      return 0; /* Safe fallback BEFORE any mutation! */
-    }
-    rem_sorted = ns;
-    to_free = nf;
-    buf_cap = want;
-    heap_bufs = 1;
+    if (!ns || !nf) { free(ns); free(nf); return 0; }
+    rem_sorted = ns; to_free = nf; buf_cap = want; heap_bufs = 1;
   }
 
   /* Pass 1: Per-entity awake/SpatialHash/OnRemoveEntity teardown (re-reads
-     [m+0xc0..0xc8] each step in case OnRemoveEntity appends more removals).
-     Each notification can change the global handler or the entity tables. */
-  {
-    for (i = 0; ; i++) {
-      uint8_t *ent;
-      void *scene_node;
-      pend_beg = *(void ***)(m + 0xc0);
-      pend_end = *(void ***)(m + 0xc8);
-      k = (pend_end > pend_beg) ? (size_t)(pend_end - pend_beg) : 0;
-      if (i >= k) break;
+     mPendingRemoval each step in case OnRemoveEntity appends more removals). */
+  for (i = 0; ; i++) {
+    uint8_t *ent, *sh_main;
+    void *awake_sh_node, **cbeg, **cend;
 
-      ent = (uint8_t *)pend_beg[i];
-      if (!ent) continue;
+    pend_beg = sj_abi_vec_begin(m, SJ_EM_LIN_OFF_PENDING_REM_BEGIN);
+    pend_end = sj_abi_vec_end(m, SJ_EM_LIN_OFF_PENDING_REM_END);
+    k = (pend_end > pend_beg) ? (size_t)(pend_end - pend_beg) : 0;
+    if (i >= k) break;
 
-      /* 1a. Remove scene node from awake SpatialHash [m+SJ_EM_LIN_OFF_AWAKE_SPATIAL_HASH] if awake. */
-      scene_node = *(void **)(ent + 0x1d0);
-      if (scene_node && ent[0x1ac] == 0) {
-        uint8_t *sh_awake = *(uint8_t **)(m + SJ_EM_LIN_OFF_AWAKE_SPATIAL_HASH);
-        if (sh_awake)
-          sj_pd_remove_from_sh(sh_awake, scene_node,
-                               DST_OFF_SH_FIND_CELL_NODE, DST_OFF_VEC_ERASE_NODE);
-      }
+    ent = (uint8_t *)pend_beg[i];
+    if (!ent) continue;
 
-      /* 1b. Remove ent from mAwakeEntities [m+0xf8..0x100] in O(1). */
-      sj_awake_remove_hook(mgr, ent);
-
-      /* 1c. Remove all components from their awake lists in O(1). */
-      {
-        void **cbeg = *(void ***)(ent + 0xd0);
-        void **cend = *(void ***)(ent + 0xd8);
-        for (; cbeg < cend; cbeg++) {
-          sj_comp_remove_from_awake_hook(mgr, *cbeg);
-        }
-      }
-
-      /* 1d. Remove ent from main SpatialHash [m+SJ_EM_LIN_OFF_SPATIAL_HASH]. */
-      {
-        uint8_t *sh_main = *(uint8_t **)(m + SJ_EM_LIN_OFF_SPATIAL_HASH);
-        if (sh_main)
-          sj_pd_remove_from_sh(sh_main, ent,
-                               DST_OFF_SH_FIND_CELL_ENT, DST_OFF_VEC_ERASE_ENT);
-      }
-
-      /* Dispatch through Klei once per entry. Even an empty Ents slot
-         can have a mod callback. Retrying a failed Lua call here could
-         also execute its side effects twice. */
-      notify(*(void **)(m + 0x10), *(const uint32_t *)(ent + 0x08));
+    awake_sh_node = sj_abi_rd_ptr(ent, SJ_ENT_LIN_OFF_AWAKE_SH_NODE);
+    if (awake_sh_node && SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_SLEEPING) == 0) {
+      uint8_t *sh_awake = (uint8_t *)sj_abi_rd_ptr(m, SJ_EM_LIN_OFF_AWAKE_SPATIAL_HASH);
+      if (sh_awake)
+        sj_pd_remove_from_sh(sh_awake, awake_sh_node,
+                             DST_OFF_SH_FIND_CELL_NODE, DST_OFF_VEC_ERASE_NODE);
     }
+    sj_awake_remove_hook(mgr, ent);
+    cbeg = sj_abi_vec_begin(ent, SJ_ENT_OFF_COMPS_BEGIN);
+    cend = sj_abi_vec_end(ent, SJ_ENT_OFF_COMPS_END);
+    for (; cbeg < cend; cbeg++)
+      sj_comp_remove_from_awake_hook(mgr, *cbeg);
+    sh_main = (uint8_t *)sj_abi_rd_ptr(m, SJ_EM_OFF_SPATIAL_HASH);
+    if (sh_main)
+      sj_pd_remove_from_sh(sh_main, ent,
+                           DST_OFF_SH_FIND_CELL_ENT, DST_OFF_VEC_ERASE_ENT);
+    notify(sj_abi_rd_ptr(m, SJ_EM_OFF_SIM), SJ_ABI_RD(uint32_t, ent, SJ_ENT_OFF_GUID));
   }
 
-  /* Snapshot final pending removal list and sort ascending by GUID. */
   if (__builtin_expect(pd_p1_t0 != 0, 0)) {
     pd_p2_t0 = sj_prof_now_ns();
     g_prof_empu.ns_pd_p1 += pd_p2_t0 - pd_p1_t0;
   }
-  pend_beg = *(void ***)(m + 0xc0);
-  pend_end = *(void ***)(m + 0xc8);
+  pend_beg = sj_abi_vec_begin(m, SJ_EM_LIN_OFF_PENDING_REM_BEGIN);
+  pend_end = sj_abi_vec_end(m, SJ_EM_LIN_OFF_PENDING_REM_END);
   k = (pend_end > pend_beg) ? (size_t)(pend_end - pend_beg) : 0;
   if (k == 0) {
     if (heap_bufs) { free(rem_sorted); free(to_free); }
@@ -1656,55 +1571,45 @@ SJ_OPT_API int sj_em_phase_d_dispatch(void *mgr, void (*notify)(void *, uint32_t
     void **nf = (void **)malloc(k * sizeof(void *));
     if (ns && nf) {
       if (heap_bufs) { free(rem_sorted); free(to_free); }
-      rem_sorted = ns;
-      to_free = nf;
-      buf_cap = k;
-      heap_bufs = 1;
+      rem_sorted = ns; to_free = nf; buf_cap = k; heap_bufs = 1;
     } else {
-      free(ns);
-      free(nf);
-      k = buf_cap;
+      free(ns); free(nf); k = buf_cap;
     }
   }
 
   for (i = 0; i < k; i++) {
-    if (pend_beg[i])
-      rem_sorted[unique_k++] = pend_beg[i];
+    if (pend_beg[i]) rem_sorted[unique_k++] = pend_beg[i];
   }
   if (unique_k > 1u) {
-    qsort(rem_sorted, unique_k, sizeof(void *), sj_pd_ent_guid_cmp);
-    /* Deduplicate identical entity pointers. */
     size_t w = 1u;
+    qsort(rem_sorted, unique_k, sizeof(void *), sj_pd_ent_guid_cmp);
     for (i = 1u; i < unique_k; i++) {
-      if (rem_sorted[i] != rem_sorted[w - 1u])
-        rem_sorted[w++] = rem_sorted[i];
+      if (rem_sorted[i] != rem_sorted[w - 1u]) rem_sorted[w++] = rem_sorted[i];
     }
     unique_k = w;
   }
 
   if (unique_k > 0) {
+    void **ent_beg = sj_abi_vec_begin(m, SJ_EM_OFF_ENTS_BEGIN);
+    void **ent_end = sj_abi_vec_end(m, SJ_EM_OFF_ENTS_END);
+    size_t ent_n = (ent_end > ent_beg) ? (size_t)(ent_end - ent_beg) : 0;
     if (__builtin_expect(pd_t0 != 0, 0))
       g_prof_empu.pd_k += (uint32_t)unique_k;
-    /* Pass 2: Single-pass O(N) compaction of mEntities [m+0xa8..0xb0]. */
-    void **ent_beg = *(void ***)(m + 0xa8);
-    void **ent_end = *(void ***)(m + 0xb0);
-    size_t ent_n = (ent_end > ent_beg) ? (size_t)(ent_end - ent_beg) : 0;
     if (ent_n > 0) {
       size_t new_n = sj_phase_d_compact_sorted_ptrs(
           ent_beg, ent_n, rem_sorted, unique_k, sj_pd_get_ent_self, NULL, NULL);
-      *(void ***)(m + 0xb0) = ent_beg + new_n;
+      sj_abi_wr_ptr(m, SJ_EM_OFF_ENTS_END, ent_beg + new_n);
     }
     if (__builtin_expect(pd_p2_t0 != 0, 0)) {
       pd_p3_t0 = sj_prof_now_ns();
       g_prof_empu.ns_pd_p2 += pd_p3_t0 - pd_p2_t0;
     }
 
-    /* Pass 3: Identify touched component pools ONLY from removed entities'
-       actual mComponents vectors, then compact & destroy each touched pool
-       in ascending pool order (exact match to stock Phase D pool order). */
+    /* Pass 3: Compact & destroy touched component pools in ascending pool order. */
     {
-      uint8_t *const *pools_beg = *(uint8_t *const *const *)(m + 0x18);
-      uint8_t *const *pools_end = *(uint8_t *const *const *)(m + 0x20);
+      const SjGccVec *pools_vec = SJ_ABI_CPTR(SjGccVec, m, SJ_EM_LIN_OFF_COMP_POOLS_VEC);
+      uint8_t *const *pools_beg = (uint8_t *const *)pools_vec->begin;
+      uint8_t *const *pools_end = (uint8_t *const *)pools_vec->end;
       size_t n_pools = (pools_end > pools_beg) ? (size_t)(pools_end - pools_beg) : 0;
       uint64_t touched_mask = 0ULL;
       uint8_t touched_extra[256];
@@ -1716,39 +1621,33 @@ SJ_OPT_API int sj_em_phase_d_dispatch(void *mgr, void (*notify)(void *, uint32_t
 
       for (i = 0; i < unique_k; i++) {
         uint8_t *ent = (uint8_t *)rem_sorted[i];
-        void **cbeg = *(void ***)(ent + 0xd0);
-        void **cend = *(void ***)(ent + 0xd8);
+        void **cbeg = sj_abi_vec_begin(ent, SJ_ENT_OFF_COMPS_BEGIN);
+        void **cend = sj_abi_vec_end(ent, SJ_ENT_OFF_COMPS_END);
         for (; cbeg < cend; cbeg++) {
           void *comp = *cbeg;
           uint32_t tid;
-          size_t lo, hi;
+          size_t lo = 0, hi = n_pools;
           if (!comp) continue;
           tid = g_opt_empu_v6
               ? sj_ent_comp_vtable_to_tid_r25(*(const uintptr_t *)comp, g_opt_pie)
               : 0u;
           if (tid == 0u)
-            tid = ((comp_typeid_vfn)(*(void *const *const *)comp)[7])(comp);
-          /* Binary search pools_beg[0..n_pools) sorted by *(uint32_t*)pool. */
-          lo = 0;
-          hi = n_pools;
+            tid = ((comp_typeid_vfn)(*(void *const *const *)comp)[SJ_COMP_LIN_VSLOT_GET_TYPE_ID])(comp);
           while (lo < hi) {
             size_t mid = lo + ((hi - lo) >> 1);
-            if (*(const uint32_t *)pools_beg[mid] < tid)
-              lo = mid + 1u;
-            else
-              hi = mid;
+            if (*(const uint32_t *)pools_beg[mid] < tid) lo = mid + 1u;
+            else                                         hi = mid;
           }
           if (lo < n_pools && *(const uint32_t *)pools_beg[lo] == tid) {
-            if (lo < 64u)
-              touched_mask |= (1ULL << lo);
-            else if (lo < sizeof(touched_extra))
-              touched_extra[lo] = 1u;
+            if (lo < 64u)                     touched_mask |= (1ULL << lo);
+            else if (lo < sizeof(touched_extra)) touched_extra[lo] = 1u;
           }
         }
       }
 
       for (pi = 0; pi < n_pools; pi++) {
         uint8_t *pool;
+        SjGccVec *pool_vec;
         void **cbeg, **cend;
         size_t cn, new_cn, tf_cnt = 0;
 
@@ -1759,45 +1658,37 @@ SJ_OPT_API int sj_em_phase_d_dispatch(void *mgr, void (*notify)(void *, uint32_t
         }
 
         pool = (uint8_t *)pools_beg[pi];
-        cbeg = *(void ***)(pool + 0x08);
-        cend = *(void ***)(pool + 0x10);
+        pool_vec = SJ_ABI_PTR(SjGccVec, pool, SJ_COMP_POOL_LIN_OFF_VEC);
+        cbeg = pool_vec->begin;
+        cend = pool_vec->end;
         cn = (cend > cbeg) ? (size_t)(cend - cbeg) : 0;
         if (cn == 0) continue;
 
-        /* Single-pass O(N) compaction collecting removed components into to_free[]. */
         new_cn = sj_phase_d_compact_sorted_ptrs(
             cbeg, cn, rem_sorted, unique_k, sj_pd_get_ent_from_comp,
             to_free, &tf_cnt);
-        *(void ***)(pool + 0x10) = cbeg + new_cn;
+        pool_vec->end = cbeg + new_cn;
 
         if (tf_cnt > 0) {
           uint32_t pool_tid = *(const uint32_t *)pool;
           void *alloc = sj_find_comp_factory(m, pool_tid);
           if (alloc) {
             alloc_free_vfn free_fn =
-                (alloc_free_vfn)(*(void *const *const *)alloc)[3];
+                (alloc_free_vfn)(*(void *const *const *)alloc)[SJ_COMP_ALLOC_LIN_VSLOT_FREE];
             mutex_fn mtx_lock   = (mutex_fn)(g_opt_pie + DST_OFF_MUTEX_LOCK);
             mutex_fn mtx_unlock = (mutex_fn)(g_opt_pie + DST_OFF_MUTEX_UNLOCK);
-            size_t t;
-            void *stack_reps[256];
-            void **rep_ptrs = NULL;
+            size_t t, n_reps = 0;
+            void *stack_reps[256], **rep_ptrs = NULL, *batch_rm = NULL;
             int rep_heap = 0;
-            size_t n_reps = 0;
-            void *batch_rm = NULL;
 
-            /* Opt 51B + Opt 57C: When destroying >=2 cNetworkComponents:
-               1. Call ReplicaManager3::BroadcastDestructionList ONCE for the
-                  entire batch (while conn->constructedList is still intact!).
-               2. Pre-compact world->userReplicaList AND all connections' 4
-                  LastSerializationResult* lists (0x30/0x40/0x50/0x60) in one
-                  O(N) pass each, freeing unique removed LSRs via 0x30aeb0! */
+            /* Opt 51B + Opt 57C: Batched cNetworkComponent RM3 destruction & LSR compaction */
             if (g_opt_empu_v2 && g_rm3_deref_hooked && tf_cnt >= 2u &&
                 to_free[0] != NULL &&
                 *(void **)to_free[0] == (void *)(g_opt_pie + DST_OFF_NETCOMP_VTBL)) {
               uint8_t *nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
-              void *rm = nm ? *(void **)(nm + 0x250) : NULL;
-              uint8_t *world0 = rm ? *(uint8_t **)((uint8_t *)rm + 0x88) : NULL;
-              if (world0 && *(uint32_t *)(world0 + 0x18) > 0) {
+              void *rm = nm ? sj_abi_rd_ptr(nm, SJ_NM_LIN_OFF_REPLICA_MGR) : NULL;
+              uint8_t *world0 = rm ? (uint8_t *)sj_abi_rd_ptr(rm, SJ_RM3_LIN_OFF_WORLDS) : NULL;
+              if (world0 && SJ_ABI_RD(uint32_t, world0, SJ_RM3_WORLD_LIN_OFF_REPS_CNT) > 0) {
                 if (tf_cnt <= 256u) {
                   rep_ptrs = stack_reps;
                 } else {
@@ -1808,22 +1699,18 @@ SJ_OPT_API int sj_em_phase_d_dispatch(void *mgr, void (*notify)(void *, uint32_t
                   int all_have_nidm = 1;
                   for (t = 0; t < tf_cnt; t++) {
                     uint8_t *net = (uint8_t *)to_free[t];
-                    if (net && *(void **)(net + 0x68) == rm) {
-                      rep_ptrs[n_reps++] = (void *)(net + 0x20);
-                      if (*(void **)(net + 0x30) == NULL)
+                    uint8_t *rep = net ? SJ_ABI_PTR(uint8_t, net, SJ_NETCOMP_OFF_REPLICA_SUBOBJ) : NULL;
+                    if (rep && sj_abi_rd_ptr(rep, SJ_RAK_REPLICA3_LIN_OFF_RM3) == rm) {
+                      rep_ptrs[n_reps++] = (void *)rep;
+                      if (sj_abi_rd_ptr(rep, SJ_RAK_REPLICA3_LIN_OFF_NIDM) == NULL)
                         all_have_nidm = 0;
                     }
                   }
                   if (n_reps >= 2u) {
-                    /* Step 1 (Opt 57C): Batch BroadcastDestructionList in exact
-                       original destruction order BEFORE compacting conn lists! */
-                    if (g_opt_empu_v3 && g_rm3_bcast_hooked && nm[0x2d1] != 0) {
+                    if (g_opt_empu_v3 && g_rm3_bcast_hooked &&
+                        SJ_ABI_RD(uint8_t, nm, SJ_NM_LIN_OFF_IS_SERVER) != 0) {
                       typedef struct SjSysAddr16 { uint64_t lo; uint64_t hi; } SjSysAddr16;
-                      typedef struct SjRakPtrList {
-                        void **arr;
-                        uint32_t size;
-                        uint32_t alloc;
-                      } SjRakPtrList;
+                      typedef struct SjRakPtrList { void **arr; uint32_t size; uint32_t alloc; } SjRakPtrList;
                       typedef SjSysAddr16 (*get_srv_addr_fn)(void *nm_p);
                       typedef uint8_t (*sysaddr_ne_fn)(const SjSysAddr16 *a, const SjSysAddr16 *b);
                       typedef void (*bcast_list_fn)(void *rm_p, const SjRakPtrList *list,
@@ -1832,11 +1719,8 @@ SJ_OPT_API int sj_em_phase_d_dispatch(void *mgr, void (*notify)(void *, uint32_t
                       const SjSysAddr16 *unass =
                           (const SjSysAddr16 *)(g_opt_pie + DST_OFF_UNASSIGNED_SYSADDR);
                       if (((sysaddr_ne_fn)(g_opt_pie + DST_OFF_SYSADDR_NE))(&excl, unass) != 0) {
-                        SjRakPtrList blist;
+                        SjRakPtrList blist = { rep_ptrs, (uint32_t)n_reps, (uint32_t)n_reps };
                         uint64_t bt0 = __builtin_expect(pd_t0 != 0, 0) ? sj_prof_now_ns() : 0;
-                        blist.arr = rep_ptrs;
-                        blist.size = (uint32_t)n_reps;
-                        blist.alloc = (uint32_t)n_reps;
                         ((bcast_list_fn)(g_opt_pie + DST_OFF_RM3_BCAST_DESTRUCT_LIST))(
                             rm, &blist, &excl, 0u);
                         g_pd_bcast_rm = rm;
@@ -1847,41 +1731,30 @@ SJ_OPT_API int sj_em_phase_d_dispatch(void *mgr, void (*notify)(void *, uint32_t
                       }
                     }
 
-                    /* Step 2: Sort rep_ptrs ascending and compact userReplicaList. */
                     {
-                      uint32_t ul_n = *(uint32_t *)(world0 + 0x18);
-                      void **ul_arr = *(void ***)(world0 + 0x10);
+                      uint32_t ul_n = SJ_ABI_RD(uint32_t, world0, SJ_RM3_WORLD_LIN_OFF_REPS_CNT);
+                      void **ul_arr = (void **)sj_abi_rd_ptr(world0, SJ_RM3_WORLD_LIN_OFF_REPS_ARR);
                       qsort(rep_ptrs, n_reps, sizeof(void *), sj_pd_raw_ptr_cmp);
-                      *(uint32_t *)(world0 + 0x18) =
-                          sj_rm3_compact_ptr_list(ul_arr, ul_n, rep_ptrs, n_reps);
+                      SJ_ABI_WR(uint32_t, world0, SJ_RM3_WORLD_LIN_OFF_REPS_CNT,
+                                sj_rm3_compact_ptr_list(ul_arr, ul_n, rep_ptrs, n_reps));
                     }
 
-                    /* Step 3 (Opt 57C): Pre-compact ALL connections' 4 LSR lists
-                       (0x30/0x40/0x50/0x60) in one O(N) pass each and free unique
-                       removed LastSerializationResult* objects once via 0x30aeb0! */
                     g_pd_rm3_conns_compacted = 0;
                     if (g_opt_empu_v3 && g_rm3_bcast_hooked && all_have_nidm) {
                       typedef void (*lsr_del_fn)(void *lsr);
                       lsr_del_fn lsr_del = (lsr_del_fn)(g_opt_pie + DST_OFF_RM3_LSR_DELETE);
-                      uint32_t conn_cnt = *(uint32_t *)(world0 + 0x08);
-                      void **conns = *(void ***)(world0 + 0x00);
-                      void *stack_lsrs[512];
-                      void **lsr_buf = stack_lsrs;
+                      uint32_t conn_cnt = SJ_ABI_RD(uint32_t, world0, SJ_RM3_WORLD_LIN_OFF_CONNS_CNT);
+                      void **conns = (void **)sj_abi_rd_ptr(world0, SJ_RM3_WORLD_LIN_OFF_CONNS_ARR);
+                      void *stack_lsrs[512], **lsr_buf = stack_lsrs;
                       size_t lsr_cap = 512u;
-                      int lsr_heap = 0;
-                      int all_conns_ok = 1;
+                      int lsr_heap = 0, all_conns_ok = 1;
                       uint32_t ci;
 
                       if (conn_cnt > 0 && n_reps * 4u > lsr_cap) {
                         size_t need = n_reps * 4u;
                         void **nb = (void **)malloc(need * sizeof(void *));
-                        if (nb) {
-                          lsr_buf = nb;
-                          lsr_cap = need;
-                          lsr_heap = 1;
-                        } else {
-                          all_conns_ok = 0;
-                        }
+                        if (nb) { lsr_buf = nb; lsr_cap = need; lsr_heap = 1; }
+                        else    { all_conns_ok = 0; }
                       }
 
                       if (all_conns_ok) {
@@ -1889,35 +1762,31 @@ SJ_OPT_API int sj_em_phase_d_dispatch(void *mgr, void (*notify)(void *, uint32_t
                         static const size_t k_conn_list_offs[4] = { 0x30u, 0x40u, 0x50u, 0x60u };
                         for (ci = 0; ci < conn_cnt; ci++) {
                           uint8_t *conn = (uint8_t *)conns[ci];
-                          size_t lsr_cnt = 0;
-                          size_t li, ui, uniq;
+                          size_t lsr_cnt = 0, li, ui, uniq;
                           if (!conn) continue;
                           for (li = 0; li < 4u; li++) {
                             size_t off = k_conn_list_offs[li];
-                            uint32_t ln = *(uint32_t *)(conn + off + 0x08u);
+                            uint32_t ln = SJ_ABI_RD(uint32_t, conn, off + SJ_RAK_LIST_LIN_OFF_SIZE);
                             if (ln > 0) {
-                              void **larr = *(void ***)(conn + off);
-                              *(uint32_t *)(conn + off + 0x08u) = sj_rm3_compact_lsr_list(
-                                  larr, ln, rep_ptrs, n_reps,
-                                  lsr_buf, &lsr_cnt, lsr_cap);
+                              void **larr = (void **)sj_abi_rd_ptr(conn, off + SJ_RAK_LIST_LIN_OFF_ARR);
+                              SJ_ABI_WR(uint32_t, conn, off + SJ_RAK_LIST_LIN_OFF_SIZE,
+                                        sj_rm3_compact_lsr_list(larr, ln, rep_ptrs, n_reps,
+                                                                lsr_buf, &lsr_cnt, lsr_cap));
                             }
                           }
                           if (lsr_cnt > 0) {
                             uniq = sj_rm3_dedup_ptrs(lsr_buf, lsr_cnt);
-                            for (ui = 0; ui < uniq; ui++)
-                              lsr_del(lsr_buf[ui]);
+                            for (ui = 0; ui < uniq; ui++) lsr_del(lsr_buf[ui]);
                           }
                         }
                         g_pd_rm3_conns_compacted = 1;
                         if (__builtin_expect(lt0 != 0, 0))
                           g_prof_empu.ns_pd_lsr += sj_prof_now_ns() - lt0;
                       }
-                      if (lsr_heap)
-                        free(lsr_buf);
+                      if (lsr_heap) free(lsr_buf);
                     }
 
-                    /* Opt 74C-2: Batch RM3 per-client OrderedList compaction across
-                       all active client slots in one O(N) pass per list! */
+                    /* Opt 74C-2: Batch RM3 per-client OrderedList compaction across active slots */
                     g_pd_rm_maps_compacted = 0;
                     if (g_opt_empu_pd_rm3_r31 && n_reps >= 4u && rm == g_rm_ptr) {
                       uint64_t mask = g_rm_active_slots;
@@ -1925,22 +1794,21 @@ SJ_OPT_API int sj_em_phase_d_dispatch(void *mgr, void (*notify)(void *, uint32_t
                       for (rt = 0u; rt < n_reps; rt++)
                         sj_rm_set_remove(&g_rm_set, rep_ptrs[rt]);
                       while (mask != 0ULL) {
-                        int slot = __builtin_ctzll(mask);
-                        size_t off = (size_t)slot * 0x28u;
+                        int slot = __builtin_ctzll(mask), li;
+                        size_t off = (size_t)slot * SJ_RM3_VIS_MAP_STRIDE;
                         uint8_t *lists[3];
-                        int li;
                         mask &= mask - 1ULL;
-                        lists[0] = (uint8_t *)rm + 0x12a8u + off; /* l_cons */
-                        lists[1] = (uint8_t *)rm + 0x08a8u + off; /* l_pend */
-                        lists[2] = (uint8_t *)rm + 0x1ca8u + off; /* l_alr  */
+                        lists[0] = SJ_ABI_PTR(uint8_t, rm, SJ_RM3_LIN_OFF_CONS_VIS_MAPS + off);
+                        lists[1] = SJ_ABI_PTR(uint8_t, rm, SJ_RM3_LIN_OFF_PEND_VIS_MAPS + off);
+                        lists[2] = SJ_ABI_PTR(uint8_t, rm, SJ_RM3_LIN_OFF_ALR_VIS_MAPS + off);
                         for (li = 0; li < 3; li++) {
-                          uint32_t ln = *(const uint32_t *)(lists[li] + 0x08);
+                          uint32_t ln = SJ_ABI_RD(uint32_t, lists[li], SJ_RAK_LIST_LIN_OFF_SIZE);
                           if (ln > 0u) {
-                            SjOrderedPair *arr = *(SjOrderedPair **)(lists[li] + 0x00);
+                            SjOrderedPair *arr = (SjOrderedPair *)sj_abi_rd_ptr(
+                                lists[li], SJ_RAK_LIST_LIN_OFF_ARR);
                             if (arr) {
-                              size_t nn = sj_rm3_ol_compact_sorted_r31(arr, (size_t)ln,
-                                                                       rep_ptrs, n_reps);
-                              *(uint32_t *)(lists[li] + 0x08) = (uint32_t)nn;
+                              size_t nn = sj_rm3_ol_compact_sorted_r31(arr, (size_t)ln, rep_ptrs, n_reps);
+                              SJ_ABI_WR(uint32_t, lists[li], SJ_RAK_LIST_LIN_OFF_SIZE, (uint32_t)nn);
                             }
                           }
                         }
@@ -1962,56 +1830,44 @@ SJ_OPT_API int sj_em_phase_d_dispatch(void *mgr, void (*notify)(void *, uint32_t
 
             {
               uint64_t ft0 = __builtin_expect(pd_t0 != 0, 0) ? sj_prof_now_ns() : 0;
-            if (g_opt_empu_v2) {
-              /* Opt 51B: Hoist mFactoryMutex outside the component free loop. */
-              mtx_lock(m + SJ_EM_LIN_OFF_FACTORY_MUTEX);
-              for (t = 0; t < tf_cnt; t++)
-                free_fn(alloc, to_free[t]);
-              mtx_unlock(m + SJ_EM_LIN_OFF_FACTORY_MUTEX);
-            } else {
-              for (t = 0; t < tf_cnt; t++) {
-                mtx_lock(m + SJ_EM_LIN_OFF_FACTORY_MUTEX);
-                free_fn(alloc, to_free[t]);
-                mtx_unlock(m + SJ_EM_LIN_OFF_FACTORY_MUTEX);
+              void *factory_mtx = SJ_ABI_PTR(uint8_t, m, SJ_EM_LIN_OFF_FACTORY_MUTEX);
+              if (g_opt_empu_v2) {
+                mtx_lock(factory_mtx);
+                for (t = 0; t < tf_cnt; t++) free_fn(alloc, to_free[t]);
+                mtx_unlock(factory_mtx);
+              } else {
+                for (t = 0; t < tf_cnt; t++) {
+                  mtx_lock(factory_mtx);
+                  free_fn(alloc, to_free[t]);
+                  mtx_unlock(factory_mtx);
+                }
               }
-            }
-            if (__builtin_expect(ft0 != 0, 0)) {
-              uint64_t fdt = sj_prof_now_ns() - ft0;
-              g_prof_empu.ns_pd_free += fdt;
-              if (fdt > g_prof_empu.pd_top_free_ns) {
-                g_prof_empu.pd_top_free_ns = fdt;
-                g_prof_empu.pd_top_free_tid = pool_tid;
+              if (__builtin_expect(ft0 != 0, 0)) {
+                uint64_t fdt = sj_prof_now_ns() - ft0;
+                g_prof_empu.ns_pd_free += fdt;
+                if (fdt > g_prof_empu.pd_top_free_ns) {
+                  g_prof_empu.pd_top_free_ns = fdt;
+                  g_prof_empu.pd_top_free_tid = pool_tid;
+                }
               }
-            }
             }
 
             if (batch_rm) {
-              g_pd_rm3 = NULL;
-              g_pd_bcast_rm = NULL;
-              g_pd_reps = NULL;
-              g_pd_reps_cnt = 0;
-              g_pd_rm3_conns_compacted = 0;
-              g_pd_rm_maps_compacted = 0;
-              g_pd_rm3_maps_rm = NULL;
-              g_pd_rm3_maps_reps = NULL;
-              g_pd_rm3_maps_cnt = 0u;
+              g_pd_rm3 = NULL; g_pd_bcast_rm = NULL; g_pd_reps = NULL; g_pd_reps_cnt = 0;
+              g_pd_rm3_conns_compacted = 0; g_pd_rm_maps_compacted = 0;
+              g_pd_rm3_maps_rm = NULL; g_pd_rm3_maps_reps = NULL; g_pd_rm3_maps_cnt = 0u;
             }
-            if (rep_heap)
-              free(rep_ptrs);
+            if (rep_heap) free(rep_ptrs);
           }
         }
       }
     }
   }
 
-  if (heap_bufs) {
-    free(rem_sorted);
-    free(to_free);
-  }
+  if (heap_bufs) { free(rem_sorted); free(to_free); }
   if (__builtin_expect(pd_t0 != 0, 0)) {
     uint64_t pd_end = sj_prof_now_ns();
-    if (pd_p3_t0 != 0)
-      g_prof_empu.ns_pd_p3 += pd_end - pd_p3_t0;
+    if (pd_p3_t0 != 0) g_prof_empu.ns_pd_p3 += pd_end - pd_p3_t0;
     g_prof_empu.ns_pd_total += pd_end - pd_t0;
   }
   return 1;
@@ -2200,29 +2056,21 @@ static int install_opt_empu_v6(int ok_flush_fast)
   return ok;
 }
 
+/* Opt 70B & Opt 74C shared signature: 0x1b9e47..0x1b9e74 (45B) dead O(chunks) walk
+   inside cEntityManager::PostUpdate Phase D Loop 2 (%rcx/%rdx dead at 0x1b9e74). */
+static const uint8_t k_em_pd_loop2_bytes[45] = {
+  0x41,0x8b,0x8e,(uint8_t)SJ_EM_LIN_OFF_ENT_CHUNK_CNT,(uint8_t)(SJ_EM_LIN_OFF_ENT_CHUNK_CNT >> 8),0x00,0x00,
+  0x49,0x8b,0x96,(uint8_t)SJ_EM_LIN_OFF_ENT_CHUNKS,(uint8_t)(SJ_EM_LIN_OFF_ENT_CHUNKS >> 8),0x00,0x00,
+  0x48,0xc1,0xe1,0x09, 0xeb,0x09, 0x0f,0x1f,0x44,0x00,0x00,
+  0x48,0x8b,0x52,0x08, 0x48,0x8b,0x02, 0x48,0x39,0xe8, 0x77,0xf4,
+  0x48,0x01,0xc8, 0x48,0x39,0xc5, 0x73,0xec
+};
+static const uint8_t k_em_pd_loop2_jmp[2] = { 0xeb, 0x2b }; /* jmp 0x1b9e74 */
+
 /* Opt 70B: EMPU Wave 7 (Phase D Loop 2 dead chunk-walk bypass + SpatialHash 48B RB-node slab). */
 static int install_opt_empu_v7(void)
 {
-  /* 70B-1: 0x1b9e47..0x1b9e74 (45B): dead O(chunks) linked-list walk inside
-     cEntityManager::PostUpdate Phase D Loop 2 (%rcx/%rdx dead at 0x1b9e74). */
-  static const uint8_t p_pd_loop2[45] = {
-    0x41,0x8b,0x8e,(uint8_t)SJ_EM_LIN_OFF_ENT_CHUNK_CNT,(uint8_t)(SJ_EM_LIN_OFF_ENT_CHUNK_CNT >> 8),0x00,0x00, /* mov ent_chunk_cnt(%r14), %ecx */
-    0x49,0x8b,0x96,(uint8_t)SJ_EM_LIN_OFF_ENT_CHUNKS,(uint8_t)(SJ_EM_LIN_OFF_ENT_CHUNKS >> 8),0x00,0x00,       /* mov ent_chunks(%r14), %rdx */
-    0x48,0xc1,0xe1,0x09,                /* shl $9, %rcx */
-    0xeb,0x09,                          /* jmp +9 (0x1b9e64) */
-    0x0f,0x1f,0x44,0x00,0x00,           /* nopl 0x0(%rax,%rax,1) */
-    0x48,0x8b,0x52,0x08,                /* mov 0x8(%rdx), %rdx */
-    0x48,0x8b,0x02,                     /* mov (%rdx), %rax */
-    0x48,0x39,0xe8,                     /* cmp %rbp, %rax */
-    0x77,0xf4,                          /* ja -12 (0x1b9e60) */
-    0x48,0x01,0xc8,                     /* add %rcx, %rax */
-    0x48,0x39,0xc5,                     /* cmp %rax, %rbp */
-    0x73,0xec                           /* jae -20 (0x1b9e60) */
-  };
-  static const uint8_t r_pd_loop2_jmp[2] = { 0xeb, 0x2b }; /* jmp 0x1b9e74 */
-  /* 70B-2: Both binary _ZdlPv call sites for entity SpatialHash (em+0x1b0) RB-nodes:
-     0x1b43d8 inside _Rb_tree::_M_erase (0x1b43b0) and 0x1b9c94 inside stock Phase D. */
-  static const uint8_t p_sh_del_erase[5]  = {
+  static const uint8_t p_sh_del_erase[5] = {
     0xe8, SJ_REL32_BYTES(DST_OFF_OP_DELETE, DST_OFF_SH_ENT_RBTREE_ERASE_DEL + 5UL)
   };
   static const uint8_t p_sh_del_phased[5] = {
@@ -2230,16 +2078,16 @@ static int install_opt_empu_v7(void)
   };
   int ok = 0;
 
-  if (opt_patch_code_bytes(DST_OFF_EM_PHASE_D_LOOP2_SITE, p_pd_loop2,
-                           sizeof(p_pd_loop2), r_pd_loop2_jmp,
-                           sizeof(r_pd_loop2_jmp), "em_phased_loop2_70b")) {
+  if (opt_patch_code_bytes(DST_OFF_EM_PHASE_D_LOOP2_SITE, k_em_pd_loop2_bytes,
+                           sizeof(k_em_pd_loop2_bytes), k_em_pd_loop2_jmp,
+                           sizeof(k_em_pd_loop2_jmp), "em_phased_loop2_70b")) {
     g_opt_empu_v7_pd_loop2_patched = 1;
     ok |= 1;
   }
 
   if (opt_verify_bytes(DST_OFF_SH_ENT_RBTREE_ERASE_DEL, p_sh_del_erase, 5, "sh_del_erase_70b") &&
       opt_verify_bytes(DST_OFF_SH_ENT_PHASED_DEL, p_sh_del_phased, 5, "sh_del_phased_70b")) {
-    sj_slab_init(&g_slab_sh_rbnode, 0x30u, 4096u);
+    sj_slab_init(&g_slab_sh_rbnode, sizeof(SjGccShMapNode), 4096u);
     if (opt_patch_call_rel32(DST_OFF_SH_ENT_RBTREE_ERASE_DEL, p_sh_del_erase,
                              (void *)sj_sh_rbnode_free, "sh_del_erase_70b") &&
         opt_patch_call_rel32(DST_OFF_SH_ENT_PHASED_DEL, p_sh_del_phased,
@@ -2251,33 +2099,16 @@ static int install_opt_empu_v7(void)
   return ok;
 }
 
-/* Opt 74C: Ensure Phase D Loop 2 dead chunk-walk at 0x1b9e47..0x1b9e74 is
-   patched even if Opt 70B (empu-v7) was disabled, without double-patching. */
+/* Opt 74C: Ensure Phase D Loop 2 dead chunk-walk is patched even if Opt 70B was disabled. */
 static int install_opt_empu_pd_rm3_r31(void)
 {
-  static const uint8_t p_pd_loop2[45] = {
-    0x41,0x8b,0x8e,(uint8_t)SJ_EM_LIN_OFF_ENT_CHUNK_CNT,(uint8_t)(SJ_EM_LIN_OFF_ENT_CHUNK_CNT >> 8),0x00,0x00,
-    0x49,0x8b,0x96,(uint8_t)SJ_EM_LIN_OFF_ENT_CHUNKS,(uint8_t)(SJ_EM_LIN_OFF_ENT_CHUNKS >> 8),0x00,0x00,
-    0x48,0xc1,0xe1,0x09,
-    0xeb,0x09,
-    0x0f,0x1f,0x44,0x00,0x00,
-    0x48,0x8b,0x52,0x08,
-    0x48,0x8b,0x02,
-    0x48,0x39,0xe8,
-    0x77,0xf4,
-    0x48,0x01,0xc8,
-    0x48,0x39,0xc5,
-    0x73,0xec
-  };
-  static const uint8_t r_pd_loop2_jmp[2] = { 0xeb, 0x2b };
   if (!g_opt_empu_pd_rm3_r31)
     return 0;
-  if (!g_opt_empu_v7_pd_loop2_patched) {
-    if (opt_patch_code_bytes(DST_OFF_EM_PHASE_D_LOOP2_SITE, p_pd_loop2,
-                             sizeof(p_pd_loop2), r_pd_loop2_jmp,
-                             sizeof(r_pd_loop2_jmp), "em_phased_loop2_74c")) {
-      g_opt_empu_v7_pd_loop2_patched = 1;
-    }
+  if (!g_opt_empu_v7_pd_loop2_patched &&
+      opt_patch_code_bytes(DST_OFF_EM_PHASE_D_LOOP2_SITE, k_em_pd_loop2_bytes,
+                           sizeof(k_em_pd_loop2_bytes), k_em_pd_loop2_jmp,
+                           sizeof(k_em_pd_loop2_jmp), "em_phased_loop2_74c")) {
+    g_opt_empu_v7_pd_loop2_patched = 1;
   }
   return 1;
 }

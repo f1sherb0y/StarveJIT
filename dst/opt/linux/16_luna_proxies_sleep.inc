@@ -3,6 +3,21 @@
 ** SSE2 cTagSet::HasTag + 64-bit RakNet::BitStream::WriteBits
 ** ========================================================================= */
 
+/* RakNet::BitStream, cAnimManager, cEntity registered-tag cache & override offsets */
+#define SJ_RAK_BS_LIN_OFF_BITS_USED        0x00u /* uint32_t numberOfBitsUsed (0x2ed420) */
+#define SJ_RAK_BS_LIN_OFF_BITS_ALLOC       0x04u /* uint32_t numberOfBitsAllocated */
+#define SJ_RAK_BS_LIN_OFF_DATA             0x10u /* uint8_t* data */
+#define SJ_ANIMMGR_LIN_OFF_ANIMS_BEGIN     0x0c0u /* cAnimManager::mAnims.begin (0x1ec890) */
+#define SJ_ANIMMGR_LIN_OFF_ANIMS_END       0x0c8u /* cAnimManager::mAnims.end */
+#define SJ_ANIMMGR_LIN_OFF_BUILDS_BEGIN    0x0d8u /* cAnimManager::mBuilds.begin (0x1ecae0) */
+#define SJ_ANIMMGR_LIN_OFF_BUILDS_END      0x0e0u /* cAnimManager::mBuilds.end */
+#define SJ_ENT_LIN_OFF_REG_TAG_IDS         0x100u /* uint16_t[8] registered tag IDs (0x1bdd30) */
+#define SJ_ENT_LIN_OFF_REG_TAG_VALS        0x110u /* {uint8_t val, uint8_t stamp}[8] (0x1bdd30) */
+#define SJ_ENT_LIN_OFF_REG_TAG_STAMPS      0x111u /* first stamp byte (+1 in 2B pair) */
+#define SJ_SIM_LIN_OFF_SIM_TICK_REM        0x0bcu /* float sub-tick accumulator after SIM_TICK 0xb8 */
+#define SJ_ANIM_LIN_OFF_OVR_MULT_COLOUR    0x0c0u /* uint32_t override mult RGBA (0x1e2c50) */
+#define SJ_NETCOMP_LIN_OFF_CLIENT_SYSADDR  0x1c8u /* RakNet::SystemAddress (16B) */
+
 SJ_OPT_API uint8_t sj_tagset_has_tag_u32(const uint32_t *arr, uint32_t n,
                                          uint32_t target)
 {
@@ -37,12 +52,10 @@ SJ_OPT_API uint8_t sj_tagset_has_tag_u32(const uint32_t *arr, uint32_t n,
 static uint8_t sj_tagset_has_tag_hook(const void *tagset,
                                       const uint32_t *hash_ptr)
 {
-  const uint8_t *ts = (const uint8_t *)tagset;
-  uint32_t n = *(const uint32_t *)(ts + 0x40);
-  const uint32_t *arr;
+  const SjDstTagSet *ts = (const SjDstTagSet *)tagset;
+  uint32_t n = ts->count;
   if (n == 0) return 0;
-  arr = *(const uint32_t *const *)(ts + 0x30);
-  return sj_tagset_has_tag_u32(arr, n, *hash_ptr);
+  return sj_tagset_has_tag_u32(ts->data, n, *hash_ptr);
 }
 
 SJ_OPT_API void sj_bs_write_bits_raw(uint32_t *bits_used, uint8_t *data,
@@ -110,21 +123,21 @@ static void sj_bs_write_bits_hook(void *bs, const uint8_t *in,
                                   uint32_t num_bits, uint8_t right_aligned)
 {
   typedef void (*bs_realloc_fn)(void *bs, uint32_t add_bits);
-  uint8_t *b = (uint8_t *)bs;
-  uint32_t used = *(uint32_t *)(b + 0x00);
-  uint32_t alloc = *(uint32_t *)(b + 0x04);
+  uint32_t used = SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED);
+  uint32_t alloc = SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_ALLOC);
   uint8_t *data;
 
   if (num_bits == 0u) return;
   if ((uint64_t)used + (uint64_t)num_bits > (uint64_t)alloc) {
     ((bs_realloc_fn)(g_opt_pie + DST_OFF_BS_ADD_BITS_REALLOC))(bs, num_bits);
-    used = *(uint32_t *)(b + 0x00);
-    alloc = *(uint32_t *)(b + 0x04);
+    used = SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED);
+    alloc = SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_ALLOC);
     if ((uint64_t)used + (uint64_t)num_bits > (uint64_t)alloc)
       return;
   }
-  data = *(uint8_t **)(b + 0x10);
-  sj_bs_write_bits_raw((uint32_t *)(b + 0x00), data, in, num_bits, right_aligned);
+  data = (uint8_t *)sj_abi_rd_ptr(bs, SJ_RAK_BS_LIN_OFF_DATA);
+  sj_bs_write_bits_raw(SJ_ABI_PTR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED),
+                       data, in, num_bits, right_aligned);
 }
 
 static int install_opt_tag_bitstream(void)
@@ -158,13 +171,29 @@ typedef int (*ent_multitag_fn)(void *proxy, lua_State *L);
 static ent_multitag_fn g_orig_ent_has_any_tag = NULL;
 static ent_multitag_fn g_orig_ent_has_all_tags = NULL;
 
+static inline uint8_t *sj_resolve_entity_proxy_gen(SjEntityProxy *ep)
+{
+  uint8_t *ent = (uint8_t *)ep->ent;
+  const void *sim = ep->sim;
+  if (sim && SJ_ABI_RD(uint32_t, sim, SJ_SIM_OFF_SIM_STEP) > ep->sim_step) {
+    uint32_t cur_gen = SJ_ABI_RD(uint32_t, sim, SJ_SIM_OFF_SIM_STEP);
+    if (!ent || SJ_ABI_RD(uint32_t, ent, SJ_ENT_OFF_GUID) != ep->guid) {
+      ep->ent = NULL;
+      ep->sim_step = cur_gen;
+      return NULL;
+    }
+    ep->sim_step = cur_gen;
+  }
+  return ent;
+}
+
 static inline int sj_ent_multitag_common(void *proxy, lua_State *L,
                                          int require_all,
                                          ent_multitag_fn orig_fn)
 {
-  uint8_t *p = (uint8_t *)proxy;
+  SjEntityProxy *ep = (SjEntityProxy *)proxy;
   uint8_t *ent;
-  const uint8_t *sim;
+  const SjDstTagSet *ts;
   const TValue *base;
   int top, i;
   uint32_t n_tags;
@@ -172,22 +201,10 @@ static inline int sj_ent_multitag_common(void *proxy, lua_State *L,
   uint32_t qbuf[16];
   int res;
 
-  if (!g_opt_multitag_fast || !p || !L)
+  if (!g_opt_multitag_fast || !ep || !L)
     return orig_fn(proxy, L);
 
-  /* Exact proxy generation resolution matching 0x1af8eb..0x1af906 & 0x1afa8b..0x1afaa6. */
-  ent = *(uint8_t **)(p + 0x00);
-  sim = *(const uint8_t *const *)(p + 0x08);
-  if (sim && *(const uint32_t *)(sim + 0xa8) > *(const uint32_t *)(p + 0x14)) {
-    uint32_t cur_gen = *(const uint32_t *)(sim + 0xa8);
-    if (!ent || *(const uint32_t *)(ent + 0x08) != *(const uint32_t *)(p + 0x10)) {
-      *(void **)(p + 0x00) = NULL;
-      *(uint32_t *)(p + 0x14) = cur_gen;
-      ent = NULL;
-    } else {
-      *(uint32_t *)(p + 0x14) = cur_gen;
-    }
-  }
+  ent = sj_resolve_entity_proxy_gen(ep);
   if (!ent) {
     res = 0;
     goto push_res;
@@ -202,9 +219,9 @@ static inline int sj_ent_multitag_common(void *proxy, lua_State *L,
   if (top > 16)
     return orig_fn(proxy, L);
 
-  n_tags = *(const uint32_t *)(ent + 0x160);
+  ts = SJ_ABI_CPTR(SjDstTagSet, ent, SJ_ENT_OFF_TAGSET);
+  n_tags = ts->count;
   if (n_tags == 0u) {
-    /* Validate arg types first so non-string/non-number args still raise stock error. */
     for (i = 0; i < top; i++) {
       if (!tvisstr(&base[i]) && !tvisnumber(&base[i]))
         return orig_fn(proxy, L);
@@ -212,7 +229,7 @@ static inline int sj_ent_multitag_common(void *proxy, lua_State *L,
     res = 0;
     goto push_res;
   }
-  arr = *(const uint32_t *const *)(ent + 0x150);
+  arr = ts->data;
 
   for (i = 0; i < top; i++) {
     uint32_t h;
@@ -308,9 +325,8 @@ static void *sj_anim_find_build_hook(void *mgr, const uint32_t *build_hs)
 #endif
 {
   if (g_opt_anim_lookup_cache && mgr && build_hs) {
-    const uint8_t *m = (const uint8_t *)mgr;
-    const uint8_t *beg = *(const uint8_t *const *)(m + 0xd8);
-    const uint8_t *end = *(const uint8_t *const *)(m + 0xe0);
+    const uint8_t *beg = (const uint8_t *)sj_abi_rd_ptr(mgr, SJ_ANIMMGR_LIN_OFF_BUILDS_BEGIN);
+    const uint8_t *end = (const uint8_t *)sj_abi_rd_ptr(mgr, SJ_ANIMMGR_LIN_OFF_BUILDS_END);
     int found = 0;
     void *res = sj_anim_find_build_lookup(beg, end, *build_hs,
                                           &g_anim_build_idx_cache, &found);
@@ -334,9 +350,8 @@ static void *sj_anim_find_anim_hook(void *mgr, const uint32_t *bank_hs,
 #endif
 {
   if (g_opt_anim_lookup_cache && mgr && bank_hs && anim_hs && facing <= 8u) {
-    const uint8_t *m = (const uint8_t *)mgr;
-    const uint8_t *beg = *(const uint8_t *const *)(m + 0xc0);
-    const uint8_t *end = *(const uint8_t *const *)(m + 0xc8);
+    const uint8_t *beg = (const uint8_t *)sj_abi_rd_ptr(mgr, SJ_ANIMMGR_LIN_OFF_ANIMS_BEGIN);
+    const uint8_t *end = (const uint8_t *)sj_abi_rd_ptr(mgr, SJ_ANIMMGR_LIN_OFF_ANIMS_END);
     int found = 0;
     void *res = sj_anim_find_anim_lookup(beg, end, *bank_hs, *anim_hs, facing,
                                          &g_anim_anim_idx_cache, &found);
@@ -499,19 +514,18 @@ SJ_OPT_API int sj_registered_query_empty(const SjSpatialCell *begin,
     }
     for (it = cell->begin; it < cell->end; ++it) {
       const uint8_t *e = (const uint8_t *)*it;
-      __m128i ids = _mm_loadu_si128((const __m128i *)(e + 0x100));
+      __m128i ids = _mm_loadu_si128(SJ_ABI_CPTR(__m128i, e, SJ_ENT_LIN_OFF_REG_TAG_IDS));
       unsigned hits = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi16(ids, key));
       if (hits) {
-        /* Two bits per word give the byte offset of the first match. */
         unsigned off = (unsigned)__builtin_ctz(hits);
-        if (!e[0x110 + off] && e[0x111 + off] == stamp)
+        if (!SJ_ABI_RD(uint8_t, e, SJ_ENT_LIN_OFF_REG_TAG_VALS + off) &&
+            SJ_ABI_RD(uint8_t, e, SJ_ENT_LIN_OFF_REG_TAG_STAMPS + off) == stamp)
           continue;
       }
-      if (!e[0x1f4]) {
-        float dx = pos[0] - *(const float *)(e + 0x1e8);
-        float dy = pos[1] - *(const float *)(e + 0x1ec);
-        float dz = pos[2] - *(const float *)(e + 0x1f0);
-        /* Unordered comparisons must go to the host too. */
+      if (!SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_RETIRED)) {
+        float dx = pos[0] - SJ_ABI_RD(float, e, SJ_ENT_OFF_CACHED_POS_X);
+        float dy = pos[1] - SJ_ABI_RD(float, e, SJ_ENT_OFF_CACHED_POS_Y);
+        float dz = pos[2] - SJ_ABI_RD(float, e, SJ_ENT_OFF_CACHED_POS_Z);
         if (!(dx * dx + dy * dy + dz * dz > r2)) return 0;
       }
     }
@@ -552,10 +566,10 @@ static int sj_sim_find_ents_reg_hook(void *sim_proxy, lua_State *L)
   if (!g_opt_findents_reg_fast || !sim_proxy || !L)
     return g_orig_sim_find_ents_reg(sim_proxy, L);
 
-  sim = *(uint8_t **)sim_proxy;
+  sim = (uint8_t *)sj_abi_rd_ptr(sim_proxy, SJ_SIM_PROXY_LIN_OFF_SIM);
   if (!sim)
     return g_orig_sim_find_ents_reg(sim_proxy, L);
-  em = *(uint8_t **)(sim + 0xa0);
+  em = (uint8_t *)sj_abi_rd_ptr(sim, SJ_SIM_OFF_ENTITY_MGR);
   if (!em)
     return g_orig_sim_find_ents_reg(sim_proxy, L);
 
@@ -578,16 +592,15 @@ static int sj_sim_find_ents_reg_hook(void *sim_proxy, lua_State *L)
   reg_id = sj_find_ent_reg_id_from_double(numberVnum(&base[4]));
 
   if (reg_id < *(const uint16_t *)(g_opt_pie + DST_OFF_FIND_TAG_REG_COUNT)) {
-    const uint8_t *sh = *(const uint8_t *const *)(em + SJ_EM_LIN_OFF_SPATIAL_HASH);
-    const uint8_t *clock = *(const uint8_t *const *)(em + 0x10);
+    const uint8_t *sh = (const uint8_t *)sj_abi_rd_ptr(em, SJ_EM_OFF_SPATIAL_HASH);
+    const uint8_t *clock = (const uint8_t *)sj_abi_rd_ptr(em, SJ_EM_OFF_SIM);
     if (sh && clock) {
-      /* Match the host's CVTTSS2SI and signed division before truncation. */
-      float seconds = (float)*(const uint32_t *)(clock + 0xb8) * SJ_FU_TICK_DT
-                      + *(const float *)(clock + 0xbc);
+      float seconds = (float)SJ_ABI_RD(uint32_t, clock, SJ_SIM_OFF_SIM_TICK) * SJ_FU_TICK_DT
+                      + SJ_ABI_RD(float, clock, SJ_SIM_LIN_OFF_SIM_TICK_REM);
       int minute = _mm_cvttss_si32(_mm_set_ss(seconds)) / 60;
-      if (sj_registered_query_empty(*(const SjSpatialCell *const *)(sh + 0x00),
-                                    *(const SjSpatialCell *const *)(sh + 0x08),
-                                    *(const float *)(sh + 0x48), pos, r,
+      if (sj_registered_query_empty((const SjSpatialCell *)sj_abi_rd_ptr(sh, SJ_SH_OFF_CELLS_BEGIN),
+                                    (const SjSpatialCell *)sj_abi_rd_ptr(sh, SJ_SH_OFF_CELLS_END),
+                                    SJ_ABI_RD(float, sh, SJ_SH_OFF_CELL_SIZE), pos, r,
                                     reg_id, (uint8_t)minute)) {
         lua_createtable(L, 0, 0);
         return 1;
@@ -630,7 +643,7 @@ static int sj_sim_find_ents_reg_hook(void *sim_proxy, lua_State *L)
   }
 
   if (total == 1u) {
-    uint32_t guid = *(const uint32_t *)((const uint8_t *)vec->beg[0] + 0x08);
+    uint32_t guid = SJ_ABI_RD(uint32_t, vec->beg[0], SJ_ENT_OFF_GUID);
     if (use_persist) {
       g_fer_vec.end = g_fer_vec.beg;
       g_fer_in_use = 0;
@@ -659,7 +672,7 @@ static int sj_sim_find_ents_reg_hook(void *sim_proxy, lua_State *L)
       guids = (uint32_t *)malloc(total * sizeof(uint32_t));
     if (guids) {
       for (i = 0u; i < total; i++)
-        guids[i] = *(const uint32_t *)((const uint8_t *)vec->beg[i] + 0x08);
+        guids[i] = SJ_ABI_RD(uint32_t, vec->beg[i], SJ_ENT_OFF_GUID);
     }
     if (use_persist) {
       g_fer_vec.end = g_fer_vec.beg;
@@ -811,7 +824,7 @@ static int sj_pf_isclear_hook(void *pf_proxy, lua_State *L)
   if (!g_opt_pf_isclear_fast || !pf_proxy || !L)
     return g_orig_pf_isclear(pf_proxy, L);
 
-  pf = *(void *const *)((const uint8_t *)pf_proxy + 0x08);
+  pf = ((const SjComponentProxy *)pf_proxy)->comp;
   if (!pf)
     return g_orig_pf_isclear(pf_proxy, L);
 
@@ -868,59 +881,6 @@ static int install_opt_pf_isclear_fast(void)
 }
 #else
 static int install_opt_pf_isclear_fast(void) { return 0; }
-#endif
-
-/* =========================================================================
-** Opt 66A: Thread-Safe 16B-Aligned Bullet Size-Class Slab Allocator
-**          Swaps sAlignedAllocFunc (0x531c68) & sAlignedFreeFunc (0x531c60)
-** ========================================================================= */
-
-#ifndef STARVEJIT_OPT_UNIT_TEST
-typedef void *(*bt_aligned_alloc_fn)(size_t size, int alignment);
-typedef void  (*bt_aligned_free_fn)(void *memblock);
-
-static bt_aligned_alloc_fn g_orig_bt_aligned_alloc = NULL;
-static bt_aligned_free_fn  g_orig_bt_aligned_free  = NULL;
-static SjBtAlignedSlab     g_bt_aligned_slab;
-
-static void *sj_bt_aligned_alloc_hook(size_t size, int alignment)
-{
-  if (g_opt_bt_aligned_slab) {
-    void *p = sj_bt_slab_alloc(&g_bt_aligned_slab, size, alignment);
-    if (p)
-      return p;
-  }
-  return g_orig_bt_aligned_alloc(size, alignment);
-}
-
-static void sj_bt_aligned_free_hook(void *memblock)
-{
-  if (!memblock)
-    return;
-  if (sj_bt_slab_free(&g_bt_aligned_slab, memblock))
-    return;
-  g_orig_bt_aligned_free(memblock);
-}
-
-static int install_opt_bt_aligned_slab(void)
-{
-  void **alloc_slot = (void **)(g_opt_pie + DST_OFF_BT_ALIGNED_ALLOC_PTR);
-  void **free_slot  = (void **)(g_opt_pie + DST_OFF_BT_ALIGNED_FREE_PTR);
-  void *exp_alloc   = (void *)(g_opt_pie + DST_OFF_BT_ALIGNED_ALLOC_DEF);
-  void *exp_free    = (void *)(g_opt_pie + DST_OFF_BT_ALIGNED_FREE_DEF);
-
-  if (*alloc_slot != exp_alloc || *free_slot != exp_free)
-    return 0;
-
-  sj_bt_slab_init(&g_bt_aligned_slab);
-  g_orig_bt_aligned_alloc = (bt_aligned_alloc_fn)exp_alloc;
-  g_orig_bt_aligned_free  = (bt_aligned_free_fn)exp_free;
-  __atomic_store_n(free_slot,  (void *)sj_bt_aligned_free_hook,  __ATOMIC_RELEASE);
-  __atomic_store_n(alloc_slot, (void *)sj_bt_aligned_alloc_hook, __ATOMIC_RELEASE);
-  return 1;
-}
-#else
-static int install_opt_bt_aligned_slab(void) { return 0; }
 #endif
 
 /* =========================================================================
@@ -1159,11 +1119,11 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
   SjLunaThunkSlot *sl = &g_luna_slots[idx];
   TValue *base, *top;
   GCudata *ud;
-  const uint8_t *raw;
+  const SjLunaUserdata *lud;
   void *proxy;
   GCfunc *cf;
   const TValue *uv0;
-  const uint8_t *reg;
+  const SjLunaRegSysV *reg;
   uintptr_t fn_addr = 0;
   void *this_ptr = NULL;
 
@@ -1183,14 +1143,14 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
     return sl->orig_fn(L);
 
   ud = udataV(base);
-  if (ud->len < 24u)
+  if (ud->len < sizeof(SjLunaUserdata))
     return sl->orig_fn(L);
 
-  raw = (const uint8_t *)uddata(ud);
-  if (*(const void *const *)(raw + 8) != (const void *)(g_opt_pie + sl->cn_rva))
+  lud = (const SjLunaUserdata *)uddata(ud);
+  if ((const void *)lud->class_tag != (const void *)(g_opt_pie + sl->cn_rva))
     return sl->orig_fn(L);
 
-  proxy = *(void *const *)raw;
+  proxy = lud->obj;
   if (!proxy)
     return sl->orig_fn(L);
 
@@ -1204,19 +1164,17 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
   if (!tvislightud(uv0))
     return sl->orig_fn(L);
 
-  reg = (const uint8_t *)lightudV(G(L), uv0);
+  reg = (const SjLunaRegSysV *)lightudV(G(L), uv0);
   if (!reg)
     return sl->orig_fn(L);
 
-  /* Opt 70D: Zero-stack-shift inline fast paths for hottest Entity methods
-     (IsValid, HasTag, HasAnyTag, HasAllTags, Retire) before shifting L->base..L->top. */
+  /* Opt 70D: Zero-stack-shift inline fast paths for hottest Entity methods */
   if (idx == 0 && g_opt_luna_thunk_v2) {
     uintptr_t reg_off = (uintptr_t)reg - g_opt_pie;
     if (reg_off == DST_OFF_DB_ENTITY_ISVALID) {
       uint8_t *ent;
       SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
-      /* Match cEntityProxy::IsValid (0x1af2d7): must also check mRetired (ent[0x1f4] == 0). */
-      setboolV(base, (ent != NULL && ent[0x1f4] == 0u) ? 1 : 0);
+      setboolV(base, (ent != NULL && SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_RETIRED) == 0u) ? 1 : 0);
       L->top = base + 1;
       return 1;
     } else if (reg_off == DST_OFF_DB_ENTITY_HASTAG &&
@@ -1225,11 +1183,11 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
       int has = 0;
       SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
       if (ent) {
-        uint32_t n = *(const uint32_t *)(ent + 0x160);
+        const SjDstTagSet *ts = SJ_ABI_CPTR(SjDstTagSet, ent, SJ_ENT_OFF_TAGSET);
+        uint32_t n = ts->count;
         if (n > 0u) {
-          const uint32_t *tags = *(const uint32_t *const *)(ent + 0x150);
           uint32_t h = sj_luna_hash_gcstr_r27(strV(&base[1]));
-          has = sj_tagset_contains_u32(tags, n, h);
+          has = sj_tagset_contains_u32(ts->data, n, h);
         }
       }
       setboolV(base, has);
@@ -1248,10 +1206,9 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
           return 1;
         }
         {
-          uint32_t n = *(const uint32_t *)(ent + 0x160);
-          const uint32_t *tags = (n > 0u) ? *(const uint32_t *const *)(ent + 0x150) : NULL;
-          /* Only EntityScript unpacks tag tables. Fall through to
-             the native argument checks on the first non-string. */
+          const SjDstTagSet *ts = SJ_ABI_CPTR(SjDstTagSet, ent, SJ_ENT_OFF_TAGSET);
+          uint32_t n = ts->count;
+          const uint32_t *tags = (n > 0u) ? ts->data : NULL;
           int k, ok_args = 1;
           int res = is_all ? 1 : 0;
           for (k = 1; k <= nargs; k++) {
@@ -1281,7 +1238,6 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
                 reg_off == DST_OFF_DB_ENTITY_GETPLATFORM) &&
                sj_fe_ensure_ents_ref(L) &&
                tabref(g_fe_ents_tab->metatable) == NULL) {
-      /* Opt 75D-1: Zero-stack-shift Entity:GetParent / GetPlatform via cached Ents. */
       uint8_t *ent;
       const uint8_t *rel;
       SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
@@ -1289,11 +1245,12 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
         L->top = base;
         return 0;
       }
-      rel = *(const uint8_t *const *)(ent + ((reg_off == DST_OFF_DB_ENTITY_GETPARENT) ? 0x88u : 0xa8u));
+      rel = (const uint8_t *)sj_abi_rd_ptr(
+          ent, (reg_off == DST_OFF_DB_ENTITY_GETPARENT) ? SJ_ENT_OFF_PARENT : SJ_ENT_OFF_PLATFORM);
       if (!rel) {
         setnilV(base);
       } else {
-        uint32_t guid = *(const uint32_t *)(rel + 0x08);
+        uint32_t guid = SJ_ABI_RD(uint32_t, rel, SJ_ENT_OFF_GUID);
         cTValue *tv = sj_lj_tab_getu32_fast(g_fe_ents_tab, guid);
         if (tv && !tvisnil(tv))
           base[0].u64 = tv->u64;
@@ -1306,14 +1263,11 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
   } else if (idx == 1) {
     uintptr_t reg_off = (uintptr_t)reg - g_opt_pie;
     if (g_opt_spawnprefab_r29 && reg_off == DST_OFF_DB_SIM_SPAWNPREFAB) {
-      /* Opt 72C: Zero-stack-shift SimProxy:SpawnPrefab fast path directly in
-         Luna thunk (eliminates lua_remove 5-slot shift + 12 C-API calls/spawn). */
       int rc_sp = sj_sim_spawn_prefab_luna_r29(proxy, L);
       if (rc_sp >= 0)
         return rc_sp;
     } else if (g_opt_findents_v5_r31 && g_opt_find_ent_v2 &&
                reg_off == DST_OFF_DB_SIM_FINDENT) {
-      /* Opt 74D-1: Zero-stack-shift SimProxy:FindEntities directly in Luna thunk. */
       int rc_fe = sj_sim_proxy_find_entities_impl(proxy, L, 1);
       if (rc_fe >= 0)
         return rc_fe;
@@ -1322,7 +1276,6 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
     uintptr_t reg_off = (uintptr_t)reg - g_opt_pie;
     if (g_opt_findents_v5_r31 && g_opt_phys_setmask_fast &&
         reg_off == DST_OFF_DB_PHYSICS_SETCMASK) {
-      /* Opt 74D-1: Zero-stack-shift Physics:SetCollisionMask directly in Luna thunk. */
       uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
       if (comp) {
         typedef void (*phys_setmask_c_fn)(void *comp, int16_t mask);
@@ -1362,8 +1315,6 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
       }
     }
   } else if (idx == 3 && g_opt_opt75d_r34) {
-    /* Opt 75D-1: Zero-stack-shift AnimState:SetAddColour / SetMultColour /
-       OverrideMultColour with Opt 58 bitwise-exact RGBA dedup! */
     uintptr_t reg_off = (uintptr_t)reg - g_opt_pie;
     if (reg_off == DST_OFF_DB_ANIM_SETADDCOLOUR ||
         reg_off == DST_OFF_DB_ANIM_SETMULTCOLOUR) {
@@ -1376,10 +1327,10 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
           uint32_t rgba = sj_anim_pack_rgba(numberVnum(&base[1]), numberVnum(&base[2]),
                                             numberVnum(&base[3]), numberVnum(&base[4]));
           if (reg_off == DST_OFF_DB_ANIM_SETADDCOLOUR) {
-            if (!g_opt_anim_rgba_dedup || *(const uint32_t *)(comp + 0xac) != rgba)
+            if (!g_opt_anim_rgba_dedup || SJ_ABI_RD(uint32_t, comp, SJ_ANIM_OFF_ADD_COLOUR) != rgba)
               ((anim_col_fn)(g_opt_pie + DST_OFF_ANIM_SETADDCOL_FN))(comp, &rgba);
           } else {
-            if (!g_opt_anim_rgba_dedup || *(const uint32_t *)(comp + 0xb0) != rgba)
+            if (!g_opt_anim_rgba_dedup || SJ_ABI_RD(uint32_t, comp, SJ_ANIM_OFF_MULT_COLOUR) != rgba)
               ((anim_col_fn)(g_opt_pie + DST_OFF_ANIM_SETMULTCOL_FN))(comp, &rgba);
           }
           L->top = base;
@@ -1391,7 +1342,7 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
       if (comp) {
         typedef void (*anim_col_fn)(void *comp, const uint32_t *rgba);
         if (top == base + 1 || tvisnil(&base[1])) {
-          if ((comp[0xe0] & 2u) != 0u)
+          if ((SJ_ABI_RD(uint8_t, comp, SJ_ANIM_OFF_OVERRIDE_FLAGS) & 2u) != 0u)
             ((anim_col_fn)(g_opt_pie + DST_OFF_DB_ANIM_OVRMULTCOLOUR_FN))(comp, NULL);
           L->top = base;
           return 0;
@@ -1400,8 +1351,9 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
                    tvisnumber(&base[3]) && tvisnumber(&base[4])) {
           uint32_t rgba = sj_anim_pack_rgba(numberVnum(&base[1]), numberVnum(&base[2]),
                                             numberVnum(&base[3]), numberVnum(&base[4]));
-          if (!g_opt_anim_rgba_dedup || (comp[0xe0] & 2u) == 0u ||
-              *(const uint32_t *)(comp + 0xc0) != rgba)
+          if (!g_opt_anim_rgba_dedup ||
+              (SJ_ABI_RD(uint8_t, comp, SJ_ANIM_OFF_OVERRIDE_FLAGS) & 2u) == 0u ||
+              SJ_ABI_RD(uint32_t, comp, SJ_ANIM_LIN_OFF_OVR_MULT_COLOUR) != rgba)
             ((anim_col_fn)(g_opt_pie + DST_OFF_DB_ANIM_OVRMULTCOLOUR_FN))(comp, &rgba);
           L->top = base;
           return 0;
@@ -1410,9 +1362,8 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
     }
   } else if (idx == 7 && g_opt_opt75d_r34 &&
              (uintptr_t)reg - g_opt_pie == DST_OFF_DB_NET_SETCLASSTARGET) {
-    /* Opt 75D-1: Zero-stack-shift Network:SetClassifiedTarget(inst|nil). */
     const uint8_t *nm = *(const uint8_t *const *)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
-    if (!nm || nm[0x2d1] == 0u) {
+    if (!nm || SJ_ABI_RD(uint8_t, nm, SJ_NM_LIN_OFF_IS_SERVER) == 0u) {
       L->top = base;
       return 0;
     }
@@ -1433,19 +1384,18 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
             cTValue *ntv = sj_lj_tab_getstr_fast(tabV(&base[1]), nkey);
             if (ntv && tvisudata(ntv)) {
               GCudata *nud = udataV(ntv);
-              if (nud->len >= 24u) {
-                const uint8_t *nraw = (const uint8_t *)uddata(nud);
-                if (*(const void *const *)(nraw + 8) ==
+              if (nud->len >= sizeof(SjLunaUserdata)) {
+                const SjLunaUserdata *nlud = (const SjLunaUserdata *)uddata(nud);
+                if ((const void *)nlud->class_tag ==
                         (const void *)(g_opt_pie + DST_OFF_DB_NETWORK_CN) &&
-                    *(void *const *)nraw != NULL &&
+                    nlud->obj != NULL &&
                     sj_luna_mt_matches(L, &g_luna_slots[7], tabref(nud->metatable))) {
-                  uint8_t *tcomp = sj_resolve_comp_proxy(*(uint8_t *const *)nraw);
+                  uint8_t *tcomp = sj_resolve_comp_proxy((uint8_t *)nlud->obj);
                   if (tcomp) {
-                    const void *addr;
-                    if (((sysaddr_ne_fn)(g_opt_pie + DST_OFF_SYSADDR_NE))(tcomp + 0x1c8, unassigned))
-                      addr = tcomp + 0x1c8;
-                    else
-                      addr = ((nm_local_addr_fn)(g_opt_pie + DST_OFF_DB_NET_GET_LOCAL_ADDR_FN))((void *)nm);
+                    const void *taddr = SJ_ABI_CPTR(uint8_t, tcomp, SJ_NETCOMP_LIN_OFF_CLIENT_SYSADDR);
+                    const void *addr = ((sysaddr_ne_fn)(g_opt_pie + DST_OFF_SYSADDR_NE))(taddr, unassigned)
+                        ? taddr
+                        : ((nm_local_addr_fn)(g_opt_pie + DST_OFF_DB_NET_GET_LOCAL_ADDR_FN))((void *)nm);
                     ((net_setct_fn)(g_opt_pie + DST_OFF_DB_NET_SETCLASSTARGET_FN))(comp, addr);
                     L->top = base;
                     return 0;
@@ -1458,12 +1408,10 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
       }
     }
   } else if (idx == 27 && g_opt_misc_r28 && g_direct_bridge_r28_ok) {
-    /* Opt 71F-2 + Opt 71A-Part2: Zero-stack-shift net_entity:value() / set(inst|nil)
-       / set_local(inst|nil) fast paths! */
     uintptr_t reg_off = (uintptr_t)reg - g_opt_pie;
     if (reg_off == DST_OFF_DB_NV_ENTITY_VALUE && top == base + 1 &&
         *(const uintptr_t *)proxy == g_opt_pie + DST_OFF_NV_VTBL_ENTITY) {
-      uint64_t nid = *(const uint64_t *)((const uint8_t *)proxy + 0x38);
+      uint64_t nid = SJ_ABI_RD(uint64_t, proxy, SJ_NETVAR_OFF_VAL);
       if (nid == UINT64_MAX) {
         setnilV(base);
         L->top = base + 1;
@@ -1479,7 +1427,7 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
         if (!ent) {
           setnilV(base);
         } else {
-          uint32_t guid = *(const uint32_t *)(ent + 0x08);
+          uint32_t guid = SJ_ABI_RD(uint32_t, ent, SJ_ENT_OFF_GUID);
           cTValue *tv = sj_lj_tab_getu32_fast(g_fe_ents_tab, guid);
           if (tv && !tvisnil(tv))
             base[0].u64 = tv->u64;
@@ -1506,10 +1454,10 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
           cTValue *etv = sj_lj_tab_getstr_fast(inst_t, ekey);
           if (etv && tvisudata(etv)) {
             GCudata *eud = udataV(etv);
-            if (eud->len >= 24u) {
-              const uint8_t *eraw = (const uint8_t *)uddata(eud);
-              if (*(const void *const *)(eraw + 8) == (const void *)(g_opt_pie + DST_OFF_DB_ENTITY_CN)) {
-                void *eproxy = *(void *const *)eraw;
+            if (eud->len >= sizeof(SjLunaUserdata)) {
+              const SjLunaUserdata *elud = (const SjLunaUserdata *)uddata(eud);
+              if ((const void *)elud->class_tag == (const void *)(g_opt_pie + DST_OFF_DB_ENTITY_CN)) {
+                void *eproxy = elud->obj;
                 if (eproxy) {
                   uint8_t *ent;
                   SJ_RESOLVE_ENTITY_PROXY(eproxy, ent);
@@ -1523,14 +1471,14 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
       }
       if (resolved) {
         if (reg_off == DST_OFF_DB_NV_ENTITY_SET) {
-          if (*(const uint64_t *)(n + 0x38) != nid) {
-            *(uint64_t *)(n + 0x38) = nid;
+          if (SJ_ABI_RD(uint64_t, n, SJ_NETVAR_OFF_VAL) != nid) {
+            SJ_ABI_WR(uint64_t, n, SJ_NETVAR_OFF_VAL, nid);
             sj_nv_mark_dirty_and_queue(n);
-          } else if (n[0x08] & 0x04u) {
+          } else if (SJ_ABI_RD(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS) & 0x04u) {
             sj_nv_mark_dirty_and_queue(n);
           }
         } else {
-          *(uint64_t *)(n + 0x38) = nid;
+          SJ_ABI_WR(uint64_t, n, SJ_NETVAR_OFF_VAL, nid);
           sj_nv_mark_set_local(n);
         }
         L->top = base;
@@ -1539,8 +1487,8 @@ static int sj_luna_thunk_dispatch(lua_State *L, int idx)
     }
   }
 
-  if (!sj_luna_resolve_mfunc(*(const uintptr_t *)(reg + 8),
-                             *(const intptr_t *)(reg + 16),
+  if (!sj_luna_resolve_mfunc(reg->mfunc_ptr_or_voff,
+                             reg->mfunc_this_adj,
                              proxy, &fn_addr, &this_ptr))
     return sl->orig_fn(L);
 
@@ -1609,22 +1557,6 @@ static int install_opt_luna_thunk_fast(void)
 typedef int (*ent_setparent_lua_fn)(void *proxy, lua_State *L);
 static ent_setparent_lua_fn g_orig_ent_setparent = NULL;
 
-static inline uint8_t *sj_resolve_entity_proxy_gen(uint8_t *p)
-{
-  uint8_t *ent = *(uint8_t **)(p + 0x00);
-  const uint8_t *sim = *(const uint8_t *const *)(p + 0x08);
-  if (sim && *(const uint32_t *)(sim + 0xa8) > *(const uint32_t *)(p + 0x14)) {
-    uint32_t cur_gen = *(const uint32_t *)(sim + 0xa8);
-    if (!ent || *(const uint32_t *)(ent + 0x08) != *(const uint32_t *)(p + 0x10)) {
-      *(void **)(p + 0x00) = NULL;
-      *(uint32_t *)(p + 0x14) = cur_gen;
-      return NULL;
-    }
-    *(uint32_t *)(p + 0x14) = cur_gen;
-  }
-  return ent;
-}
-
 static int sj_ent_setparent_hook(void *proxy, lua_State *L)
 {
   typedef void (*ent_setparent_c_fn)(void *child, void *parent, uint8_t arg2);
@@ -1636,9 +1568,9 @@ static int sj_ent_setparent_hook(void *proxy, lua_State *L)
   if (!g_opt_ent_spawn_r23 || !proxy || !L)
     return g_orig_ent_setparent(proxy, L);
 
-  child = sj_resolve_entity_proxy_gen((uint8_t *)proxy);
+  child = sj_resolve_entity_proxy_gen((SjEntityProxy *)proxy);
   if (!child)
-    return 0; /* Dead child entity -> stock returns 0 immediately (0x1b03d0). */
+    return 0;
 
   base = L->base;
   top = (int)(L->top - base);
@@ -1654,15 +1586,15 @@ static int sj_ent_setparent_hook(void *proxy, lua_State *L)
 
   if (tvisudata(&base[0])) {
     GCudata *ud = udataV(&base[0]);
-    if (ud->len >= 24u) {
-      const uint8_t *raw = (const uint8_t *)uddata(ud);
-      uint8_t *pproxy = *(uint8_t *const *)raw;
+    if (ud->len >= sizeof(SjLunaUserdata)) {
+      const SjLunaUserdata *lud = (const SjLunaUserdata *)uddata(ud);
+      SjEntityProxy *pproxy = (SjEntityProxy *)lud->obj;
       if (pproxy &&
-          *(const void *const *)(raw + 8) == (const void *)(g_opt_pie + DST_OFF_DB_ENTITY_CN) &&
+          (const void *)lud->class_tag == (const void *)(g_opt_pie + DST_OFF_DB_ENTITY_CN) &&
           sj_luna_mt_matches(L, ent_sl, tabref(ud->metatable))) {
         uint8_t *parent = sj_resolve_entity_proxy_gen(pproxy);
         if (!parent)
-          return 0; /* Dead parent -> stock returns 0 (0x1b04d3). */
+          return 0;
         uint8_t flag = (top >= 2 && !tvisfalse(&base[1])) ? 1u : 0u;
         ((ent_setparent_c_fn)(g_opt_pie + DST_OFF_ENT_SETPARENT_FN))(child, parent, flag);
         return 0;
@@ -1691,1279 +1623,4 @@ static int install_opt_ent_setparent_fast(void)
 static int install_opt_luna_thunk_fast(void) { return 0; }
 static int install_opt_ent_setparent_fast(void) { return 0; }
 #endif
-
-/* =========================================================================
-** Opt 20A + Opt 46A: C-Level OnPhysicsWake Fast-Skip (0x1295c8) &
-**                    Per-Flush Batch Cache + Component-MT Cache
-** ========================================================================= */
-
-#ifndef STARVEJIT_OPT_UNIT_TEST
-#define SJ_PW_MT_CACHE_SIZE 256u
-
-typedef struct SjPwMtSlot {
-  const void *mt;
-  uint32_t epoch;
-  uint8_t status; /* 0 = empty, 1 = SAFE, 2 = UNSAFE, 3 = PROP (Class(props)) */
-  uint8_t pad[3];
-} SjPwMtSlot;
-
-typedef struct SjPwMtCache {
-  uint32_t epoch;
-  SjPwMtSlot slots[SJ_PW_MT_CACHE_SIZE];
-} SjPwMtCache;
-#endif
-
-static SjPwMtCache g_pw_mt_cache = { 1u, { { NULL, 0u, 0u, { 0, 0, 0 } } } };
-
-SJ_OPT_API void sj_pw_mt_cache_invalidate(SjPwMtCache *c)
-{
-  if (!c) return;
-  c->epoch++;
-  if (c->epoch == 0u) {
-    memset(c->slots, 0, sizeof(c->slots));
-    c->epoch = 1u;
-  }
-}
-
-SJ_OPT_API uint8_t sj_pw_mt_cache_lookup(const SjPwMtCache *c, const void *mt)
-{
-  uintptr_t h;
-  const SjPwMtSlot *sl;
-  if (!c || !mt) return 0u;
-  h = (uintptr_t)mt;
-  h = (h >> 4) ^ (h >> 12);
-  sl = &c->slots[h & (SJ_PW_MT_CACHE_SIZE - 1u)];
-  if (sl->epoch == c->epoch && sl->mt == mt)
-    return sl->status;
-  return 0u;
-}
-
-SJ_OPT_API void sj_pw_mt_cache_store(SjPwMtCache *c, const void *mt, uint8_t status)
-{
-  uintptr_t h;
-  SjPwMtSlot *sl;
-  if (!c || !mt) return;
-  if (c->epoch == 0u) c->epoch = 1u;
-  h = (uintptr_t)mt;
-  h = (h >> 4) ^ (h >> 12);
-  sl = &c->slots[h & (SJ_PW_MT_CACHE_SIZE - 1u)];
-  sl->mt = mt;
-  sl->epoch = c->epoch;
-  sl->status = status;
-}
-
-#if defined(STARVEJIT_OPT_UNIT_TEST) || defined(STARVEJIT_HAS_R12_TABLE_HELPERS)
-/* Opt 51A + Opt 54A + A-01: 256-slot direct-mapped MT caches for zero-stack GCtab*
-   component checks with O(1) epoch invalidation (zero memset on Lua callbacks!). */
-static const void *g_pw_r12_mt_ptrs[SJ_PW_MT_CACHE_SIZE];
-static uint8_t     g_pw_r12_mt_states[SJ_PW_MT_CACHE_SIZE];
-static const void *g_ew_r12_mt_ptrs[SJ_PW_MT_CACHE_SIZE];
-static uint8_t     g_ew_r12_mt_states[SJ_PW_MT_CACHE_SIZE];
-static uint32_t    g_ew_r12_mt_gen[SJ_PW_MT_CACHE_SIZE];
-static uint32_t    g_ew_r12_mt_epoch = 1u;
-static const void *g_es_r12_mt_ptrs[SJ_PW_MT_CACHE_SIZE];
-static uint8_t     g_es_r12_mt_states[SJ_PW_MT_CACHE_SIZE];
-static uint32_t    g_es_r12_mt_gen[SJ_PW_MT_CACHE_SIZE];
-static uint32_t    g_es_r12_mt_epoch = 1u;
-/* Lazy epoch token for vm/src/lj_api.c starvejit_check_components_no_field
-   fallback callers (which take raw mt_ptrs/mt_states without mt_gen). */
-static uint32_t    g_r12_api_mt_epoch = 1u;
-static uint32_t    g_pw_r12_api_last_epoch = 0u;
-static uint32_t    g_ew_r12_api_last_epoch = 0u;
-static uint32_t    g_es_r12_api_last_epoch = 0u;
-
-/* 2A-10: Shared lazy epoch sync helper used by both production and unit tests. */
-static inline void sj_r12_api_mt_sync_epoch(uint8_t *mt_states, size_t n_states,
-                                            uint32_t *last_epoch)
-{
-  if (*last_epoch != g_r12_api_mt_epoch) {
-    memset(mt_states, 0, n_states);
-    *last_epoch = g_r12_api_mt_epoch;
-  }
-}
-#endif
-
-#if defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES) && defined(STARVEJIT_HAS_R12_TABLE_HELPERS)
-static int g_es_verified_ok = 0; /* 0=unverified, 1=stock ok, -1=custom */
-static int g_ew_verified_ok = 0; /* Opt 71B: separate wake verifier flag */
-#endif
-
-static void sj_pw_mt_cache_invalidate_global(void)
-{
-  sj_pw_mt_cache_invalidate(&g_pw_mt_cache);
-#if defined(STARVEJIT_OPT_UNIT_TEST) || defined(STARVEJIT_HAS_R12_TABLE_HELPERS)
-  sj_ro_mt_epoch_bump(&g_ew_r12_mt_epoch, g_ew_r12_mt_gen, SJ_PW_MT_CACHE_SIZE);
-  sj_ro_mt_epoch_bump(&g_es_r12_mt_epoch, g_es_r12_mt_gen, SJ_PW_MT_CACHE_SIZE);
-  if (++g_r12_api_mt_epoch == 0u) {
-    g_r12_api_mt_epoch = 1u;
-    g_pw_r12_api_last_epoch = 0u;
-    g_ew_r12_api_last_epoch = 0u;
-    g_es_r12_api_last_epoch = 0u;
-  }
-#endif
-#if defined(STARVEJIT_OPT_UNIT_TEST) || defined(STARVEJIT_HAS_DIRECT_CFUNC)
-  sj_ro_mt_epoch_bump(&g_ps_ro_mt_epoch, g_ps_ro_mt_gen, SJ_PS_RO_MT_CACHE_SIZE);
-  sj_ro_mt_epoch_bump(&g_pw_ro_batch_mt_epoch, g_pw_ro_batch_mt_gen, SJ_PS_RO_MT_CACHE_SIZE);
-#endif
-}
-
-static void sj_flush_batch_invalidate_lua(void)
-{
-  /* Opt 71B: Lua execution inside flush may move/spawn/disconnect players! */
-  g_flush_client_snap.valid = 0;
-#if defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES) && defined(STARVEJIT_HAS_R12_TABLE_HELPERS)
-  /* 2A-05: Clear EntityScript/global verification caches on cold Lua execution so
-     mod monkey-patches to EntityScript.PushEvent / OnEntityWake / OnEntitySleep
-     are observed immediately on the next check (zero cost on skipped entities). */
-  g_es_verified_ok = 0;
-  g_ew_verified_ok = 0;
-#endif
-  if (g_opt_empu_v2) {
-    /* Opt 51A + A-01/A-02 + 2A-05: Clear ew_verified/es_verified (re-verifies full
-       EntityScript method pointers on next check), mark pw_recheck, clear ents_verified,
-       and invalidate all component MT caches in O(1) via epoch bumps (zero memset!). */
-    if (g_flush_wake_batch) {
-      g_flush_wake_batch->ew_verified = 0;
-      g_flush_wake_batch->ew_recheck = 0;
-      g_flush_wake_batch->es_verified = 0;
-      g_flush_wake_batch->es_recheck = 0;
-      g_flush_wake_batch->pw_recheck = 1;
-      g_flush_wake_batch->ents_verified = 0;
-    }
-    sj_pw_mt_cache_invalidate_global();
-    return;
-  }
-  if (g_flush_wake_batch) {
-    g_flush_wake_batch->ew_verified = 0;
-    g_flush_wake_batch->ew_recheck = 0;
-    g_flush_wake_batch->pw_verified = 0;
-    g_flush_wake_batch->pw_recheck = 0;
-    g_flush_wake_batch->es_verified = 0;
-    g_flush_wake_batch->es_recheck = 0;
-    g_flush_wake_batch->ents_verified = 0;
-  }
-  sj_pw_mt_cache_invalidate_global();
-}
-
-/* =========================================================================
-** Opt 71B: Hoisted ServerSleepPred::operator() (0x2747c0) + Fast
-**          cEntity::SetSleeping Wake Loop (0x1aa760, skips 43/46 OnWake noop)
-** ========================================================================= */
-typedef int (*server_sleep_pred_fn)(void *pred, void *ent);
-static server_sleep_pred_fn g_orig_server_sleep_pred = NULL;
-
-static void sj_flush_snapshot_clients_r28(void)
-{
-  typedef void *(*get_clients_fn)(void *nm);
-  uint8_t *nm;
-  uint8_t *cmap;
-  const SjRbNode *hdr, *it;
-  uint32_t cnt = 0u;
-
-  g_flush_client_snap.valid = 0;
-  g_flush_client_snap.count = 0u;
-  g_flush_client_snap_overflow = 0;
-  if (!g_opt_pie || !g_orig_server_sleep_pred)
-    return;
-  nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
-  if (!nm)
-    return;
-  cmap = (uint8_t *)((get_clients_fn)(g_opt_pie + DST_OFF_GET_CONN_CLIENTS_FN))(nm);
-  if (!cmap)
-    return;
-  hdr = (const SjRbNode *)(cmap + 0x08);
-  it  = *(const SjRbNode *const *)(cmap + 0x18); /* leftmost */
-  while (it && it != hdr) {
-    const uint8_t *r8 = *(const uint8_t *const *)((const uint8_t *)it + 0x30);
-    if (r8) {
-      const uint8_t *net_c = *(const uint8_t *const *)(r8 + 0x1b8);
-      if (net_c) {
-        const uint8_t *pent = *(const uint8_t *const *)(net_c + 0x18);
-        if (pent) {
-          if (cnt >= SJ_FLUSH_CLIENT_SNAP_MAX) {
-            g_flush_client_snap.valid = 0;
-            g_flush_client_snap_overflow = 1;
-            return;
-          }
-          g_flush_client_snap.entries[cnt].player_ent = pent;
-          g_flush_client_snap.entries[cnt].px = *(const float *)(pent + 0x1e8);
-          g_flush_client_snap.entries[cnt].pz = *(const float *)(pent + 0x1f0);
-          g_flush_client_snap.entries[cnt].client_bit = *(const uint64_t *)(r8 + 0x1b0);
-          cnt++;
-        }
-      }
-    }
-    it = sj_rb_next(it);
-  }
-  g_flush_client_snap.count = cnt;
-  g_flush_client_snap.valid = 1;
-}
-
-static int sj_ent_is_descendant_of_r28(const void *ent_p, const void *anc)
-{
-  const uint8_t *cur = (const uint8_t *)ent_p;
-  while (cur) {
-    if ((const void *)cur == anc)
-      return 1;
-    cur = *(const uint8_t *const *)(cur + 0x88);
-  }
-  return 0;
-}
-
-static inline void sj_call_em_set_sleeping_r3(void *em, void *ent, uint8_t sleeping)
-{
-  typedef void (*em_set_sleep_fn)(void *em, void *ent, uint8_t sleeping);
-  SjFlushWakeBatch *saved_b = g_flush_wake_batch;
-  uint32_t seq0 = g_ew_es_lua_ran_seq;
-  int hooked = sleeping ? g_sleep_branch_hooked : g_wake_branch_hooked;
-  if (__builtin_expect(!hooked, 0)) {
-    sj_flush_batch_invalidate_lua();
-    g_flush_wake_batch = NULL;
-  }
-  ((em_set_sleep_fn)(g_opt_pie + DST_OFF_EM_SET_SLEEPING))(em, ent, sleeping);
-  if (__builtin_expect(!hooked || g_ew_es_lua_ran_seq != seq0, 0)) {
-    g_flush_wake_batch = saved_b;
-    sj_flush_batch_invalidate_lua();
-  }
-}
-
-static inline int sj_call_orig_server_sleep_pred_r3(void *pred_ptr, void *ent_ptr)
-{
-  SjFlushWakeBatch *saved_b = g_flush_wake_batch;
-  uint32_t seq0 = g_ew_es_lua_ran_seq;
-  int hooked = (g_sleep_branch_hooked && g_wake_branch_hooked);
-  int r;
-  if (__builtin_expect(!hooked, 0)) {
-    sj_flush_batch_invalidate_lua();
-    g_flush_wake_batch = NULL;
-  }
-  r = g_orig_server_sleep_pred(pred_ptr, ent_ptr);
-  if (__builtin_expect(!hooked || g_ew_es_lua_ran_seq != seq0, 0)) {
-    g_flush_wake_batch = saved_b;
-    sj_flush_batch_invalidate_lua();
-  }
-  return r;
-}
-
-static int sj_server_sleep_pred_hook(void *pred_ptr, void *ent_ptr)
-{
-  typedef void (*net_set_vismask_fn)(void *net, uint8_t flag, uint64_t mask);
-  uint8_t *pred = (uint8_t *)pred_ptr;
-  uint8_t *ent = (uint8_t *)ent_ptr;
-  uint8_t *em, *net;
-  const uint8_t *root;
-  uint64_t awake_mask = 0ULL;
-  uint8_t should_sleep = 1u;
-
-  if (!g_opt_empu_phase_a_r28 || !pred || !ent)
-    return sj_call_orig_server_sleep_pred_r3(pred_ptr, ent_ptr);
-  if (!g_flush_client_snap.valid) {
-    /* Opt 73C-1: Re-snapshot in ~15ns if a nested callback invalidated the
-       snapshot during FlushPendingEntities, instead of bailing to stock 0x2747c0
-       for all remaining ~1,400 spawned entities! */
-    if (g_opt_empu_emwu_r30 && !g_flush_client_snap_overflow && g_flush_wake_batch != NULL)
-      sj_flush_snapshot_clients_r28();
-    if (!g_flush_client_snap.valid)
-      return sj_call_orig_server_sleep_pred_r3(pred_ptr, ent_ptr);
-  }
-
-  em  = *(uint8_t **)(pred + 0x10);
-  net = *(uint8_t **)(ent + 0x1b8);
-  /* Exact match to 0x2747d8..0x274817: !can_sleep || !in_spatial_hash -> wake & full vis. */
-  if (ent[0x1ae] == 0u || ent[0x1b1] == 0u) {
-    sj_call_em_set_sleeping_r3(em, ent, 0u);
-    if (net && *(const uint64_t *)(net + 0x1c0) != 0ULL)
-      ((net_set_vismask_fn)(g_opt_pie + DST_OFF_NETCOMP_SET_VISMASK_FN))(net, 0u, UINT64_MAX);
-    return 1;
-  }
-
-  /* Walk platform (+0xa8) then parent (+0x88) to root, matching 0x1b2a48..0x1b2a61. */
-  root = ent;
-  for (;;) {
-    const uint8_t *p = *(const uint8_t *const *)(root + 0xa8);
-    if (p) { root = p; continue; }
-    p = *(const uint8_t *const *)(root + 0x88);
-    if (p) { root = p; continue; }
-    break;
-  }
-
-  if (!sj_server_sleep_pred_eval_r28(
-          &g_flush_client_snap, ent, root,
-          *(const float *)(root + 0x1e8), *(const float *)(root + 0x1f0),
-          net != NULL ? 1 : 0,
-          net ? *(const uint64_t *)(net + 0x1c0) : 0ULL,
-          ent[0x1ac],
-          sj_ent_is_descendant_of_r28,
-          &awake_mask, &should_sleep))
-    return sj_call_orig_server_sleep_pred_r3(pred_ptr, ent_ptr);
-
-  if (net && *(const uint64_t *)(net + 0x1c0) != ~awake_mask)
-    ((net_set_vismask_fn)(g_opt_pie + DST_OFF_NETCOMP_SET_VISMASK_FN))(net, 0u, awake_mask);
-
-  if (pred[0x18] != 0u || should_sleep != ent[0x1ac])
-    sj_call_em_set_sleeping_r3(em, ent, should_sleep);
-  return 1;
-}
-
-static void sj_ent_wake_comps_r28(void *ent_ptr)
-{
-  typedef void (*comp_onwake_vfn)(void *comp);
-  uint8_t *e = (uint8_t *)ent_ptr;
-  void **it = *(void ***)(e + 0xd0);
-  void *noop = (void *)(g_opt_pie + DST_OFF_COMP_ONWAKE_NOOP);
-  while (it < *(void ***)(e + 0xd8)) {
-    void *c = *it++;
-    void *fn70 = (*(void *const *const *)c)[0x70 / sizeof(void *)];
-    if (fn70 != noop)
-      ((comp_onwake_vfn)fn70)(c);
-  }
-}
-
-static int install_opt_empu_phase_a_r28(void)
-{
-  /* 71B-3: 0x2747c0: endbr64; push r15(2); push r14(2); push r13(2); mov rdi, r13(3) -> 9B stolen */
-  static const uint8_t p_ssp[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x49,0x89,0xfd, 0x41,0x54,0x55
-  };
-  /* 71B-4: 0x1aa760: cmp 0xd8(%rbx), %rbp (7B); je 0x1aa787 (2B); nopl 0(%rax) (7B) */
-  static const uint8_t p_wloop[16] = {
-    0x48,0x3b,0xab,0xd8,0x00,0x00,0x00, 0x74,0x1e, 0x0f,0x1f,0x80,0x00,0x00,0x00,0x00
-  };
-  static const uint8_t p_noop[5] = { 0xf3,0x0f,0x1e,0xfa, 0xc3 };
-  static const uint8_t endbr64[4] = { 0xf3,0x0f,0x1e,0xfa };
-  void *orig = NULL;
-  int ok = 0;
-
-  if (opt_verify_bytes(DST_OFF_GET_CONN_CLIENTS_FN, endbr64, 4, "get_conn_clients_71b") &&
-      opt_verify_bytes(DST_OFF_NETCOMP_SET_VISMASK_FN, endbr64, 4, "net_set_vismask_71b") &&
-      opt_verify_bytes(DST_OFF_EM_SET_SLEEPING, endbr64, 4, "em_set_sleep_71b") &&
-      opt_install_callorig(DST_OFF_SERVER_SLEEP_PRED_FN, p_ssp, 9,
-                           (void *)sj_server_sleep_pred_hook, &orig,
-                           "server_sleep_pred_71b")) {
-    g_orig_server_sleep_pred = (server_sleep_pred_fn)orig;
-    ok |= 1;
-  }
-
-  if (opt_verify_bytes(DST_OFF_COMP_ONWAKE_NOOP, p_noop, sizeof(p_noop), "comp_onwake_noop_71b") &&
-      opt_verify_bytes(DST_OFF_ENT_WAKE_COMPS_LOOP, p_wloop, sizeof(p_wloop), "ent_wake_loop_71b")) {
-    uint8_t *stub = opt_tramp_alloc(32);
-    if (stub) {
-      uintptr_t fn_addr = (uintptr_t)sj_ent_wake_comps_r28;
-      intptr_t rel_dst = (intptr_t)((g_opt_pie + DST_OFF_ENT_WAKE_BRANCH) -
-                                    (uintptr_t)(stub + 20));
-      if (rel_dst >= INT32_MIN && rel_dst <= INT32_MAX) {
-        int32_t r_dst = (int32_t)rel_dst;
-        memset(stub, 0x90, 32);
-        /* 0..2: mov rdi, rbx */
-        stub[0] = 0x48; stub[1] = 0x89; stub[2] = 0xdf;
-        /* 3..12: movabs rax, sj_ent_wake_comps_r28 */
-        stub[3] = 0x48; stub[4] = 0xb8;
-        memcpy(stub + 5, &fn_addr, sizeof(fn_addr));
-        /* 13..14: call rax */
-        stub[13] = 0xff; stub[14] = 0xd0;
-        /* 15..19: jmp 0x1aa787 (DST_OFF_ENT_WAKE_BRANCH) */
-        stub[15] = 0xe9;
-        memcpy(stub + 16, &r_dst, sizeof(r_dst));
-        if (opt_patch_mid_jmp(DST_OFF_ENT_WAKE_COMPS_LOOP, p_wloop,
-                              sizeof(p_wloop), stub, 7, "ent_wake_loop_71b"))
-          ok |= 2;
-      }
-    }
-  }
-  return ok;
-}
-
-/* Opt 72B-2: Fast ReplicaManager3::SetVisibilityMask (0x27dc80) drop-in using
-   ctzll bit iteration + empty OrderedList (slot+0x08 == 0) remove elision.
-   Eliminates ~110,880 empty-list searches on 1,760-entity Spawn when 1 client
-   is connected (changed_bits = ~1ULL -> 63 empty slots skipped in 0 calls!). */
-static void sj_rm3_set_vismask_r29_hook(void *rm_ptr, void *replica,
-                                        uint64_t new_mask, uint64_t changed_bits)
-{
-  typedef uint8_t (*vis_rem_fn)(void *list, void **rep_ptr);
-  typedef void (*vis_ins_fn)(void *list, void **rep_ptr, void **rep_ptr2);
-  uint8_t *rm = (uint8_t *)rm_ptr;
-  uint8_t *rep = (uint8_t *)replica;
-  vis_rem_fn rem_fn = (vis_rem_fn)(g_opt_pie + DST_OFF_RM3_VIS_REMOVE_FN);
-  vis_ins_fn ins_fn = (vis_ins_fn)(g_opt_pie + DST_OFF_RM3_VIS_INSERT_FN);
-  uint64_t rem = changed_bits;
-  void *rep_local = replica;
-
-  *(uint64_t *)(rep + 0x190) = new_mask;
-  while (rem != 0ULL) {
-    int b = __builtin_ctzll(rem);
-    uint64_t bit = 1ULL << b;
-    uint8_t *slot = rm + 0x8a8u + (size_t)b * 0x28u;
-    rem &= rem - 1ULL;
-    if ((new_mask & bit) != 0ULL) {
-      if (*(const uint32_t *)(slot + 0x08) != 0u)
-        (void)rem_fn(slot, &rep_local);
-    } else {
-      ins_fn(slot, &rep_local, &rep_local);
-    }
-  }
-}
-
-static int install_opt_empu_flush_r29(void)
-{
-  /* 0x27dc80: endbr64; push r15; mov r15d, 1; push r14; mov r14, rdx (16B) */
-  static const uint8_t p_vm[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57, 0x41,0xbf,0x01,0x00,0x00,0x00, 0x41,0x56, 0x49,0x89
-  };
-  static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
-  int ok = 1; /* 72B-1 (SjShCellHt64), 72B-3 (PostFlush prefetch), 72B-4 (EMWU ptr-cache) */
-  if (!g_opt_empu_flush_r29)
-    return 0;
-  /* 72B-2: Only install standalone 0x27dc80 drop-in when vismask-lazy (Opt 8)
-     is disabled; vismask-lazy already replaces 0x27dc80 with ctzll+active_slots! */
-  if (!g_opt_vismask_on &&
-      opt_verify_bytes(DST_OFF_RM3_VIS_REMOVE_FN, endbr64, 4, "rm3_vis_rem_72b") &&
-      opt_verify_bytes(DST_OFF_RM3_VIS_INSERT_FN, endbr64, 4, "rm3_vis_ins_72b") &&
-      opt_install_dropin(DST_OFF_RM3_SET_VISMASK_FN, p_vm, sizeof(p_vm),
-                         (void *)sj_rm3_set_vismask_r29_hook, "rm3_set_vismask_72b")) {
-    g_rm3_vismask_r29_hooked = 1;
-    ok |= 2;
-  }
-  return ok;
-}
-
-#if defined(STARVEJIT_HAS_TABLE_HELPERS)
-
-static lua_State    *g_pw_L = NULL;
-static global_State *g_pw_g = NULL;
-static const void   *g_pw_stock_fn_ptr = NULL;
-static int           g_pw_class_idx_found = 0;
-static int           g_pw_class_idx_ref = LUA_NOREF;
-static const void   *g_pw_class_idx_ptr = NULL;
-static int           g_pw_str_onpw_ref = LUA_NOREF;
-static int           g_pw_str_onps_ref = LUA_NOREF;
-static int           g_pw_str_ents_ref = LUA_NOREF;
-static int           g_pw_str_comps_ref = LUA_NOREF;
-static int           g_pw_str_index_ref = LUA_NOREF;
-static int           g_pw_str_under_ref = LUA_NOREF;
-static int           g_pw_str_metatable_ref = LUA_NOREF;
-static int           g_pw_str_refs_ready = 0;
-static lua_State    *g_flush_ents_L = NULL;
-static global_State *g_flush_ents_g = NULL;
-static const void   *g_flush_ents_ptr = NULL;
-static int           g_flush_ents_ref = LUA_NOREF;
-static const GCstr  *g_flush_str_ents = NULL;
-static int           g_flush_str_ents_ref = LUA_NOREF;
-
-static void sj_pw_reset_state(void)
-{
-  g_pw_L = NULL; g_pw_g = NULL;
-  g_pw_stock_fn_ptr = NULL; g_pw_class_idx_ptr = NULL;
-  g_pw_class_idx_found = 0; g_pw_class_idx_ref = LUA_NOREF;
-  g_pw_str_onpw_ref = LUA_NOREF; g_pw_str_onps_ref = LUA_NOREF;
-  g_pw_str_ents_ref = LUA_NOREF; g_pw_str_comps_ref = LUA_NOREF;
-  g_pw_str_index_ref = LUA_NOREF; g_pw_str_under_ref = LUA_NOREF;
-  g_pw_str_metatable_ref = LUA_NOREF; g_pw_str_refs_ready = 0;
-  sj_pw_mt_cache_invalidate_global();
-#ifdef STARVEJIT_HAS_DIRECT_CFUNC
-  g_pw_ro_L = NULL; g_pw_ro_ents = NULL;
-  g_pw_ro_str_ents = NULL; g_pw_ro_str_onpw = NULL; g_ps_ro_str_onps = NULL;
-  g_pw_ro_str_comps = NULL; g_pw_ro_str_index = NULL;
-  g_pw_ro_str_under = NULL; g_pw_ro_str_metatable = NULL;
-  g_pw_ro_stock_fn = NULL; g_ps_ro_stock_fn = NULL; g_pw_ro_class_idx = NULL;
-  g_pw_ro_ents_ref = LUA_NOREF; g_pw_ro_s_ents_ref = LUA_NOREF;
-  g_pw_ro_s_onpw_ref = LUA_NOREF; g_ps_ro_s_onps_ref = LUA_NOREF;
-  g_pw_ro_s_comps_ref = LUA_NOREF; g_pw_ro_s_index_ref = LUA_NOREF;
-  g_pw_ro_s_under_ref = LUA_NOREF; g_pw_ro_s_metatable_ref = LUA_NOREF;
-  memset(g_ps_ro_mt_states, 0, sizeof(g_ps_ro_mt_states));
-#endif
-}
-
-static void sj_pw_ensure_state(lua_State *L)
-{
-  global_State *g = L ? G(L) : NULL;
-  if (L != g_pw_L || g != g_pw_g) {
-    sj_pw_reset_state();
-    g_pw_L = L;
-    g_pw_g = g;
-  }
-}
-
-static int sj_pw_ensure_str_refs(lua_State *L)
-{
-  static const char *const k_names[7] = {
-    "OnPhysicsWake", "OnPhysicsSleep", "Ents",
-    "components", "__index", "_", "__metatable"
-  };
-  int *const refs[7] = {
-    &g_pw_str_onpw_ref, &g_pw_str_onps_ref, &g_pw_str_ents_ref,
-    &g_pw_str_comps_ref, &g_pw_str_index_ref, &g_pw_str_under_ref,
-    &g_pw_str_metatable_ref
-  };
-  SjFlushWakeBatch *saved_b;
-  int i;
-  sj_pw_ensure_state(L);
-  if (g_pw_str_refs_ready)
-    return 1;
-  if (!lua_checkstack(L, 4))
-    return 0;
-  saved_b = g_flush_wake_batch;
-  g_flush_wake_batch = NULL;
-  for (i = 0; i < 7; i++) {
-    if (*refs[i] == LUA_NOREF) {
-      lua_pushstring(L, k_names[i]);
-      *refs[i] = luaL_ref(L, LUA_REGISTRYINDEX);
-    }
-  }
-  g_flush_wake_batch = saved_b;
-  if (saved_b)
-    sj_flush_batch_invalidate_lua();
-  g_pw_str_refs_ready = 1;
-  return 1;
-}
-
-#ifdef STARVEJIT_HAS_DIRECT_CFUNC
-static const GCstr *sj_pw_reg_str(lua_State *L, int ref)
-{
-  const GCstr *s;
-  if (ref == LUA_NOREF)
-    return NULL;
-  lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
-  s = tvisstr(L->top - 1) ? strV(L->top - 1) : NULL;
-  lua_pop(L, 1);
-  return s;
-}
-#endif
-
-/* Opt 46A: Verify inst.components has no OnPhysicsWake using the per-component
-   metatable cache (g_pw_mt_cache) so each component class metatable is checked
-   ONCE per flush batch instead of 20,000+ times.
-   Returns: 1 = proven absent (safe to skip), 0 = present/indeterminate (run Lua),
-           -1 = fallback to starvejit_has_child_field_ex. */
-static int sj_pw_check_components_cached(lua_State *L, int ents_idx,
-                                         uint32_t guid, int class_idx)
-{
-  int top, comps_idx;
-
-#ifdef STARVEJIT_HAS_R12_TABLE_HELPERS
-  if (g_opt_empu_v2) {
-    int in_batch = (g_flush_wake_batch != NULL) ? 1 : 0;
-    if (in_batch)
-      sj_r12_api_mt_sync_epoch(g_pw_r12_mt_states, sizeof(g_pw_r12_mt_states),
-                               &g_pw_r12_api_last_epoch);
-    return starvejit_check_components_no_field(
-        L, ents_idx, guid, "OnPhysicsWake", 13u,
-        g_pw_class_idx_ptr,
-        in_batch ? g_pw_r12_mt_ptrs : NULL,
-        in_batch ? g_pw_r12_mt_states : NULL,
-        SJ_PW_MT_CACHE_SIZE - 1u);
-  }
-#endif
-
-  top = lua_gettop(L);
-
-  if (!sj_pw_ensure_str_refs(L)) {
-    lua_settop(L, top);
-    return -1;
-  }
-
-  if (guid <= (uint32_t)INT32_MAX) {
-    lua_rawgeti(L, ents_idx, (int)guid);
-  } else {
-    lua_pushnumber(L, (lua_Number)guid);
-    lua_rawget(L, ents_idx);
-  }
-  if (!lua_istable(L, -1)) {
-    lua_settop(L, top);
-    return -1;
-  }
-
-  lua_rawgeti(L, LUA_REGISTRYINDEX, g_pw_str_comps_ref);
-  lua_rawget(L, -2);
-  if (lua_isnil(L, -1)) {
-    /* 2A-03: Cold missing raw inst.components — if inst has a metatable,
-       inst.components could be inherited via __index; bail to fallback. */
-    if (lua_getmetatable(L, -2)) {
-      lua_settop(L, top);
-      return -1;
-    }
-    lua_settop(L, top);
-    return 1;
-  }
-  if (!lua_istable(L, -1) || lua_getmetatable(L, -1)) {
-    lua_settop(L, top);
-    return -1;
-  }
-  comps_idx = lua_gettop(L);
-
-  lua_pushnil(L);
-  while (lua_next(L, comps_idx) != 0) {
-    int comp_idx = lua_gettop(L);
-    if (!lua_istable(L, comp_idx)) {
-      lua_settop(L, top);
-      return 0;
-    }
-    /* Check per-instance comp.OnPhysicsWake directly. */
-    lua_rawgeti(L, LUA_REGISTRYINDEX, g_pw_str_onpw_ref);
-    lua_rawget(L, comp_idx);
-    if (!lua_isnil(L, -1)) {
-      lua_settop(L, top);
-      return 0;
-    }
-    lua_pop(L, 1);
-
-    if (lua_getmetatable(L, comp_idx)) {
-      int mt_idx = lua_gettop(L);
-      const void *mt_ptr = lua_topointer(L, mt_idx);
-      /* 2A-01: Legacy g_opt_empu_v2==0 path must only use g_pw_mt_cache inside
-         FlushPendingEntities; out-of-batch passes NULL (zero stale cross-tick cache). */
-      SjPwMtCache *mc = g_flush_wake_batch ? &g_pw_mt_cache : NULL;
-      uint8_t st = sj_pw_mt_cache_lookup(mc, mt_ptr);
-      if (st == 0u) {
-        /* Classify component metatable ONCE per flush epoch (canonical P0-3 encoding). */
-        st = SJ_COMP_MT_UNSAFE;
-        if (lua_istable(L, mt_idx)) {
-          lua_rawgeti(L, LUA_REGISTRYINDEX, g_pw_str_index_ref);
-          lua_rawget(L, mt_idx);
-          if (lua_rawequal(L, -1, mt_idx)) {
-            lua_pop(L, 1);
-            lua_rawgeti(L, LUA_REGISTRYINDEX, g_pw_str_onpw_ref);
-            lua_rawget(L, mt_idx);
-            st = lua_isnil(L, -1) ? SJ_COMP_MT_SAFE : SJ_COMP_MT_UNSAFE;
-            lua_pop(L, 1);
-            /* 2A-04: Self-indexing mt (mt.__index == mt) can still inherit via
-               getmetatable(mt).__index (cold cache-miss only). */
-            if (st == SJ_COMP_MT_SAFE && lua_getmetatable(L, mt_idx)) {
-              lua_rawgeti(L, LUA_REGISTRYINDEX, g_pw_str_index_ref);
-              lua_rawget(L, -2);
-              if (!lua_isnil(L, -1))
-                st = SJ_COMP_MT_UNSAFE;
-              lua_pop(L, 2);
-            }
-          } else if (class_idx != 0 && lua_rawequal(L, -1, class_idx)) {
-            lua_pop(L, 1);
-            lua_rawgeti(L, LUA_REGISTRYINDEX, g_pw_str_metatable_ref);
-            lua_rawget(L, mt_idx);
-            if (!lua_isnil(L, -1)) {
-              lua_pop(L, 1);
-              st = SJ_COMP_MT_UNSAFE;
-            } else {
-              lua_pop(L, 1);
-              lua_rawgeti(L, LUA_REGISTRYINDEX, g_pw_str_onpw_ref);
-              lua_rawget(L, mt_idx);
-              st = lua_isnil(L, -1) ? SJ_COMP_MT_PROP : SJ_COMP_MT_UNSAFE;
-              lua_pop(L, 1);
-            }
-            if (st == SJ_COMP_MT_PROP && lua_getmetatable(L, mt_idx)) {
-              lua_rawgeti(L, LUA_REGISTRYINDEX, g_pw_str_index_ref);
-              lua_rawget(L, -2);
-              if (!lua_isnil(L, -1))
-                st = SJ_COMP_MT_UNSAFE;
-              lua_pop(L, 2);
-            }
-          } else if (lua_isnil(L, -1)) {
-            lua_pop(L, 1);
-            st = SJ_COMP_MT_SAFE;
-          } else {
-            lua_pop(L, 1);
-          }
-        }
-        sj_pw_mt_cache_store(mc, mt_ptr, st);
-      }
-      lua_pop(L, 1); /* pop mt */
-
-      if (st == SJ_COMP_MT_UNSAFE) {
-        lua_settop(L, top);
-        return 0;
-      }
-      if (st == SJ_COMP_MT_PROP) {
-        /* class.lua property store: verify comp._ is a table and has no OnPhysicsWake (A-16). */
-        lua_rawgeti(L, LUA_REGISTRYINDEX, g_pw_str_under_ref);
-        lua_rawget(L, comp_idx);
-        if (lua_istable(L, -1)) {
-          if (lua_getmetatable(L, -1)) {
-            lua_settop(L, top);
-            return 0;
-          }
-          lua_rawgeti(L, LUA_REGISTRYINDEX, g_pw_str_onpw_ref);
-          lua_rawget(L, -2);
-          if (!lua_isnil(L, -1)) {
-            lua_settop(L, top);
-            return 0;
-          }
-          lua_pop(L, 1);
-        } else {
-          lua_settop(L, top);
-          return 0;
-        }
-        lua_pop(L, 1); /* pop comp._ */
-      }
-    }
-    lua_pop(L, 1); /* pop value; keep key for lua_next */
-  }
-
-  lua_settop(L, top);
-  return 1;
-}
-
-/* R4 P0-1: 100% GC-free raw string-key lookup on GCtab* (handles both SJShape
-   and hash tables with zero lj_gc_check, zero metamethods, zero stack touches).
-   Only inspects non-nil slots so swept/dead hash keys are never read. */
-static cTValue *sj_tab_rawget_cstr_gcfree(const GCtab *t, const char *lit,
-                                          uint32_t len, const GCstr **out_str)
-{
-  uint32_t i;
-  if (!t)
-    return NULL;
-#if defined(STARVEJIT) && LJ_GC64
-  if (sj_tab_is_shaped(t)) {
-    const SJShape *sh = sj_tab_shape(t);
-    const TValue *slots = tvref(t->array);
-    uint32_t nk = (uint32_t)sh->nkeys;
-    for (i = 0; i < nk; i++) {
-      const GCstr *k = sh->keys[i];
-      if (k && k->len == len && memcmp(strdata(k), lit, len) == 0) {
-        if (out_str && !tvisnil(&slots[i]))
-          *out_str = k;
-        return &slots[i];
-      }
-    }
-    return NULL;
-  }
-#endif
-  {
-    const Node *nd = noderef(t->node);
-    uint32_t hm = t->hmask;
-    for (i = 0; i <= hm; i++) {
-      if (!tvisnil(&nd[i].val) && tvisstr(&nd[i].key)) {
-        const GCstr *k = strV(&nd[i].key);
-        if (k->len == len && memcmp(strdata(k), lit, len) == 0) {
-          if (out_str)
-            *out_str = k;
-          return &nd[i].val;
-        }
-      }
-    }
-  }
-  return NULL;
-}
-
-/* Push _G.Ents onto L's stack (using per-FlushPendingEntities cached ref when
-   active, eliminating thousands of lua_getfield(G, "Ents") calls). Returns 1
-   with Ents on top of stack, or 0 (stack unchanged) if Ents is not a table. */
-static int sj_flush_push_ents(lua_State *L)
-{
-  SjFlushWakeBatch *b = g_flush_wake_batch;
-  const GCtab *env;
-  cTValue *etv;
-
-  if (g_flush_ents_L == NULL || G(L) != g_flush_ents_g) {
-    g_flush_ents_g = G(L);
-    g_flush_str_ents = NULL;
-    g_flush_str_ents_ref = LUA_NOREF;
-  }
-  if (L != g_flush_ents_L) {
-    g_flush_ents_L = L;
-    g_flush_ents_ptr = NULL;
-    g_flush_ents_ref = LUA_NOREF;
-  }
-  if (b && b->L == (void *)L && b->ents_verified == 1 &&
-      g_flush_ents_ref != LUA_NOREF) {
-    if (!lua_checkstack(L, 2))
-      return 0;
-    lua_rawgeti(L, LUA_REGISTRYINDEX, g_flush_ents_ref);
-    if (lua_istable(L, -1))
-      return 1;
-    lua_pop(L, 1);
-    b->ents_verified = 0;
-  }
-  /* R3 P1-6 + R4 P0-1: Raw GC-free lookup on L->env so neither _G.__index
-     metamethods nor lua_pushliteral -> lj_gc_check (__gc finalizers) can run. */
-  env = tabref(L->env);
-  if (!env) {
-    if (b && b->L == (void *)L) b->ents_verified = -1;
-    return 0;
-  }
-  if (g_flush_str_ents) {
-    etv = sj_lj_tab_getstr_fast(env, g_flush_str_ents);
-  } else {
-    const GCstr *found_k = NULL;
-    etv = sj_tab_rawget_cstr_gcfree(env, "Ents", 4u, &found_k);
-    if (found_k && lua_checkstack(L, 4)) {
-      if (g_flush_str_ents_ref != LUA_NOREF)
-        luaL_unref(L, LUA_REGISTRYINDEX, g_flush_str_ents_ref);
-      setstrV(L, L->top, found_k);
-      L->top++;
-      g_flush_str_ents_ref = luaL_ref(L, LUA_REGISTRYINDEX);
-      g_flush_str_ents = found_k;
-    }
-  }
-  if (!etv || !tvistab(etv) || !lua_checkstack(L, 4)) {
-    if (b && b->L == (void *)L) b->ents_verified = -1;
-    return 0;
-  }
-  settabV(L, L->top, tabV(etv));
-  L->top++;
-  if (b) {
-    const void *p = lua_topointer(L, -1);
-    if (p != g_flush_ents_ptr || g_flush_ents_ref == LUA_NOREF) {
-      if (g_flush_ents_ref != LUA_NOREF)
-        luaL_unref(L, LUA_REGISTRYINDEX, g_flush_ents_ref);
-      lua_pushvalue(L, -1);
-      g_flush_ents_ref = luaL_ref(L, LUA_REGISTRYINDEX);
-      g_flush_ents_ptr = p;
-    }
-    b->L = (void *)L;
-    b->ents_verified = 1;
-  }
-  return 1;
-}
-
-static int sj_pw_try_pin_class_index_slot(lua_State *L, cTValue *val,
-                                          const GCstr *s_idx)
-{
-  const GCtab *mt;
-  cTValue *idx_tv;
-  GCfunc *fn;
-  const GCproto *pt;
-
-  if (!tvistab(val))
-    return 0;
-  mt = tabref(tabV(val)->metatable);
-  if (!mt)
-    return 0;
-  /* R3 P1-6 + R4 P0-1: Raw GCtab lookup + direct GCproto inspection (zero
-     metamethods, zero lua_pushliteral / lua_getinfo / lj_gc_check). */
-  idx_tv = sj_lj_tab_getstr_fast(mt, s_idx);
-  if (!idx_tv || !tvisfunc(idx_tv))
-    return 0;
-  fn = funcV(idx_tv);
-  if (!isluafunc(fn))
-    return 0;
-  pt = funcproto(fn);
-  if (pt->firstline != 28 ||
-      !sj_source_is_stock_script(strdata(proto_chunkname(pt)),
-                                 "scripts/class.lua"))
-    return 0;
-  if (!lua_checkstack(L, 4))
-    return 0;
-  sj_pw_ensure_state(L);
-  if (g_pw_class_idx_ref != LUA_NOREF)
-    luaL_unref(L, LUA_REGISTRYINDEX, g_pw_class_idx_ref);
-  setfuncV(L, L->top, fn);
-  L->top++;
-  g_pw_class_idx_ref = luaL_ref(L, LUA_REGISTRYINDEX);
-  g_pw_class_idx_ptr = (const void *)fn;
-  g_pw_class_idx_found = 1;
-  return 1;
-}
-
-static void sj_pw_discover_class_index_gctab(lua_State *L, const GCtab *comps)
-{
-  const GCstr *s_idx;
-  uint32_t i, asz, hm;
-  int comp_checked = 0;
-
-  if (!L || !comps)
-    return;
-  sj_pw_ensure_state(L);
-  s_idx = mmname_str(G(L), MM_index);
-  if (!s_idx)
-    return;
-#if defined(STARVEJIT) && LJ_GC64
-  if (sj_tab_is_shaped(comps)) {
-    const SJShape *sh = sj_tab_shape(comps);
-    const TValue *slots = tvref(comps->array);
-    uint32_t nk = (uint32_t)sh->nkeys;
-    for (i = 0; i < nk; i++) {
-      if (tvisnil(&slots[i])) continue;
-      if (comp_checked++ >= 32) return;
-      if (sj_pw_try_pin_class_index_slot(L, &slots[i], s_idx))
-        return;
-    }
-    return;
-  }
-#endif
-  asz = comps->asize;
-  if (asz > 0) {
-    const TValue *arr = tvref(comps->array);
-    for (i = 0; i < asz; i++) {
-      if (tvisnil(&arr[i])) continue;
-      if (comp_checked++ >= 32) return;
-      if (sj_pw_try_pin_class_index_slot(L, &arr[i], s_idx))
-        return;
-    }
-  }
-  hm = comps->hmask;
-  {
-    const Node *nd = noderef(comps->node);
-    for (i = 0; i <= hm; i++) {
-      if (tvisnil(&nd[i].val)) continue;
-      if (comp_checked++ >= 32) return;
-      if (sj_pw_try_pin_class_index_slot(L, &nd[i].val, s_idx))
-        return;
-    }
-  }
-}
-
-static void sj_pw_discover_class_index(lua_State *L, int ents_idx, uint32_t guid)
-{
-  const GCtab *ents_tab, *inst;
-  cTValue *inst_tv, *comps_tv;
-
-  if (!L || !lua_istable(L, ents_idx))
-    return;
-  ents_tab = (const GCtab *)lua_topointer(L, ents_idx);
-  inst_tv = sj_lj_tab_getu32_fast(ents_tab, guid);
-  if (!inst_tv || !tvistab(inst_tv))
-    return;
-  inst = tabV(inst_tv);
-  comps_tv =
-#ifdef STARVEJIT_HAS_DIRECT_CFUNC
-      (g_pw_ro_L == L && g_pw_ro_str_comps != NULL)
-      ? sj_lj_tab_getstr_fast(inst, g_pw_ro_str_comps) :
-#endif
-      sj_tab_rawget_cstr_gcfree(inst, "components", 10u, NULL);
-  if (!comps_tv || !tvistab(comps_tv))
-    return;
-  sj_pw_discover_class_index_gctab(L, tabV(comps_tv));
-}
-
-#ifdef STARVEJIT_HAS_DIRECT_CFUNC
-/* g_pw_ro_batch_mt_ptrs / g_pw_ro_batch_mt_states declared above sj_pw_mt_cache_invalidate_global. */
-#endif
-
-static int sj_try_skip_on_physics_wake(void *phys_comp)
-{
-  const uint8_t *p = (const uint8_t *)phys_comp;
-  const uint8_t *ent = *(const uint8_t *const *)(p + 0x18);
-  const uint8_t *sim;
-  lua_State *L;
-  uint32_t guid;
-  int top, ents_idx, rc;
-  SjFlushWakeBatch *b = g_flush_wake_batch;
-  uint64_t pw_t0 = __builtin_expect(g_opt_profile_cpp && g_prof_empu.active, 0) ? sj_prof_now_ns() : 0;
-
-  if (__builtin_expect(pw_t0 != 0, 0)) g_prof_empu.pw_calls++;
-  if (!ent) return 0;
-  sim = *(const uint8_t *const *)(ent + 0xc8);
-  if (!sim) return 0;
-  L = *(lua_State *const *)(sim + 0xd8);
-  if (!L) return 0;
-  guid = *(const uint32_t *)(ent + 0x08);
-
-#ifdef STARVEJIT_HAS_DIRECT_CFUNC
-  /* Opt 71B + A-01: Zero-Lua-API OnPhysicsWake skip using already-pinned g_pw_ro_*
-     pointers + batch-scoped O(1) epoch-tagged MT cache (outside FlushPendingEntities
-     pass NULL to never use stale batch MT entries across ticks). */
-  if (g_opt_empu_phase_a_r28 && g_pw_ro_L == L && g_pw_ro_ents != NULL &&
-      g_pw_ro_stock_fn != NULL && g_pw_ro_class_idx != NULL &&
-      (!b || (b->L == (void *)L && b->pw_verified > 0 && !b->pw_recheck))) {
-    int in_batch = (b != NULL) ? 1 : 0;
-    if (sj_phys_can_skip_cb_readonly(p, g_pw_ro_str_onpw, g_pw_ro_stock_fn,
-                                     0,
-                                     in_batch ? g_pw_ro_batch_mt_ptrs : NULL,
-                                     in_batch ? g_pw_ro_batch_mt_states : NULL,
-                                     in_batch ? g_pw_ro_batch_mt_gen : NULL,
-                                     g_pw_ro_batch_mt_epoch)) {
-      if (__builtin_expect(pw_t0 != 0, 0)) {
-        g_prof_empu.ns_pw_skip += sj_prof_now_ns() - pw_t0;
-        g_prof_empu.pw_skip++;
-      }
-      return 1;
-    }
-  }
-#endif
-
-  if (luaSJ_in_jit(L))
-    goto run_lua; /* STARVEJIT-31: never touch Lua C API while jit_base != NULL */
-
-  top = lua_gettop(L);
-
-  sj_pw_ensure_state(L);
-  if (!sj_pw_ensure_str_refs(L) || !lua_checkstack(L, 6)) {
-    lua_settop(L, top);
-    goto run_lua;
-  }
-
-  /* Opt 46A + Opt 51A: Verify _G.OnPhysicsWake ONCE per FlushPendingEntities
-     batch; after Lua runs, re-verify via single raw pointer check without
-     wiping the component MT cache unless _G.OnPhysicsWake actually changed. */
-  if (b && b->L == (void *)L && b->pw_verified != 0) {
-    if (b->pw_verified < 0)
-      goto run_lua;
-    if (b->pw_recheck) {
-      lua_rawgeti(L, LUA_REGISTRYINDEX, g_pw_str_onpw_ref);
-      lua_rawget(L, LUA_GLOBALSINDEX);
-      {
-        const void *fn_ptr = (lua_isfunction(L, -1) &&
-                              tabref(funcV(L->top - 1)->c.env) == tabref(L->env))
-                             ? lua_topointer(L, -1) : NULL;
-        lua_pop(L, 1);
-        if (!g_pw_stock_fn_ptr || fn_ptr != g_pw_stock_fn_ptr) {
-          b->pw_verified = -1;
-          goto run_lua;
-        }
-      }
-      b->pw_recheck = 0;
-    }
-  } else {
-    lua_rawgeti(L, LUA_REGISTRYINDEX, g_pw_str_onpw_ref);
-    lua_rawget(L, LUA_GLOBALSINDEX);
-    if (!lua_isfunction(L, -1) ||
-        tabref(funcV(L->top - 1)->c.env) != tabref(L->env)) {
-      lua_settop(L, top);
-      if (b) { b->L = (void *)L; b->pw_verified = -1; }
-      goto run_lua;
-    }
-    {
-      const void *fn_ptr = lua_topointer(L, -1);
-      if (!g_pw_stock_fn_ptr) {
-        lua_Debug ar;
-        memset(&ar, 0, sizeof(ar));
-        if (!lua_getinfo(L, ">S", &ar) ||
-            !sj_source_is_stock_script(ar.source, "scripts/mainfunctions.lua")) {
-          lua_settop(L, top);
-          if (b) { b->L = (void *)L; b->pw_verified = -1; }
-          goto run_lua;
-        }
-        g_pw_stock_fn_ptr = fn_ptr;
-      } else {
-        lua_pop(L, 1);
-        if (fn_ptr != g_pw_stock_fn_ptr) {
-          lua_settop(L, top);
-          if (b) { b->L = (void *)L; b->pw_verified = -1; }
-          goto run_lua;
-        }
-      }
-    }
-    if (b) { b->L = (void *)L; b->pw_verified = 1; b->pw_recheck = 0; }
-  }
-
-  if (!sj_flush_push_ents(L)) {
-    lua_settop(L, top);
-    goto run_lua;
-  }
-  ents_idx = lua_gettop(L);
-
-#ifdef STARVEJIT_HAS_DIRECT_CFUNC
-  /* Opt 61B: Pin read-only GC pointers once (outside Direct-Bridge) so
-     Direct-Bridge Physics helpers can prove OnPhysicsWake is a no-op with
-     ZERO Lua C-API calls! */
-  if (g_pw_ro_L != L && g_pw_stock_fn_ptr != NULL &&
-      tvistab(L->top - 1)) {
-    const GCtab *ents_t = tabV(L->top - 1);
-    if (tabref(ents_t->metatable) == NULL) {
-      lua_pushvalue(L, ents_idx);
-      g_pw_ro_ents_ref = luaL_ref(L, LUA_REGISTRYINDEX);
-      g_pw_ro_str_ents = sj_pw_reg_str(L, g_pw_str_ents_ref);
-      g_pw_ro_s_ents_ref = g_pw_str_ents_ref;
-      g_pw_ro_str_onpw = sj_pw_reg_str(L, g_pw_str_onpw_ref);
-      g_pw_ro_s_onpw_ref = g_pw_str_onpw_ref;
-      g_ps_ro_str_onps = sj_pw_reg_str(L, g_pw_str_onps_ref);
-      g_ps_ro_s_onps_ref = g_pw_str_onps_ref;
-      g_ps_ro_stock_fn = NULL;
-      lua_rawgeti(L, LUA_REGISTRYINDEX, g_pw_str_onps_ref);
-      lua_rawget(L, LUA_GLOBALSINDEX);
-      if (lua_isfunction(L, -1) &&
-          tabref(funcV(L->top - 1)->c.env) == tabref(L->env)) {
-        const void *ps_fn = lua_topointer(L, -1);
-        lua_Debug ar_ps;
-        memset(&ar_ps, 0, sizeof(ar_ps));
-        if (lua_getinfo(L, ">S", &ar_ps) &&
-            sj_source_is_stock_script(ar_ps.source, "scripts/mainfunctions.lua")) {
-          g_ps_ro_stock_fn = ps_fn;
-        }
-      } else {
-        lua_pop(L, 1);
-      }
-      g_pw_ro_str_comps = sj_pw_reg_str(L, g_pw_str_comps_ref);
-      g_pw_ro_s_comps_ref = g_pw_str_comps_ref;
-      g_pw_ro_str_index = sj_pw_reg_str(L, g_pw_str_index_ref);
-      g_pw_ro_s_index_ref = g_pw_str_index_ref;
-      g_pw_ro_str_under = sj_pw_reg_str(L, g_pw_str_under_ref);
-      g_pw_ro_s_under_ref = g_pw_str_under_ref;
-      g_pw_ro_str_metatable = sj_pw_reg_str(L, g_pw_str_metatable_ref);
-      g_pw_ro_s_metatable_ref = g_pw_str_metatable_ref;
-      g_pw_ro_ents = ents_t;
-      g_pw_ro_stock_fn = g_pw_stock_fn_ptr;
-      g_pw_ro_L = L;
-    }
-  }
-  if (g_pw_ro_L == L && g_pw_class_idx_ptr && !g_pw_ro_class_idx)
-    g_pw_ro_class_idx = g_pw_class_idx_ptr;
-#endif
-
-#ifdef STARVEJIT_HAS_CHILD_FIELD_EX
-  if (!g_pw_class_idx_found)
-    sj_pw_discover_class_index(L, ents_idx, guid);
-  {
-    int class_idx = 0;
-    if (g_pw_class_idx_found && g_pw_class_idx_ref != LUA_NOREF) {
-      lua_rawgeti(L, LUA_REGISTRYINDEX, g_pw_class_idx_ref);
-      if (lua_isfunction(L, -1))
-        class_idx = lua_gettop(L);
-      else
-        lua_pop(L, 1);
-    }
-    if (g_opt_flush_fast) {
-      /* Opt 46A: Check inst.OnPhysicsWake directly first, then check
-         inst.components using per-component-metatable cache (g_pw_mt_cache). */
-      rc = starvejit_has_child_field_ex(L, ents_idx, guid, "OnPhysicsWake",
-                                        NULL, class_idx, "_");
-      if (rc == 0) {
-        int crc = sj_pw_check_components_cached(L, ents_idx, guid, class_idx);
-        if (crc == 1)
-          rc = 0;
-        else if (crc == 0)
-          rc = 1;
-        else
-          rc = starvejit_has_child_field_ex(L, ents_idx, guid, "OnPhysicsWake",
-                                            "components", class_idx, "_");
-      }
-    } else {
-      rc = starvejit_has_child_field_ex(L, ents_idx, guid, "OnPhysicsWake",
-                                        "components", class_idx, "_");
-    }
-  }
-#else
-  (void)sj_pw_discover_class_index;
-  (void)sj_pw_discover_class_index_gctab;
-  (void)sj_pw_check_components_cached;
-  rc = starvejit_has_child_field(L, ents_idx, guid, "OnPhysicsWake", "components");
-#endif
-
-  lua_settop(L, top);
-  if (__builtin_expect(pw_t0 != 0, 0)) {
-    g_prof_empu.ns_pw_skip += sj_prof_now_ns() - pw_t0;
-    if (rc <= 0) g_prof_empu.pw_skip++;
-    else g_prof_empu.pw_lua++;
-  }
-  if (rc <= 0)
-    return 1;
-run_lua:
-  /* R3 P1-5: Invalidate batch AND suspend g_flush_wake_batch BEFORE Lua runs so
-     re-entrant transitions inside OnPhysicsWake never read/populate batch caches;
-     sj_phys_update_active_hook restores saved_b and re-invalidates on return. */
-  g_pw_lua_ran_seq++;
-  sj_flush_batch_invalidate_lua();
-  g_flush_wake_batch = NULL;
-  return 0;
-}
-
-#ifdef STARVEJIT_OPT_UNIT_TEST
-SJ_OPT_API int sj_opt_ut_try_skip_pw_capi_only(void *phys_comp, int in_batch,
-                                               int pw_verified, int pw_recheck,
-                                               int flush_fast, int empu_v2,
-                                               int *pw_verified_out)
-{
-  const uint8_t *p = (const uint8_t *)phys_comp;
-  const uint8_t *ent = p ? *(const uint8_t *const *)(p + 0x18) : NULL;
-  const uint8_t *sim = ent ? *(const uint8_t *const *)(ent + 0xc8) : NULL;
-  lua_State *L = sim ? *(lua_State *const *)(sim + 0xd8) : NULL;
-  SjFlushWakeBatch batch;
-  SjFlushWakeBatch *saved_b = g_flush_wake_batch;
-  int saved_r28 = g_opt_empu_phase_a_r28;
-  int saved_ff = g_opt_flush_fast;
-  int saved_v2 = g_opt_empu_v2;
-  int rc;
-  memset(&batch, 0, sizeof(batch));
-  batch.L = (void *)L;
-  batch.pw_verified = pw_verified;
-  batch.pw_recheck = pw_recheck;
-  g_flush_wake_batch = in_batch ? &batch : NULL;
-  g_opt_empu_phase_a_r28 = 0;
-  g_opt_flush_fast = flush_fast;
-  g_opt_empu_v2 = empu_v2;
-  rc = sj_try_skip_on_physics_wake(phys_comp);
-  g_flush_wake_batch = saved_b;
-  g_opt_empu_phase_a_r28 = saved_r28;
-  g_opt_flush_fast = saved_ff;
-  g_opt_empu_v2 = saved_v2;
-  if (pw_verified_out)
-    *pw_verified_out = batch.pw_verified;
-  return rc;
-}
-#endif
-
-#ifndef STARVEJIT_OPT_UNIT_TEST
-static int install_opt_phys_wake_skip(void)
-{
-  /* Exact 27 bytes in cPhysicsComponent::UpdateActiveState */
-  static const uint8_t p_wake[27] = {
-    0x48,0x8b,0x43,0x18,
-    0x48,0x8d,0x15, SJ_REL32_BYTES(DST_OFF_STR_ON_PHYSICS_WAKE, DST_OFF_PHYS_WAKE_SITE + 11UL),
-    0x48,0x8b,0xa8,0xc8,0x00,0x00,0x00,
-    0x48,0x8b,0xbd,0xd8,0x00,0x00,0x00,
-    0xeb,0x86
-  };
-  uint8_t *stub;
-  uintptr_t fn_skip = (uintptr_t)sj_try_skip_on_physics_wake;
-  uintptr_t str_addr = g_opt_pie + DST_OFF_STR_ON_PHYSICS_WAKE;
-  intptr_t rel_skip, rel_cont;
-  int32_t r32_skip, r32_cont;
-
-  if (!opt_verify_bytes(DST_OFF_PHYS_WAKE_SITE, p_wake, sizeof(p_wake), "phys_wake_skip"))
-    return 0;
-
-  stub = opt_tramp_alloc(64);
-  if (!stub) return 0;
-
-  /* Stub (56 bytes):
-       mov rdi, rbx
-       movabs rax, sj_try_skip_on_physics_wake
-       call rax
-       test eax, eax
-       jnz 0x12953f
-       mov rax, [rbx+0x18]
-       movabs rdx, g_opt_pie + 0x4454b4
-       mov rbp, [rax+0xc8]
-       mov rdi, [rbp+0xd8]
-       jmp 0x129569 */
-  rel_skip = (intptr_t)((g_opt_pie + DST_OFF_PHYS_WAKE_SKIP_RET) - (uintptr_t)(stub + 23));
-  rel_cont = (intptr_t)((g_opt_pie + DST_OFF_PHYS_WAKE_CONT) - (uintptr_t)(stub + 56));
-  if (rel_skip < INT32_MIN || rel_skip > INT32_MAX ||
-      rel_cont < INT32_MIN || rel_cont > INT32_MAX)
-    return 0;
-  r32_skip = (int32_t)rel_skip;
-  r32_cont = (int32_t)rel_cont;
-
-  memset(stub, 0x90, 64);
-  stub[0]  = 0x48; stub[1]  = 0x89; stub[2]  = 0xdf;
-  stub[3]  = 0x48; stub[4]  = 0xb8;
-  memcpy(stub + 5, &fn_skip, sizeof(fn_skip));
-  stub[13] = 0xff; stub[14] = 0xd0;
-  stub[15] = 0x85; stub[16] = 0xc0;
-  stub[17] = 0x0f; stub[18] = 0x85;
-  memcpy(stub + 19, &r32_skip, sizeof(r32_skip));
-  stub[23] = 0x48; stub[24] = 0x8b; stub[25] = 0x43; stub[26] = 0x18;
-  stub[27] = 0x48; stub[28] = 0xba;
-  memcpy(stub + 29, &str_addr, sizeof(str_addr));
-  stub[37] = 0x48; stub[38] = 0x8b; stub[39] = 0xa8;
-  stub[40] = 0xc8; stub[41] = 0x00; stub[42] = 0x00; stub[43] = 0x00;
-  stub[44] = 0x48; stub[45] = 0x8b; stub[46] = 0xbd;
-  stub[47] = 0xd8; stub[48] = 0x00; stub[49] = 0x00; stub[50] = 0x00;
-  stub[51] = 0xe9;
-  memcpy(stub + 52, &r32_cont, sizeof(r32_cont));
-
-  if (opt_patch_mid_jmp(DST_OFF_PHYS_WAKE_SITE, p_wake, sizeof(p_wake),
-                        stub, 11, "phys_wake_skip")) {
-    g_phys_wake_skip_installed = 1;
-    return 1;
-  }
-  return 0;
-}
-
-#else
-
-static int install_opt_phys_wake_skip(void)
-{
-  return 0;
-}
-
-#endif /* !STARVEJIT_OPT_UNIT_TEST */
-
-#else
-
-static int install_opt_phys_wake_skip(void)
-{
-  return 0;
-}
-
-#endif /* STARVEJIT_HAS_TABLE_HELPERS */
 
