@@ -2,6 +2,15 @@
 
 All notable changes to **StarveJIT** will be documented in this file.
 
+## [1.2.13] - 2026-12-27
+
+- Fixed the *Functional Medal / 能力勋章* (`workshop-1909182187`) + *Action Preview / RB3动作预览* (`workshop-3479690934`) box-select planting crash (`STARVEJIT-A8`: Tier-1 MJIT `BC_CAT` now OSR-exits to the interpreter before `lj_meta_cat` mutates coroutine stack slots across yields).
+- Fixed Win64 / Proton Client `AnimTween` (Opt 10) multi-element cross-matching visual glitches on fireflies, pond ripples, and the character burning overlay (`fire_over`).
+- Restored Linux x86-64 Dedicated Server & CLI compatibility with `glibc >= 2.29` (fixing `GLIBC_2.38 not found` on Debian 12 `glibc 2.36` and Ubuntu 20.04 containers via `sj_glibc_compat` symbol wrappers and `-static-libstdc++`) and enforced an automated ELF64 symbol-version release gate (`check_release_packages.py`).
+- Resolved 30+ Sentry Cloud VM, JIT, GC64/slab, and Win64 SEH unwind issues (`STARVEJIT-SJ`/`RS` mid-recording trace flush/abort NULL-slot crashes and root unpatching, `STARVEJIT-TJ` 64-bit bounds-checked wide-jump parser lists, O(1) empty-cache short-circuit + progressive backoff for ~200k `debug.sethook` trace-flush storms, `STARVEJIT-VW` Win64/Linux `lj_trace_exit` OOM unwind `CFRAME` wrapper, `STARVEJIT-V5`/`RJ`/`G0`/`V4`/`WX`/`J8`/`10R` `!retire` non-string tombstone marking & `GCROOT_FFI_FIN` minor-GC traversal, `STARVEJIT-T3`/`10K` transactional OOM-safe `lj_tab_resize` & 47-bit `checkptrGC` range checks, `STARVEJIT-J5` NULL-`CTState` `lj_cdata_free`, `rev_emit` Win32 CRT OOM double-free & headless Wine test isolation, and `STARVEJIT-H8`/`VB` PUC-Rio Lua 5.1 `symbexec`-style `lj_debug_slotname` & `\x1bLuaQ` colon-method error parity).
+- Hardened Crash Reporter v2 (`STARVEJIT-2R` dump-less `debug_meta.images` emission + Win64 `RtlVirtualUnwind` stack walking, `STARVEJIT-NR` post-`LuaError` dedicated server `exit(6)` deduplication, and `STARVEJIT-SW` multi-line `require()` error headline preservation).
+- Supports **Don't Starve Together builds `768999`, `768736`, `768513`, and `765779` (64-bit)**. After updating, quit DST, stop any local dedicated servers, and rerun the installer to replace `dbghelp.dll` / `libstarvejit_dst.so`.
+
 ## [1.2.12] - 2026-12-23
 
 - Added support for **Don't Starve Together Build `768999` (64-bit)** across Windows Client, Self-Hosted worlds, Proton, Windows Dedicated Server, and Linux x86-64 Dedicated Server, while preserving single-binary multi-build compatibility with `768736`, `768513`, and `765779`.
