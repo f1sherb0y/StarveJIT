@@ -103,6 +103,65 @@ def native(path):
     return "Z:" + str(path).replace("/", "\\") if WINE else str(path)
 
 
+def merge_winedlloverrides(*parts):
+    overrides = {}
+    passthrough = []
+    for part in parts:
+        if not part:
+            continue
+        for raw in part.split(";"):
+            entry = raw.strip()
+            if not entry:
+                continue
+            if "=" not in entry:
+                if entry not in passthrough:
+                    passthrough.append(entry)
+                continue
+            lhs, rhs = entry.split("=", 1)
+            mode = rhs.strip()
+            for dll in lhs.split(","):
+                name = dll.strip()
+                if not name:
+                    continue
+                key = name.lower()
+                if key.endswith(".dll"):
+                    key = key[:-4]
+                if key.lstrip("*") in ("mscoree", "mshtml"):
+                    continue
+                overrides.pop(key, None)
+                overrides[key] = f"{name}={mode}"
+    return ";".join(["mscoree=", "mshtml=", *overrides.values(), *passthrough])
+
+
+def wine_headless_env(env, dll_overrides=None):
+    env["WINEDEBUG"] = "-all"
+    env["DISPLAY"] = ""
+    env["WAYLAND_DISPLAY"] = ""
+    env.pop("WAYLAND_SOCKET", None)
+    env["WINEDLLOVERRIDES"] = merge_winedlloverrides(
+        env.get("WINEDLLOVERRIDES", ""), dll_overrides
+    )
+    return env
+
+
+class TestWineHeadlessEnv(unittest.TestCase):
+    def test_headless_overrides_and_display_isolation(self):
+        env = {
+            "DISPLAY": ":0",
+            "WAYLAND_DISPLAY": "wayland-0",
+            "WAYLAND_SOCKET": "9",
+            "WINEDEBUG": "+seh",
+            "WINEDLLOVERRIDES": "mscoree=b;dbghelp=n,b",
+        }
+        wine_headless_env(env, dll_overrides="version=n")
+        self.assertEqual(env["DISPLAY"], "")
+        self.assertEqual(env["WAYLAND_DISPLAY"], "")
+        self.assertNotIn("WAYLAND_SOCKET", env)
+        self.assertEqual(env["WINEDEBUG"], "-all")
+        self.assertEqual(env["WINEDLLOVERRIDES"], "mscoree=;mshtml=;dbghelp=n,b;version=n")
+        self.assertEqual(wine_headless_env({})["WINEDLLOVERRIDES"], "mscoree=;mshtml=")
+
+
 @unittest.skipUnless(os.name == "nt", "Windows batch diagnostics")
 class TestDiagnose(unittest.TestCase):
     def test_ascii_launcher(self):
@@ -321,12 +380,20 @@ class TestReporter(unittest.TestCase):
             if not self.env.get("WINEPREFIX"):
                 raise RuntimeError("Set an isolated WINEPREFIX for Wine tests")
             self.env["HOME"] = os.environ["HOME"]
+            wine_headless_env(self.env)
         self.settings = self.cwd / "StarveJIT"
         self.cache = self.settings / "development/cache"
 
     def cli(self, flag, **settings):
+        run_env = {**self.env, **settings}
+        if WINE:
+            if "WINEDLLOVERRIDES" in settings:
+                run_env["WINEDLLOVERRIDES"] = merge_winedlloverrides(
+                    self.env.get("WINEDLLOVERRIDES", ""), settings["WINEDLLOVERRIDES"]
+                )
+            wine_headless_env(run_env)
         with tempfile.TemporaryFile() as output:
-            result = subprocess.run([*PREFIX, MONITOR, flag], env={**self.env, **settings},
+            result = subprocess.run([*PREFIX, MONITOR, flag], env=run_env,
                                     cwd=self.cwd, stdout=output, stderr=output, timeout=30)
             output.seek(0)
             msg = output.read().decode(errors="replace").strip()
@@ -343,6 +410,8 @@ class TestReporter(unittest.TestCase):
         env = self.env.copy()
         if enabled is not None:
             env["STARVEJIT_REPORTS"] = enabled
+        if WINE:
+            wine_headless_env(env)
         log = work / f"{role}_log.txt"
         if stale:
             log.write_text(prefix + body, encoding="utf8")

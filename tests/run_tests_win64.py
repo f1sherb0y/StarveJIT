@@ -16,6 +16,8 @@ import sys
 import tempfile
 import time
 
+from unittest import mock
+
 os.environ.setdefault("STARVEJIT_REPORTS", "0")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -66,15 +68,68 @@ def find_wine():
 WINE = find_wine()
 
 
-def wine_env():
-    env = os.environ.copy()
+def merge_winedlloverrides(*parts):
+    """Disable mscoree and mshtml (Wine Mono / Gecko installer dialogs) while
+    preserving any caller-supplied WINEDLLOVERRIDES entries."""
+    overrides = {}
+    passthrough = []
+    for part in parts:
+        if not part:
+            continue
+        for raw in part.split(";"):
+            entry = raw.strip()
+            if not entry:
+                continue
+            if "=" not in entry:
+                if entry not in passthrough:
+                    passthrough.append(entry)
+                continue
+            lhs, rhs = entry.split("=", 1)
+            mode = rhs.strip()
+            for dll in lhs.split(","):
+                name = dll.strip()
+                if not name:
+                    continue
+                key = name.lower()
+                if key.endswith(".dll"):
+                    key = key[:-4]
+                if key.lstrip("*") in ("mscoree", "mshtml"):
+                    continue
+                overrides.pop(key, None)
+                overrides[key] = f"{name}={mode}"
+    return ";".join(["mscoree=", "mshtml=", *overrides.values(), *passthrough])
+
+
+def enforce_headless_wine_env(env, dll_overrides=None):
     env["WINEDEBUG"] = "-all"
     env["STARVEJIT_REPORTS"] = "0"
-    env.setdefault("DISPLAY", "")
+    env["DISPLAY"] = ""
+    env["WAYLAND_DISPLAY"] = ""
+    env.pop("WAYLAND_SOCKET", None)
+    env["WINEDLLOVERRIDES"] = merge_winedlloverrides(
+        env.get("WINEDLLOVERRIDES", ""), dll_overrides
+    )
     return env
 
 
+def wine_env(extra_env=None, dll_overrides=None):
+    env = os.environ.copy()
+    caller_overrides = env.get("WINEDLLOVERRIDES", "")
+    extra_overrides = ""
+    if extra_env:
+        env.update(extra_env)
+        if "WINEDLLOVERRIDES" in extra_env:
+            extra_overrides = extra_env["WINEDLLOVERRIDES"] or ""
+    env["WINEDLLOVERRIDES"] = merge_winedlloverrides(caller_overrides, extra_overrides)
+    return enforce_headless_wine_env(env, dll_overrides=dll_overrides)
+
+
 def capture(cmd, env, timeout, cwd=None):
+    if cmd and (
+        cmd[0] == WINE
+        or os.path.basename(str(cmd[0])) in ("wine", "wine64", "wineboot", "wineserver")
+    ):
+        env = wine_env() if env is None else enforce_headless_wine_env(dict(env))
     # Wine services can inherit pipe writers after the test executable exits.
     # Wait for the executable itself, without waiting for unrelated pipe EOF.
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as out, \
@@ -96,9 +151,7 @@ def run(cmd, env=None, timeout=60):
 
 
 def run_sj(args, timeout=60, extra_env=None):
-    env = wine_env()
-    if extra_env:
-        env.update(extra_env)
+    env = wine_env(extra_env=extra_env)
     return run([WINE, SJ_EXE] + args, env=env, timeout=timeout)
 
 
@@ -285,14 +338,12 @@ int main(void) {
         exe_path = os.path.join(pdir, "t.exe")
         open(c_path, "w").write(c_src)
         run([WIN64_CC, "-O2", c_path, "-ldbghelp", "-o", exe_path])
-        env = wine_env()
-        env["WINEDLLOVERRIDES"] = "dbghelp=n,b"
+        env = wine_env(dll_overrides="dbghelp=n,b")
         res = capture([WINE, exe_path], cwd=pdir, env=env, timeout=30)
         assert res.returncode == 0, f"dbghelp proxy test failed ({res.returncode}): {res.stdout}\n{res.stderr}"
         assert "PROXY_OK" in res.stdout, f"Missing PROXY_OK: {res.stdout}"
         # Also verify native-only override (no builtin system32 dbghelp) returns cleanly without infinite loop
-        env_n = wine_env()
-        env_n["WINEDLLOVERRIDES"] = "dbghelp=n"
+        env_n = wine_env(dll_overrides="dbghelp=n")
         res_n = capture([WINE, exe_path], cwd=pdir, env=env_n, timeout=15)
         assert res_n.returncode == 12, f"Expected clean rc=12 with dbghelp=n, got {res_n.returncode}"
     print("  [PASS] Win64 dbghelp.dll proxy forwarding (SymInitialize, 7-arg MiniDumpWriteDump + callback, SymCleanup, no-loop guard)")
@@ -393,8 +444,44 @@ def test_install_uninstall_scripts():
     print("  [PASS] Win64 install/uninstall scripts (preserves existing DllOverrides, idempotent, clean removal)")
 
 
+def test_wine_headless_env():
+    with mock.patch.dict(
+        os.environ,
+        {
+            "DISPLAY": ":0",
+            "WAYLAND_DISPLAY": "wayland-0",
+            "WAYLAND_SOCKET": "7",
+            "WINEDEBUG": "+all",
+            "WINEDLLOVERRIDES": "winmm=n,b;mscoree=b",
+        },
+        clear=False,
+    ):
+        env = wine_env()
+        assert env["DISPLAY"] == "", f"DISPLAY leaked: {env['DISPLAY']!r}"
+        assert env["WAYLAND_DISPLAY"] == "", f"WAYLAND_DISPLAY leaked: {env['WAYLAND_DISPLAY']!r}"
+        assert "WAYLAND_SOCKET" not in env, "WAYLAND_SOCKET leaked"
+        assert env["WINEDEBUG"] == "-all", f"Unexpected WINEDEBUG: {env['WINEDEBUG']!r}"
+        assert env["STARVEJIT_REPORTS"] == "0"
+        assert env["WINEDLLOVERRIDES"] == "mscoree=;mshtml=;winmm=n,b", env["WINEDLLOVERRIDES"]
+
+        env_dbg = wine_env(
+            extra_env={"DISPLAY": ":1", "WAYLAND_DISPLAY": "wayland-1", "WINEDLLOVERRIDES": "version=n"},
+            dll_overrides="dbghelp=n,b",
+        )
+        assert env_dbg["DISPLAY"] == ""
+        assert env_dbg["WAYLAND_DISPLAY"] == ""
+        assert env_dbg["WINEDLLOVERRIDES"] == "mscoree=;mshtml=;winmm=n,b;version=n;dbghelp=n,b", (
+            env_dbg["WINEDLLOVERRIDES"]
+        )
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("WINEDLLOVERRIDES", None)
+        assert wine_env()["WINEDLLOVERRIDES"] == "mscoree=;mshtml="
+    print("  [PASS] Wine headless env isolation (DISPLAY=\"\", WAYLAND_DISPLAY=\"\", mscoree=;mshtml=)")
+
+
 def main():
     print(f"=== StarveJIT Windows x86-64 Conformance Suite (wine={WINE}) ===")
+    test_wine_headless_env()
     assert os.path.isfile(SJ_EXE), f"Missing {SJ_EXE} — run 'make vm-win64' first"
     ver = run_sj(["-e", "assert(_VERSION == 'Lua 5.1' and _G.jit == nil and starvejit and starvejit.status()); print('OK')"]).strip()
     assert ver == "OK", f"Unexpected version/stealth check: {ver!r}"
