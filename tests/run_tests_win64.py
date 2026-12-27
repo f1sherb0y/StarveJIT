@@ -22,6 +22,7 @@ os.environ.setdefault("STARVEJIT_REPORTS", "0")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SJ_EXE = os.path.join(ROOT, "bin", "starvejit.exe")
+VM_WIN64_BUILD_INC = os.path.join(ROOT, "build", "vm", "win64")
 PROXY_DLL = os.path.join(ROOT, "lib", "win64", "dbghelp.dll")
 PROXY_OBJ = os.path.join(ROOT, "build", "dst", "win64", "dbghelp_proxy_win64.o")
 PROXY_DEF = os.path.join(ROOT, "dst", "inject", "dbghelp.def")
@@ -275,13 +276,16 @@ def test_jit_speedup():
 
 
 def test_win64_gather():
+    inc_flags = (
+        [f"-I{VM_WIN64_BUILD_INC}"] if os.path.isdir(VM_WIN64_BUILD_INC) else []
+    ) + ["-I" + os.path.join(ROOT, "vm", "src")]
     with tempfile.TemporaryDirectory() as td:
         for subdir, name, marker in (("dst_win64", "test_win64_gather", "WIN_GATHER_OK"),
                                      ("plugins", "test_guid_lookup", "GUID_LOOKUP_OK"),
                                      ("vm", "test_r13_core_fast_c", "R13_CORE_FAST_C_OK")):
             exe = os.path.join(td, name + ".exe")
             run([WIN64_CC, "-O2", "-fno-strict-aliasing", "-DSTARVEJIT=1",
-                 "-I" + os.path.join(ROOT, "vm", "src"),
+                 *inc_flags,
                  "-I" + os.path.join(ROOT, "dst", "opt"),
                  "-I" + os.path.join(ROOT, "dst", "inject"),
                  os.path.join(ROOT, "tests", "c_api", subdir, name + ".c"),
@@ -797,9 +801,41 @@ def test_wine_headless_env():
     print("  [PASS] Wine headless env isolation (DISPLAY=\"\", WAYLAND_DISPLAY=\"\", mscoree=;mshtml=)")
 
 
+def test_vm_src_out_of_tree_clean():
+    if not os.path.isdir(VM_WIN64_BUILD_INC):
+        return
+    vm_src = Path(ROOT) / "vm" / "src"
+    forbidden = []
+    for p in vm_src.rglob("*"):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(vm_src).as_posix()
+        if (
+            rel == ".target"
+            or p.suffix in (".o", ".a", ".so", ".dll", ".exe")
+            or rel in (
+                "luajit",
+                "luajit_relver.txt",
+                "lj_bcdef.h",
+                "lj_ffdef.h",
+                "lj_libdef.h",
+                "lj_recdef.h",
+                "lj_folddef.h",
+                "host/minilua",
+                "host/buildvm",
+                "host/buildvm_arch.h",
+                "jit/vmdef.lua",
+            )
+        ):
+            forbidden.append(rel)
+    assert not forbidden, f"In-tree build artifacts leaked into vm/src/: {forbidden}"
+    print("  [PASS] Out-of-tree Win64 VM build isolation (zero .o/.a/.exe/.target/internal headers in vm/src/)")
+
+
 def main():
     print(f"=== StarveJIT Windows x86-64 Conformance Suite (wine={WINE}) ===")
     test_wine_headless_env()
+    test_vm_src_out_of_tree_clean()
     assert os.path.isfile(SJ_EXE), f"Missing {SJ_EXE} — run 'make vm-win64' first"
     ver = run_sj(["-e", "assert(_VERSION == 'Lua 5.1' and _G.jit == nil and starvejit and starvejit.status()); print('OK')"]).strip()
     assert ver == "OK", f"Unexpected version/stealth check: {ver!r}"

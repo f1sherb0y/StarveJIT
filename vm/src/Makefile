@@ -86,7 +86,7 @@ BUILDMODE= mixed
 ##############################################################################
 # Enable/disable these features as needed, but make sure you force a full
 # recompile with "make clean", followed by "make".
-XCFLAGS=
+XCFLAGS= -DSTARVEJIT=1
 #
 # Permanently disable the FFI extension to reduce the size of the LuaJIT
 # executable. But please consider that the FFI library is compiled-in,
@@ -197,7 +197,21 @@ HOST_RM?= rm -f
 # copy of (plain) Lua 5.1 or 5.2, plus Lua BitOp. E.g. with: HOST_LUA=lua
 HOST_LUA=
 
-HOST_XCFLAGS= -I.
+BUILD_DIR ?= .
+ifeq (.,$(BUILD_DIR))
+  P=
+  BUILD_INC=
+  BUILD_HOST_INC=
+else
+  P= $(BUILD_DIR)/
+  BUILD_INC= -I$(BUILD_DIR) -I$(BUILD_DIR)/profiler
+  BUILD_HOST_INC= -I$(BUILD_DIR) -I$(BUILD_DIR)/host
+ifneq (clean,$(MAKECMDGOALS))
+  SJ_MKDIRS := $(shell mkdir -p "$(BUILD_DIR)/host" "$(BUILD_DIR)/jit" "$(BUILD_DIR)/profiler")
+endif
+endif
+
+HOST_XCFLAGS= $(BUILD_HOST_INC) -I.
 HOST_XLDFLAGS=
 HOST_XLIBS=
 HOST_ACFLAGS= $(CCOPTIONS) $(HOST_XCFLAGS) $(TARGET_ARCH) $(HOST_CFLAGS)
@@ -218,12 +232,12 @@ TARGET_SONAME= libluajit-$(ABIVER).so.$(MAJVER)
 TARGET_DYLIBNAME= libluajit-$(ABIVER).$(MAJVER).dylib
 TARGET_DYLIBPATH= $(TARGET_LIBPATH)/$(TARGET_DYLIBNAME)
 TARGET_DLLNAME= lua$(NODOTABIVER).dll
-TARGET_DLLDOTANAME= libluajit-$(ABIVER).dll.a
+TARGET_DLLDOTANAME= $(P)libluajit-$(ABIVER).dll.a
 TARGET_XSHLDFLAGS= -shared -fPIC -Wl,-soname,$(TARGET_SONAME)
 TARGET_DYNXLDOPTS=
 
 TARGET_LFSFLAGS= -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE
-TARGET_XCFLAGS= $(TARGET_LFSFLAGS) -U_FORTIFY_SOURCE
+TARGET_XCFLAGS= $(BUILD_INC) -I. $(TARGET_LFSFLAGS) -U_FORTIFY_SOURCE
 TARGET_XLDFLAGS=
 TARGET_XLIBS= -lm
 TARGET_TCFLAGS= $(CCOPTIONS) $(TARGET_XCFLAGS) $(TARGET_FLAGS) $(TARGET_CFLAGS)
@@ -336,12 +350,14 @@ ifeq (iOS,$(TARGET_SYS))
     TARGET_XCFLAGS+= -fno-omit-frame-pointer
   endif
 else
+  ifneq (clean,$(MAKECMDGOALS))
   ifeq (,$(findstring LJ_NO_UNWIND 1,$(TARGET_TESTARCH)))
     # Find out whether the target toolchain always generates unwind tables.
-    TARGET_TESTUNWIND=$(shell exec 2>/dev/null; echo 'extern void b(void);int a(void){b();return 0;}' | $(TARGET_CC) -c -x c - -o tmpunwind.o && { grep -qa -e eh_frame -e __unwind_info tmpunwind.o || grep -qU -e eh_frame -e __unwind_info tmpunwind.o; } && echo E; rm -f tmpunwind.o)
+    TARGET_TESTUNWIND=$(shell exec 2>/dev/null; echo 'extern void b(void);int a(void){b();return 0;}' | $(TARGET_CC) -c -x c - -o $(P)tmpunwind.$$$$.o && { grep -qa -e eh_frame -e __unwind_info $(P)tmpunwind.$$$$.o || grep -qU -e eh_frame -e __unwind_info $(P)tmpunwind.$$$$.o; } && echo E; rm -f $(P)tmpunwind.$$$$.o)
     ifneq (,$(findstring E,$(TARGET_TESTUNWIND)))
       TARGET_XCFLAGS+= -DLUAJIT_UNWIND_EXTERNAL
     endif
+  endif
   endif
   ifneq (SunOS,$(TARGET_SYS))
     ifneq (PS3,$(TARGET_SYS))
@@ -353,8 +369,8 @@ else
     ifeq (,$(findstring sanitize,$(TARGET_CFLAGS) $(TARGET_LDFLAGS) $(TARGET_SHLDFLAGS)))
       SJ_USE_GLIBC_COMPAT= 1
       include sj_glibc_compat.mk
-      SJ_GLIBC_COMPAT_A= libsj_glibc_compat.a
-      SJ_GLIBC_COMPAT_O= $(patsubst %,sj_glibc_compat_%.o,$(SJ_GLIBC_COMPAT_PARTS))
+      SJ_GLIBC_COMPAT_A= $(P)libsj_glibc_compat.a
+      SJ_GLIBC_COMPAT_O= $(patsubst %,$(P)sj_glibc_compat_%.o,$(SJ_GLIBC_COMPAT_PARTS))
       TARGET_XLDFLAGS+= $(SJ_GLIBC_WRAP_LDFLAGS)
       TARGET_XSHLDFLAGS+= $(SJ_GLIBC_WRAP_LDFLAGS)
       TARGET_XLIBS+= $(SJ_GLIBC_COMPAT_A) $(SJ_GLIBC_NEEDED_LIBS)
@@ -403,9 +419,9 @@ endif
 # Files and pathnames.
 ##############################################################################
 
-MINILUA_O= host/minilua.o
+MINILUA_O= $(P)host/minilua.o
 MINILUA_LIBS= -lm
-MINILUA_T= host/minilua
+MINILUA_T= $(P)host/minilua
 MINILUA_X= $(MINILUA_T)
 MINILUA_DEP=
 
@@ -504,14 +520,18 @@ DASM_DASC= vm_$(DASM_ARCH).dasc
 
 GIT= git
 ifeq (Windows,$(HOST_SYS)$(HOST_MSYS))
-  GIT_RELVER= if exist ..\.git ( $(GIT) show -s --format=%%ct >luajit_relver.txt ) else ( type ..\.relver >luajit_relver.txt )
+  GIT_RELVER= if exist ..\.git ( $(GIT) show -s --format=%%ct >$(P)luajit_relver.txt ) else ( type ..\.relver >$(P)luajit_relver.txt )
 else
-  GIT_RELVER= [ -e ../.git ] && $(GIT) show -s --format=%ct >luajit_relver.txt 2>/dev/null || cat ../.relver >luajit_relver.txt 2>/dev/null || :
+  GIT_RELVER= { [ -e ../.git ] || [ -e ../../.git ]; } && $(GIT) show -s --format=%ct >$(P)luajit_relver.txt 2>/dev/null || cat ../.relver >$(P)luajit_relver.txt 2>/dev/null || :
 endif
-GIT_DEP= $(wildcard ../.git/HEAD ../.git/refs/heads/*)
+GIT_DEP= $(wildcard ../.git/HEAD ../.git/refs/heads/* ../../.git ../../.git/HEAD ../../.git/refs/heads/*)
 
 ifeq (x64,$(TARGET_LJARCH))
+ifneq (,$(findstring -DSTARVEJIT,$(XCFLAGS)))
   SJ_USE_CVM= 1
+endif
+endif
+ifeq (1,$(SJ_USE_CVM))
   CVM_CLANG?= $(shell for c in clang-22 clang-21 clang-20 clang-19 clang; do command -v $$c >/dev/null 2>&1 && { echo $$c; break; }; done)
   ifeq (,$(CVM_CLANG))
     CVM_CLANG= clang
@@ -524,31 +544,32 @@ ifeq (x64,$(TARGET_LJARCH))
     CVM_TARGET= --target=x86_64-unknown-linux-gnu
     CVM_PIC= -fPIC
   endif
-  CVM_CFLAGS= $(CVM_TARGET) $(CVM_PIC) -O3 -Wall -mno-red-zone -fno-strict-aliasing -fno-builtin -fno-stack-protector -funwind-tables -fasynchronous-unwind-tables -I. -Icvm $(TARGET_ARCH) $(CVM_PPFLAGS)
-  BUILDVM_O= host/buildvm.o host/buildvm_lib.o host/buildvm_fold.o
+  CVM_CFLAGS= $(CVM_TARGET) $(CVM_PIC) -O3 -Wall -mno-red-zone -fno-strict-aliasing -fno-builtin -fno-stack-protector -funwind-tables -fasynchronous-unwind-tables $(BUILD_INC) -I. -Icvm $(TARGET_ARCH) $(CVM_PPFLAGS)
+  BUILDVM_O= $(addprefix $(P),host/buildvm.o host/buildvm_lib.o host/buildvm_fold.o)
   LJVM_S=
-  LJVM_O= sj_cvm.o sj_cvm_enter.o
+  LJVM_O= $(addprefix $(P),sj_cvm.o sj_cvm_enter.o)
   LJVM_BOUT=
 else
-  BUILDVM_O= host/buildvm.o host/buildvm_asm.o host/buildvm_peobj.o \
-	     host/buildvm_lib.o host/buildvm_fold.o
-  LJVM_S= lj_vm.S
-  LJVM_O= lj_vm.o
+  BUILDVM_O= $(addprefix $(P),host/buildvm.o host/buildvm_asm.o host/buildvm_peobj.o \
+	     host/buildvm_lib.o host/buildvm_fold.o)
+  LJVM_S= $(P)lj_vm.S
+  LJVM_O= $(P)lj_vm.o
   LJVM_BOUT= $(LJVM_S)
 endif
-BUILDVM_T= host/buildvm
+BUILDVM_T= $(P)host/buildvm
 BUILDVM_X= $(BUILDVM_T)
 
 HOST_O= $(MINILUA_O) $(BUILDVM_O)
 HOST_T= $(MINILUA_T) $(BUILDVM_T)
 LJVM_MODE= elfasm
 
-LJLIB_O= lib_base.o lib_math.o lib_bit.o lib_string.o lib_table.o \
+LJLIB_SRC_O= lib_base.o lib_math.o lib_bit.o lib_string.o lib_table.o \
 	 lib_io.o lib_os.o lib_package.o lib_debug.o lib_jit.o lib_ffi.o \
 	 lib_buffer.o
-LJLIB_C= $(LJLIB_O:.o=.c)
+LJLIB_C= $(LJLIB_SRC_O:.o=.c)
+LJLIB_O= $(addprefix $(P),$(LJLIB_SRC_O))
 
-LJCORE_O= lj_assert.o lj_gc.o lj_err.o lj_char.o lj_bc.o lj_obj.o lj_buf.o \
+LJCORE_SRC_O= lj_assert.o lj_gc.o lj_err.o lj_char.o lj_bc.o lj_obj.o lj_buf.o \
 	  lj_str.o lj_tab.o lj_func.o lj_udata.o lj_meta.o lj_debug.o \
 	  lj_prng.o lj_state.o lj_dispatch.o lj_vmevent.o lj_vmmath.o \
 	  lj_strscan.o lj_strfmt.o lj_strfmt_num.o lj_serialize.o \
@@ -561,29 +582,30 @@ LJCORE_O= lj_assert.o lj_gc.o lj_err.o lj_char.o lj_bc.o lj_obj.o lj_buf.o \
 	  lj_ctype.o lj_cdata.o lj_cconv.o lj_ccall.o lj_ccallback.o \
 	  lj_carith.o lj_clib.o lj_cparse.o \
 	  lj_lib.o lj_alloc.o lib_aux.o \
-	  $(LJLIB_O) lib_init.o
+	  $(LJLIB_SRC_O) lib_init.o
+LJCORE_O= $(addprefix $(P),$(LJCORE_SRC_O))
 
 LJVMCORE_O= $(LJVM_O) $(LJCORE_O)
 LJVMCORE_DYNO= $(LJVMCORE_O:.o=_dyn.o)
 
-LIB_VMDEF= jit/vmdef.lua
+LIB_VMDEF= $(P)jit/vmdef.lua
 LIB_VMDEFP= $(LIB_VMDEF)
 
-LUAJIT_O= luajit.o
-LUAJIT_A= libluajit.a
-LUAJIT_SO= libluajit.so
-LUAJIT_T= luajit
+LUAJIT_O= $(P)luajit.o
+LUAJIT_A= $(P)libluajit.a
+LUAJIT_SO= $(P)libluajit.so
+LUAJIT_T= $(P)luajit
 
 ALL_T= $(LUAJIT_T) $(LUAJIT_A) $(LUAJIT_SO) $(HOST_T)
 ifeq (1,$(SJ_USE_CVM))
-ALL_HDRGEN= lj_bcdef.h lj_ffdef.h lj_libdef.h lj_recdef.h lj_folddef.h luajit.h
+ALL_HDRGEN= $(addprefix $(P),lj_bcdef.h lj_ffdef.h lj_libdef.h lj_recdef.h lj_folddef.h luajit.h)
 else
-ALL_HDRGEN= lj_bcdef.h lj_ffdef.h lj_libdef.h lj_recdef.h lj_folddef.h \
-	    host/buildvm_arch.h luajit.h
+ALL_HDRGEN= $(addprefix $(P),lj_bcdef.h lj_ffdef.h lj_libdef.h lj_recdef.h lj_folddef.h \
+	    host/buildvm_arch.h luajit.h)
 endif
-ALL_GEN= $(LJVM_S) $(ALL_HDRGEN) luajit_relver.txt $(LIB_VMDEFP)
-WIN_RM= *.obj *.lib *.exp *.dll *.exe *.manifest *.pdb *.ilk
-ALL_RM= $(ALL_T) $(ALL_GEN) *.o host/*.o libsj_glibc_compat.a $(WIN_RM)
+ALL_GEN= $(LJVM_S) $(ALL_HDRGEN) $(P)luajit_relver.txt $(LIB_VMDEFP)
+WIN_RM= $(addprefix $(P),*.obj *.lib *.exp *.dll *.exe *.manifest *.pdb *.ilk)
+ALL_RM= $(ALL_T) $(ALL_GEN) $(P)*.o $(P)host/*.o $(P)libsj_glibc_compat.a $(if $(filter-out .,$(BUILD_DIR)),$(P)Makefile.dep) $(WIN_RM)
 
 ##############################################################################
 # Build mode handling.
@@ -600,11 +622,11 @@ ifeq (Windows,$(TARGET_SYS))
     LJVM_MODE= peobj
     LJVM_BOUT= $(LJVM_O)
   endif
-  LUAJIT_T= luajit.exe
+  LUAJIT_T= $(P)luajit.exe
   ifeq (cygwin,$(HOST_MSYS))
-    LUAJIT_SO= cyg$(TARGET_DLLNAME)
+    LUAJIT_SO= $(P)cyg$(TARGET_DLLNAME)
   else
-    LUAJIT_SO= $(TARGET_DLLNAME)
+    LUAJIT_SO= $(P)$(TARGET_DLLNAME)
   endif
   # Mixed mode is not supported on Windows. And static mode doesn't work well.
   # C modules cannot be loaded, because they bind to lua51.dll.
@@ -627,11 +649,11 @@ ifeq (PS3,$(TARGET_SYS))
 endif
 
 ifeq (Windows,$(HOST_SYS))
-  MINILUA_T= host/minilua.exe
-  BUILDVM_T= host/buildvm.exe
+  MINILUA_T= $(P)host/minilua.exe
+  BUILDVM_T= $(P)host/buildvm.exe
   ifeq (,$(HOST_MSYS))
-    MINILUA_X= host\minilua
-    BUILDVM_X= host\buildvm
+    MINILUA_X= $(subst /,\,$(P)host/minilua)
+    BUILDVM_X= $(subst /,\,$(P)host/buildvm)
     ALL_RM:= $(subst /,\,$(ALL_RM))
     HOST_RM= del
   endif
@@ -674,7 +696,7 @@ E= @echo
 default all:	$(TARGET_T)
 
 amalg:
-	$(MAKE) all "LJCORE_O=ljamalg.o"
+	$(MAKE) all "LJCORE_O=$(P)ljamalg.o"
 
 clean:
 	$(HOST_RM) $(ALL_RM)
@@ -708,21 +730,28 @@ $(MINILUA_T): $(MINILUA_O)
 	$(Q)$(HOST_CC) $(HOST_ALDFLAGS) -o $@ $(MINILUA_O) $(MINILUA_LIBS) $(HOST_ALIBS)
 
 # The shared code-range declarations in lj_mcode.h use the generated API header.
-lj_mcode.o lj_asm.o lj_api.o lj_trace.o lj_ccallback.o lj_mjit.o: luajit.h
+$(addprefix $(P),lj_mcode.o lj_asm.o lj_api.o lj_trace.o lj_ccallback.o lj_mjit.o): $(P)luajit.h
 
-luajit.h: $(MINILUA_DEP) $(GIT_DEP) luajit_rolling.h
+$(P)luajit.h: $(MINILUA_DEP) $(GIT_DEP) luajit_rolling.h
 	$(E) "VERSION   $@"
 	$(Q)$(GIT_RELVER)
-	$(Q)$(HOST_LUA) host/genversion.lua
+	$(Q)$(HOST_LUA) host/genversion.lua luajit_rolling.h $(P)luajit_relver.txt $@
+ifneq (.,$(BUILD_DIR))
+	$(Q)if [ "$(STAGE_LUAJIT_H)" = "1" ] || [ -f luajit.h ]; then \
+	  if ! cmp -s $@ luajit.h 2>/dev/null; then \
+	    cp -f $@ $@.stage.$$$$ && mv -f $@.stage.$$$$ luajit.h || { rm -f $@.stage.$$$$; exit 1; }; \
+	  fi; \
+	fi
+endif
 
 ifeq (1,$(SJ_USE_CVM))
-host/buildvm_arch.h: ;
+$(P)host/buildvm_arch.h: ;
 else
-host/buildvm_arch.h: $(DASM_DASC) $(MINILUA_DEP) lj_arch.h lua.h luaconf.h
+$(P)host/buildvm_arch.h: $(DASM_DASC) $(MINILUA_DEP) lj_arch.h lua.h luaconf.h
 	$(E) "DYNASM    $@"
 	$(Q)$(DASM) $(DASM_FLAGS) -o $@ $(DASM_DASC)
 
-host/buildvm.o: $(DASM_DIR)/dasm_*.h host/buildvm_arch.h
+$(P)host/buildvm.o: $(DASM_DIR)/dasm_*.h $(P)host/buildvm_arch.h
 endif
 
 $(BUILDVM_T): $(BUILDVM_O)
@@ -735,19 +764,19 @@ $(LJVM_BOUT): $(BUILDVM_T)
 	$(Q)$(BUILDVM_X) -m $(LJVM_MODE) -o $@
 endif
 
-lj_bcdef.h: $(BUILDVM_T) $(LJLIB_C)
+$(P)lj_bcdef.h: $(BUILDVM_T) $(LJLIB_C)
 	$(E) "BUILDVM   $@"
 	$(Q)$(BUILDVM_X) -m bcdef -o $@ $(LJLIB_C)
 
-lj_ffdef.h: $(BUILDVM_T) $(LJLIB_C)
+$(P)lj_ffdef.h: $(BUILDVM_T) $(LJLIB_C)
 	$(E) "BUILDVM   $@"
 	$(Q)$(BUILDVM_X) -m ffdef -o $@ $(LJLIB_C)
 
-lj_libdef.h: $(BUILDVM_T) $(LJLIB_C)
+$(P)lj_libdef.h: $(BUILDVM_T) $(LJLIB_C)
 	$(E) "BUILDVM   $@"
 	$(Q)$(BUILDVM_X) -m libdef -o $@ $(LJLIB_C)
 
-lj_recdef.h: $(BUILDVM_T) $(LJLIB_C)
+$(P)lj_recdef.h: $(BUILDVM_T) $(LJLIB_C)
 	$(E) "BUILDVM   $@"
 	$(Q)$(BUILDVM_X) -m recdef -o $@ $(LJLIB_C)
 
@@ -755,7 +784,7 @@ $(LIB_VMDEF): $(BUILDVM_T) $(LJLIB_C)
 	$(E) "BUILDVM   $@"
 	$(Q)$(BUILDVM_X) -m vmdef -o $(LIB_VMDEFP) $(LJLIB_C)
 
-lj_folddef.h: $(BUILDVM_T) lj_opt_fold.c
+$(P)lj_folddef.h: $(BUILDVM_T) lj_opt_fold.c
 	$(E) "BUILDVM   $@"
 	$(Q)$(BUILDVM_X) -m folddef -o $@ lj_opt_fold.c
 
@@ -767,38 +796,72 @@ ifeq (1,$(SJ_USE_CVM))
 CVM_DEPS= cvm/cvm_abi.h lj_obj.h lj_gc.h lj_err.h lj_buf.h lj_str.h lj_tab.h \
 	  lj_func.h lj_udata.h lj_meta.h lj_debug.h lj_state.h lj_frame.h \
 	  lj_bc.h lj_ff.h lj_ir.h lj_jit.h lj_trace.h lj_dispatch.h lj_vm.h \
-	  lj_ffdef.h lj_bcdef.h luajit.h
+	  $(P)lj_ffdef.h $(P)lj_bcdef.h $(P)luajit.h
 
-sj_cvm.o: cvm/sj_cvm.c $(wildcard cvm/*.inc) $(CVM_DEPS)
+$(P)sj_cvm.o: cvm/sj_cvm.c $(wildcard cvm/*.inc) $(CVM_DEPS)
 	$(E) "CLANG     $@"
 	$(Q)$(CVM_CLANG) $(CVM_CFLAGS) -c -o $@ $<
 	$(Q)test "$(TARGET_DYNCC)" = "@:" || cp -f $@ $(@:.o=_dyn.o)
 
-sj_cvm_enter.o: cvm/sj_cvm_enter.c $(CVM_DEPS)
+$(P)sj_cvm_enter.o: cvm/sj_cvm_enter.c $(CVM_DEPS)
 	$(E) "CLANG     $@"
 	$(Q)$(CVM_CLANG) $(CVM_CFLAGS) -c -o $@ $<
 	$(Q)test "$(TARGET_DYNCC)" = "@:" || cp -f $@ $(@:.o=_dyn.o)
 endif
 
-%.o: %.c
+$(P)%.o: %.c
 	$(E) "CC        $@"
 	$(Q)$(TARGET_DYNCC) $(TARGET_ACFLAGS) -c -o $(@:.o=_dyn.o) $<
 	$(Q)$(TARGET_CC) $(TARGET_ACFLAGS) -c -o $@ $<
 
-%.o: %.S
+$(P)%.o: %.S
 	$(E) "ASM       $@"
 	$(Q)$(TARGET_DYNCC) $(TARGET_ASFLAGS) -c -o $(@:.o=_dyn.o) $<
 	$(Q)$(TARGET_CC) $(TARGET_ASFLAGS) -c -o $@ $<
 
-$(LUAJIT_O):
+$(LUAJIT_O): luajit.c
 	$(E) "CC        $@"
 	$(Q)$(TARGET_STCC) $(TARGET_ACFLAGS) -c -o $@ $<
 
-$(HOST_O): %.o: %.c
+$(HOST_O): $(P)%.o: %.c
 	$(E) "HOSTCC    $@"
 	$(Q)$(HOST_CC) $(HOST_ACFLAGS) -c -o $@ $<
 
+ifeq (.,$(BUILD_DIR))
 include Makefile.dep
+else
+ifneq (clean,$(MAKECMDGOALS))
+$(P)Makefile.dep: Makefile.dep
+	@mkdir -p "$(BUILD_DIR)/host" "$(BUILD_DIR)/jit" "$(BUILD_DIR)/profiler"
+	@P="$(P)" CVM="$(SJ_USE_CVM)" awk '\
+	BEGIN { \
+	  p = ENVIRON["P"]; cvm = (ENVIRON["CVM"] == "1"); \
+	  gen["luajit.h"]=1; gen["lj_bcdef.h"]=1; gen["lj_ffdef.h"]=1; \
+	  gen["lj_libdef.h"]=1; gen["lj_recdef.h"]=1; gen["lj_folddef.h"]=1; \
+	  gen["host/buildvm_arch.h"]=1; \
+	} \
+	{ \
+	  cont = sub(/\\$$/, ""); \
+	  n = split($$0, tok, /[ \t]+/); \
+	  out = ($$0 ~ /^[ \t]/) ? " " : ""; \
+	  in_lhs = (index($$0, ":") > 0); \
+	  for (i = 1; i <= n; i++) { \
+	    t = tok[i]; if (t == "") continue; \
+	    if (!in_lhs && cvm && t == "host/buildvm_arch.h") continue; \
+	    if (in_lhs) { \
+	      if (sub(/:$$/, "", t)) { t = p t ":"; in_lhs = 0; } \
+	      else { t = p t; } \
+	    } else if (t in gen) { \
+	      t = p t; \
+	    } \
+	    out = out ((out == "" || out == " ") ? "" : " ") t; \
+	  } \
+	  if (cont) out = out " \\"; \
+	  print out; \
+	}' Makefile.dep > $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
+include $(P)Makefile.dep
+endif
+endif
 
 ##############################################################################
 # Target file rules.
@@ -817,7 +880,7 @@ endif
 endif
 
 ifeq (1,$(SJ_USE_GLIBC_COMPAT))
-$(SJ_GLIBC_COMPAT_O): sj_glibc_compat_%.o: sj_glibc_compat.c sj_glibc_compat.mk
+$(SJ_GLIBC_COMPAT_O): $(P)sj_glibc_compat_%.o: sj_glibc_compat.c sj_glibc_compat.mk
 	$(E) "CC        $@"
 	$(Q)$(STATIC_CC) $(SJ_GLIBC_COMPAT_CFLAGS) -DSJ_PART_$* -c -o $@ $<
 

@@ -13,8 +13,48 @@ os.environ.setdefault("STARVEJIT_REPORTS", "0")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SJ = os.path.join(ROOT, "bin", "starvejit")
+VM_BUILD_INC = os.path.join(ROOT, "build", "vm", "linux")
 LUAC51 = "luac5.1"
 LUA51 = "lua5.1"
+
+
+def vm_inc_flags():
+    flags = []
+    if os.path.isdir(VM_BUILD_INC):
+        flags.append(f"-I{VM_BUILD_INC}")
+    flags.append(f"-I{os.path.join(ROOT, 'vm', 'src')}")
+    return flags
+
+
+def test_vm_src_out_of_tree_clean():
+    if not os.path.isdir(VM_BUILD_INC):
+        return
+    vm_src = Path(ROOT) / "vm" / "src"
+    forbidden = []
+    for p in vm_src.rglob("*"):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(vm_src).as_posix()
+        if (
+            rel == ".target"
+            or p.suffix in (".o", ".a", ".so", ".dll", ".exe")
+            or rel in (
+                "luajit",
+                "luajit_relver.txt",
+                "lj_bcdef.h",
+                "lj_ffdef.h",
+                "lj_libdef.h",
+                "lj_recdef.h",
+                "lj_folddef.h",
+                "host/minilua",
+                "host/buildvm",
+                "host/buildvm_arch.h",
+                "jit/vmdef.lua",
+            )
+        ):
+            forbidden.append(rel)
+    assert not forbidden, f"In-tree build artifacts leaked into vm/src/: {forbidden}"
+    print("  [PASS] Out-of-tree VM build isolation (zero .o/.a/.so/.target/internal headers in vm/src/)")
 
 
 def run(cmd, env=None, timeout=30):
@@ -1103,6 +1143,7 @@ def main():
     print("  [PASS] rounds/test_r34_vm_opt.lua (PRESIZE=1 + SHAPE=0/1 + MJIT=0/1 + SLAB_RESERVE_MB=4)")
 
     if is_linux_x64:
+        test_vm_src_out_of_tree_clean()
         test_linux_glibc_abi_gate()
         test_vm_table_paths()
         test_mjit_budget()

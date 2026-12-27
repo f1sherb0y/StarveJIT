@@ -145,8 +145,12 @@ mkdir "$SRC_WORK"
 tar -C "$REPO_DIR" --exclude='.git' --exclude='./build' --exclude='./dist' \
   --exclude='pgo_out' --exclude="$(basename "$WORK_DIR")" --exclude='*.o' --exclude='*.gcda' -cf - . \
   | tar -C "$SRC_WORK" -xf -
+if git -C "$REPO_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  git -C "$REPO_DIR" show -s --format=%ct > "$SRC_WORK/vm/.relver" 2>/dev/null || true
+fi
 
 VM_DIR="$SRC_WORK/vm/src"
+VM_BUILD_DIR="$SRC_WORK/build/vm/linux"
 DST_DIR="$SRC_WORK/dst"
 PROF_DIR="$WORK_DIR/prof"
 VM_XCFLAGS="-DSTARVEJIT=1"
@@ -159,11 +163,13 @@ build_all() {
   local dst_ldflags="$4"
   local vm_exe_flags="${5:-}"
 
+  rm -rf "$VM_BUILD_DIR"
   make -C "$VM_DIR" clean >/dev/null
-  make -C "$DST_DIR" clean >/dev/null
-  echo linux > "$VM_DIR/.target"
+  make -C "$DST_DIR" ROOT="$SRC_WORK" clean >/dev/null
 
-  make -C "$VM_DIR" -j"$JOBS" BUILDMODE=mixed TARGET_SONAME=libstarvejit.so \
+  make -C "$VM_DIR" -j"$JOBS" \
+    BUILD_DIR="$VM_BUILD_DIR" STAGE_LUAJIT_H=1 \
+    BUILDMODE=mixed TARGET_SONAME=libstarvejit.so \
     XCFLAGS="$VM_XCFLAGS" \
     TARGET_AR="$AR_BIN rcus" \
     TARGET_CFLAGS="$vm_cflags" \
@@ -171,11 +177,11 @@ build_all() {
     TARGET_SHLDFLAGS="$vm_ldflags"
 
   mkdir -p "$SRC_WORK/bin" "$SRC_WORK/lib"
-  cp -f "$VM_DIR/luajit" "$SRC_WORK/bin/starvejit"
+  cp -f "$VM_BUILD_DIR/luajit" "$SRC_WORK/bin/starvejit"
   # The profiler CLI test also runs in a fresh checkout without a prior make vm.
   install -m 755 "$SRC_WORK/tools/starvejit-prof" "$SRC_WORK/bin/starvejit-prof"
-  cp -f "$VM_DIR/libluajit.a" "$SRC_WORK/lib/libstarvejit.a"
-  cp -f "$VM_DIR/libluajit.so" "$SRC_WORK/lib/libstarvejit.so"
+  cp -f "$VM_BUILD_DIR/libluajit.a" "$SRC_WORK/lib/libstarvejit.a"
+  cp -f "$VM_BUILD_DIR/libluajit.so" "$SRC_WORK/lib/libstarvejit.so"
 
   make -C "$DST_DIR" -j"$JOBS" ROOT="$SRC_WORK" \
     CFLAGS="$dst_cflags" \
@@ -194,12 +200,19 @@ if [[ "$MODE" == "lto" ]]; then
   build_all \
     "$COMMON_OPT $PART_FLAG" \
     "$COMMON_LD $PART_FLAG" \
-    "$COMMON_OPT $PART_FLAG -Wall -Wextra -fPIC -DSTARVEJIT=1 -I$VM_DIR -I$DST_DIR" \
+    "$COMMON_OPT $PART_FLAG -Wall -Wextra -fPIC -DSTARVEJIT=1 -I$VM_BUILD_DIR -I$VM_DIR -I$DST_DIR" \
     "-shared $COMMON_LD $PART_FLAG -L$SRC_WORK/lib -lstarvejit -ldl -Wl,-rpath,'\$\$ORIGIN'"
 else
   mkdir -p "$PROF_DIR"
   PGO_GEN="-fprofile-generate=$PROF_DIR -fprofile-update=atomic"
   PGO_USE="-fprofile-use=$PROF_DIR -fprofile-correction"
+  if [[ "$SKIP_DST" -eq 0 ]]; then
+    DST_PGO_GEN="$PGO_GEN"
+    DST_PGO_USE="$PGO_USE"
+  else
+    DST_PGO_GEN=""
+    DST_PGO_USE=""
+  fi
 
   # Pull the entire archive into the training CLI. Otherwise ld omits
   # embedder-only objects (including lib_buffer and sj_dst_core_fast) and
@@ -208,14 +221,14 @@ else
   build_all \
     "$COMMON_OPT $PGO_GEN" \
     "$COMMON_LD $PGO_GEN" \
-    "$COMMON_OPT $PGO_GEN -Wall -Wextra -fPIC -DSTARVEJIT=1 -I$VM_DIR -I$DST_DIR" \
-    "-shared $COMMON_LD $PGO_GEN -L$SRC_WORK/lib -lstarvejit -ldl -Wl,-rpath,'\$\$ORIGIN'" \
-    "-Wl,--whole-archive,libluajit.a,--no-whole-archive"
+    "$COMMON_OPT $DST_PGO_GEN -Wall -Wextra -fPIC -DSTARVEJIT=1 -I$VM_BUILD_DIR -I$VM_DIR -I$DST_DIR" \
+    "-shared $COMMON_LD $DST_PGO_GEN -L$SRC_WORK/lib -lstarvejit -ldl -Wl,-rpath,'\$\$ORIGIN'" \
+    "-Wl,--whole-archive,$VM_BUILD_DIR/libluajit.a,--no-whole-archive"
 
   # Link a dynamic CLI driver against libstarvejit.so so standalone Lua training
   # populates *_dyn.gcda (shared library) in addition to *.gcda (static library).
   DYN_RUNNER="$WORK_DIR/starvejit_dyn"
-  gcc -o "$DYN_RUNNER" "$VM_DIR/luajit.o" \
+  gcc -o "$DYN_RUNNER" "$VM_BUILD_DIR/luajit.o" \
     -L"$SRC_WORK/lib" -lstarvejit -lm -ldl -Wl,-rpath,"$SRC_WORK/lib" \
     $COMMON_LD $PGO_GEN
 
@@ -461,8 +474,8 @@ PYEOF
   build_all \
     "$COMMON_OPT $PART_FLAG $PGO_USE" \
     "$COMMON_LD $PART_FLAG $PGO_USE" \
-    "$COMMON_OPT $PART_FLAG $PGO_USE -Wall -Wextra -fPIC -DSTARVEJIT=1 -I$VM_DIR -I$DST_DIR" \
-    "-shared $COMMON_LD $PART_FLAG $PGO_USE -L$SRC_WORK/lib -lstarvejit -ldl -Wl,-rpath,'\$\$ORIGIN'"
+    "$COMMON_OPT $PART_FLAG $DST_PGO_USE -Wall -Wextra -fPIC -DSTARVEJIT=1 -I$VM_BUILD_DIR -I$VM_DIR -I$DST_DIR" \
+    "-shared $COMMON_LD $PART_FLAG $DST_PGO_USE -L$SRC_WORK/lib -lstarvejit -ldl -Wl,-rpath,'\$\$ORIGIN'"
 fi
 
 UNDEF_SJ="$(nm -u "$SRC_WORK/lib/libstarvejit_dst.so" | grep -E ' U sj_' || true)"

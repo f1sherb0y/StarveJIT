@@ -18,8 +18,7 @@ __pycache__/
 dst/win64/
 dst/win64_out/
 
-# LuaJIT generated build artifacts
-vm/src/.target
+# LuaJIT generated public header (staged for -Ivm/src callers) & standalone in-tree fallback
 vm/src/luajit
 vm/src/luajit.exe
 vm/src/luajit.h

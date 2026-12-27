@@ -12,7 +12,7 @@ For mandatory compatibility and performance contracts, see [REQUIREMENTS.md](REQ
 
 | Path | Role | Size / Notes |
 |---|---|---|
-| `vm/src/` | Customized LuaJIT 2.1 VM (`-DSTARVEJIT=1`). StarveJIT unity drivers + `.inc` slices: `lj_mjit.c` → `mjit/` (Linux SysV + Win64 Tier-1 Method JIT), `sj_profiler.c` → `profiler/` (native profiler), `sj_luac51.c` → `luac51/` (`\x1bLuaQ` transpiler/dumper), plus `sj_msvcr90_strtod.h` and `#ifdef SJ_VERIFIER` headers (`sj_{mcode,gc,ir,bc}_verify.h`). | Upstream LuaJIT filenames stay flat; zero verifier overhead in release builds. |
+| `vm/src/` | Customized LuaJIT 2.1 VM (`-DSTARVEJIT=1`). StarveJIT unity drivers + `.inc` slices: `lj_mjit.c` → `mjit/` (Linux SysV + Win64 Tier-1 Method JIT), `sj_profiler.c` → `profiler/` (native profiler), `sj_luac51.c` → `luac51/` (`\x1bLuaQ` transpiler/dumper), plus `sj_msvcr90_strtod.h` and `#ifdef SJ_VERIFIER` headers (`sj_{mcode,gc,ir,bc}_verify.h`). | Built out-of-tree under `build/vm/{linux,win64}`, `build/verifier/vm`, and `build/san/vm`. |
 | `dst/builds/` | Authoritative per-build data (`dst/builds/<build>/{build,bindings}.json`, enabled by `active_build.json`) + generated zero-overhead compile-time C slices (`meta.inc`, `linux_rvas.inc`, `linux_hooks.inc`, `win64_rvas.inc`, `win64_hooks.inc`, `win64_client.inc`) with `active_*.inc` selectors and `compat.inc`. | Managed & verified via `tools/dst_build/cli.py`. |
 | `dst/inject/` | Entry injectors: `sj_dst_inject.c` (Linux `LD_PRELOAD`, GNU Build-ID check + 116 Lua C-API detours), `sj_dst_inject_win64.c` (Win64 `dbghelp.dll` proxy via `dbghelp_proxy.S`/`dbghelp.def` + 114 Lua C-API detours for Client & Server), `sj_dst_bindings.{c,h}`, `sj_dst_guid.h`. | Shared bindings & entrypoints. |
 | `dst/opt/sj_dst_opt_linux.c` | Linux Dedicated Server C++ engine optimizations (**Opts 1–75D**, 271 Direct-Bridge leaves). Thin unity driver `#include`ing 24 ordered slices in `dst/opt/linux/01..21_*.inc` (see `dst/opt/README.md`). | Single-TU `.inc` slices (bit-identical `.text`). |
@@ -29,8 +29,8 @@ For mandatory compatibility and performance contracts, see [REQUIREMENTS.md](REQ
 
 ## 2. Nine Non-Negotiable Footguns (Read Before Editing!)
 
-1. **NEVER run `make dst` and `make dst-win64` in parallel.**
-   Top-level `Makefile` builds both Linux (`vm`) and MinGW Win64 (`vm-win64`) in-place inside `vm/src/` using a `.target` sentinel (`linux` vs `win64`). Parallel runs race on `make -C vm/src clean` and mix ELF64/PE64 objects. Always run target builds sequentially.
+1. **Out-of-Tree Parallel VM Builds (`build/vm/<target>`) — Keep `vm/src/` Free of Build Objects:**
+   Top-level `Makefile` builds Linux (`build/vm/linux`), MinGW Win64 (`build/vm/win64`), verifier (`build/verifier/vm`), and ASan/UBSan (`build/san/vm`) out-of-tree via `BUILD_DIR=...`, so `make -j4 dst dst-win64` (and `verify-vm` / `verify-san`) run safely in parallel with zero `.o`/`.a`/`.so`/`.exe`/`.target` files in `vm/src/`. Only the target-independent public C-API header `vm/src/luajit.h` is atomically staged for standalone `-Ivm/src` callers (and cleaned by `make clean`). Never run bare in-tree `make -C vm/src` without `BUILD_DIR=...` alongside out-of-tree builds, as leftover in-tree `lj_*def.h` headers in `vm/src/` would shadow `build/vm/<target>/`.
 2. **LIVE PRODUCTION SENTRY DSN (`dst/reporter/dsn.txt`) — protect Sentry during dev/testing!**
    `dst/reporter/dsn.txt` contains the live production Sentry DSN and is staged automatically by `make dst` / `make dst-win64`.
    - Always set **`STARVEJIT_REPORTS=0`** when running live DST, `dbghelp.dll`, or local smoke tests.
@@ -74,14 +74,14 @@ For mandatory compatibility and performance contracts, see [REQUIREMENTS.md](REQ
 | Subsystem Changed | Build Command(s) | Exact Verification Command(s) |
 |---|---|---|
 | **Repo invariants (versions, `.bat`/`.ps1` encodings, Workshop BBCode, modularity budgets)** | — | `make test-invariants` (or `python3 tools/check_repo_invariants.py`) |
-| **VM core / Lua 5.1 parity / JIT / MJIT / Profiler** | `make vm` | `make test` · `make diff-test` · `make test-upstream` · `make verify-vm` (isolated `build/verifier/starvejit` w/ MCode verifier, 4-region `>2 GiB` High-VA, `0xCC` poison, asserts) · `make fuzz-diff` (`FUZZ_COUNT=500`, differential Lua 5.1 fuzzer vs `lua5.1`) |
+| **VM core / Lua 5.1 parity / JIT / MJIT / Profiler** | `make vm` | `make test` · `make diff-test` · `make test-upstream` · `make verify-vm` (isolated `build/verifier/starvejit` w/ MCode verifier, 4-region `>2 GiB` High-VA, `0xCC` poison, asserts) · `make verify-san` · `make fuzz-diff` (`FUZZ_COUNT=500`, differential Lua 5.1 fuzzer vs `lua5.1`) · `python3 tests/dst/test_parallel_build.py` |
 | **Win64 VM & SEH unwind (`lj_err.c`, `lj_asm_x86.h`)** | `make vm-win64` | `make test-win64` (Wine smoke) + native Win64 compile/run of `tests/c_api/dst_win64/test_win64_seh_av.c` against `lib/libstarvejit_win64.a` |
 | **Linux DST injector & engine opts (`dst/inject/sj_dst_inject.c`, `dst/opt/linux/`)** | `make dst` | `make test` · `make test-dst-opt` (compiles `tests/c_api/dst_linux/test_dst_opt_linux_r*.c` with `-DSTARVEJIT_OPT_UNIT_TEST`) · `make verify-bin-cfg` |
 | **Win64 Unified Engine (`dst/opt/win64_engine/`, `dst/opt/sj_dst_win64_rvas.h`)** | `make dst-win64` | `make verify-rvas` (`python3 tests/dst/test_win64_rvas.py` + `tools/verify_win64_rvas.py`) · `make verify-bin-cfg` (ABI, `NOFPRCLOBBER` XMM purity & `lua_pcall` re-entry CFG verifier; auto-skips if DST binaries absent) · compile/run `tests/c_api/dst_win64/test_dst_opt_win64_server.c` (`-DSTARVEJIT_WIN64_SRV_UNIT_TEST`, includes `server/01..05_*.inc`) on Win64 |
 | **Win64 Client Opts (`dst/opt/win64_client/`: NetPace, Bloom, GLES2)** | `make dst-win64` | Host: `gcc -O2 -Ivm/src -Idst -Idst/opt tests/c_api/dst_win64/test_dst_opt_win64_r12.c -lm` · Win64 native: `x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -DSTARVEJIT=1 -DSTARVEJIT_WIN64_CLI_UNIT_TEST -Ivm/src -Idst -Idst/opt tests/c_api/dst_win64/test_dst_opt_win64_client.c lib/libstarvejit_win64.a -static-libgcc -lm` |
 | **Crash Reporter (`dst/reporter/*`, `dst/telemetry/sj_*_crash.h`, `dst/scripts/*diagnose.bat`)** | `make reporter-linux` / `make reporter-win64` | `make test-reporter` (CMake `-DSJ_REPORTER_TESTS=ON` + `python3 tests/reporter/test_reporter.py`, Linux + native Windows; loopback `127.0.0.1` only!) |
 | **Linux / Proton / Win64 Installers (`tools/install.*`, `dst/scripts/*.bat`)** | `make dst-win64` | `python3 tests/dst/test_linux_setup.py` · Windows PS 5.1: `tests/dst/test_win64_setup.ps1 -Package <dir>` |
-| **Live DST Server + Client E2E & Stress** | `make dst` then `make dst-win64` (sequential!) | `STARVEJIT_REPORTS=0 python3 tests/dst_gameplay/run_gameplay_suite.py` (see [tests/dst_gameplay/README.md](tests/dst_gameplay/README.md)) |
+| **Live DST Server + Client E2E & Stress** | `make -j4 dst dst-win64` | `STARVEJIT_REPORTS=0 python3 tests/dst_gameplay/run_gameplay_suite.py` (see [tests/dst_gameplay/README.md](tests/dst_gameplay/README.md)) |
 | **Release & Workshop Packaging / Publish** | `tools/release/build_pgo.sh` + `make dst-win64` | `make package-release` · `make package-workshop` · `python3 tools/release/publish_workshop.py --dry-run` (then `tools/release/publish_workshop.py` via running Steam desktop client — NEVER raw `steamcmd`) |
 
 ---

@@ -1,10 +1,14 @@
 ROOT ?= $(abspath ..)
 VM_INC := $(ROOT)/vm/src
+VM_LINUX_INC := $(ROOT)/build/vm/linux
+VM_WIN64_INC := $(ROOT)/build/vm/win64
 LIB_DIR := $(ROOT)/lib
 BUILD_DIR := $(ROOT)/build/dst
 LINUX_DIR := $(BUILD_DIR)/linux
 WIN64_DIR := $(BUILD_DIR)/win64
 DST_INC := -I. -Iopt -Iinject -Iplugins -Itelemetry -Ioracle
+DST_LINUX_INC := -I$(VM_LINUX_INC) -I$(VM_INC) $(DST_INC)
+DST_WIN64_INC := -I$(VM_WIN64_INC) -I$(VM_INC) $(DST_INC)
 SJ_VERSION := $(shell awk -F'"' '/^version = / {print $$2; exit}' $(ROOT)/workshop/modinfo.lua)
 
 VERSION_FLAGS := -DSJ_ENGINE_VERSION=\"$(SJ_VERSION)\"
@@ -59,18 +63,18 @@ $(LINUX_DIR) $(WIN64_DIR):
 	@mkdir -p $@
 
 $(LINUX_DIR)/sj_dst_bindings.o: inject/sj_dst_bindings.c inject/sj_dst_bindings.h | $(LINUX_DIR)
-	$(CC) $(CFLAGS) $(DST_INC) $(DEPFLAGS) -c -o $@ $<
+	$(CC) $(CFLAGS) $(DST_LINUX_INC) $(DEPFLAGS) -c -o $@ $<
 
 $(LINUX_DIR)/sj_dst_plugins.o: plugins/sj_dst_plugins.c plugins/sj_dst_plugins.h $(ROOT)/workshop/modinfo.lua | $(LINUX_DIR)
-	$(CC) $(CFLAGS) $(DST_INC) $(DEPFLAGS) $(VERSION_FLAGS) -c -o $@ $<
+	$(CC) $(CFLAGS) $(DST_LINUX_INC) $(DEPFLAGS) $(VERSION_FLAGS) -c -o $@ $<
 
 $(LINUX_ENGINE): opt/sj_dst_opt_linux.c builds/variant.h
 	@mkdir -p $(@D)
-	$(CC) $(CFLAGS) $(DST_INC) $(DEPFLAGS) $(profile_flags) -c -o $@ $<
+	$(CC) $(CFLAGS) $(DST_LINUX_INC) $(DEPFLAGS) $(profile_flags) -c -o $@ $<
 
 $(LINUX_ENTRY): inject/sj_dst_inject.c builds/variant.h $(ROOT)/workshop/modinfo.lua
 	@mkdir -p $(@D)
-	$(CC) $(CFLAGS) $(DST_INC) $(DEPFLAGS) $(VERSION_FLAGS) $(profile_flags) -c -o $@ $<
+	$(CC) $(CFLAGS) $(DST_LINUX_INC) $(DEPFLAGS) $(VERSION_FLAGS) $(profile_flags) -c -o $@ $<
 
 $(LINUX_BINDINGS_A): $(LINUX_DIR)/sj_dst_bindings.o
 	ar rcs $@ $^
@@ -91,22 +95,22 @@ $(LINUX_SO): $(LINUX_ENTRY) $(LINUX_SHARED) $(LINUX_ENGINE) $(LINUX_COMPAT_A) bu
 win64: $(WIN64_DLL) reporter-win64
 
 $(WIN64_DIR)/sj_dst_bindings_win64.o: inject/sj_dst_bindings.c inject/sj_dst_bindings.h | $(WIN64_DIR)
-	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_INC) $(DEPFLAGS) -c -o $@ $<
+	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_WIN64_INC) $(DEPFLAGS) -c -o $@ $<
 
 $(WIN64_DIR)/sj_dst_plugins_win64.o: plugins/sj_dst_plugins.c plugins/sj_dst_plugins.h $(ROOT)/workshop/modinfo.lua | $(WIN64_DIR)
-	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_INC) $(DEPFLAGS) $(VERSION_FLAGS) -c -o $@ $<
+	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_WIN64_INC) $(DEPFLAGS) $(VERSION_FLAGS) -c -o $@ $<
 
 $(WIN64_ENTRY): inject/sj_dst_inject_win64.c builds/variant.h $(ROOT)/workshop/modinfo.lua
 	@mkdir -p $(@D)
-	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_INC) $(DEPFLAGS) $(VERSION_FLAGS) $(profile_flags) -c -o $@ $<
+	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_WIN64_INC) $(DEPFLAGS) $(VERSION_FLAGS) $(profile_flags) -c -o $@ $<
 
 $(WIN64_CLIENT): opt/sj_dst_opt_win64.c builds/variant.h
 	@mkdir -p $(@D)
-	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_INC) $(DEPFLAGS) $(profile_flags) -c -o $@ $<
+	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_WIN64_INC) $(DEPFLAGS) $(profile_flags) -c -o $@ $<
 
 $(WIN64_ENGINE): opt/sj_dst_opt_win64_server.c builds/variant.h
 	@mkdir -p $(@D)
-	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_INC) $(DEPFLAGS) $(profile_flags) -c -o $@ $<
+	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_WIN64_INC) $(DEPFLAGS) $(profile_flags) -c -o $@ $<
 
 WIN64_PROXY_CFLAGS := -O2 -Wall -Wextra -Werror -mcmodel=small -foptimize-sibling-calls -funwind-tables -fno-ident
 
@@ -117,7 +121,7 @@ $(WIN64_DLL): $(WIN64_ENTRY) $(WIN64_LINK) builds/compat.inc Makefile
 	$(WIN64_CC) -shared -o $@ $(filter %.o %.def %.a,$^) $(WIN64_LDFLAGS)
 
 clean:
-	rm -f $(REPORT_DIR)/starvejit-reporter $(REPORT_DIR)/StarveJITReporter.exe
+	rm -rf $(REPORT_DIR)
 	rm -f $(addprefix $(LIB_DIR)/StarveJIT/,starvejit-reporter dsn.txt reporter.version)
 	rm -f $(addprefix $(LIB_DIR)/win64/StarveJIT/,StarveJITReporter.exe dsn.txt reporter.version)
 	rm -f $(addprefix $(ROOT)/bin/,starvejit-reporter dsn.txt reporter.version)
@@ -164,7 +168,7 @@ dst-trace: $(ROOT)/build/libstarvejit_dst_trace.so
 
 $(TRACE_LINUX): inject/sj_dst_inject.c builds/variant.h $(ROOT)/workshop/modinfo.lua
 	@mkdir -p $(@D)
-	$(CC) $(CFLAGS) $(DST_INC) $(DEPFLAGS) -Werror -DSTARVEJIT_ORACLE_TRACE=1 $(VERSION_FLAGS) $(profile_flags) -c -o $@ $<
+	$(CC) $(CFLAGS) $(DST_LINUX_INC) $(DEPFLAGS) -Werror -DSTARVEJIT_ORACLE_TRACE=1 $(VERSION_FLAGS) $(profile_flags) -c -o $@ $<
 
 $(ROOT)/build/libstarvejit_dst_trace.so: $(TRACE_LINUX) $(LINUX_SHARED) $(LINUX_ENGINE) $(LINUX_COMPAT_A) builds/compat.inc Makefile
 	$(CC) -shared -o $@ $(filter %.o,$^) \
@@ -174,7 +178,7 @@ dst-trace-win64: $(WIN64_BUILD_DIR)/dbghelp_trace.dll
 
 $(TRACE_WIN64): inject/sj_dst_inject_win64.c builds/variant.h $(ROOT)/workshop/modinfo.lua
 	@mkdir -p $(@D)
-	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_INC) $(DEPFLAGS) -Werror -DSTARVEJIT_ORACLE_TRACE=1 $(VERSION_FLAGS) $(profile_flags) -c -o $@ $<
+	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_WIN64_INC) $(DEPFLAGS) -Werror -DSTARVEJIT_ORACLE_TRACE=1 $(VERSION_FLAGS) $(profile_flags) -c -o $@ $<
 
 $(WIN64_BUILD_DIR)/dbghelp_trace.dll: $(TRACE_WIN64) $(WIN64_LINK) builds/compat.inc Makefile
 	@mkdir -p $(@D)
@@ -200,9 +204,9 @@ $(REPORT_DIR)/StarveJITReporter.exe: $(REPORT_COMMON) reporter/monitor_win.cpp $
 
 define stage_helper
 	@mkdir -p $(1)
-	install -m 755 $< $(1)/
-	install -m 644 reporter/dsn.txt $(1)/
-	@printf '%s\n' "$(SJ_VERSION)" > $(1)/reporter.version
+	@cp -f $< $(1)/$$(basename $<).tmp.$$$$ && chmod 755 $(1)/$$(basename $<).tmp.$$$$ && mv -f $(1)/$$(basename $<).tmp.$$$$ $(1)/$$(basename $<)
+	@cp -f reporter/dsn.txt $(1)/dsn.txt.tmp.$$$$ && chmod 644 $(1)/dsn.txt.tmp.$$$$ && mv -f $(1)/dsn.txt.tmp.$$$$ $(1)/dsn.txt
+	@printf '%s\n' "$(SJ_VERSION)" > $(1)/reporter.version.tmp.$$$$ && chmod 644 $(1)/reporter.version.tmp.$$$$ && mv -f $(1)/reporter.version.tmp.$$$$ $(1)/reporter.version
 endef
 
 reporter-linux: $(REPORT_DIR)/starvejit-reporter
