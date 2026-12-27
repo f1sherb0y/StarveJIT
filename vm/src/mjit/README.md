@@ -1,19 +1,18 @@
-# StarveJIT Tier-1 Baseline Method JIT (`vm/src/mjit/`)
+# Tier-1.5 Copy-and-Patch Pure-C Stencil Method JIT (`vm/src/mjit/`)
 
-Ordered single-TU `.inc` slices included by [lj_mjit.c](../lj_mjit.c) inside `#if SJ_HAS_MJIT`.
-Splitting as unity slices keeps all `static` helpers, inline caches, and codegen bit-for-bit identical to the original single file (zero `.text` diff).
+`vm/src/lj_mjit.c` is a thin unity compilation driver that `#include`s modular `.inc` slices in strict dependency order:
 
-| Slice | Lines | Scope |
-|---|---:|---|
-| `01_arena_unwind.inc` | 572 | 2 MB RWX arena allocator, DWARF2 (`__register_frame`) / Win64 SEH unwind tables, `STUB_*` enum, `MjitCtx` & lifecycle APIs |
-| `02_runtime_helpers.inc` | 1,421 | OSR runtime C helpers (`mjit_h_*`), Direct-Bridge IC slow-path binder, table/arith/call/iter/upvalue/T2 promotion fallbacks |
-| `03_x64_emitter.inc` | 1,043 | Compact x86-64 machine-code emitter (`e_*`, Win64/SysV ABI regs, struct-offset `LJ_STATIC_ASSERT`s) + stub-emitter helpers |
-| `04_stubs_table_arith.inc` | 2,211 | Out-of-line shared stubs (inside `mjit_emit_arena_stubs`): Win64 C-call adapter, `GGET`/`TGETS`/`TSETS`/`TGETV`/`TSETV`, arith, `CAT`, `LEN` |
-| `05_stubs_call_dispatch.inc` | 1,768 | Out-of-line shared stubs (inside `mjit_emit_arena_stubs`): `STUB_CALLM` / `STUB_CALL` / `STUB_CALL_IC` (FF builtins, Direct-Bridge IC, `__call`, Lua calls) |
-| `06_stubs_iter_alloc_t2.inc` | 1,007 | Out-of-line shared stubs (inside `mjit_emit_arena_stubs`): `STUB_ITERC` (`ipairs_aux`), `TNEW`/`TDUP`/`FNEW`/`GSET`, `CALLT`, `T2_PROMOTE`, `TAIL_PRED` |
-| `07_bc_compiler.inc` | 2,110 | Single-pass bytecode-to-x64 compiler (`mjit_compile_impl`), diamond control-flow merge, OSR exit patching, and `lj_mjit_compile` |
+| Slice | Purpose |
+|---|---|
+| `01_arena_unwind.inc` | 2 MB RWX arena allocator, DWARF `.eh_frame` (`__register_frame`) & Win64 SEH `.pdata`/`.xdata` (`RtlAddFunctionTable`) registration, host `r12`/`r13` root-frame preservation, and lifecycle/stats APIs |
+| `02_runtime_helpers.inc` | VM-synced runtime C helpers (`mjit_h_*`: stack growth, Tier-2 promotion, metamethods, Direct-Bridge C++ leaf calls, `FF_*` builtins, `STARVEJIT-A8` yield-safe `BC_CAT`) |
+| `03_fast_ic_helpers.inc` | Pure-C inline-cache, shaped-table, 1/2-hop OOP method IC, vararg/`__call` dispatch, generic iterator, and current-white upvalue close helpers |
+| `stencils/*.inc` | Checked-in zero-dependency machine-code & relocation tables generated ahead-of-time from `tools/stencils/*.c` by `python3 tools/stencils/gen_stencils.py` (Clang 21 `preserve_none` + `[[clang::musttail]]` for `x86_64-unknown-linux-gnu` and `x86_64-w64-mingw32`) |
+| `04_copy_and_patch.inc` | Single-pass Copy-and-Patch bytecode compiler (`memcpy` + 4B/8B integer relocation patching, zero raw x86-64 hex opcode emitters) and `#ifdef SJ_VERIFIER` post-patch CFG/`RSP % 16` MCode verifier |
 
-## Notes
-- Slices `04..06` are internally brace- and `#if`-balanced statement blocks included inside `mjit_emit_arena_stubs(SJMjitArena *a)` in `vm/src/lj_mjit.c` to preserve exact single-function codegen.
-- Every `.inc` slice has balanced `#if` depth == 0 and `{}` depth == 0; the outer `#if SJ_HAS_MJIT` guard lives in `vm/src/lj_mjit.c`.
-- Never compile `.inc` files standalone — always build through `vm/src/lj_mjit.c` (or `vm/src/ljamalg.c`).
+Regenerate or drift-check stencils with:
+
+```bash
+python3 tools/stencils/gen_stencils.py
+python3 tools/stencils/gen_stencils.py --check
+```

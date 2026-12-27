@@ -162,9 +162,10 @@ lj_mjit.o lj_mjit_dyn.o: lj_mjit.c sj_page_policy.h sj_profiler.h lj_mjit.h lj_o
  lj_tab.h lj_str.h lj_meta.h lj_state.h lj_frame.h lj_dispatch.h lj_ff.h \
  lj_ffdef.h lj_ffrecord.h lj_vm.h lj_debug.h lj_jit.h lj_ir.h lj_mcode.h \
  lj_trace.h luajit.h mjit/01_arena_unwind.inc mjit/02_runtime_helpers.inc \
- mjit/03_x64_emitter.inc mjit/04_stubs_table_arith.inc \
- mjit/05_stubs_call_dispatch.inc mjit/06_stubs_iter_alloc_t2.inc \
- mjit/07_bc_compiler.inc
+ mjit/03_fast_ic_helpers.inc mjit/04_copy_and_patch.inc \
+ mjit/stencils/stencils_common.inc \
+ mjit/stencils/stencils_linux_x64_1.inc mjit/stencils/stencils_linux_x64_2.inc \
+ mjit/stencils/stencils_win64_x64_1.inc mjit/stencils/stencils_win64_x64_2.inc
 lj_meta.o lj_meta_dyn.o: lj_meta.c lj_obj.h lua.h luaconf.h lj_def.h lj_arch.h lj_gc.h \
  lj_err.h lj_errmsg.h lj_buf.h lj_str.h lj_tab.h lj_meta.h lj_frame.h \
  lj_bc.h lj_vm.h lj_strscan.h lj_strfmt.h lj_lib.h lj_dispatch.h lj_ff.h \

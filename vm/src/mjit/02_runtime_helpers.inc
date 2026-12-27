@@ -37,17 +37,32 @@ static const BCIns *mjit_run_mm(lua_State *L, TValue *mm_base, int nargs, int nr
   return G(L)->sj_mjit_active ? NULL : pc_next;
 }
 
-/* Stack grow helper called from prologue if BASE + framesize > L->maxstack or budget < 0. */
+/* Stack grow & C-stack headroom helper called from prologue (`NULL` -> OSR-exit at `pc_first`). */
 static TValue *mjit_h_growstack(lua_State *L, TValue *base, uint32_t nargs1,
                                 uint32_t framesize, const BCIns *pc_first)
 {
+  uintptr_t cf_sp = (uintptr_t)cframe_raw(L->cframe);
+  uintptr_t cur_sp = (uintptr_t)&cf_sp;
+  uint32_t nargs = nargs1 > 0 ? nargs1 - 1u : 0u;
   L->base = base;
-  L->top = base + (nargs1 > 0 ? nargs1 - 1u : 0u);
+  L->top = base + nargs;
   setcframe_pc(cframe_raw(L->cframe), pc_first);
+  if (LJ_UNLIKELY((L->stacksize & ~0x7fffu) != 0u))
+    L->sj_call_budget--;
   if (LJ_UNLIKELY(L->sj_call_budget < 0))
     sj_refill_call_budget(L);
   if (L->base + framesize > tvref(L->maxstack))
     lj_state_growstack(L, (int)framesize);
+  /* Cap native Tier-1 C-stack consumption at 256 KiB from `L->cframe` so deep
+  ** 20,000-frame Lua recursion never overflows 1-2 MiB Windows PE64 thread stacks! */
+  if (LJ_UNLIKELY((cf_sp - cur_sp) > (256u * 1024u))) {
+    GCproto *pt = curr_proto(L);
+    uint32_t i;
+    for (i = nargs; i < pt->numparams; i++)
+      setnilV(&L->base[i]);
+    L->top = curr_topL(L);
+    return NULL;
+  }
   return L->base;
 }
 
@@ -234,6 +249,8 @@ static void mjit_h_tsets_raw(lua_State *L, TValue *base, GCstr *key,
   mjit_sync(L, base, pc_next);
   slot = lj_tab_setstr(L, t, key);
   slot->u64 = val_u64;
+  if (LJ_UNLIKELY(isblack(obj2gco(t)) && tvisgcv(slot)))
+    lj_gc_anybarriert(L, t);
 }
 
 /* BC_TGETB / BC_TGETV / BC_TGETR slow path. */

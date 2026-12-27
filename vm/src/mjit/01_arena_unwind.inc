@@ -1,18 +1,24 @@
 /* ======================================================================== */
-/* == Section 1: Arena Allocator + DWARF2/SEH Unwind + Shared Stub IDs    == */
+/* == Section 1: Arena Allocator, Unwind Registration & Root Entry State == */
 /* ======================================================================== */
 
 #define MJIT_ARENA_SIZE		(2u * 1024u * 1024u)	/* 2 MB RWX arena. */
 #define MJIT_CODE_ALIGN		16u
-#if LJ_ABI_WIN
-/* Win64 SEH arena header: 4 RUNTIME_FUNCTIONs (48B) + 3 UNWIND_INFOs (24B) = 72B, padded to 128B. */
-#define MJIT_EH_HEADER_SIZE	128u
-#define MJIT_WIN64_UW_CCALL_OFS	48u
-#define MJIT_WIN64_UW_RBP_OFS	56u
-#define MJIT_WIN64_UW_DC_OFS	64u
-#else
-#define MJIT_EH_HEADER_SIZE	64u	/* 48B CIE+FDE + 4B term + 12B pad. */
+#define MJIT_EH_HEADER_SIZE	160u			/* 16B-aligned CIE+3 FDEs or 3 RUNTIME_FUNCTIONs+UNWIND_INFOs. */
 
+/* Diagnostic `SJCODE` stub IDs parsed by `tools/sjcode.py` (`stub_names()`). */
+enum {
+  STUB_TGETS = 0,
+  STUB_EXT_BRIDGE,
+  STUB_OSR_EXIT,
+  STUB__MAX
+};
+
+#if LJ_ABI_WIN
+#define MJIT_WIN64_UW_EXT_OFS	48u
+#define MJIT_WIN64_UW_OSR_OFS	80u
+#define MJIT_WIN64_UW_SHL_OFS	112u
+#else
 #ifndef MAP_ANONYMOUS
 #define MAP_ANONYMOUS		MAP_ANON
 #endif
@@ -27,101 +33,13 @@ extern const void *_Unwind_Find_FDE(void *pc, struct dwarf_eh_bases *bases);
 #endif
 #endif
 #endif
-
-/* DWARF2 CIE + FDE template for Tier-1 functions & shared stubs:
-**   Every Tier-1 function AND every shared stub executes `push rbp` on entry
-**   and `pop rbp; ret` on exit (CFA = rsp + 16), EXCEPT the Direct-Bridge
-**   scratch-frame region [sysv_dc_start, sysv_dc_end) inside STUB_CALL_IC
-**   which shifts rsp by -48 bytes (CFA = rsp + 64):
-**     rip = [CFA - 8]   (reg 16, offset 1 * -8)
-**     rbp = [CFA - 16]  (reg 6,  offset 2 * -8)
-*/
-static const uint8_t mjit_eh_template[MJIT_EH_HEADER_SIZE] = {
-  /* [0..23]: CIE (length = 20 = 0x14) */
-  0x14, 0x00, 0x00, 0x00,	/* CIE length */
-  0x00, 0x00, 0x00, 0x00,	/* CIE id = 0 */
-  0x01,				/* version = 1 */
-  'z', 'R', 0x00,		/* augmentation = "zR" */
-  0x01,				/* code_alignment_factor = 1 */
-  0x78,				/* data_alignment_factor = -8 (SLEB128) */
-  0x10,				/* return_address_register = 16 (rip) */
-  0x01,				/* augmentation data length = 1 */
-  0x1b,				/* FDE encoding = DW_EH_PE_pcrel | DW_EH_PE_sdata4 */
-  0x0c, 0x07, 0x10,		/* DW_CFA_def_cfa rsp(7), 16 */
-  0x90, 0x01,			/* DW_CFA_offset rip(16), 1 (-8) */
-  0x86, 0x02,			/* DW_CFA_offset rbp(6),  2 (-16) */
-
-  /* [24..55]: FDE (length = 28 = 0x1c, 32B total, 8-byte aligned) */
-  0x1c, 0x00, 0x00, 0x00,	/* FDE length */
-  0x1c, 0x00, 0x00, 0x00,	/* CIE pointer = 28 (back to offset 0) */
-  0x20, 0x00, 0x00, 0x00,	/* PC begin = pcrel +32 (offset 32 -> 64) */
-  0x00, 0x00, 0x00, 0x00,	/* PC range (patched at runtime: sz - 64) */
-  0x00,				/* augmentation data length = 0 */
-  0x04, 0x00, 0x00, 0x00, 0x00,	/* DW_CFA_advance_loc4 (sysv_dc_start - 64) */
-  0x0e, 0x40,			/* DW_CFA_def_cfa_offset 64 */
-  0x04, 0x00, 0x00, 0x00, 0x00,	/* DW_CFA_advance_loc4 (sysv_dc_end - sysv_dc_start) */
-  0x0e, 0x10,			/* DW_CFA_def_cfa_offset 16 */
-  0x00,				/* DW_CFA_nop */
-
-  /* [56..59]: Terminator FDE (length = 0) */
-  0x00, 0x00, 0x00, 0x00,
-
-  /* [60..63]: Alignment pad to 64 bytes */
-  0x90, 0x90, 0x90, 0x90
-};
-
-#define MJIT_EH_OFS_PC_RANGE	36u
-#define MJIT_EH_OFS_DC_ADV1	42u
-#define MJIT_EH_OFS_DC_ADV2	49u
 #endif
-
-/* Shared out-of-line stub indices (emitted once per 2 MB arena, reached via 5B call rel32!). */
-enum {
-  STUB_TGETS = 0,
-  STUB_TGETS_IC,
-  STUB_GGET,
-  STUB_GGET_IC,
-  STUB_TSETS,
-  STUB_TSETS_IC,
-  STUB_GSET,
-  STUB_TGETV,
-  STUB_TSETV,
-  STUB_TGETB,
-  STUB_TSETB,
-  STUB_ARITH,
-  STUB_BITOP,
-  STUB_CAT,
-  STUB_LEN_SLOW,
-  STUB_CALL,
-  STUB_CALL_IC,
-  STUB_CALLM,
-  STUB_ITERC,
-  STUB_ITERN,
-  STUB_TNEW,
-  STUB_TNEW_ZERO,
-  STUB_TNEW_ARR,
-  STUB_TNEW_HCOLO,
-  STUB_TNEW_HASH,
-  STUB_TDUP,
-  STUB_TDUP_ARR,
-  STUB_TDUP_HCOLO,
-  STUB_FNEW,
-  STUB_CLOSEUV,
-  STUB_VARG,
-  STUB_TSETM,
-  STUB_GROWSTACK,
-  STUB_LOOP_T2,
-  STUB_T2_PROMOTE,
-  STUB_TAIL_PRED,
-  STUB_TAILCALL_REC,
-  STUB_WIN64_CCALL,
-  STUB__MAX
-};
 
 /* Direct-Bridge fast cache (256 slots, keyed by (lua_CFunction, uv0_key) so
 ** all DST Luna thunks with match_uv0_lud == 1 hit in O(1)!). */
 #define MJIT_DCACHE_SIZE	256u
 #define MJIT_DCACHE_MASK	(MJIT_DCACHE_SIZE - 1u)
+#define MJIT_INIT_ROOTS		256u
 
 typedef struct SJMjitDirectCache {
   lua_CFunction cfunc;
@@ -129,21 +47,22 @@ typedef struct SJMjitDirectCache {
   const SJDirectEntry *de;	/* NULL = negative cache (known non-direct). */
 } SJMjitDirectCache;
 
+typedef struct SJMjitRootSlot {
+  lua_State *L;
+  uintptr_t cf;			/* Enclosing interpreter cframe_raw(L->cframe). */
+  uint64_t r12;			/* Saved host r12 across Tier-1 execution & OSR. */
+  uint64_t r13;			/* Saved host r13 across Tier-1 execution & OSR. */
+} SJMjitRootSlot;
+
 typedef struct SJMjitArena {
   struct SJMjitArena *next;
   uint8_t *base;
   size_t size;
   size_t used;
   int eh_registered;
-#if LJ_ABI_WIN
-  uint32_t win64_ccall_end;
-  uint32_t win64_dc_start;
-  uint32_t win64_dc_end;
-#else
-  uint32_t sysv_dc_start;
-  uint32_t sysv_dc_end;
-#endif
-  uint32_t stubs[STUB__MAX];	/* Byte offset from `base` for each shared stub. */
+  uint32_t ext_bridge_ofs;
+  uint32_t osr_exit_ofs;
+  uint32_t methods_ofs;
 } SJMjitArena;
 
 typedef struct SJMjitMeta {
@@ -166,6 +85,9 @@ typedef struct SJMjitState {
   SJMjitStats stats;
   size_t arena_bytes, arena_limit;
   uint32_t dcache_direct_count;
+  uint32_t nroots;
+  uint32_t caproots;
+  SJMjitRootSlot *roots;
 #if LJ_TARGET_LINUX
   uint8_t *thp_pool[6];
   uint32_t thp_avail;
@@ -173,6 +95,90 @@ typedef struct SJMjitState {
 #endif
   SJMjitDirectCache dcache[MJIT_DCACHE_SIZE];
 } SJMjitState;
+
+/* Unified internal compiled MJIT method calling convention (`sysv_abi` on BOTH
+** Linux and Win64 so rbx/rbp/r12..r15 are preserved and XMM0..15 stay volatile!). */
+typedef uint64_t (__attribute__((sysv_abi)) *sj_mjit_int_fn)(
+    lua_State *L, const TValue *kbase, void *dispatch, TValue *base, uint32_t nargs1);
+
+/* Record host r12/r13 at the VM -> MJIT root boundary (`sj_arena_ext_bridge`).
+** Automatically prunes any deeper slots whose CFrames unwound via `lj_err_throw`. */
+static void mjit_c_save_host_regs(lua_State *L, uint64_t host_r12, uint64_t host_r13)
+{
+  SJMjitState *ms = (SJMjitState *)G(L)->sj_mjit_state;
+  uintptr_t cf = (uintptr_t)cframe_raw(L->cframe);
+  uintptr_t cur_sp = (uintptr_t)&cf;
+  if (LJ_UNLIKELY(!ms)) return;
+  while (ms->nroots > 0 && ms->roots[ms->nroots - 1u].cf <= cur_sp)
+    ms->nroots--;
+  if (LJ_UNLIKELY(ms->nroots >= ms->caproots)) {
+    uint32_t ncap = ms->caproots ? ms->caproots * 2u : MJIT_INIT_ROOTS;
+    SJMjitRootSlot *nr = (SJMjitRootSlot *)realloc(ms->roots, ncap * sizeof(SJMjitRootSlot));
+    if (!nr) return;
+    ms->roots = nr;
+    ms->caproots = ncap;
+  }
+  {
+    SJMjitRootSlot *s = &ms->roots[ms->nroots++];
+    s->L = L;
+    s->cf = cf;
+    s->r12 = host_r12;
+    s->r13 = host_r13;
+  }
+}
+
+/* Restore host r12/r13 right before `sj_arena_osr_exit` jumps to `lj_vm_mjit_osr_exit`. */
+static void mjit_c_pop_osr_regs(lua_State *L, uint64_t *out_r12_r13)
+{
+  SJMjitState *ms = (SJMjitState *)G(L)->sj_mjit_state;
+  uintptr_t cf = (uintptr_t)cframe_raw(L->cframe);
+  uintptr_t cur_sp = (uintptr_t)&cf;
+  uint32_t i;
+  out_r12_r13[0] = 0;
+  out_r12_r13[1] = 0;
+  if (LJ_UNLIKELY(!ms)) return;
+  while (ms->nroots > 0 && ms->roots[ms->nroots - 1u].cf <= cur_sp)
+    ms->nroots--;
+  for (i = 0; i < ms->nroots; i++) {
+    if (ms->roots[i].L == L && ms->roots[i].cf == cf) {
+      out_r12_r13[0] = ms->roots[i].r12;
+      out_r12_r13[1] = ms->roots[i].r13;
+      ms->nroots = i;
+      return;
+    }
+  }
+  lj_assertG_(G(L), 0, "missing MJIT OSR root slot for cframe");
+}
+
+/* Standard C root entry wrapper called by `sj_arena_ext_bridge`:
+** GCC / MinGW-GCC emits full platform `.eh_frame` / `.pdata` unwind saves for
+** all host callee-saved GPRs and Win64 `XMM6..XMM15`, records host `r12`/`r13`,
+** and dispatches into the unified internal `sysv_abi` method shell at `entry + 16`! */
+static uint64_t mjit_c_enter_root(lua_State *L, void *disp, uint32_t nargs1,
+                                  GCproto *pt, uint64_t host_r12, uint64_t host_r13)
+{
+  SJMjitState *ms = (SJMjitState *)G(L)->sj_mjit_state;
+  uintptr_t cf = (uintptr_t)cframe_raw(L->cframe);
+  void *ext_entry = pt->sj_mjit_entry;
+  sj_mjit_int_fn fn;
+  uint64_t packed;
+  mjit_c_save_host_regs(L, host_r12, host_r13);
+  if (LJ_UNLIKELY(!ext_entry && pt->sj_mjit_meta))
+    ext_entry = ((SJMjitMeta *)pt->sj_mjit_meta)->entry;
+  fn = (sj_mjit_int_fn)((uint8_t *)ext_entry + 16u);
+  packed = fn(L, mref(pt->k, const TValue), disp, L->base, nargs1);
+  if (LJ_LIKELY(ms != NULL)) {
+    uintptr_t cur_sp = (uintptr_t)&cf;
+    while (ms->nroots > 0 && ms->roots[ms->nroots - 1u].cf <= cur_sp)
+      ms->nroots--;
+    if (ms->nroots > 0 &&
+        ms->roots[ms->nroots - 1u].L == L &&
+        ms->roots[ms->nroots - 1u].cf == cf) {
+      ms->nroots--;
+    }
+  }
+  return packed;
+}
 
 #if LJ_TARGET_WINDOWS
 static uint64_t mjit_now_ns(void)
@@ -209,8 +215,8 @@ static void mjit_arena_free_mem(void *mem, size_t sz)
 }
 #endif
 
-/* Forward declaration for per-arena shared stub emitter. */
-static int mjit_emit_arena_stubs(SJMjitArena *a);
+/* Defined in `04_copy_and_patch.inc` after stencil tables are included. */
+static int mjit_arena_init_bridges_and_eh(SJMjitArena *a);
 
 #if LJ_TARGET_LINUX
 #ifndef MADV_HUGEPAGE
@@ -223,8 +229,6 @@ static int mjit_emit_arena_stubs(SJMjitArena *a);
 
 static uint8_t *mjit_mmap_arena(size_t sz, int allow_thp)
 {
-  /* Only apply MADV_HUGEPAGE + MADV_POPULATE_WRITE for boot-time arenas (<= 4 MB).
-  ** Dynamic runtime growth uses plain 4 KB mmap to avoid Linux synchronous THP compaction stalls. */
   if (allow_thp && sz >= SJ_MJIT_HUGE_ALIGN && (sz & (SJ_MJIT_HUGE_ALIGN - 1u)) == 0) {
     size_t extra = sz + SJ_MJIT_HUGE_ALIGN;
     uint8_t *raw = (uint8_t *)mmap(NULL, extra, PROT_READ | PROT_WRITE | PROT_EXEC,
@@ -258,11 +262,9 @@ static SJMjitArena *mjit_arena_new(SJMjitState *ms, size_t min_code_sz)
   size_t sz = MJIT_ARENA_SIZE;
   uint8_t *mem;
   SJMjitArena *a;
-  if (min_code_sz + MJIT_EH_HEADER_SIZE + 32768u > sz) {
-    sz = (min_code_sz + MJIT_EH_HEADER_SIZE + 32768u + 4095u) & ~(size_t)4095u;
+  if (min_code_sz + MJIT_EH_HEADER_SIZE + 4096u > sz) {
+    sz = (min_code_sz + MJIT_EH_HEADER_SIZE + 4096u + 4095u) & ~(size_t)4095u;
   }
-  /* Flushed methods can still have live return addresses. Cap new
-  ** allocations without recycling any executable code in a live state. */
   if (sz > ms->arena_limit - ms->arena_bytes) return NULL;
 #if LJ_TARGET_LINUX
   if (sz == MJIT_ARENA_SIZE && sj_eager_thp()) {
@@ -271,12 +273,10 @@ static SJMjitArena *mjit_arena_new(SJMjitState *ms, size_t min_code_sz)
     } else if (ms->stats.arenas_alloc == 0) {
       mem = mjit_mmap_arena(sz, 1);
     } else if (!ms->boot_thp_done) {
-      /* Pre-allocate 5 extra 2 MB boot huge-page arenas ONCE so arenas 1..6
-      ** (full ~14 MB Tier-1.5 working set) never trigger mid-tick THP compaction! */
       uint32_t k;
       ms->boot_thp_done = 1;
       mem = mjit_mmap_arena(sz, 1);
-      for (k = 0; k < 5u && (k + 2u)*sz <= ms->arena_limit - ms->arena_bytes; k++) {
+      for (k = 0; k < 5u && (k + 2u) * sz <= ms->arena_limit - ms->arena_bytes; k++) {
         uint8_t *p = mjit_mmap_arena(sz, 1);
         if (!p) break;
         ms->thp_pool[ms->thp_avail++] = p;
@@ -306,102 +306,11 @@ static SJMjitArena *mjit_arena_new(SJMjitState *ms, size_t min_code_sz)
   a->base = mem;
   a->size = sz;
   a->used = MJIT_EH_HEADER_SIZE;
-#if LJ_ABI_WIN
-  if (!mjit_emit_arena_stubs(a)) {
+  if (!mjit_arena_init_bridges_and_eh(a)) {
     mjit_arena_free_mem(mem, sz);
     free(a);
     return NULL;
   }
-  {
-    /* Emit 4 strictly sorted, non-overlapping Win64 RUNTIME_FUNCTION entries
-    ** and 3 shared UNWIND_INFO descriptors inside mem[0..71]:
-    **   [0] STUB_WIN64_CCALL:      UWOP_ALLOC_SMALL(56), prolog 4B
-    **   [1] stubs pre-DirectBridge: UWOP_PUSH_NONVOL(rbp), fixed frame
-    **   [2] STUB_CALL_IC Direct:   UWOP_ALLOC_SMALL(80) + UWOP_PUSH_NONVOL(rbp)
-    **   [3] rest of stubs + funcs: UWOP_PUSH_NONVOL(rbp), fixed frame
-    */
-    static const uint16_t uw_ccall[4] = { 0x0401u, 0x0001u, 0x6204u, 0x0000u };
-    static const uint16_t uw_rbp[4]   = { 0x0001u, 0x0001u, 0x5000u, 0x0000u };
-    static const uint16_t uw_dc[4]    = { 0x0001u, 0x0002u, 0x9200u, 0x5000u };
-    RUNTIME_FUNCTION *rfs = (RUNTIME_FUNCTION *)mem;
-    uint32_t ccall_beg = a->stubs[STUB_WIN64_CCALL];
-    uint32_t ccall_end = a->win64_ccall_end;
-    uint32_t dc_start  = a->win64_dc_start;
-    uint32_t dc_end    = a->win64_dc_end;
-    if (!(ccall_beg == MJIT_EH_HEADER_SIZE && ccall_beg < ccall_end &&
-          ccall_end < dc_start && dc_start < dc_end && dc_end < (uint32_t)sz)) {
-      mjit_arena_free_mem(mem, sz);
-      free(a);
-      return NULL;
-    }
-    memset(mem, 0, MJIT_EH_HEADER_SIZE);
-    memcpy(mem + MJIT_WIN64_UW_CCALL_OFS, uw_ccall, sizeof(uw_ccall));
-    memcpy(mem + MJIT_WIN64_UW_RBP_OFS,   uw_rbp,   sizeof(uw_rbp));
-    memcpy(mem + MJIT_WIN64_UW_DC_OFS,    uw_dc,    sizeof(uw_dc));
-    rfs[0].BeginAddress = ccall_beg;
-    rfs[0].EndAddress   = ccall_end;
-    rfs[0].UnwindData   = MJIT_WIN64_UW_CCALL_OFS;
-    rfs[1].BeginAddress = ccall_end;
-    rfs[1].EndAddress   = dc_start;
-    rfs[1].UnwindData   = MJIT_WIN64_UW_RBP_OFS;
-    rfs[2].BeginAddress = dc_start;
-    rfs[2].EndAddress   = dc_end;
-    rfs[2].UnwindData   = MJIT_WIN64_UW_DC_OFS;
-    rfs[3].BeginAddress = dc_end;
-    rfs[3].EndAddress   = (DWORD)sz;
-    rfs[3].UnwindData   = MJIT_WIN64_UW_RBP_OFS;
-    if (!RtlAddFunctionTable(rfs, 4u, (DWORD64)(uintptr_t)mem)) {
-      mjit_arena_free_mem(mem, sz);
-      free(a);
-      return NULL;
-    }
-    a->eh_registered = 1;
-#ifdef LUA_USE_ASSERT
-    {
-      DWORD64 ibase = 0;
-      lj_assertX(RtlLookupFunctionEntry((DWORD64)(uintptr_t)(mem + ccall_beg + 4u), &ibase, NULL) != NULL,
-                 "bad Win64 MJIT SEH table (ccall)");
-      lj_assertX(RtlLookupFunctionEntry((DWORD64)(uintptr_t)(mem + ccall_end + 1u), &ibase, NULL) != NULL,
-                 "bad Win64 MJIT SEH table (pre-dc)");
-      lj_assertX(RtlLookupFunctionEntry((DWORD64)(uintptr_t)(mem + dc_start + 1u), &ibase, NULL) != NULL,
-                 "bad Win64 MJIT SEH table (dc)");
-      lj_assertX(RtlLookupFunctionEntry((DWORD64)(uintptr_t)(mem + dc_end + 1u), &ibase, NULL) != NULL,
-                 "bad Win64 MJIT SEH table (post-dc)");
-    }
-#endif
-  }
-#else
-  if (!mjit_emit_arena_stubs(a) ||
-      !(MJIT_EH_HEADER_SIZE < a->sysv_dc_start &&
-        a->sysv_dc_start < a->sysv_dc_end &&
-        a->sysv_dc_end <= (uint32_t)a->used)) {
-    mjit_arena_free_mem(mem, sz);
-    free(a);
-    return NULL;
-  }
-  {
-    uint32_t pc_range = (uint32_t)(sz - MJIT_EH_HEADER_SIZE);
-    uint32_t adv1 = a->sysv_dc_start - MJIT_EH_HEADER_SIZE;
-    uint32_t adv2 = a->sysv_dc_end - a->sysv_dc_start;
-    memcpy(mem, mjit_eh_template, MJIT_EH_HEADER_SIZE);
-    memcpy(mem + MJIT_EH_OFS_PC_RANGE, &pc_range, sizeof(pc_range));
-    memcpy(mem + MJIT_EH_OFS_DC_ADV1, &adv1, sizeof(adv1));
-    memcpy(mem + MJIT_EH_OFS_DC_ADV2, &adv2, sizeof(adv2));
-  }
-#if LJ_UNWIND_EXT
-  __register_frame(mem);
-  a->eh_registered = 1;
-#ifdef LUA_USE_ASSERT
-  {
-    struct dwarf_eh_bases ehb;
-    lj_assertX(_Unwind_Find_FDE(mem + MJIT_EH_HEADER_SIZE + 1, &ehb),
-               "bad MJIT DWARF unwind table registration");
-    lj_assertX(_Unwind_Find_FDE(mem + a->sysv_dc_start + 1, &ehb),
-               "bad MJIT DWARF unwind table (dc)");
-  }
-#endif
-#endif
-#endif
   a->next = ms->arenas;
   ms->arenas = a;
   ms->arena_bytes += sz;
@@ -505,6 +414,7 @@ void lj_mjit_freestate(global_State *g)
     munmap(ms->thp_pool[--ms->thp_avail], MJIT_ARENA_SIZE);
   }
 #endif
+  free(ms->roots);
   free(ms);
   g->sj_mjit_state = NULL;
 }
@@ -538,8 +448,6 @@ void lj_mjit_flushproto(global_State *g, GCproto *pt, int disable)
   pt->sj_mjit_calls = 0;
   pt->sj_mjit_t2_cnt = 0;
   pt->sj_mjit_t2_tries = 0;
-  /* Clearing the entry invalidates COMPILED even when temporarily disabled.
-  ** setptmode(ON) clears DISABLED and must allow warmup again. */
   pt->sj_mjit_flags &= ~(uint16_t)(SJ_MJIT_F_COMPILED | SJ_MJIT_F_FAILED | SJ_MJIT_F_NO_T2_FUNC);
   if (disable)
     pt->sj_mjit_flags |= (uint16_t)SJ_MJIT_F_DISABLED;
@@ -588,4 +496,3 @@ uint32_t lj_mjit_get_ranges(global_State *g, struct SJCodeRange *out, uint32_t m
   }
   return n;
 }
-

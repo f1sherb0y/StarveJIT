@@ -1,16 +1,18 @@
 /*
-** StarveJIT Tier-1 Baseline Method JIT V2 (x64 SysV & Win64, LJ_GC64).
+** StarveJIT Phase 1B: Tier-1.5 Copy-and-Patch Pure-C Stencil Method JIT
+** (x86-64 Linux SysV & Windows x64, LJ_GC64).
 **
-** Single-pass bytecode-to-x64 compiler with:
-**  - Native Lua-stack-compatible frames (0 ABI mismatch with interpreter/GC/debug)
-**  - DWARF2 __register_frame (POSIX) & SEH RtlAddFunctionTable (Win64) unwind tables
-**  - Compact per-arena Out-of-Line Shared Stubs (~10x smaller Tier-1 MCode!)
-**  - Inline fast paths for 15+ hot FF_* builtins (table.insert, pairs, ipairs,
-**    ipairs_aux, rawget, rawset, getmetatable, setmetatable, type, select,
-**    rawequal, assert, math.abs/floor/ceil/sqrt/min/max) + direct LJLIB_CF calls
-**  - Cached Direct-Bridge C++ intrinsic dispatch (zero string interning/MT lookup!)
-**  - Direct native x86-64 call/ret for Tier-1 <-> Tier-1 Lua calls & O(1) tail calls
-**  - True 3-Tier Adaptive Promotion: Tier-0 Interp -> Tier-1 MJIT -> Tier-2 SSA Trace
+** Architecture:
+**  - Ahead-of-time Clang 21 pure-C stencils (`tools/stencils/` -> checked-in
+**    `vm/src/mjit/stencils/` headers; zero runtime LLVM/Clang dependency,
+**    compiles with stock GCC / MinGW-w64 GCC, zero MinGW runtime DLL imports).
+**  - Unified `preserve_none` intra-method continuation ABI (`r12=L`, `r13=kbase`,
+**    `r14=dispatch`, `r15=base`, `rdi=acc`) + unified internal `sysv_abi` method
+**    frame shell (`RBP`-anchored CFA; zero Win64 C-call adapter stub needed).
+**  - Compiler-extracted DWARF `.eh_frame` (`__register_frame`) & Win64 SEH
+**    `.pdata`/`.xdata` (`RtlAddFunctionTable`) unwind descriptors.
+**  - Sub-50 us/proto single-pass Copy-and-Patch assembly (`memcpy` + integer
+**    hole/relocation patching; zero raw x86-64 hex opcode emitters).
 */
 
 #define lj_mjit_c
@@ -53,6 +55,7 @@
 #if LJ_HASJIT
 #include "lj_jit.h"
 #include "lj_trace.h"
+#include "lj_target.h"
 #endif
 #include "luajit.h"
 #include "sj_profiler.h"
@@ -61,43 +64,34 @@
 #include <windows.h>
 #endif
 
+#if defined(SJ_VERIFIER) && LJ_TARGET_X64 && LJ_HASJIT
+/* Minimal forward stub so `sj_mcode_verify.h` (`sj_x64_decode` +
+** `sj_mcv_callee_reads_rax`) compiles cleanly inside `lj_mjit.c`. */
+typedef struct ASMState {
+  jit_State *J;
+  GCtrace *T;
+  GCtrace *parent;
+  MCode *mcp;
+  MCode *mctop;
+  MCode *mctoporig;
+  MCode *mcbot;
+  MCode *sj_cold_base;
+  MCode *sj_cold_cur;
+} ASMState;
+#ifndef exitstub_addr
+#define exitstub_addr(J, exitno) ((MCode *)((J)->exitstubgroup[0]))
+#endif
+#include "sj_mcode_verify.h"
+#endif
+
 #include "mjit/01_arena_unwind.inc"
 #include "mjit/02_runtime_helpers.inc"
-#include "mjit/03_x64_emitter.inc"
-static int mjit_emit_arena_stubs(SJMjitArena *a)
-{
-  MjitCtx ctx;
-  MjitCtx *c = &ctx;
-  memset(c, 0, sizeof(*c));
-  c->buf = (uint8_t *)malloc(32768u);
-  if (!c->buf) return 0;
-  c->cap = 32768u;
+#include "mjit/03_fast_ic_helpers.inc"
+#include "mjit/stencils/stencils_common.inc"
+#include "mjit/stencils/stencils_linux_x64_1.inc"
+#include "mjit/stencils/stencils_linux_x64_2.inc"
+#include "mjit/stencils/stencils_win64_x64_1.inc"
+#include "mjit/stencils/stencils_win64_x64_2.inc"
+#include "mjit/04_copy_and_patch.inc"
 
-#include "mjit/04_stubs_table_arith.inc"
-#include "mjit/05_stubs_call_dispatch.inc"
-#include "mjit/06_stubs_iter_alloc_t2.inc"
-  e_align16(c);
-  if (c->oom || a->used + c->len > a->size) {
-    free(c->buf);
-    return 0;
-  }
-  memcpy(a->base + a->used, c->buf, c->len);
-  a->used += c->len;
-#if SJ_PROF_MCODE
-  {
-    uint32_t i, j;
-    for (i = 0; i < STUB__MAX; ++i) {
-      uint32_t off = a->stubs[i], end = (uint32_t)a->used;
-      if (!off) continue;
-      for (j = 0; j < STUB__MAX; ++j)
-        if (a->stubs[j] > off && a->stubs[j] < end) end = a->stubs[j];
-      sj_prof_mcode(SJ_CODE_STUB, i, a->base + off, end - off, NULL, NULL, 0);
-    }
-  }
-#endif
-  free(c->buf);
-  return 1;
-}
-
-#include "mjit/07_bc_compiler.inc"
 #endif /* SJ_HAS_MJIT */
