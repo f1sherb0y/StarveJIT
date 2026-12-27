@@ -220,6 +220,22 @@ def test_r28_bridge_c():
     print("  [PASS] Round 28A Bridge & Zero-Throw Table Helpers C-API suite (static + dynamic, MJIT=1/0)")
 
 
+def test_phase2_bridges_c():
+    # Static link only: exercises the internal lj_asm_pic_emit stub emitter.
+    src = os.path.join(ROOT, "tests", "c_api", "vm", "test_phase2_bridges_c.c")
+    inc = os.path.join(ROOT, "vm", "src")
+    lib_a = os.path.join(ROOT, "lib", "libstarvejit.a")
+    with tempfile.TemporaryDirectory() as td:
+        bin_st = os.path.join(td, "test_phase2_bridges_c_static")
+        run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-DSTARVEJIT=1", f"-I{inc}", src, lib_a,
+             "-lm", "-ldl", "-o", bin_st])
+        for mjit in ("1", "0"):
+            env = dict(os.environ, STARVEJIT_MJIT=mjit)
+            out = run([bin_st], env=env, timeout=60)
+            assert "PHASE2_BRIDGES_C_OK" in out, f"Unexpected output (MJIT={mjit}): {out!r}"
+    print("  [PASS] Phase 2 Clang C-bridge stencils (High-VA cold retf/calldepth, PIC stub, live Tier-2, MJIT=1/0)")
+
+
 def test_vm_direct_reentry_c():
     src = os.path.join(ROOT, "tests", "c_api", "vm", "test_vm_direct_reentry.c")
     inc = os.path.join(ROOT, "vm", "src")
@@ -1094,6 +1110,7 @@ def main():
     test_r3_direct_bridge_c()
     test_r12_vm_c()
     test_r28_bridge_c()
+    test_phase2_bridges_c()
     test_direct_tab_capi_c()
     test_r32_vm_c()
     test_r13_core_fast_c()
