@@ -293,7 +293,7 @@ def parse_win64_specs_and_calls(
     Returns (specs, engine_calls, nofpr_wrapper_to_methods).
     """
     clean_keep = strip_c_comments_keep_strings(win_c)
-    win_macro_offs = parse_c_int_macros(win_c)
+    win_macro_offs = parse_c_int_macros(win_c, abi="win64")
     specs: List[DirectBridgeSpec] = []
     wrapper_to_methods: Dict[str, List[str]] = collections.defaultdict(list)
     nofpr_wrappers: Dict[str, List[str]] = collections.defaultdict(list)
@@ -469,7 +469,7 @@ def parse_linux_specs_and_calls(
     Parse ALL Linux SjDirectSpec arrays + manual registrations + engine calls in Direct-Bridge wrappers.
     """
     clean_keep = strip_c_comments_keep_strings(lin_c)
-    lin_macro_offs = parse_c_int_macros(lin_c)
+    lin_macro_offs = parse_c_int_macros(lin_c, abi="sysv")
     specs: List[DirectBridgeSpec] = []
     wrapper_to_methods: Dict[str, List[str]] = collections.defaultdict(list)
     nofpr_wrappers: Dict[str, List[str]] = collections.defaultdict(list)

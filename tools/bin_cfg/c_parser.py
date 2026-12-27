@@ -430,16 +430,65 @@ def extract_typedefs_in_text(text: str) -> Dict[str, Tuple[str, str]]:
     return res
 
 
-def parse_c_int_macros(src: str) -> Dict[str, int]:
-    """Extract simple hex/decimal `#define SJ_*` offset/constant macros from expanded C text."""
+def parse_c_int_macros(src: str, abi: Optional[str] = None) -> Dict[str, int]:
+    """
+    Extract `#define SJ_*` integer, alias (`#define SJ_A SJ_B` / `SJ_ABI_PICK(lin, win)`),
+    and simple `+/-` offset macros from expanded C text.
+    """
     clean = strip_c_comments_keep_strings(src)
+    if abi == "win64":
+        clean = re.sub(
+            r"\bSJ_ABI_PICK\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)", r"\2", clean
+        )
+    elif abi in ("sysv", "linux"):
+        clean = re.sub(
+            r"\bSJ_ABI_PICK\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)", r"\1", clean
+        )
+
     out: Dict[str, int] = {}
-    for m in re.finditer(
-        r"^\s*#define\s+(SJ_[A-Za-z0-9_]+)\s+(0x[0-9a-fA-F]+|\d+)[uUlL]*\b",
-        clean,
-        re.M,
-    ):
-        out[m.group(1)] = int(m.group(2), 0)
+    deferred: List[Tuple[str, str]] = []
+    for m in re.finditer(r"^\s*#define\s+(SJ_[A-Za-z0-9_]+)\s+([^\n\\]+)", clean, re.M):
+        name = m.group(1)
+        expr = m.group(2).strip()
+        while expr.startswith("(") and expr.endswith(")"):
+            inner = expr[1:-1].strip()
+            if inner.count("(") != inner.count(")"):
+                break
+            expr = inner
+        m_num = re.fullmatch(r"(0x[0-9a-fA-F]+|\d+)[uUlL]*", expr)
+        if m_num:
+            out[name] = int(m_num.group(1), 0)
+        elif re.fullmatch(r"(?:SJ_[A-Za-z0-9_]+|0x[0-9a-fA-F]+[uUlL]*|\d+[uUlL]*)(?:\s*[+\-]\s*(?:SJ_[A-Za-z0-9_]+|0x[0-9a-fA-F]+[uUlL]*|\d+[uUlL]*))*", expr):
+            deferred.append((name, expr))
+
+    def _eval_tok(tok: str) -> Optional[int]:
+        t = tok.strip()
+        if t in out:
+            return out[t]
+        mn = re.fullmatch(r"(0x[0-9a-fA-F]+|\d+)[uUlL]*", t)
+        return int(mn.group(1), 0) if mn else None
+
+    for _ in range(6):
+        progressed = False
+        for name, expr in deferred:
+            if name in out:
+                continue
+            parts = re.split(r"(\+|\-)", expr)
+            val = _eval_tok(parts[0])
+            if val is None:
+                continue
+            ok = True
+            for idx in range(1, len(parts), 2):
+                rhs = _eval_tok(parts[idx + 1])
+                if rhs is None:
+                    ok = False
+                    break
+                val = (val + rhs) if parts[idx] == "+" else (val - rhs)
+            if ok:
+                out[name] = val
+                progressed = True
+        if not progressed:
+            break
     return out
 
 
@@ -447,8 +496,10 @@ def extract_struct_offsets_from_c(
     body: str, macro_offsets: Optional[Dict[str, int]] = None
 ) -> Set[int]:
     """
-    Extract all constant byte offsets accessed via pointer arithmetic or indexing
-    in C guard/wrapper code: e.g. `ent + 0xd0`, `ent[0x1b1]`, `comp + SJ_PHYS_LIN_OFF_BODY`.
+    Extract all constant byte offsets accessed via pointer arithmetic, indexing,
+    or `SJ_ABI_RD`/`SJ_ABI_WR`/`SJ_ABI_PTR`/`SJ_ABI_CPTR`/`sj_abi_*` helpers in C
+    guard/wrapper code: e.g. `ent + 0xd0`, `ent[0x1b1]`, `comp + SJ_PHYS_LIN_OFF_BODY`,
+    `sj_abi_rd_ptr(comp, SJ_PHYS_OFF_BODY)`.
     """
     offs: Set[int] = set()
     # Match `ident + 0xNN` or `ident + NN` (hex preferred, ignore tiny 0/1/2/3/4/8 loop steps unless hex)
@@ -463,6 +514,10 @@ def extract_struct_offsets_from_c(
             offs.add(v)
     if macro_offsets:
         for m in re.finditer(r"(?:\+\s*|\[\s*)(SJ_[A-Za-z0-9_]+)\b", body):
+            v = macro_offsets.get(m.group(1))
+            if v is not None and 0x04 <= v <= 0x2000:
+                offs.add(v)
+        for m in re.finditer(r",\s*(SJ_[A-Za-z0-9_]*(?:_OFF_[A-Za-z0-9_]+|_OFF))\b", body):
             v = macro_offsets.get(m.group(1))
             if v is not None and 0x04 <= v <= 0x2000:
                 offs.add(v)

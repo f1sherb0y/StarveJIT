@@ -368,68 +368,6 @@ static int32_t *g_bt_col_f_ci       = NULL;
 static int32_t *g_bt_col_f_ovf      = NULL;
 static size_t   g_bt_col_f_cap      = 0;
 
-#include "../sj_dst_abi.h"
-
-/* Bullet 2.8x narrowphase sub-struct offsets (disassembly-verified @ 0x38d49a, 0x38d830, 0x3d4e30). */
-#define SJ_BT_NP_CO_OFF_CHECK_COLLIDE_WITH 0x11cu /* btCollisionObject::m_checkCollideWith (int) */
-#define SJ_BT_NP_SHAPE_OFF_TYPE            0x08u  /* btCollisionShape::m_shapeType (int) */
-#define SJ_BT_NP_CONVEX_OFF_LOCAL_SCALE    0x18u  /* btConvexInternalShape::m_localScaling (float[3]) */
-#define SJ_BT_NP_CONCAVE_OFF_MARGIN        0x18u  /* btConcaveShape::m_collisionMargin (float) */
-#define SJ_BT_NP_COMP_OFF_CHILDREN_SIZE    0x1cu  /* btCompoundShape::m_children.m_size (int) */
-#define SJ_BT_NP_COMP_OFF_CHILDREN_DATA    0x28u  /* btCompoundShape::m_children.m_data (btCompoundShapeChild*) */
-#define SJ_BT_NP_COMP_OFF_UPD_REV          0x60u  /* btCompoundShape::m_updateRevision (int) */
-#define SJ_BT_NP_CHILD_OFF_SHAPE           0x40u  /* btCompoundShapeChild::m_childShape (btCollisionShape*) */
-#define SJ_BT_NP_CAPSULE_OFF_UP_AXIS       0x40u  /* btCapsuleShape::m_upAxis (int; 1 = Y) */
-#define SJ_BT_NP_TRIMESH_OFF_BVH           0x48u  /* btBvhTriangleMeshShape::m_bvh (btOptimizedBvh*) */
-#define SJ_BT_NP_PLANE_OFF_NORMAL_X        0x3cu  /* btStaticPlaneShape::m_planeNormal.x (float) */
-#define SJ_BT_NP_PLANE_OFF_NORMAL_Y        0x40u  /* btStaticPlaneShape::m_planeNormal.y (float) */
-#define SJ_BT_NP_PLANE_OFF_NORMAL_Z        0x44u  /* btStaticPlaneShape::m_planeNormal.z (float) */
-#define SJ_BT_NP_PLANE_OFF_CONSTANT        0x4cu  /* btStaticPlaneShape::m_planeConstant (float) */
-#define SJ_BT_NP_MRES_OFF_MANIFOLD         0x08u  /* btManifoldResult::m_manifoldPtr (btPersistentManifold*) */
-#define SJ_BT_NP_MRES_OFF_PART_ID0         0x20u  /* btManifoldResult::m_partId0 (int) */
-#define SJ_BT_NP_MRES_OFF_PART_ID1         0x24u  /* btManifoldResult::m_partId1 (int) */
-#define SJ_BT_NP_MRES_OFF_INDEX0           0x28u  /* btManifoldResult::m_index0 (int) */
-#define SJ_BT_NP_MRES_OFF_INDEX1           0x2cu  /* btManifoldResult::m_index1 (int) */
-#define SJ_BT_NP_MAN_OFF_BODY0             0x308u /* btPersistentManifold::m_body0 (const btCollisionObject*) */
-#define SJ_BT_NP_MAN_OFF_CACHED_PTS        0x318u /* btPersistentManifold::m_cachedPoints (int) */
-#define SJ_BT_NP_PAIR_STRIDE               0x20u  /* sizeof(btBroadphasePair) = 32B */
-#define SJ_BT_NP_PAIR_OFF_PROXY0           0x00u  /* btBroadphasePair::m_pProxy0 (btBroadphaseProxy*) */
-#define SJ_BT_NP_PAIR_OFF_PROXY1           0x08u  /* btBroadphasePair::m_pProxy1 (btBroadphaseProxy*) */
-#define SJ_BT_NP_PAIR_OFF_ALGO             0x10u  /* btBroadphasePair::m_algorithm (btCollisionAlgorithm*) */
-#define SJ_BT_NP_PCACHE_OFF_PAIRS_SIZE     0x0cu  /* btHashedOverlappingPairCache::m_overlappingPairArray.m_size */
-#define SJ_BT_NP_PCACHE_OFF_PAIRS_DATA     0x18u  /* btHashedOverlappingPairCache::m_overlappingPairArray.m_data */
-#define SJ_BT_NP_SCACHE_OFF_SIZE           0x0cu  /* btHashedSimplePairCache::m_overlappingPairArray.m_size */
-#define SJ_BT_NP_ALGO_OFF_DISPATCHER       0x08u  /* btCollisionAlgorithm::m_dispatcher (btDispatcher*) */
-#define SJ_BT_NP_CC_ALGO_OFF_CHILD_CACHE   0x10u  /* btCompoundCompoundCollisionAlgorithm::m_childCollisionAlgorithmCache */
-#define SJ_BT_NP_COMP_ALGO_OFF_CHILD_SIZE  0x14u  /* btCompoundCollisionAlgorithm::m_childCollisionAlgorithms.m_size */
-#define SJ_BT_NP_COMP_ALGO_OFF_CHILD_DATA  0x20u  /* btCompoundCollisionAlgorithm::m_childCollisionAlgorithms.m_data */
-#define SJ_BT_NP_COMP_ALGO_OFF_IS_SWAPPED  0x30u  /* btCompoundCollisionAlgorithm::m_isSwapped (uint8_t) */
-#define SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD  0x38u  /* btCompound*CollisionAlgorithm::m_sharedManifold */
-#define SJ_BT_NP_ALGO_OFF_OWNS_MANIFOLD    0x40u  /* btCompound*CollisionAlgorithm::m_ownsManifold (uint8_t) */
-#define SJ_BT_NP_ALGO_OFF_COMP_REV0        0x44u  /* btCompound*CollisionAlgorithm::m_compoundShapeRevision[0] */
-#define SJ_BT_NP_ALGO_OFF_COMP_REV1        0x48u  /* btCompoundCompoundCollisionAlgorithm::m_compoundShapeRevision1 */
-#define SJ_BT_NP_CONCAVE_ALGO_OFF_MANIFOLD 0x70u  /* btConvexConcaveCollisionAlgorithm::m_btConvexTriangleCallback.m_manifoldPtr */
-#define SJ_BT_NP_DISP_OFF_MAN_SIZE         0x14u  /* btCollisionDispatcher::m_manifoldsPtr.m_size (int32_t) */
-#define SJ_BT_NP_DISP_OFF_MAN_CAP          0x18u  /* btCollisionDispatcher::m_manifoldsPtr.m_capacity (int32_t) */
-#define SJ_BT_NP_DISP_OFF_MAN_DATA         0x20u  /* btCollisionDispatcher::m_manifoldsPtr.m_data (void**) */
-#define SJ_BT_NP_DISP_OFF_MAN_OWNS         0x28u  /* btCollisionDispatcher::m_manifoldsPtr.m_ownsMemory (uint8_t) */
-#define SJ_BT_NP_DISP_OFF_NEAR_CB          0x60u  /* btCollisionDispatcher::m_nearCallback */
-#define SJ_BT_NP_DISP_VSLOT_FIND_ALGO      (0x10u / sizeof(void *)) /* btDispatcher vtable: findAlgorithm */
-#define SJ_BT_NP_DISP_VSLOT_NEW_MANIFOLD   (0x18u / sizeof(void *)) /* btDispatcher vtable: getNewManifold */
-#define SJ_BT_NP_DISP_VSLOT_NEEDS_COLL     (0x30u / sizeof(void *)) /* btDispatcher vtable: needsCollision */
-#define SJ_BT_NP_DINFO_OFF_DISPATCH_FUNC   0x08u  /* btDispatcherInfo::m_dispatchFunc (int; 1 = DISPATCH_DISCRETE) */
-#define SJ_BT_NP_QBVH_OFF_AABB_MIN         0x08u  /* btQuantizedBvh::m_bvhAabbMin (float[3]) */
-#define SJ_BT_NP_QBVH_OFF_AABB_MAX         0x18u  /* btQuantizedBvh::m_bvhAabbMax (float[3]) */
-#define SJ_BT_NP_QBVH_OFF_QUANTIZATION     0x28u  /* btQuantizedBvh::m_bvhQuantization (float[3]) */
-#define SJ_BT_NP_QBVH_OFF_CUR_NODE_IDX     0x3cu  /* btQuantizedBvh::m_curNodeIndex (int32_t) */
-#define SJ_BT_NP_QBVH_OFF_USE_QUANT        0x40u  /* btQuantizedBvh::m_useQuantization (uint8_t) */
-#define SJ_BT_NP_QBVH_OFF_NODES_DATA       0xb8u  /* btQuantizedBvh::m_quantizedContiguousNodes.m_data */
-#define SJ_BT_NP_QBVH_OFF_TRAVERSAL_MODE   0xc8u  /* btQuantizedBvh::m_traversalMode (int32_t; 0 = stackless) */
-#define SJ_BT_NP_QBVH_NODE_STRIDE          16u    /* sizeof(btQuantizedBvhNode) = 16B */
-#define SJ_BT_NP_QNODE_OFF_MIN             0x00u  /* btQuantizedBvhNode::m_quantizedAabbMin (uint16_t[3]) */
-#define SJ_BT_NP_QNODE_OFF_MAX             0x06u  /* btQuantizedBvhNode::m_quantizedAabbMax (uint16_t[3]) */
-#define SJ_BT_NP_QNODE_OFF_ESCAPE          0x0cu  /* btQuantizedBvhNode::m_escapeIndexOrTriangleIndex (int32_t) */
-
 #ifndef STARVEJIT_OPT_UNIT_TEST
 #define SJ_BT_SOLVER_MAX_COLORS 64u
 

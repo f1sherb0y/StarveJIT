@@ -113,6 +113,47 @@ class VerifyBinCfgUnitTests(unittest.TestCase):
         self.assertTrue(setpos_calls[0].has_float_dist_guard)
         self.assertIn(0x50, setpos_calls[0].guard_offsets)
 
+    def test_sj_abi_macro_aliases_and_comma_arg_guard_offsets(self) -> None:
+        from bin_cfg.c_parser import parse_c_int_macros
+
+        sample = """
+        #define SJ_PHYS_LIN_OFF_BODY 0x0b0u
+        #define SJ_PHYS_WIN_OFF_BODY 0x0b8u
+        #define SJ_PHYS_OFF_BODY SJ_ABI_PICK(SJ_PHYS_LIN_OFF_BODY, SJ_PHYS_WIN_OFF_BODY)
+        #define SJ_NETCOMP_LIN_OFF_REPLICA_SUBOBJ 0x020u
+        #define SJ_NETCOMP_LIN_OFF_VIS_MASK 0x1b0u
+        #define SJ_REPLICA3_LIN_OFF_VIS_MASK (SJ_NETCOMP_LIN_OFF_VIS_MASK - SJ_NETCOMP_LIN_OFF_REPLICA_SUBOBJ)
+        #define SJ_SOME_NON_OFFSET_ENUM 0x01cu
+        """
+        lin_macros = parse_c_int_macros(sample, abi="sysv")
+        win_macros = parse_c_int_macros(sample, abi="win64")
+        self.assertEqual(lin_macros["SJ_PHYS_OFF_BODY"], 0xB0)
+        self.assertEqual(win_macros["SJ_PHYS_OFF_BODY"], 0xB8)
+        self.assertEqual(lin_macros["SJ_REPLICA3_LIN_OFF_VIS_MASK"], 0x190)
+
+        offs = vbc.extract_struct_offsets_from_c(
+            "if (!sj_abi_rd_ptr(comp, SJ_PHYS_OFF_BODY)) return 0; "
+            "foo(comp, SJ_SOME_NON_OFFSET_ENUM); "
+            "SJ_ABI_WR(uint64_t, rep, SJ_REPLICA3_LIN_OFF_VIS_MASK, m);",
+            lin_macros,
+        )
+        self.assertEqual(offs, {0xB0, 0x190})
+
+        # End-to-end check on sj_dir_phys_set_active & sj_dir_phys_set_dont_rem_sleep
+        # when active_meta.inc + sj_dst_abi.h + sj_dst_opt_linux.c are combined.
+        meta = vbc.read_repo_file(ROOT, "dst/builds/active_meta.inc", "WORKTREE")
+        abi_h = vbc.read_repo_file(ROOT, "dst/opt/sj_dst_abi.h", "WORKTREE")
+        lin_c = meta + abi_h + vbc.read_repo_file(ROOT, "dst/opt/sj_dst_opt_linux.c", "WORKTREE")
+        lin_defs = vbc.parse_linux_defines(lin_c)
+        lin_funcs = vbc.parse_c_functions(lin_c)
+        _, lin_calls, _ = vbc.parse_linux_specs_and_calls(lin_c, lin_defs, lin_funcs)
+        for rva_nm in ("DST_OFF_DB_PHYSICS_SETACTIVE_FN", "DST_OFF_DB_PHYSICS_SETDONTREM_FN"):
+            calls = [c for c in lin_calls if c.rva_name == rva_nm]
+            self.assertTrue(calls, f"Missing {rva_nm}")
+            for cs in calls:
+                self.assertTrue(cs.has_reentry_guard, rva_nm)
+                self.assertTrue({0x18, 0x88, 0xB0, 0xC0, 0x1AC}.issubset(cs.guard_offsets), cs.guard_offsets)
+
     def test_profile_override_expands_non_active_build_slices(self) -> None:
         sys.path.insert(0, str(ROOT))
         overrides = profile_overrides("765779")

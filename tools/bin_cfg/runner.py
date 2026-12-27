@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 import time
 from typing import Dict, List, Optional, Set
@@ -128,11 +129,23 @@ def run_verification_for_rev(
     inj_win = source("inject/sj_dst_inject_win64.c")
     inj_lin = source("inject/sj_dst_inject.c")
     if bundle is not None and "SJ_DST_TARGET_BUILD_NUM" in rvas_h:
-        # The Win64 driver gets its layout macros through sj_dst_win64_rvas.h -> active_meta.inc.
+        # Both Win64 and Linux drivers get their layout macros through active_meta.inc + sj_dst_abi.h.
         meta = read_repo_file(repo, "dst/builds/active_meta.inc", git_rev, overrides=overrides)
+        try:
+            abi_h = read_repo_file_any(
+                repo, ("dst/opt/sj_dst_abi.h", "dst/sj_dst_abi.h"), git_rev, overrides=overrides
+            )
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            abi_h = ""
+        abi_win = re.sub(
+            r"\bSJ_ABI_PICK\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)", r"\2", abi_h
+        )
+        abi_lin = re.sub(
+            r"\bSJ_ABI_PICK\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)", r"\1", abi_h
+        )
         defs = extract_c_int_defines(meta)
-        win_c = meta + preprocess_sj_conditionals(win_c, defs)
-        lin_c = preprocess_sj_conditionals(lin_c, defs)
+        win_c = meta + preprocess_sj_conditionals(abi_win, defs) + preprocess_sj_conditionals(win_c, defs)
+        lin_c = meta + preprocess_sj_conditionals(abi_lin, defs) + preprocess_sj_conditionals(lin_c, defs)
         inj_win = preprocess_sj_conditionals(inj_win, defs)
         inj_lin = preprocess_sj_conditionals(inj_lin, defs)
 

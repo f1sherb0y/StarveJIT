@@ -14,11 +14,11 @@ Look up a subsystem, optimization, verifier or tool by its source file. The [rel
 | `workshop/` | Client-only Steam Workshop companion mod (`modinfo.lua` is the version SSOT). |
 
 ## 2. Linux DST Engine Opts (`Opt 1`..`Opt 75D`)
-Unity driver: `dst/opt/sj_dst_opt_linux.c` (`dst/opt/sj_dst_opt_linux.h`) → `dst/opt/linux/`:
+Unity driver: `dst/opt/sj_dst_opt_linux.c` (`dst/opt/sj_dst_opt_linux.h` + shared `dst/opt/sj_dst_abi.h`) → `dst/opt/linux/` (26 slices):
 
 | Slice (`dst/opt/linux/...`) | Opts / Subsystems |
 |---|---|
-| `01_base_and_rvas.inc` | Base includes, macros, shared struct layouts & active build `active_{meta,linux_rvas}.inc` slices |
+| `01_base_and_rvas.inc` | `sj_dst_abi.h` + `active_{meta,linux_rvas}.inc`, `SJ_LA_*` sub-struct layouts, base includes & helpers |
 | `02_patch_infra.inc` | Trampoline/detour/vtable patcher + **Opt 1–3** (base patches, allocator/init) |
 | `03_unit_kernels_r22_r34.inc` | Unit-testable kernels Rounds 22–28, 33B, 34B (**Opt 64A–75D**) |
 | `04_unit_kernels_r19_r21_r29.inc` | Unit-testable kernels Rounds 19–21, 29 (**Opt 62A–64B, 70A-2, 72A–72D**) |
@@ -32,9 +32,10 @@ Unity driver: `dst/opt/sj_dst_opt_linux.c` (`dst/opt/sj_dst_opt_linux.h`) → `d
 | `12_db_ext_leaves.inc` | Extended Direct-Bridge leaves Rounds 17–34 (**Opt 60D, 62B-2, 63C, 64B/C, 67D, 68D, 69A, 70E, 71A/F-2, 73E, 74E-1, 75D-1**) |
 | `13_db_register_and_tvalue.inc` | **Opt 73E** zero-Lua-API TValue hooks + `sj_dst_opt_linux_register_direct()` |
 | `14_entity_lifecycle_empu.inc` | **Opt 14** (`FixedUpdate`), **Opt 15/16** (`RM3`/`mAwakeEntities`), **Opt 46B/C, 51B, 57, 59B/D-3, 69C** (`EMPU v6`), **Opt 70B/73C-2/74F-2** |
-| `15_findentities_sort.inc` | **Opt 60A/73B** distance ordering, build 765779 tie permutations and checked reuse of scan indices |
-| `15_spatial_findentities.inc` | **Opt 17/60A/B/61C-D/73B/74D-2** (`SpatialHash`/`FindEntities`), **Opt 44/48B** (`QueryTwoCircles`), **Opt 18** (deferred broadphase and shape replacement), **Opt 20B** |
-| `16_luna_proxies_sleep.inc` | **Opt 23/64B/65A–D** proxies, **Opt 66A** Bullet slab, **Opt 66B/67C** 33 Luna thunks, **Opt 20A/46A/54A/70D/71B** sleep pred |
+| `15_spatial_findentities.inc` | **Opt 17/60A/B/61C-D/73B/74D-2** (`SpatialHash`/`FindEntities` scan, tag cache, distance sort & Ents gather) |
+| `15b_spatial_broadphase.inc` | **Opt 44/48B** (`QueryTwoCircles` & `CheckSleepers`), **Opt 18** (`cPhysicsComponent` deferred broadphase and shape replacement), **Opt 20B** |
+| `16_luna_proxies_sleep.inc` | **Opt 23/64B/65A–D/66C-1** C++ proxies (`HasTag`, `FindBuild`/`FindAnim`, `SetCollisionMask`, `IsClear`, `SetParent`), **Opt 66B/67C** 33 Luna thunks |
+| `16b_sleep_and_bullet_slab.inc` | **Opt 66A** 16B-aligned Bullet size-class slab allocator, **Opt 20A/46A/54A/70D** `OnPhysicsWake` fast-skip, **Opt 71B** `ServerSleepPred` & `SetSleeping` |
 | `17a_wake_pacing.inc` | **Opt 20C** (synchronous wake and sleep no-op checks), **Opt 26C/59B-2/62C-D/63D/67A/69D-1/71E/75C** |
 | `17b_bt_step_st.inc` | **Opt 21/21A–D/28A/48A/55A/59C-1/67B/68C/69B/69D-2/70A/74B-1** Bullet single-thread step/narrowphase/AABB |
 | `18_bullet_mt_narrowphase.inc` | **Opt 42/42C/55B–C/59C-2/59D-2/60B-3/70A-2/72A-1/3/74B-3** worker pool, stackless `btQuantizedBvh`, parallel pairs |
@@ -45,7 +46,7 @@ Unity driver: `dst/opt/sj_dst_opt_linux.c` (`dst/opt/sj_dst_opt_linux.h`) → `d
 | `21_profiler_aba_init.inc` | **Opt 42A** C++ sub-zone profiler, Round 34B (**Opt 74E/75A/75C/75D-2**) installers, `lua_close` ABA hook, `sj_dst_opt_linux_init()` |
 
 ## 3. Win64 DST Engine & Client Opts (`Opt 1`..`Opt 32` + Client)
-Unified Dual-Profile Engine (runs on **BOTH** Win64 Client & Dedicated Server): `dst/opt/sj_dst_opt_win64_server.c` + `dst/opt/sj_dst_win64_rvas.h` → `dst/opt/win64_engine/`:
+Unified Dual-Profile Engine (runs on **BOTH** Win64 Client & Dedicated Server): `dst/opt/sj_dst_opt_win64_server.c` (`dst/opt/sj_dst_opt_win64_engine.h`, forwarded by `sj_dst_opt_win64_server.h`) + `dst/opt/sj_dst_abi.h` + `dst/opt/sj_dst_win64_rvas.h` → `dst/opt/win64_engine/`:
 
 | Slice (`dst/opt/win64_engine/...`) | Opts / Subsystems |
 |---|---|
