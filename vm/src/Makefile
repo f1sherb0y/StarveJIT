@@ -510,17 +510,37 @@ else
 endif
 GIT_DEP= $(wildcard ../.git/HEAD ../.git/refs/heads/*)
 
-BUILDVM_O= host/buildvm.o host/buildvm_asm.o host/buildvm_peobj.o \
-	   host/buildvm_lib.o host/buildvm_fold.o
+ifeq (x64,$(TARGET_LJARCH))
+  SJ_USE_CVM= 1
+  CVM_CLANG?= $(shell for c in clang-22 clang-21 clang-20 clang-19 clang; do command -v $$c >/dev/null 2>&1 && { echo $$c; break; }; done)
+  ifeq (,$(CVM_CLANG))
+    CVM_CLANG= clang
+  endif
+  CVM_PPFLAGS= $(filter -D% -U% -I% -g%,$(CCDEBUG) $(XCFLAGS) $(CFLAGS) $(TARGET_XCFLAGS) $(TARGET_FLAGS) $(TARGET_CFLAGS))
+  ifeq (Windows,$(TARGET_SYS))
+    CVM_TARGET= --target=x86_64-w64-mingw32
+    CVM_PIC=
+  else
+    CVM_TARGET= --target=x86_64-unknown-linux-gnu
+    CVM_PIC= -fPIC
+  endif
+  CVM_CFLAGS= $(CVM_TARGET) $(CVM_PIC) -O3 -Wall -mno-red-zone -fno-strict-aliasing -fno-builtin -fno-stack-protector -funwind-tables -fasynchronous-unwind-tables -I. -Icvm $(TARGET_ARCH) $(CVM_PPFLAGS)
+  BUILDVM_O= host/buildvm.o host/buildvm_lib.o host/buildvm_fold.o
+  LJVM_S=
+  LJVM_O= sj_cvm.o sj_cvm_enter.o
+  LJVM_BOUT=
+else
+  BUILDVM_O= host/buildvm.o host/buildvm_asm.o host/buildvm_peobj.o \
+	     host/buildvm_lib.o host/buildvm_fold.o
+  LJVM_S= lj_vm.S
+  LJVM_O= lj_vm.o
+  LJVM_BOUT= $(LJVM_S)
+endif
 BUILDVM_T= host/buildvm
 BUILDVM_X= $(BUILDVM_T)
 
 HOST_O= $(MINILUA_O) $(BUILDVM_O)
 HOST_T= $(MINILUA_T) $(BUILDVM_T)
-
-LJVM_S= lj_vm.S
-LJVM_O= lj_vm.o
-LJVM_BOUT= $(LJVM_S)
 LJVM_MODE= elfasm
 
 LJLIB_O= lib_base.o lib_math.o lib_bit.o lib_string.o lib_table.o \
@@ -555,8 +575,12 @@ LUAJIT_SO= libluajit.so
 LUAJIT_T= luajit
 
 ALL_T= $(LUAJIT_T) $(LUAJIT_A) $(LUAJIT_SO) $(HOST_T)
+ifeq (1,$(SJ_USE_CVM))
+ALL_HDRGEN= lj_bcdef.h lj_ffdef.h lj_libdef.h lj_recdef.h lj_folddef.h luajit.h
+else
 ALL_HDRGEN= lj_bcdef.h lj_ffdef.h lj_libdef.h lj_recdef.h lj_folddef.h \
 	    host/buildvm_arch.h luajit.h
+endif
 ALL_GEN= $(LJVM_S) $(ALL_HDRGEN) luajit_relver.txt $(LIB_VMDEFP)
 WIN_RM= *.obj *.lib *.exp *.dll *.exe *.manifest *.pdb *.ilk
 ALL_RM= $(ALL_T) $(ALL_GEN) *.o host/*.o libsj_glibc_compat.a $(WIN_RM)
@@ -572,8 +596,10 @@ TARGET_DEP= $(LIB_VMDEF) $(LUAJIT_SO)
 
 ifeq (Windows,$(TARGET_SYS))
   TARGET_DYNCC= $(STATIC_CC)
-  LJVM_MODE= peobj
-  LJVM_BOUT= $(LJVM_O)
+  ifneq (1,$(SJ_USE_CVM))
+    LJVM_MODE= peobj
+    LJVM_BOUT= $(LJVM_O)
+  endif
   LUAJIT_T= luajit.exe
   ifeq (cygwin,$(HOST_MSYS))
     LUAJIT_SO= cyg$(TARGET_DLLNAME)
@@ -689,19 +715,25 @@ luajit.h: $(MINILUA_DEP) $(GIT_DEP) luajit_rolling.h
 	$(Q)$(GIT_RELVER)
 	$(Q)$(HOST_LUA) host/genversion.lua
 
+ifeq (1,$(SJ_USE_CVM))
+host/buildvm_arch.h: ;
+else
 host/buildvm_arch.h: $(DASM_DASC) $(MINILUA_DEP) lj_arch.h lua.h luaconf.h
 	$(E) "DYNASM    $@"
 	$(Q)$(DASM) $(DASM_FLAGS) -o $@ $(DASM_DASC)
 
-host/buildvm.o: $(DASM_DIR)/dasm_*.h
+host/buildvm.o: $(DASM_DIR)/dasm_*.h host/buildvm_arch.h
+endif
 
 $(BUILDVM_T): $(BUILDVM_O)
 	$(E) "HOSTLINK  $@"
 	$(Q)$(HOST_CC) $(HOST_ALDFLAGS) -o $@ $(BUILDVM_O) $(HOST_ALIBS)
 
+ifneq (,$(LJVM_BOUT))
 $(LJVM_BOUT): $(BUILDVM_T)
 	$(E) "BUILDVM   $@"
 	$(Q)$(BUILDVM_X) -m $(LJVM_MODE) -o $@
+endif
 
 lj_bcdef.h: $(BUILDVM_T) $(LJLIB_C)
 	$(E) "BUILDVM   $@"
@@ -730,6 +762,23 @@ lj_folddef.h: $(BUILDVM_T) lj_opt_fold.c
 ##############################################################################
 # Object file rules.
 ##############################################################################
+
+ifeq (1,$(SJ_USE_CVM))
+CVM_DEPS= cvm/cvm_abi.h lj_obj.h lj_gc.h lj_err.h lj_buf.h lj_str.h lj_tab.h \
+	  lj_func.h lj_udata.h lj_meta.h lj_debug.h lj_state.h lj_frame.h \
+	  lj_bc.h lj_ff.h lj_ir.h lj_jit.h lj_trace.h lj_dispatch.h lj_vm.h \
+	  lj_ffdef.h lj_bcdef.h luajit.h
+
+sj_cvm.o: cvm/sj_cvm.c $(wildcard cvm/*.inc) $(CVM_DEPS)
+	$(E) "CLANG     $@"
+	$(Q)$(CVM_CLANG) $(CVM_CFLAGS) -c -o $@ $<
+	$(Q)test "$(TARGET_DYNCC)" = "@:" || cp -f $@ $(@:.o=_dyn.o)
+
+sj_cvm_enter.o: cvm/sj_cvm_enter.c $(CVM_DEPS)
+	$(E) "CLANG     $@"
+	$(Q)$(CVM_CLANG) $(CVM_CFLAGS) -c -o $@ $<
+	$(Q)test "$(TARGET_DYNCC)" = "@:" || cp -f $@ $(@:.o=_dyn.o)
+endif
 
 %.o: %.c
 	$(E) "CC        $@"

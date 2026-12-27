@@ -19,10 +19,18 @@ jobs:
       - name: Check repository invariants
         run: python3 tools/check_repo_invariants.py
 
-      - name: Install dependencies
+      - name: Install dependencies (including Clang 21 from apt.llvm.org)
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential lua5.1 gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 libunwind-dev llvm
+          sudo apt-get install -y wget gnupg lsb-release software-properties-common
+          CODENAME="$(lsb_release -cs)"
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/apt-llvm-org.gpg
+          echo "deb [signed-by=/usr/share/keyrings/apt-llvm-org.gpg] http://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-21 main" | sudo tee /etc/apt/sources.list.d/llvm-21.list
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang-21 llvm-21 lua5.1 gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 libunwind-dev
+          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-21 100
+          sudo update-alternatives --install /usr/bin/llvm-readobj llvm-readobj /usr/bin/llvm-readobj-21 100
+          clang --version
 
       - name: Check DST profile generation, parity gates and benchmark validation
         run: make test-dst-tools
@@ -64,6 +72,11 @@ jobs:
             -DSTARVEJIT=1 -Ivm/src \
             tests/c_api/dst_win64/test_win64_seh_av.c lib/libstarvejit_win64.a \
             -static -static-libgcc -lm -o build/ci-win64/test_win64_seh_av.exe
+          x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror \
+            -DSTARVEJIT=1 -Ivm/src \
+            tests/c_api/vm/test_cvm_unwind_c.c lib/libstarvejit_win64.a \
+            -static -static-libgcc -lm -o build/ci-win64/test_cvm_unwind_c.exe
+          check_windows_imports build/ci-win64/test_cvm_unwind_c.exe
           python3 tests/dst/win64_engine_matrix.py build
           x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror \
             -DSTARVEJIT=1 -Ivm/src -Idst/plugins dst/plugins/sj_dst_plugins.c tests/c_api/plugins/test_dst_plugins.c \
@@ -107,6 +120,14 @@ jobs:
       - name: Run Win64 SEH / AV unwind tests
         shell: cmd
         run: build\ci-win64\test_win64_seh_av.exe
+
+      - name: Run Win64 Phase 3 CVM SEH unwind & multi-thread TEB collision tests
+        shell: cmd
+        run: |
+          set STARVEJIT_MJIT=1
+          build\ci-win64\test_cvm_unwind_c.exe || exit /b 1
+          set STARVEJIT_MJIT=0
+          build\ci-win64\test_cvm_unwind_c.exe || exit /b 1
 
       - name: Run native Win64 client and server tests for all supported builds
         run: python tests/dst/win64_engine_matrix.py run

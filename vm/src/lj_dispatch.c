@@ -62,14 +62,20 @@ static const ASMFunction dispatch_got[] = {
 #endif
 
 /* Initialize instruction dispatch table and hot counters. */
+#if defined(STARVEJIT) && LJ_TARGET_X64 && LJ_GC64
+#define sj_bc_asmfunc(op)	(sj_cvm_bc_ptr[(op)])
+#else
+#define sj_bc_asmfunc(op)	makeasmfunc(lj_bc_ofs[(op)])
+#endif
+
 void lj_dispatch_init(GG_State *GG)
 {
   uint32_t i;
   ASMFunction *disp = GG->dispatch;
   for (i = 0; i < GG_LEN_SDISP; i++)
-    disp[GG_LEN_DDISP+i] = disp[i] = makeasmfunc(lj_bc_ofs[i]);
+    disp[GG_LEN_DDISP+i] = disp[i] = sj_bc_asmfunc(i);
   for (i = GG_LEN_SDISP; i < GG_LEN_DDISP; i++)
-    disp[i] = makeasmfunc(lj_bc_ofs[i]);
+    disp[i] = sj_bc_asmfunc(i);
   /* The JIT engine is off by default. luaopen_jit() turns it on. */
   disp[BC_FORL] = disp[BC_IFORL];
   disp[BC_ITERL] = disp[BC_IITERL];
@@ -142,19 +148,19 @@ void LJ_FASTCALL lj_dispatch_update(global_State *g, int nolock)
 
     /* Hotcount if JIT is on, but not while recording. */
     if ((mode & (DISPMODE_JIT|DISPMODE_REC)) == DISPMODE_JIT) {
-      f_forl = makeasmfunc(lj_bc_ofs[BC_FORL]);
-      f_iterl = makeasmfunc(lj_bc_ofs[BC_ITERL]);
-      f_itern = makeasmfunc(lj_bc_ofs[BC_ITERN]);
-      f_loop = makeasmfunc(lj_bc_ofs[BC_LOOP]);
-      f_funcf = makeasmfunc(lj_bc_ofs[BC_FUNCF]);
-      f_funcv = makeasmfunc(lj_bc_ofs[BC_FUNCV]);
+      f_forl = sj_bc_asmfunc(BC_FORL);
+      f_iterl = sj_bc_asmfunc(BC_ITERL);
+      f_itern = sj_bc_asmfunc(BC_ITERN);
+      f_loop = sj_bc_asmfunc(BC_LOOP);
+      f_funcf = sj_bc_asmfunc(BC_FUNCF);
+      f_funcv = sj_bc_asmfunc(BC_FUNCV);
     } else {  /* Otherwise use the non-hotcounting instructions. */
       f_forl = disp[GG_LEN_DDISP+BC_IFORL];
       f_iterl = disp[GG_LEN_DDISP+BC_IITERL];
       f_itern = &lj_vm_IITERN;
       f_loop = disp[GG_LEN_DDISP+BC_ILOOP];
-      f_funcf = makeasmfunc(lj_bc_ofs[BC_IFUNCF]);
-      f_funcv = makeasmfunc(lj_bc_ofs[BC_IFUNCV]);
+      f_funcf = sj_bc_asmfunc(BC_IFUNCF);
+      f_funcv = sj_bc_asmfunc(BC_IFUNCV);
     }
     /* Init static counting instruction dispatch first (may be copied below). */
     disp[GG_LEN_DDISP+BC_FORL] = f_forl;
@@ -208,7 +214,7 @@ void LJ_FASTCALL lj_dispatch_update(global_State *g, int nolock)
       uint32_t i;
       if ((mode & DISPMODE_CALL) == 0) {  /* No call hooks? */
 	for (i = GG_LEN_SDISP; i < GG_LEN_DDISP; i++)
-	  disp[i] = makeasmfunc(lj_bc_ofs[i]);
+	  disp[i] = sj_bc_asmfunc(i);
       } else {
 	for (i = GG_LEN_SDISP; i < GG_LEN_DDISP; i++)
 	  disp[i] = lj_vm_callhook;
@@ -629,7 +635,7 @@ out:
 #endif
 #endif
   ERRNO_RESTORE
-  return makeasmfunc(lj_bc_ofs[op]);  /* Return static dispatch target. */
+  return sj_bc_asmfunc(op);  /* Return static dispatch target. */
 }
 
 #if LJ_HASJIT

@@ -96,6 +96,10 @@ static void libdef_module(BuildCtx *ctx, char *p, int arg)
 
 static int find_ffofs(BuildCtx *ctx, const char *name)
 {
+#if defined(STARVEJIT) && LJ_TARGET_X64 && LJ_GC64
+  UNUSED(ctx); UNUSED(name);
+  return 0;
+#else
   int i;
   for (i = 0; i < ctx->nglob; i++) {
     const char *gl = ctx->globnames[i];
@@ -106,6 +110,7 @@ static int find_ffofs(BuildCtx *ctx, const char *name)
   fprintf(stderr, "Error: undefined fast function %s%s\n",
 	  LABEL_PREFIX_FF, name);
   exit(1);
+#endif
 }
 
 static void libdef_func(BuildCtx *ctx, char *p, int arg)

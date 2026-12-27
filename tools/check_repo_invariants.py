@@ -255,7 +255,7 @@ def _is_upstream_code_file(rel):
         return True
     if rel.startswith("vm/src/"):
         sub = rel[len("vm/src/") :]
-        if sub.startswith(("mjit/", "profiler/", "luac51/")):
+        if sub.startswith(("cvm/", "mjit/", "profiler/", "luac51/")):
             return False
         name = Path(sub).name
         if name.startswith(("sj_", "lj_mjit")):

@@ -128,8 +128,16 @@ LJ_NOINLINE static void unwindstack(lua_State *L, TValue *top)
 /* Unwind until stop frame. Optionally cleanup frames. */
 static void *err_unwind(lua_State *L, void *stopcf, int errcode)
 {
-  TValue *frame = L->base-1;
+  TValue *frame;
   void *cf = L->cframe;
+#if defined(STARVEJIT) && LJ_TARGET_X64 && LJ_GC64
+  if (LJ_UNLIKELY(L->status == LUA_ERRERR+1 || tvref(L->stack) == NULL)) {
+    if (errcode && cf)
+      L->cframe = cframe_prev(cf);
+    return cf;
+  }
+#endif
+  frame = L->base-1;
   while (cf) {
     int32_t nres = cframe_nres(cframe_raw(cf));
     if (nres < 0) {  /* C frame without Lua frame? */
@@ -306,6 +314,10 @@ extern void __DestructExceptionObject(EXCEPTION_RECORD *rec, int nothrow);
 #define LJ_EXCODE_ERRCODE(cl)	((int)((cl) & 0xff))
 
 #ifdef STARVEJIT
+#if LJ_TARGET_X64 && LJ_GC64
+LJ_FUNC SJCFrame *sj_cvm_find_cframe_win(uintptr_t establisher_sp);
+LJ_FUNC void sj_cvm_pop_thr_cf(SJCFrame *cf);
+#endif
 /* Validate that EstablisherFrame cf actually holds a live canonical lua_State*
 ** in SAVE_L before walking Lua frames during Win64 SEH (STARVEJIT-VW). */
 static LJ_AINLINE lua_State *sj_unwind_win_valid_L(void *cf)
@@ -329,6 +341,83 @@ static LJ_AINLINE lua_State *sj_unwind_win_valid_L(void *cf)
 LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
   void *f, CONTEXT *ctx, UndocumentedDispatcherContext *dispatch)
 {
+#if defined(STARVEJIT) && LJ_TARGET_X64 && LJ_GC64
+  DWORD code = rec->ExceptionCode;
+  int is_lj = LJ_EXCODE_CHECK(code);
+  int is_cpp = (code == LJ_MSVC_EXCODE || code == LJ_GCC_EXCODE);
+  SJCFrame *hit;
+  void *cf;
+  if ((rec->ExceptionFlags & 6)) {  /* EH_UNWINDING|EH_EXIT_UNWIND */
+    int errcode = is_lj ? LJ_EXCODE_ERRCODE(code) : LUA_ERRRUN;
+    if (code == STATUS_LONGJUMP &&
+	rec->ExceptionRecord &&
+	LJ_EXCODE_CHECK(rec->ExceptionRecord->ExceptionCode)) {
+      errcode = LJ_EXCODE_ERRCODE(rec->ExceptionRecord->ExceptionCode);
+      if ((rec->ExceptionFlags & 0x20))
+	rec->ExceptionCode = 0;
+    }
+    if (!is_lj && !is_cpp && code != STATUS_LONGJUMP &&
+	code != (DWORD)0x80000029u)
+      return 1;
+    if (!ctx || !dispatch)
+      return 1;
+    hit = sj_cvm_find_cframe_win((uintptr_t)f);
+    if (!hit)
+      return 1;
+    cf = (hit->flags & 0x02u /* SJ_CF_RESUME */) ?
+	 (void *)((intptr_t)hit | CFRAME_RESUME) : (void *)hit;
+    {
+      lua_State *L = sj_unwind_win_valid_L(hit);
+      if (L == NULL)
+	return 1;
+      err_unwind(L, cf, errcode);
+      if (!(rec->ExceptionFlags & 0x20))
+	sj_cvm_pop_thr_cf(hit);
+    }
+  } else {
+    void *cf2;
+    lua_State *L;
+    int errcode, rc;
+    EXCEPTION_RECORD rec2;
+    if (!is_lj && !is_cpp)
+      return 1;  /* STARVEJIT-1C: pass hardware exceptions through untouched! */
+    if (!ctx || !dispatch)
+      return 1;
+    hit = sj_cvm_find_cframe_win((uintptr_t)f);
+    if (!hit)
+      return 1;
+    L = sj_unwind_win_valid_L(hit);
+    if (L == NULL)
+      return 1;
+    cf = (hit->flags & 0x02u /* SJ_CF_RESUME */) ?
+	 (void *)((intptr_t)hit | CFRAME_RESUME) : (void *)hit;
+    errcode = is_lj ? LJ_EXCODE_ERRCODE(code) : LUA_ERRRUN;
+    cf2 = err_unwind(L, cf, 0);
+    if (cf2) {
+      if (is_cpp) {
+#if !LJ_TARGET_CYGWIN
+	__DestructExceptionObject(rec, 1);
+#endif
+	setstrV(L, L->top++, lj_err_str(L, LJ_ERR_ERRCPP));
+      }
+      if (LJ_EXCODE_CHECK(rec->ExceptionCode)) {
+	memset(&rec2, 0, sizeof(rec2));
+	rec2.ExceptionCode = STATUS_LONGJUMP;
+	rec2.ExceptionFlags = 0;
+	rec2.ExceptionRecord = rec;
+	rec2.ExceptionAddress = 0;
+	rec2.NumberParameters = 1;
+	rec2.ExceptionInformation[0] = (ULONG_PTR)ctx;
+	rec = &rec2;
+      }
+      rc = (cframe_unwind_ff(cf2) && errcode != LUA_YIELD) ?
+	   -(errcode + 100) : errcode;
+      RtlUnwindEx(f, (void *)hit->eh_ip, rec, (void *)(intptr_t)rc,
+		  dispatch->ContextRecord, dispatch->HistoryTable);
+    }
+  }
+  return 1;
+#else
 #if LJ_TARGET_X86
   void *cf = (char *)f - CFRAME_OFS_SEH;
 #elif LJ_TARGET_ARM64
@@ -439,6 +528,7 @@ LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
     }
   }
   return 1;  /* ExceptionContinueSearch */
+#endif
 }
 
 #if LJ_UNWIND_JIT
@@ -545,10 +635,61 @@ extern int _Unwind_RaiseException(_Unwind_Exception *);
 #define _UA_HANDLER_FRAME	4
 #define _UA_FORCE_UNWIND	8
 
+#if defined(STARVEJIT) && LJ_TARGET_X64 && LJ_GC64
+LJ_FUNC SJCFrame *sj_cvm_find_cframe_dwarf(uintptr_t cfa);
+LJ_FUNC void sj_cvm_pop_thr_cf(SJCFrame *cf);
+#endif
+
 /* DWARF2 personality handler referenced from interpreter .eh_frame. */
 LJ_FUNCA int lj_err_unwind_dwarf(int version, int actions,
   uint64_t uexclass, _Unwind_Exception *uex, _Unwind_Context *ctx)
 {
+#if defined(STARVEJIT) && LJ_TARGET_X64 && LJ_GC64
+  SJCFrame *hit;
+  void *cf;
+  lua_State *L;
+  if (version != 1)
+    return _URC_FATAL_PHASE1_ERROR;
+  hit = sj_cvm_find_cframe_dwarf(_Unwind_GetCFA(ctx));
+  if (!hit)
+    return _URC_CONTINUE_UNWIND;
+  cf = (hit->flags & 0x02u /* SJ_CF_RESUME */) ?
+       (void *)((intptr_t)hit | CFRAME_RESUME) : (void *)hit;
+  L = cframe_L(hit);
+  if ((actions & _UA_SEARCH_PHASE)) {
+    if (err_unwind(L, cf, 0) == NULL)
+      return _URC_CONTINUE_UNWIND;
+    if (!LJ_UEXCLASS_CHECK(uexclass))
+      setstrV(L, L->top++, lj_err_str(L, LJ_ERR_ERRCPP));
+    return _URC_HANDLER_FOUND;
+  }
+  if ((actions & _UA_CLEANUP_PHASE)) {
+    int errcode;
+    void *cf2;
+    if (LJ_UEXCLASS_CHECK(uexclass)) {
+      errcode = LJ_UEXCLASS_ERRCODE(uexclass);
+    } else {
+      if ((actions & _UA_HANDLER_FRAME))
+	_Unwind_DeleteException(uex);
+      errcode = LUA_ERRRUN;
+    }
+    cf2 = err_unwind(L, cf, errcode);
+    if ((actions & _UA_FORCE_UNWIND)) {
+      sj_cvm_pop_thr_cf(hit);
+      return _URC_CONTINUE_UNWIND;
+    } else if (cf2) {
+      int rc = (cframe_unwind_ff(cf2) && errcode != LUA_YIELD) ?
+	       -(errcode + 100) : errcode;
+      _Unwind_SetGR(ctx, LJ_TARGET_EHRETREG, (uintptr_t)(intptr_t)rc);
+      _Unwind_SetIP(ctx, hit->eh_ip);
+      return _URC_INSTALL_CONTEXT;
+    } else if ((actions & _UA_HANDLER_FRAME)) {
+      lj_err_throw(L, errcode);
+    }
+    sj_cvm_pop_thr_cf(hit);
+  }
+  return _URC_CONTINUE_UNWIND;
+#else
   void *cf;
   lua_State *L;
   if (version != 1)
@@ -606,6 +747,7 @@ LJ_FUNCA int lj_err_unwind_dwarf(int version, int actions,
 #endif
   }
   return _URC_CONTINUE_UNWIND;
+#endif
 }
 
 #if LJ_UNWIND_EXT && defined(LUA_USE_ASSERT)
@@ -941,7 +1083,11 @@ LJ_NOINLINE void lj_err_mem(lua_State *L)
   if (L->status == LUA_ERRERR)
     lj_err_err(L);
   if (L->status == LUA_ERRERR+1)  /* Don't touch the stack during lua_open. */
+#if defined(STARVEJIT) && LJ_TARGET_X64 && LJ_GC64
+    err_raise_ext(G(L), LUA_ERRMEM);
+#else
     lj_vm_unwind_c(L->cframe, LUA_ERRMEM);
+#endif
   if (LJ_HASJIT) {
     TValue *base = tvref(G(L)->jit_base);
     if (base) L->base = base;

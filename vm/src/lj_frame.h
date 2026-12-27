@@ -137,7 +137,33 @@ enum { LJ_CONT_TAILCALL, LJ_CONT_FFI_CALLBACK };  /* Special continuations. */
 #define CFRAME_SHIFT_MULTRES	0
 #endif
 #elif LJ_TARGET_X64
-#if LJ_ABI_WIN
+#if defined(STARVEJIT) && LJ_GC64
+/* Compiler-Driven VM (CVM) typed C frame (unified across Linux x64 & Win64). */
+typedef struct SJCFrame {
+  uint32_t multres;          /* offset 0:  CFRAME_OFS_MULTRES */
+  int32_t  nres;             /* offset 4:  CFRAME_OFS_NRES */
+  int32_t  errfunc;          /* offset 8:  CFRAME_OFS_ERRF */
+  uint32_t flags;            /* offset 12: CVM entry flags */
+  GCRef    L;                /* offset 16: CFRAME_OFS_L */
+  MRef     pc;               /* offset 24: CFRAME_OFS_PC */
+  void    *prev;             /* offset 32: CFRAME_OFS_PREV */
+  uintptr_t uw_sp;           /* offset 40: frame identifier for DWARF/SEH */
+  struct SJCFrame *thr_prev; /* offset 48: per-thread active SJCFrame chain */
+  uintptr_t eh_ip;           /* offset 56: post-call landing pad IP */
+  uintptr_t mjit_sp;         /* offset 64: saved RSP for MJIT/trace exit */
+  uintptr_t pad_;            /* offset 72: 16B alignment pad */
+} __attribute__((aligned(16))) SJCFrame;
+
+#define CFRAME_OFS_MULTRES	0
+#define CFRAME_OFS_NRES		4
+#define CFRAME_OFS_ERRF		8
+#define CFRAME_OFS_L		16
+#define CFRAME_OFS_PC		24
+#define CFRAME_OFS_PREV		32
+#define CFRAME_SIZE		80
+#define CFRAME_SIZE_JIT		80
+#define CFRAME_SHIFT_MULTRES	0
+#elif LJ_ABI_WIN
 #if LJ_GC64
 #define CFRAME_OFS_PREV		(15*8)
 #define CFRAME_OFS_PC		(14*8)

@@ -163,4 +163,8 @@ LJ_ASMF char lj_vm_asm_begin[];
 /* Bytecode offsets are relative to lj_vm_asm_begin. */
 #define makeasmfunc(ofs) lj_ptr_sign((ASMFunction)(lj_vm_asm_begin + (ofs)), 0)
 
+#if defined(STARVEJIT) && LJ_TARGET_X64 && LJ_GC64
+LJ_DATA const ASMFunction sj_cvm_bc_ptr[];
+#endif
+
 #endif

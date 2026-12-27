@@ -291,6 +291,22 @@ def test_win64_gather():
     print("  [PASS] Win64 ordered GUID gathers, rebinding and Lua method identity")
 
 
+def test_cvm_unwind_win64():
+    with tempfile.TemporaryDirectory() as td:
+        exe = os.path.join(td, "test_cvm_unwind_c.exe")
+        run([WIN64_CC, "-O2", "-Wall", "-Wextra", "-Werror", "-DSTARVEJIT=1",
+             "-I" + os.path.join(ROOT, "vm", "src"),
+             os.path.join(ROOT, "tests", "c_api", "vm", "test_cvm_unwind_c.c"),
+             os.path.join(ROOT, "lib", "libstarvejit_win64.a"),
+             "-static", "-static-libgcc", "-lm", "-o", exe])
+        for mjit in ("1", "0"):
+            env = wine_env()
+            env["STARVEJIT_MJIT"] = mjit
+            out = run([WINE, exe], env=env, timeout=60)
+            assert "CVM_UNWIND_C_OK" in out, f"Unexpected Win64 CVM unwind output (MJIT={mjit}): {out!r}"
+    print("  [PASS] Win64 Phase 3 CVM SEH unwind, trace-exit/on-trace OOM & colliding-TEB re-entry (MJIT=1/0)")
+
+
 def _verify_dbghelp_proxy_codegen_and_pdata():
     """Verify Phase 1A pure-C dbghelp_proxy.c invariants:
       (a) dbghelp_proxy.S is retired, dbghelp_proxy.c has 0 inline asm, and all
@@ -829,6 +845,7 @@ def main():
     test_cross_vm_dump_and_260k()
     test_jit_speedup()
     test_win64_gather()
+    test_cvm_unwind_win64()
     test_dbghelp_proxy()
     test_install_uninstall_scripts()
     print("=== ALL WIN64 CONFORMANCE TESTS PASSED! ===")

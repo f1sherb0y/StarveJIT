@@ -37,6 +37,13 @@
 
 /* ------------------------------------------------------------------------ */
 
+#if defined(STARVEJIT) && LJ_TARGET_X64 && LJ_GC64
+#define SJ_BUILDVM_NO_DASM	1
+#else
+#define SJ_BUILDVM_NO_DASM	0
+#endif
+
+#if !SJ_BUILDVM_NO_DASM
 /* DynASM glue definitions. */
 #define Dst		ctx
 #define Dst_DECL	BuildCtx *ctx
@@ -73,6 +80,7 @@ static int collect_reloc(BuildCtx *ctx, uint8_t *addr, int idx, int type);
 
 /* Embed generated architecture-specific backend. */
 #include "buildvm_arch.h"
+#endif /* !SJ_BUILDVM_NO_DASM */
 
 /* ------------------------------------------------------------------------ */
 
@@ -87,6 +95,20 @@ void owrite(BuildCtx *ctx, const void *ptr, size_t sz)
 
 /* ------------------------------------------------------------------------ */
 
+#if SJ_BUILDVM_NO_DASM
+static int build_code(BuildCtx *ctx)
+{
+  ctx->npc = BC__MAX;
+  ctx->bc_ofs = (int32_t *)calloc((size_t)ctx->npc, sizeof(int32_t));
+  ctx->code = NULL;
+  ctx->codesz = 0;
+  ctx->nglob = 0;
+  ctx->nsym = 0;
+  ctx->nreloc = 0;
+  ctx->nrelocsym = 0;
+  return 0;
+}
+#else
 /* Emit code as raw bytes. Only used for DynASM debugging. */
 static void emit_raw(BuildCtx *ctx)
 {
@@ -242,6 +264,7 @@ static int build_code(BuildCtx *ctx)
 
   return 0;
 }
+#endif /* SJ_BUILDVM_NO_DASM */
 
 /* -- Generate VM enums --------------------------------------------------- */
 
@@ -487,6 +510,7 @@ int main(int argc, char **argv)
   }
 
   switch (ctx->mode) {
+#if !SJ_BUILDVM_NO_DASM
   case BUILD_elfasm:
   case BUILD_coffasm:
   case BUILD_machasm:
@@ -499,6 +523,7 @@ int main(int argc, char **argv)
   case BUILD_raw:
     emit_raw(ctx);
     break;
+#endif
   case BUILD_bcdef:
     emit_bcdef(ctx);
     emit_lib(ctx);
