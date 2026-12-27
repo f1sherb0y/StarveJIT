@@ -53,7 +53,7 @@ static uint8_t *opt_alloc_near_trampoline(uintptr_t near_addr, size_t sz)
     uintptr_t candidates[2];
     int n = 0, k;
     candidates[n++] = (near_addr + off) & ~((uintptr_t)pagesz - 1);
-    if (near_addr > off + 0x100000UL)
+    if (near_addr > off + (uintptr_t)SJ_LA_TRAMP_MIN_VA_GUARD)
       candidates[n++] = (near_addr - off) & ~((uintptr_t)pagesz - 1);
 
     for (k = 0; k < n; k++) {
@@ -350,8 +350,9 @@ static uint8_t sj_qt_add_child(void *scene, void *child, uint8_t arg3)
   if (ok) {
     /* Preserve GetWorldMatrix (0x99bd0) fast-path invariant:
        child->qt_node (+0x90) != NULL and child->dirty (+0xc0) = 1. */
-    *(void **)((uint8_t *)child + 0x90) = *(void **)((uint8_t *)scene + 0xc8);
-    *((uint8_t *)child + 0xc0) = 1;
+    SJ_ABI_WR(void *, child, SJ_LA_SCENENODE_OFF_QT_NODE,
+              (*SJ_ABI_PTR(void *, scene, SJ_LA_SCENE_OFF_ROOT_QT_NODE)));
+    SJ_ABI_WR(uint8_t, child, SJ_LA_SCENENODE_OFF_DIRTY, 1u);
   }
   return ok;
 }
@@ -361,7 +362,7 @@ static uint8_t sj_qt_remove_child(void *scene, void *child)
   typedef uint8_t (*scene_rem_base_fn)(void *, void *);
   uint8_t ok = ((scene_rem_base_fn)(g_opt_pie + DST_OFF_SCENE_REM_BASE))(scene, child);
   if (ok) {
-    *(void **)((uint8_t *)child + 0x90) = NULL;
+    SJ_ABI_WR(void *, child, SJ_LA_SCENENODE_OFF_QT_NODE, NULL);
   }
   return ok;
 }
@@ -460,8 +461,8 @@ static uint8_t sj_contact_processed_cb(uint8_t *cp, uint8_t *body0, uint8_t *bod
   typedef void (*on_phys_coll_fn)(void *sim, void *e0, void *e1,
                                   const float *posB, const float *posA,
                                   const float *normB, int32_t lifeTime);
-  uint8_t *e0 = *(uint8_t **)(body0 + 0x108);
-  uint8_t *e1 = *(uint8_t **)(body1 + 0x108);
+  uint8_t *e0 = (*SJ_ABI_PTR(uint8_t *, body0, SJ_LA_BT_BODY_OFF_USER_PTR));
+  uint8_t *e1 = (*SJ_ABI_PTR(uint8_t *, body1, SJ_LA_BT_BODY_OFF_USER_PTR));
   uint32_t f0, f1;
   void *sim;
   float posB[3], posA[3], normB[3];
@@ -470,19 +471,20 @@ static uint8_t sj_contact_processed_cb(uint8_t *cp, uint8_t *body0, uint8_t *bod
   if (!e0 || !e1) return 0;
 
   /* PhysicsComponent::SetCollisionCallback (0x128e70) keeps bit 0x8
-     (CF_CUSTOM_MATERIAL_CALLBACK) at btCollisionObject+0xe0 in exact sync
-     with PhysicsComponent::m_hasCollisionCallback (+0xb6). */
-  f0 = *(const uint32_t *)(body0 + 0xe0);
-  f1 = *(const uint32_t *)(body1 + 0xe0);
+     (CF_CUSTOM_MATERIAL_CALLBACK) at btCollisionObject::collision_flags in exact
+     sync with PhysicsComponent::m_hasCollisionCallback. */
+  f0 = SJ_ABI_RD(uint32_t, body0, SJ_BT_BODY_OFF_COLLISION_FLAGS);
+  f1 = SJ_ABI_RD(uint32_t, body1, SJ_BT_BODY_OFF_COLLISION_FLAGS);
   if (!((f0 | f1) & 0x8u)) return 0;
 
-  sim = (f0 & 0x8u) ? *(void **)(e0 + 0xc8) : *(void **)(e1 + 0xc8);
+  sim = (f0 & 0x8u) ? (*SJ_ABI_PTR(void *, e0, SJ_ENT_OFF_SIM))
+                    : (*SJ_ABI_PTR(void *, e1, SJ_ENT_OFF_SIM));
   if (!sim) return 0;
 
-  memcpy(posB, cp + 0x30, sizeof(posB));
-  memcpy(posA, cp + 0x20, sizeof(posA));
-  memcpy(normB, cp + 0x40, sizeof(normB));
-  lifeTime = *(const int32_t *)(cp + 0x98);
+  memcpy(posB, SJ_ABI_CPTR(uint8_t, cp, SJ_LA_BT_CP_OFF_POS_B), sizeof(posB));
+  memcpy(posA, SJ_ABI_CPTR(uint8_t, cp, SJ_LA_BT_CP_OFF_POS_A), sizeof(posA));
+  memcpy(normB, SJ_ABI_CPTR(uint8_t, cp, SJ_LA_BT_CP_OFF_NORM_B), sizeof(normB));
+  lifeTime = SJ_ABI_RD(int32_t, cp, SJ_LA_BT_CP_OFF_LIFETIME);
 
   ((on_phys_coll_fn)(g_opt_pie + DST_OFF_ON_PHYS_COLL))(
       sim, e0, e1, posB, posA, normB, lifeTime);

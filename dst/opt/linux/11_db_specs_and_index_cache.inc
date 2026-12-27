@@ -631,26 +631,27 @@ static void sj_ent_post_spawn_fast(uint8_t *ent)
   {
     typedef void (*comp_void_fn)(void *comp);
     void *ps_noop = (void *)(g_opt_pie + DST_OFF_COMP_POSTSPAWN_NOOP);
-    void **it = *(void ***)(ent + 0xd0);
-    uint8_t can_sleep = ent[0x1b3];
+    void **it = (*SJ_ABI_PTR(void **, ent, SJ_ENT_OFF_COMPS_BEGIN));
+    uint8_t can_sleep = SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_HAS_LOCAL_DIRTY_NV);
     uint8_t *nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
 
-    while (it < *(void ***)(ent + 0xd8)) {
+    while (it < (*SJ_ABI_PTR(void **, ent, SJ_ENT_OFF_COMPS_END))) {
       void *comp = *it;
       void *const *vt = *(void *const *const *)comp;
-      void *ps_fn = vt[0x40 / sizeof(void *)];
+      void *ps_fn = vt[SJ_LA_COMP_VTBL_OFF_POST_SPAWN / sizeof(void *)];
       if (ps_fn != ps_noop)
         ((comp_void_fn)ps_fn)(comp);
       it++;
     }
     /* Match 0x1a9d32..0x1a9d73: if entity has cNetworkComponent, clear bit; then
-       OR with nm[0x2d1] (server=1) and AND into ent[0x1ae]. */
-    if (*(void *const *)(ent + 0x1b8) != NULL)
+       OR with nm->is_server (server=1) and AND into ent->can_sleep. */
+    if ((*SJ_ABI_PTR(void *, ent, SJ_ENT_OFF_NET_COMP)) != NULL)
       can_sleep = 0u;
     if (nm)
-      can_sleep |= nm[0x2d1];
-    ent[0x1ae] &= can_sleep;
-    ent[0x1b3] = can_sleep;
+      can_sleep |= SJ_ABI_RD(uint8_t, nm, SJ_LA_NM_OFF_IS_SERVER);
+    SJ_ABI_WR(uint8_t, ent, SJ_ENT_OFF_CAN_SLEEP,
+              (uint8_t)(SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_CAN_SLEEP) & can_sleep));
+    SJ_ABI_WR(uint8_t, ent, SJ_ENT_OFF_HAS_LOCAL_DIRTY_NV, can_sleep);
   }
 }
 
@@ -661,7 +662,7 @@ static int32_t sj_dir_anim_set_add_colour5(void *proxy, double r, double g, doub
   uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
   uint32_t cur, rgba;
   if (!comp) return -1;
-  cur = *(const uint32_t *)(comp + 0xac);
+  cur = SJ_ABI_RD(uint32_t, comp, SJ_ANIM_OFF_ADD_COLOUR);
   if (g_opt_anim_rgba_dedup) {
     if (sj_anim_rgba_mru_hit(&g_anim_add_mru, comp, cur, r, g, b, a))
       return 0;
@@ -684,7 +685,7 @@ static int32_t sj_dir_anim_set_mult_colour5(void *proxy, double r, double g, dou
   uint8_t *comp = sj_resolve_comp_proxy((uint8_t *)proxy);
   uint32_t cur, rgba;
   if (!comp) return -1;
-  cur = *(const uint32_t *)(comp + 0xb0);
+  cur = SJ_ABI_RD(uint32_t, comp, SJ_ANIM_OFF_MULT_COLOUR);
   if (g_opt_anim_rgba_dedup) {
     if (sj_anim_rgba_mru_hit(&g_anim_mult_mru, comp, cur, r, g, b, a))
       return 0;
@@ -720,7 +721,7 @@ static int sj_anim_set_add_colour_hook(void *proxy, lua_State *L)
       lua_type(L, 4) == LUA_TNUMBER) {
     double r = lua_tonumber(L, 1), g = lua_tonumber(L, 2);
     double b = lua_tonumber(L, 3), a = lua_tonumber(L, 4);
-    uint32_t cur = *(const uint32_t *)(comp + 0xac);
+    uint32_t cur = SJ_ABI_RD(uint32_t, comp, SJ_ANIM_OFF_ADD_COLOUR);
     uint32_t rgba;
     if (g_opt_anim_rgba_dedup) {
       if (sj_anim_rgba_mru_hit(&g_anim_add_mru, comp, cur, r, g, b, a))
@@ -752,7 +753,7 @@ static int sj_anim_set_mult_colour_hook(void *proxy, lua_State *L)
       lua_type(L, 4) == LUA_TNUMBER) {
     double r = lua_tonumber(L, 1), g = lua_tonumber(L, 2);
     double b = lua_tonumber(L, 3), a = lua_tonumber(L, 4);
-    uint32_t cur = *(const uint32_t *)(comp + 0xb0);
+    uint32_t cur = SJ_ABI_RD(uint32_t, comp, SJ_ANIM_OFF_MULT_COLOUR);
     uint32_t rgba;
     if (g_opt_anim_rgba_dedup) {
       if (sj_anim_rgba_mru_hit(&g_anim_mult_mru, comp, cur, r, g, b, a))
@@ -1090,7 +1091,7 @@ static int sj_phys_can_skip_cb_readonly(const uint8_t *comp,
                                         uint32_t *mt_gen,
                                         uint32_t epoch)
 {
-  const uint8_t *ent = *(const uint8_t *const *)(comp + 0x18);
+  const uint8_t *ent = (*SJ_ABI_PTR(const uint8_t *, comp, SJ_PHYS_OFF_OWNER_ENT));
   const uint8_t *sim;
   lua_State *L;
   uint32_t guid;
@@ -1101,9 +1102,9 @@ static int sj_phys_can_skip_cb_readonly(const uint8_t *comp,
   if (!ent || !g_pw_ro_L || !g_pw_ro_ents || !cb_key ||
       !g_pw_ro_str_comps || !stock_fn)
     return 0;
-  sim = *(const uint8_t *const *)(ent + 0xc8);
+  sim = (*SJ_ABI_PTR(const uint8_t *, ent, SJ_ENT_OFF_SIM));
   if (!sim) return 0;
-  L = *(lua_State *const *)(sim + 0xd8);
+  L = (*SJ_ABI_PTR(lua_State *, sim, SJ_SIM_OFF_LUA_STATE));
   if (L != g_pw_ro_L)
     return 0;
 
@@ -1121,7 +1122,7 @@ static int sj_phys_can_skip_cb_readonly(const uint8_t *comp,
       return 0;
   }
 
-  guid = *(const uint32_t *)(ent + 0x08);
+  guid = SJ_ABI_RD(uint32_t, ent, SJ_ENT_OFF_GUID);
   tv = sj_lj_tab_getu32_fast(g_pw_ro_ents, guid);
   if (!tv || tvisnil(tv)) {
     /* A-03: Check Ents metatable inside cold missing-GUID branch (zero hot-path cost). */

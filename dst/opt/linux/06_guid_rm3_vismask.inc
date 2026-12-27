@@ -12,10 +12,10 @@ SJ_OPT_API void *sj_search_entity_vec(uint8_t *const *begin,
   if (begin >= end) return NULL;
   lo = 0;
   hi = (size_t)(end - begin) - 1;
-  lo_g = *(const uint32_t *)(begin[lo] + 0x8);
+  lo_g = SJ_ABI_RD(uint32_t, begin[lo], SJ_ENT_OFF_GUID);
   if (guid <= lo_g) return (guid == lo_g) ? (void *)begin[lo] : NULL;
   if (lo == hi) return NULL;
-  hi_g = *(const uint32_t *)(begin[hi] + 0x8);
+  hi_g = SJ_ABI_RD(uint32_t, begin[hi], SJ_ENT_OFF_GUID);
   if (guid >= hi_g) return (guid == hi_g) ? (void *)begin[hi] : NULL;
 
   /* Safeguarded interpolation search: 1-2 probes for dense/monotonic GUIDs,
@@ -34,7 +34,7 @@ SJ_OPT_API void *sj_search_entity_vec(uint8_t *const *begin,
       mid = lo + ((hi - lo) >> 1);
     }
     uint8_t *ent = begin[mid];
-    uint32_t g = *(const uint32_t *)(ent + 0x8);
+    uint32_t g = SJ_ABI_RD(uint32_t, ent, SJ_ENT_OFF_GUID);
     if (g == guid) return (void *)ent;
     if (g < guid) {
       lo = mid;
@@ -184,6 +184,7 @@ static void sj_sh_rbnode_free(void *p)
 SJ_OPT_API int sj_nv_evstr_write_long_r28(uint8_t *nv, SjSlabPool *slab,
                                           const char *ev, size_t evlen)
 {
+  SjGccSsoStr *evstr;
   char *buf;
   if (!nv || !slab || !ev || evlen <= 15u || evlen > 63u)
     return 0;
@@ -191,25 +192,28 @@ SJ_OPT_API int sj_nv_evstr_write_long_r28(uint8_t *nv, SjSlabPool *slab,
   if (!buf)
     return 0;
   memcpy(buf, ev, evlen + 1u);
-  *(char **)(nv + 0x10)    = buf;
-  *(uint64_t *)(nv + 0x18) = (uint64_t)evlen;
-  *(uint64_t *)(nv + 0x20) = 63ULL;
+  evstr = SJ_ABI_PTR(SjGccSsoStr, nv, SJ_NETVAR_OFF_EVENT_STR);
+  evstr->data            = buf;
+  evstr->len             = evlen;
+  evstr->u.allocated_cap = 63u;
   return 1;
 }
 
 SJ_OPT_API int sj_nv_evstr_free_if_slab_r28(uint8_t *nv, SjSlabPool *slab)
 {
-  uint8_t *evp;
+  SjGccSsoStr *evstr;
+  char *evp;
   if (!nv || !slab)
     return 0;
-  evp = *(uint8_t **)(nv + 0x10);
-  if (!evp || evp == nv + 0x20)
+  evstr = SJ_ABI_PTR(SjGccSsoStr, nv, SJ_NETVAR_OFF_EVENT_STR);
+  evp = evstr->data;
+  if (!evp || evp == evstr->u.local_buf)
     return 0;
   if (sj_slab_free(slab, evp)) {
     /* Restore valid empty SSO state so any subsequent stock dtor skips _ZdlPv! */
-    *(uint8_t **)(nv + 0x10) = nv + 0x20;
-    *(uint64_t *)(nv + 0x18) = 0ULL;
-    nv[0x20] = 0u;
+    evstr->data           = evstr->u.local_buf;
+    evstr->len            = 0u;
+    evstr->u.local_buf[0] = '\0';
     return 1;
   }
   return 0;
@@ -245,17 +249,17 @@ static void *sj_get_entity_by_guid(void *mgr, uint32_t guid)
 
   if (g_opt_netvar_slab_db && g_opt_ent_dtor_hooked &&
       mgr == g_guid_mru_mgr && guid == g_guid_mru_guid && g_guid_mru_ent) {
-    if (*(const uint32_t *)((const uint8_t *)g_guid_mru_ent + 0x8) == guid)
+    if (SJ_ABI_RD(uint32_t, g_guid_mru_ent, SJ_ENT_OFF_GUID) == guid)
       return g_guid_mru_ent;
     g_guid_mru_ent = NULL;
   }
 
-  b1 = *(uint8_t *const *const *)(m + 0xa8);
-  e1 = *(uint8_t *const *const *)(m + 0xb0);
+  b1 = (*SJ_ABI_PTR(uint8_t *const *, m, SJ_EM_OFF_ENTS_BEGIN));
+  e1 = (*SJ_ABI_PTR(uint8_t *const *, m, SJ_EM_OFF_ENTS_END));
   res = sj_search_entity_vec(b1, e1, guid);
   if (!res) {
-    b2 = *(uint8_t *const *const *)(m + 0xd8);
-    e2 = *(uint8_t *const *const *)(m + 0xe0);
+    b2 = (*SJ_ABI_PTR(uint8_t *const *, m, SJ_EM_OFF_NEW_ENTS_BEGIN));
+    e2 = (*SJ_ABI_PTR(uint8_t *const *, m, SJ_EM_OFF_NEW_ENTS_END));
     res = sj_search_entity_vec(b2, e2, guid);
   }
   if (res && g_opt_netvar_slab_db && g_opt_ent_dtor_hooked) {
@@ -545,7 +549,8 @@ static void sj_rm_staging_push(int slot, void *replica)
     if (!nbuf) {
       /* OOM fallback: insert directly via Klei's OrderedList::Insert. */
       ol_insert_fn ol_ins = (ol_insert_fn)(g_opt_pie + DST_OFF_OL_INSERT);
-      void *pending_list = (uint8_t *)g_rm_ptr + 0x8a8 + (size_t)slot * 0x28;
+      void *pending_list = SJ_ABI_PTR(uint8_t, g_rm_ptr,
+                                      SJ_LA_RM_OFF_PENDING_LISTS + (size_t)slot * SJ_LA_RM_SLOT_STRIDE);
       ol_ins(pending_list, &replica, &replica);
       return;
     }
@@ -564,14 +569,14 @@ static void sj_ol_merge_into_list(uint8_t *list, void *const *b_sorted,
   if (nb == 0)
     return;
 
-  old_arr = *(SjOrderedPair **)list;
-  na = *(const uint32_t *)(list + 0x08);
-  old_cap = *(const uint32_t *)(list + 0x0c);
+  old_arr = (*SJ_ABI_PTR(SjOrderedPair *, list, SJ_LA_OL_OFF_DATA));
+  na = SJ_ABI_RD(uint32_t, list, SJ_LA_OL_OFF_SIZE);
+  old_cap = SJ_ABI_RD(uint32_t, list, SJ_LA_OL_OFF_CAP);
 
   if (na == 0 && old_arr != NULL && old_cap >= nb) {
     uint32_t out_n = sj_ol_merge_sorted_dedup(NULL, 0, b_sorted, nb, old_arr);
-    *(uint32_t *)(list + 0x08) = out_n;
-    list[0x20] = 0;
+    SJ_ABI_WR(uint32_t, list, SJ_LA_OL_OFF_SIZE, out_n);
+    SJ_ABI_WR(uint8_t, list, SJ_LA_OL_OFF_UNSORTED, 0u);
     return;
   }
 
@@ -596,18 +601,18 @@ static void sj_ol_merge_into_list(uint8_t *list, void *const *b_sorted,
     out_n = sj_ol_merge_sorted_dedup(old_arr, na, b_sorted, nb, new_arr);
     if (old_arr)
       op_del_arr(old_arr);
-    *(SjOrderedPair **)list = new_arr;
-    *(uint32_t *)(list + 0x08) = out_n;
-    *(uint32_t *)(list + 0x0c) = new_cap;
-    list[0x20] = 0;
+    SJ_ABI_WR(SjOrderedPair *, list, SJ_LA_OL_OFF_DATA, new_arr);
+    SJ_ABI_WR(uint32_t, list, SJ_LA_OL_OFF_SIZE, out_n);
+    SJ_ABI_WR(uint32_t, list, SJ_LA_OL_OFF_CAP, new_cap);
+    SJ_ABI_WR(uint8_t, list, SJ_LA_OL_OFF_UNSORTED, 0u);
   }
 }
 
 static void sj_ol_remove_at_index_hook(void *list_ptr, uint32_t idx)
 {
   uint8_t *l = (uint8_t *)list_ptr;
-  SjOrderedPair *arr = *(SjOrderedPair **)l;
-  uint32_t *size_ptr = (uint32_t *)(l + 0x08);
+  SjOrderedPair *arr = (*SJ_ABI_PTR(SjOrderedPair *, l, SJ_LA_OL_OFF_DATA));
+  uint32_t *size_ptr = SJ_ABI_PTR(uint32_t, l, SJ_LA_OL_OFF_SIZE);
   sj_ol_remove_at_index_raw(arr, size_ptr, idx);
 }
 
@@ -664,7 +669,7 @@ static void sj_rm_set_add(SjRmSet *s, void *replica)
 
   if (k <= 1u) return;
   if (g_opt_opt75a_r34 && g_rm3_pad_gen_ok_r34 && s == &g_rm_set &&
-      *(const uint32_t *)((const uint8_t *)replica + 0x18c) == g_rm_set_gen_r34)
+      SJ_ABI_RD(uint32_t, replica, SJ_LA_REPLICA3_OFF_SJ_PAD_GEN) == g_rm_set_gen_r34)
     return;
   if (!s->slots || (s->used + 1u) * 10u >= s->cap * 7u) {
     sj_rm_set_rehash(s, s->size * 2u + 256u);
@@ -677,7 +682,7 @@ static void sj_rm_set_add(SjRmSet *s, void *replica)
     uintptr_t cur = s->slots[idx];
     if (cur == k) {
       if (g_opt_opt75a_r34 && g_rm3_pad_gen_ok_r34 && s == &g_rm_set)
-        *(uint32_t *)((uint8_t *)replica + 0x18c) = g_rm_set_gen_r34;
+        SJ_ABI_WR(uint32_t, replica, SJ_LA_REPLICA3_OFF_SJ_PAD_GEN, g_rm_set_gen_r34);
       return;
     }
     if (cur == 1u) {
@@ -692,7 +697,7 @@ static void sj_rm_set_add(SjRmSet *s, void *replica)
         s->used++;
       }
       if (g_opt_opt75a_r34 && g_rm3_pad_gen_ok_r34 && s == &g_rm_set)
-        *(uint32_t *)((uint8_t *)replica + 0x18c) = g_rm_set_gen_r34;
+        SJ_ABI_WR(uint32_t, replica, SJ_LA_REPLICA3_OFF_SJ_PAD_GEN, g_rm_set_gen_r34);
       return;
     }
     idx = (idx + 1) & mask;
@@ -704,7 +709,7 @@ static void sj_rm_set_remove(SjRmSet *s, void *replica)
   uintptr_t k = (uintptr_t)replica;
   size_t mask, idx;
   if (g_opt_opt75a_r34 && g_rm3_pad_gen_ok_r34 && s == &g_rm_set && k > 1u)
-    *(uint32_t *)((uint8_t *)replica + 0x18c) = 0u;
+    SJ_ABI_WR(uint32_t, replica, SJ_LA_REPLICA3_OFF_SJ_PAD_GEN, 0u);
   if (!s->slots || s->size == 0 || k <= 1u) return;
   mask = s->cap - 1;
   idx = sj_ptr_hash_idx(k, mask);
@@ -731,13 +736,14 @@ static int sj_ptr_cmp(const void *a, const void *b)
 
 static void sj_rm_materialize_slot(void *rm, int slot)
 {
-  uint8_t *list = (uint8_t *)rm + 0x8a8 + (size_t)slot * 0x28;
+  uint8_t *list = SJ_ABI_PTR(uint8_t, rm,
+                             SJ_LA_RM_OFF_PENDING_LISTS + (size_t)slot * SJ_LA_RM_SLOT_STRIDE);
   ol_clear_fn ol_clear = (ol_clear_fn)(g_opt_pie + DST_OFF_OL_CLEAR);
   uint64_t bit = 1ULL << slot;
 
   /* Reset slot's pending list and staging buffer cleanly before bulk population. */
   g_rm_staging[slot].cnt = 0;
-  list[0x20] = 0;
+  SJ_ABI_WR(uint8_t, list, SJ_LA_OL_OFF_UNSORTED, 0u);
   ol_clear(list, 0, NULL, 0);
 
   if (g_rm_set.size == 0 || !g_rm_set.slots) {
@@ -754,7 +760,7 @@ static void sj_rm_materialize_slot(void *rm, int slot)
       uintptr_t k = g_rm_set.slots[i];
       if (k > 1u) {
         void *r = (void *)k;
-        if ((*(const uint64_t *)((const uint8_t *)r + 0x190) & bit) == 0)
+        if ((SJ_ABI_RD(uint64_t, r, SJ_LA_REPLICA3_OFF_VIS_MASK) & bit) == 0)
           ol_ins(list, &r, &r);
       }
     }
@@ -768,8 +774,8 @@ static void sj_rm_materialize_slot(void *rm, int slot)
     uintptr_t k = g_rm_set.slots[i];
     if (k > 1u) {
       const uint8_t *r = (const uint8_t *)k;
-      /* Bit == 0 in replica+0x190 means visible to this client slot. */
-      if ((*(const uint64_t *)(r + 0x190) & bit) == 0)
+      /* Bit == 0 in Replica3 vis_mask means visible to this client slot. */
+      if ((SJ_ABI_RD(uint64_t, r, SJ_LA_REPLICA3_OFF_VIS_MASK) & bit) == 0)
         tmp[count++] = (void *)k;
     }
   }
@@ -785,9 +791,9 @@ static void sj_rm_materialize_slot(void *rm, int slot)
       arr[i].key = tmp[i];
       arr[i].val = tmp[i];
     }
-    *(SjOrderedPair **)list = arr;
-    *(uint32_t *)(list + 0x08) = (uint32_t)count;
-    *(uint32_t *)(list + 0x0c) = cap;
+    SJ_ABI_WR(SjOrderedPair *, list, SJ_LA_OL_OFF_DATA, arr);
+    SJ_ABI_WR(uint32_t, list, SJ_LA_OL_OFF_SIZE, (uint32_t)count);
+    SJ_ABI_WR(uint32_t, list, SJ_LA_OL_OFF_CAP, cap);
   }
 
   free(tmp);
@@ -809,7 +815,7 @@ static void sj_rm_flush_staging_slot(void *rm, int slot)
   for (i = 0; i < st->cnt; i++) {
     void *r = st->items[i];
     if (sj_rm_set_contains(&g_rm_set, r) &&
-        (*(const uint64_t *)((const uint8_t *)r + 0x190) & bit) == 0) {
+        (SJ_ABI_RD(uint64_t, r, SJ_LA_REPLICA3_OFF_VIS_MASK) & bit) == 0) {
       st->items[live++] = r;
     }
   }
@@ -820,7 +826,8 @@ static void sj_rm_flush_staging_slot(void *rm, int slot)
   if (live > 1)
     qsort(st->items, live, sizeof(void *), sj_ptr_cmp);
 
-  pending_list = (uint8_t *)rm + 0x8a8 + (size_t)slot * 0x28;
+  pending_list = SJ_ABI_PTR(uint8_t, rm,
+                            SJ_LA_RM_OFF_PENDING_LISTS + (size_t)slot * SJ_LA_RM_SLOT_STRIDE);
   sj_ol_merge_into_list(pending_list, st->items, live);
 }
 
@@ -838,10 +845,10 @@ static void sj_rm_update_vis_mask(void *rm, void *replica,
   }
 
   /* Always update the replica's authoritative hidden-from-clients bitmask. */
-  *(uint64_t *)((uint8_t *)replica + 0x190) = hidden_mask;
+  SJ_ABI_WR(uint64_t, replica, SJ_LA_REPLICA3_OFF_VIS_MASK, hidden_mask);
 
   /* Track replica in O(1) flat set so future joining clients materialize it.
-     Opt 75A-2: 1-compare inline generation stamp at Replica3+0x18c skips hash probe. */
+     Opt 75A-2: 1-compare inline generation stamp at SJ_LA_REPLICA3_OFF_SJ_PAD_GEN skips hash probe. */
   if (!(g_opt_opt75a_r34 && g_rm3_pad_gen_ok_r34 &&
         sj_rm_gen_stamp_is_present_r34((const uint8_t *)replica, g_rm_set_gen_r34)))
     sj_rm_set_add(&g_rm_set, replica);
@@ -851,9 +858,10 @@ static void sj_rm_update_vis_mask(void *rm, void *replica,
   while (mask != 0) {
     int slot = __builtin_ctzll(mask);
     mask &= mask - 1;
-    uint8_t *pending_list = (uint8_t *)rm + 0x8a8 + (size_t)slot * 0x28;
+    uint8_t *pending_list = SJ_ABI_PTR(uint8_t, rm,
+                                       SJ_LA_RM_OFF_PENDING_LISTS + (size_t)slot * SJ_LA_RM_SLOT_STRIDE);
     if ((hidden_mask >> slot) & 1ULL) {
-      if (*(const uint32_t *)(pending_list + 0x08) > 0)
+      if (SJ_ABI_RD(uint32_t, pending_list, SJ_LA_OL_OFF_SIZE) > 0u)
         ol_rem(pending_list, &replica);
     } else if (g_opt_fast_addnet) {
       sj_rm_staging_push(slot, replica);
@@ -929,13 +937,13 @@ static void sj_rm_remove_from_all_maps(void *rm, void *replica)
     while (mask != 0) {
       int slot = __builtin_ctzll(mask);
       mask &= mask - 1;
-      size_t off = (size_t)slot * 0x28;
-      uint8_t *l_cons = (uint8_t *)rm + 0x12a8 + off;
-      uint8_t *l_pend = (uint8_t *)rm + 0x08a8 + off;
-      uint8_t *l_alr  = (uint8_t *)rm + 0x1ca8 + off;
-      if (*(const uint32_t *)(l_cons + 0x08) > 0) ol_rem(l_cons, &replica);
-      if (*(const uint32_t *)(l_pend + 0x08) > 0) ol_rem(l_pend, &replica);
-      if (*(const uint32_t *)(l_alr  + 0x08) > 0) ol_rem(l_alr,  &replica);
+      size_t off = (size_t)slot * SJ_LA_RM_SLOT_STRIDE;
+      uint8_t *l_cons = SJ_ABI_PTR(uint8_t, rm, SJ_LA_RM_OFF_CONSTRUCTED_LISTS + off);
+      uint8_t *l_pend = SJ_ABI_PTR(uint8_t, rm, SJ_LA_RM_OFF_PENDING_LISTS + off);
+      uint8_t *l_alr  = SJ_ABI_PTR(uint8_t, rm, SJ_LA_RM_OFF_ALREADY_LISTS + off);
+      if (SJ_ABI_RD(uint32_t, l_cons, SJ_LA_OL_OFF_SIZE) > 0u) ol_rem(l_cons, &replica);
+      if (SJ_ABI_RD(uint32_t, l_pend, SJ_LA_OL_OFF_SIZE) > 0u) ol_rem(l_pend, &replica);
+      if (SJ_ABI_RD(uint32_t, l_alr,  SJ_LA_OL_OFF_SIZE) > 0u) ol_rem(l_alr,  &replica);
     }
     return;
   }
@@ -943,10 +951,10 @@ static void sj_rm_remove_from_all_maps(void *rm, void *replica)
   /* Fallback for unexpected ReplicaManager instance: scan all 64 slots. */
   size_t slot;
   for (slot = 0; slot < 64; slot++) {
-    size_t off = slot * 0x28;
-    ol_rem((uint8_t *)rm + 0x12a8 + off, &replica);
-    ol_rem((uint8_t *)rm + 0x08a8 + off, &replica);
-    ol_rem((uint8_t *)rm + 0x1ca8 + off, &replica);
+    size_t off = slot * SJ_LA_RM_SLOT_STRIDE;
+    ol_rem(SJ_ABI_PTR(uint8_t, rm, SJ_LA_RM_OFF_CONSTRUCTED_LISTS + off), &replica);
+    ol_rem(SJ_ABI_PTR(uint8_t, rm, SJ_LA_RM_OFF_PENDING_LISTS + off), &replica);
+    ol_rem(SJ_ABI_PTR(uint8_t, rm, SJ_LA_RM_OFF_ALREADY_LISTS + off), &replica);
   }
 }
 
@@ -963,16 +971,16 @@ static void sj_rm_reset_client_slots(void *rm, uint64_t slot_mask)
   while (mask != 0) {
     int slot = __builtin_ctzll(mask);
     mask &= mask - 1;
-    size_t off = (size_t)slot * 0x28;
-    uint8_t *l_pend = (uint8_t *)rm + 0x08a8 + off;
-    uint8_t *l_cons = (uint8_t *)rm + 0x12a8 + off;
-    uint8_t *l_alr  = (uint8_t *)rm + 0x1ca8 + off;
+    size_t off = (size_t)slot * SJ_LA_RM_SLOT_STRIDE;
+    uint8_t *l_pend = SJ_ABI_PTR(uint8_t, rm, SJ_LA_RM_OFF_PENDING_LISTS + off);
+    uint8_t *l_cons = SJ_ABI_PTR(uint8_t, rm, SJ_LA_RM_OFF_CONSTRUCTED_LISTS + off);
+    uint8_t *l_alr  = SJ_ABI_PTR(uint8_t, rm, SJ_LA_RM_OFF_ALREADY_LISTS + off);
 
-    l_pend[0x20] = 0;
+    SJ_ABI_WR(uint8_t, l_pend, SJ_LA_OL_OFF_UNSORTED, 0u);
     ol_clear(l_pend, 0, NULL, 0);
-    l_cons[0x20] = 0;
+    SJ_ABI_WR(uint8_t, l_cons, SJ_LA_OL_OFF_UNSORTED, 0u);
     ol_clear(l_cons, 0, NULL, 0);
-    l_alr[0x20] = 0;
+    SJ_ABI_WR(uint8_t, l_alr, SJ_LA_OL_OFF_UNSORTED, 0u);
     ol_clear(l_alr, 0, NULL, 0);
 
     if (rm == g_rm_ptr) {
@@ -1016,11 +1024,13 @@ SJ_OPT_API int sj_netcomp_vis_fast_reject(const uint8_t *net,
 {
   const uint8_t *ent;
   if (!net) return 1;
-  ent = *(const uint8_t *const *)(net + 0x18);
+  ent = (*SJ_ABI_PTR(const uint8_t *, net, SJ_NETCOMP_OFF_OWNER_ENT));
   if (!ent) return 1;
-  if (ent[0x1ac] != 0 || ent[0x1f4] != 0)
+  if (SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_SLEEPING) != 0u ||
+      SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_RETIRED) != 0u)
     return 1; /* asleep or pending removal */
-  if (*(const uint64_t *)(net + 0x1d8) == unassigned_sa && ent[0x1b0] != 0)
+  if (SJ_ABI_RD(uint64_t, net, SJ_LA_NETCOMP_OFF_CLASSIFY_ADDR) == unassigned_sa &&
+      SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_IN_LIMBO) != 0u)
     return 1; /* unclassified entity in limbo */
   return 0;
 }
@@ -1133,17 +1143,19 @@ static uint8_t sj_netcomp_is_vis_cli_hook(void *net_ptr, void *sys_addr)
   /* 2. Reuse active QueryReplicaList client cmask (0 FindClient calls!). */
   if (g_qrl_cache_active &&
       *(const uint64_t *)sys_addr == g_qrl_cached_sa_q0 &&
-      *(const uint16_t *)((const uint8_t *)sys_addr + 8) == g_qrl_cached_sa_w4) {
+      SJ_ABI_RD(uint16_t, sys_addr,
+                SJ_LA_CONN_RM3_OFF_SYS_ADDR_PORT - SJ_LA_CONN_RM3_OFF_SYS_ADDR) == g_qrl_cached_sa_w4) {
     cmask = g_qrl_cached_cmask;
   } else if (g_opt_spawn_c_direct) {
     /* Opt 50D: 8-slot (sa_q0, sa_w4) -> cmask cache synced against the live
-       mClients RB-tree root+count at [nm+0x2f0]+0x360 (verified via 0x202e60). */
+       mClients RB-tree root+count at [nm+SJ_LA_NM_OFF_SESSION]+0x360 (verified via 0x202e60). */
     uint8_t *nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
-    uint8_t *session = nm ? *(uint8_t **)(nm + 0x2f0) : NULL;
-    const void *rb_root = session ? *(void *const *)(session + 0x370) : NULL;
-    uint64_t rb_count = session ? *(const uint64_t *)(session + 0x388) : 0ULL;
+    uint8_t *session = nm ? (*SJ_ABI_PTR(uint8_t *, nm, SJ_LA_NM_OFF_SESSION)) : NULL;
+    const void *rb_root = session ? (*SJ_ABI_PTR(const void *, session, SJ_LA_NETSESS_OFF_CLIENTS_RB_ROOT)) : NULL;
+    uint64_t rb_count = session ? SJ_ABI_RD(uint64_t, session, SJ_LA_NETSESS_OFF_CLIENTS_RB_COUNT) : 0ULL;
     uint64_t sa_q0 = *(const uint64_t *)sys_addr;
-    uint16_t sa_w4 = *(const uint16_t *)((const uint8_t *)sys_addr + 8);
+    uint16_t sa_w4 = SJ_ABI_RD(uint16_t, sys_addr,
+                               SJ_LA_CONN_RM3_OFF_SYS_ADDR_PORT - SJ_LA_CONN_RM3_OFF_SYS_ADDR);
     int hit;
 
     if (!nm || !session)
@@ -1158,7 +1170,7 @@ static uint8_t sj_netcomp_is_vis_cli_hook(void *net_ptr, void *sys_addr)
         sj_cli_cmask_cache_store(&g_cli_cmask_cache, sa_q0, sa_w4, 0, 0ULL);
         return 0;
       }
-      cmask = *(const uint64_t *)((const uint8_t *)client + 0x1b0);
+      cmask = SJ_ABI_RD(uint64_t, client, SJ_LA_NETCLI_OFF_SLOT_MASK);
       sj_cli_cmask_cache_store(&g_cli_cmask_cache, sa_q0, sa_w4, 1, cmask);
     }
   } else {
@@ -1166,11 +1178,11 @@ static uint8_t sj_netcomp_is_vis_cli_hook(void *net_ptr, void *sys_addr)
     void *client = ((nm_find_client_fn)(g_opt_pie + DST_OFF_NM_FIND_CLIENT))(nm, sys_addr);
     if (!client)
       return 0;
-    cmask = *(const uint64_t *)((const uint8_t *)client + 0x1b0);
+    cmask = SJ_ABI_RD(uint64_t, client, SJ_LA_NETCLI_OFF_SLOT_MASK);
   }
 
   /* 3. Fast check of mClientHiddenMask (+0x1c0). */
-  if ((*(const uint64_t *)(net + 0x1c0) & cmask) != 0)
+  if ((SJ_ABI_RD(uint64_t, net, SJ_LA_NETCOMP_OFF_CLI_HIDDEN_MASK) & cmask) != 0)
     return 0;
 
   return ((is_vis_inner_fn)(g_opt_pie + DST_OFF_NETCOMP_IS_VIS_INNER))(
@@ -1200,14 +1212,14 @@ static void sj_query_replica_list_fast(void *conn, void *out_construct,
 
   if (!nm)
     return;
-  rm = *(void **)(nm + 0x250);
+  rm = (*SJ_ABI_PTR(void *, nm, SJ_LA_NM_OFF_REPLICA_MGR));
   if (!rm)
     return;
   client = ((nm_find_client_fn)(g_opt_pie + DST_OFF_NM_FIND_CLIENT))(
-      nm, (uint8_t *)conn + 0x20);
+      nm, SJ_ABI_PTR(uint8_t, conn, SJ_LA_CONN_RM3_OFF_SYS_ADDR));
   if (!client)
     return;
-  cmask = *(const uint64_t *)((const uint8_t *)client + 0x1b0);
+  cmask = SJ_ABI_RD(uint64_t, client, SJ_LA_NETCLI_OFF_SLOT_MASK);
   if (cmask == 0)
     return;
   slot = __builtin_ctzll(cmask);
@@ -1227,15 +1239,15 @@ static void sj_query_replica_list_fast(void *conn, void *out_construct,
 
   int outer_qrl_cache = g_qrl_cache_active;
   if (!outer_qrl_cache) {
-    g_qrl_cached_sa_q0 = *(const uint64_t *)((const uint8_t *)conn + 0x20);
-    g_qrl_cached_sa_w4 = *(const uint16_t *)((const uint8_t *)conn + 0x28);
+    g_qrl_cached_sa_q0 = SJ_ABI_RD(uint64_t, conn, SJ_LA_CONN_RM3_OFF_SYS_ADDR);
+    g_qrl_cached_sa_w4 = SJ_ABI_RD(uint16_t, conn, SJ_LA_CONN_RM3_OFF_SYS_ADDR_PORT);
     g_qrl_cached_cmask = cmask;
     g_qrl_cache_active = 1;
   }
 
-  l_pend = (uint8_t *)rm + 0x08a8 + (size_t)slot * 0x28;
-  l_cons = (uint8_t *)rm + 0x12a8 + (size_t)slot * 0x28;
-  l_alr  = (uint8_t *)rm + 0x1ca8 + (size_t)slot * 0x28;
+  l_pend = SJ_ABI_PTR(uint8_t, rm, SJ_LA_RM_OFF_PENDING_LISTS + (size_t)slot * SJ_LA_RM_SLOT_STRIDE);
+  l_cons = SJ_ABI_PTR(uint8_t, rm, SJ_LA_RM_OFF_CONSTRUCTED_LISTS + (size_t)slot * SJ_LA_RM_SLOT_STRIDE);
+  l_alr  = SJ_ABI_PTR(uint8_t, rm, SJ_LA_RM_OFF_ALREADY_LISTS + (size_t)slot * SJ_LA_RM_SLOT_STRIDE);
   push_out = (qrl_push_out_fn)(g_opt_pie + DST_OFF_QRL_PUSH_OUT);
   file_str = (const char *)(g_opt_pie + DST_OFF_QRL_FILE_STR);
   skip_default_vfn = (void *)(g_opt_pie + DST_OFF_QRL_SKIP_DEFAULT_VFN);
@@ -1247,9 +1259,9 @@ static void sj_query_replica_list_fast(void *conn, void *out_construct,
      count or time cutoff can publish the child in an earlier snapshot,
      before the client can resolve its parent during deserialization. */
   {
-    uint32_t n_pend = *(const uint32_t *)(l_pend + 0x08);
+    uint32_t n_pend = SJ_ABI_RD(uint32_t, l_pend, SJ_LA_OL_OFF_SIZE);
     if (n_pend > 0) {
-      SjOrderedPair *parr = *(SjOrderedPair **)l_pend;
+      SjOrderedPair *parr = (*SJ_ABI_PTR(SjOrderedPair *, l_pend, SJ_LA_OL_OFF_DATA));
       uint8_t  stk_rem[512];
       void    *stk_cons[512];
       void    *stk_alr[64];
@@ -1293,7 +1305,7 @@ static void sj_query_replica_list_fast(void *conn, void *out_construct,
 
         r = parr[i].val;
         vt = *(void *const *const *)r;
-        skip_vfn = vt[0x140 / sizeof(void *)];
+        skip_vfn = vt[SJ_LA_REP3_VTBL_OFF_SKIP / sizeof(void *)];
 
         if (skip_vfn != skip_default_vfn) {
           if (((rep_skip_vfn)skip_vfn)(r) != 0) {
@@ -1304,21 +1316,21 @@ static void sj_query_replica_list_fast(void *conn, void *out_construct,
           vt = *(void *const *const *)r;
         }
 
-        rc = ((rep_qcon_vfn)vt[0x48 / sizeof(void *)])(r, conn, NULL);
+        rc = ((rep_qcon_vfn)vt[SJ_LA_REP3_VTBL_OFF_QCONSTR / sizeof(void *)])(r, conn, NULL);
         if (rc == 0) {
-          SjOrderedPair *carr = *(SjOrderedPair **)l_cons;
-          uint32_t n_c = *(const uint32_t *)(l_cons + 0x08);
+          SjOrderedPair *carr = (*SJ_ABI_PTR(SjOrderedPair *, l_cons, SJ_LA_OL_OFF_DATA));
+          uint32_t n_c = SJ_ABI_RD(uint32_t, l_cons, SJ_LA_OL_OFF_SIZE);
           if (!sj_ol_find_ptr(carr, n_c, r)) {
-            push_out(out_construct, &r, file_str, 0xe7u);
+            push_out(out_construct, &r, file_str, 231u);
             add_cons[n_cons++] = r;
           }
           rem_flags[i] = 1;
           n_rem++;
         } else if (rc == 1) {
-          SjOrderedPair *aarr = *(SjOrderedPair **)l_alr;
-          uint32_t n_a = *(const uint32_t *)(l_alr + 0x08);
+          SjOrderedPair *aarr = (*SJ_ABI_PTR(SjOrderedPair *, l_alr, SJ_LA_OL_OFF_DATA));
+          uint32_t n_a = SJ_ABI_RD(uint32_t, l_alr, SJ_LA_OL_OFF_SIZE);
           if (!sj_ol_find_ptr(aarr, n_a, r))
-            push_out(out_construct, &r, file_str, 0xf2u);
+            push_out(out_construct, &r, file_str, 242u);
           add_alr[n_alr++] = r;
           rem_flags[i] = 1;
           n_rem++;
@@ -1333,11 +1345,11 @@ static void sj_query_replica_list_fast(void *conn, void *out_construct,
       }
 
       if (n_rem > 0) {
-        if (*(SjOrderedPair **)l_pend == parr &&
-            *(const uint32_t *)(l_pend + 0x08) == n_pend) {
-          *(uint32_t *)(l_pend + 0x08) =
-              sj_ol_compact_keep_mask(parr, n_pend, rem_flags);
-          l_pend[0x20] = 0;
+        if ((*SJ_ABI_PTR(SjOrderedPair *, l_pend, SJ_LA_OL_OFF_DATA)) == parr &&
+            SJ_ABI_RD(uint32_t, l_pend, SJ_LA_OL_OFF_SIZE) == n_pend) {
+          SJ_ABI_WR(uint32_t, l_pend, SJ_LA_OL_OFF_SIZE,
+                    sj_ol_compact_keep_mask(parr, n_pend, rem_flags));
+          SJ_ABI_WR(uint8_t, l_pend, SJ_LA_OL_OFF_UNSORTED, 0u);
         } else {
           ol_remove_key_fn ol_rem = (ol_remove_key_fn)(g_opt_pie + DST_OFF_OL_REMOVE_KEY);
           for (i = 0; i < n_pend; i++) {
@@ -1361,9 +1373,9 @@ static void sj_query_replica_list_fast(void *conn, void *out_construct,
 
   /* Phase 2: Constructed -> Destroy (exact match to 0x26f745..0x26f978). */
   {
-    uint32_t n_cons = *(const uint32_t *)(l_cons + 0x08);
+    uint32_t n_cons = SJ_ABI_RD(uint32_t, l_cons, SJ_LA_OL_OFF_SIZE);
     if (n_cons > 0) {
-      SjOrderedPair *carr = *(SjOrderedPair **)l_cons;
+      SjOrderedPair *carr = (*SJ_ABI_PTR(SjOrderedPair *, l_cons, SJ_LA_OL_OFF_DATA));
       uint8_t  stk_rem[512];
       void    *stk_readd[256];
       uint8_t *rem_flags  = stk_rem;
@@ -1387,23 +1399,23 @@ static void sj_query_replica_list_fast(void *conn, void *out_construct,
           void *qdes_vfn;
           if (!r) continue;
           vt = *(void *const *const *)r;
-          qdes_vfn = vt[0x50 / sizeof(void *)];
+          qdes_vfn = vt[SJ_LA_REP3_VTBL_OFF_QDESTR / sizeof(void *)];
           if (qdes_vfn == qdes_default_vfn)
             continue;
           if (((rep_qdes_vfn)qdes_vfn)(r, conn, NULL) == 0) {
-            push_out(out_destroy, &r, file_str, 0x10eu);
+            push_out(out_destroy, &r, file_str, 270u);
             rem_flags[i] = 1;
             n_rem++;
-            if ((*(const uint64_t *)((const uint8_t *)r + 0x190) & slot_bit) == 0)
+            if ((SJ_ABI_RD(uint64_t, r, SJ_LA_REPLICA3_OFF_VIS_MASK) & slot_bit) == 0)
               readd_pend[n_readd++] = r;
           }
         }
         if (n_rem > 0) {
-          if (*(SjOrderedPair **)l_cons == carr &&
-              *(const uint32_t *)(l_cons + 0x08) == n_cons) {
-            *(uint32_t *)(l_cons + 0x08) =
-                sj_ol_compact_keep_mask(carr, n_cons, rem_flags);
-            l_cons[0x20] = 0;
+          if ((*SJ_ABI_PTR(SjOrderedPair *, l_cons, SJ_LA_OL_OFF_DATA)) == carr &&
+              SJ_ABI_RD(uint32_t, l_cons, SJ_LA_OL_OFF_SIZE) == n_cons) {
+            SJ_ABI_WR(uint32_t, l_cons, SJ_LA_OL_OFF_SIZE,
+                      sj_ol_compact_keep_mask(carr, n_cons, rem_flags));
+            SJ_ABI_WR(uint8_t, l_cons, SJ_LA_OL_OFF_UNSORTED, 0u);
           } else {
             ol_remove_key_fn ol_rem = (ol_remove_key_fn)(g_opt_pie + DST_OFF_OL_REMOVE_KEY);
             for (i = 0; i < n_cons; i++) {
@@ -1428,13 +1440,13 @@ static void sj_query_replica_list_fast(void *conn, void *out_construct,
 
 static uint32_t sj_replica_get_ref_idx(const void *replica)
 {
-  return *(const uint32_t *)((const uint8_t *)replica + 0x188);
+  return SJ_ABI_RD(uint32_t, replica, SJ_LA_REPLICA3_OFF_REF_IDX);
 }
 
 /* Opt 45B: Bulk OnLocalReference replacing O(N^2) loop at 0x3104f0.
-   Allocates N LastSerializationResult (0x18B) structs via operator new (0x324080),
-   bulk-merges into [conn+0x30] sorted by *(uint32_t*)(rep+0x188), and bulk-appends
-   into [conn+0x50] in original order. */
+   Allocates N LastSerializationResult (sizeof(SjMockLsr) == 24B) structs via operator new,
+   bulk-merges into constructedReplicas sorted by Replica3::referenceIndex, and bulk-appends
+   into queryToConstructReplicaList in original order. */
 static void sj_conn_bulk_on_local_ref(uint8_t *conn, void *const *new_reps,
                                       uint32_t n_new, void *rm3)
 {
@@ -1446,6 +1458,8 @@ static void sj_conn_bulk_on_local_ref(uint8_t *conn, void *const *new_reps,
   SjMockLsr *stk_lsr[512];
   SjMockLsr **new_lsr = stk_lsr;
   uint32_t i;
+
+  _Static_assert(sizeof(SjMockLsr) == 24, "LastSerializationResult must be 24 bytes");
 
   if (n_new == 0) return;
   if (n_new <= 2u) {
@@ -1466,18 +1480,18 @@ static void sj_conn_bulk_on_local_ref(uint8_t *conn, void *const *new_reps,
   }
 
   for (i = 0; i < n_new; i++) {
-    SjMockLsr *lsr = (SjMockLsr *)op_new(0x18u);
+    SjMockLsr *lsr = (SjMockLsr *)op_new(sizeof(SjMockLsr));
     lsr->replica = new_reps[i];
     lsr->f8 = 0;
     lsr->f10 = 0;
     new_lsr[i] = lsr;
   }
 
-  /* 1. Bulk merge into [conn+0x30] (OrderedList<LastSerializationResult*>). */
+  /* 1. Bulk merge into constructedReplicas (OrderedList<LastSerializationResult*>). */
   {
-    SjMockLsr **old_arr = *(SjMockLsr ***)(conn + 0x30);
-    uint32_t n_old = *(const uint32_t *)(conn + 0x38);
-    uint32_t cap = *(const uint32_t *)(conn + 0x3c);
+    SjMockLsr **old_arr = (*SJ_ABI_PTR(SjMockLsr **, conn, SJ_LA_CONN_RM3_OFF_CONSTR_OL));
+    uint32_t n_old = SJ_ABI_RD(uint32_t, conn, SJ_LA_CONN_RM3_OFF_CONSTR_SIZE);
+    uint32_t cap = SJ_ABI_RD(uint32_t, conn, SJ_LA_CONN_RM3_OFF_CONSTR_CAP);
     uint32_t need = n_old + n_new;
     uint32_t new_cap = (cap > 0u) ? cap : 16u;
     SjMockLsr **merged;
@@ -1498,21 +1512,22 @@ static void sj_conn_bulk_on_local_ref(uint8_t *conn, void *const *new_reps,
       op_del_arr(merged);
       for (i = 0; i < n_new; i++) {
         void *k = new_lsr[i]->replica;
-        ol_ins(conn + 0x30, &k, &new_lsr[i], 1, "RM3", 0xb4du, cmp_fn);
+        ol_ins(SJ_ABI_PTR(uint8_t, conn, SJ_LA_CONN_RM3_OFF_CONSTR_OL),
+               &k, &new_lsr[i], 1, "RM3", 2893u, cmp_fn);
       }
     } else {
       if (old_arr) op_del_arr(old_arr);
-      *(SjMockLsr ***)(conn + 0x30) = merged;
-      *(uint32_t *)(conn + 0x38) = out_n;
-      *(uint32_t *)(conn + 0x3c) = new_cap;
+      SJ_ABI_WR(SjMockLsr **, conn, SJ_LA_CONN_RM3_OFF_CONSTR_OL, merged);
+      SJ_ABI_WR(uint32_t, conn, SJ_LA_CONN_RM3_OFF_CONSTR_SIZE, out_n);
+      SJ_ABI_WR(uint32_t, conn, SJ_LA_CONN_RM3_OFF_CONSTR_CAP, new_cap);
     }
   }
 
-  /* 2. Bulk append into [conn+0x50] (List<LastSerializationResult*>) in exact order. */
+  /* 2. Bulk append into queryToConstructReplicaList in exact order. */
   {
-    SjMockLsr **arr50 = *(SjMockLsr ***)(conn + 0x50);
-    uint32_t n50 = *(const uint32_t *)(conn + 0x58);
-    uint32_t cap50 = *(const uint32_t *)(conn + 0x5c);
+    SjMockLsr **arr50 = (*SJ_ABI_PTR(SjMockLsr **, conn, SJ_LA_CONN_RM3_OFF_QUERY_LIST));
+    uint32_t n50 = SJ_ABI_RD(uint32_t, conn, SJ_LA_CONN_RM3_OFF_QUERY_SIZE);
+    uint32_t cap50 = SJ_ABI_RD(uint32_t, conn, SJ_LA_CONN_RM3_OFF_QUERY_CAP);
     uint32_t need50 = n50 + n_new;
     if (need50 > cap50) {
       uint32_t new_cap50 = (cap50 > 0u) ? cap50 : 16u;
@@ -1524,11 +1539,11 @@ static void sj_conn_bulk_on_local_ref(uint8_t *conn, void *const *new_reps,
         memcpy(narr, arr50, (size_t)n50 * sizeof(SjMockLsr *));
       if (arr50) op_del_arr(arr50);
       arr50 = narr;
-      *(SjMockLsr ***)(conn + 0x50) = arr50;
-      *(uint32_t *)(conn + 0x5c) = new_cap50;
+      SJ_ABI_WR(SjMockLsr **, conn, SJ_LA_CONN_RM3_OFF_QUERY_LIST, arr50);
+      SJ_ABI_WR(uint32_t, conn, SJ_LA_CONN_RM3_OFF_QUERY_CAP, new_cap50);
     }
     memcpy(arr50 + n50, new_lsr, (size_t)n_new * sizeof(SjMockLsr *));
-    *(uint32_t *)(conn + 0x58) = need50;
+    SJ_ABI_WR(uint32_t, conn, SJ_LA_CONN_RM3_OFF_QUERY_SIZE, need50);
   }
 
   if (new_lsr != stk_lsr)
@@ -1550,7 +1565,7 @@ static void sj_autoconstruct_by_query_hook(void *conn_ptr, void *rm3_ptr,
   uint8_t *conn = (uint8_t *)conn_ptr;
   uint8_t *rm3 = (uint8_t *)rm3_ptr;
   void *const *vtbl = *(void *const *const *)conn;
-  void *qcm_fn = vtbl[0x50 / sizeof(void *)];
+  void *qcm_fn = vtbl[SJ_LA_CONN_RM3_VTBL_OFF_QCM / sizeof(void *)];
   int mode = 1;
 
   if (qcm_fn != (void *)(g_opt_pie + DST_OFF_RM3_QCM_DEFAULT))
@@ -1564,71 +1579,76 @@ static void sj_autoconstruct_by_query_hook(void *conn_ptr, void *rm3_ptr,
 
   {
     op_del_arr_fn op_del_arr = (op_del_arr_fn)(g_opt_pie + DST_OFF_OP_DEL_ARR);
-    void *qrl_fn = vtbl[0x58 / sizeof(void *)];
+    void *qrl_fn = vtbl[SJ_LA_CONN_RM3_VTBL_OFF_QRL / sizeof(void *)];
     uint8_t *nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
     int set_cache = 0;
 
     /* 45A: Hoist FindClient cmask cache across BOTH QueryReplicaList & SendConstruction. */
     if (nm) {
       void *client = ((nm_find_client_fn)(g_opt_pie + DST_OFF_NM_FIND_CLIENT))(
-          nm, conn + 0x20);
+          nm, SJ_ABI_PTR(uint8_t, conn, SJ_LA_CONN_RM3_OFF_SYS_ADDR));
       if (client) {
-        g_qrl_cached_sa_q0 = *(const uint64_t *)(conn + 0x20);
-        g_qrl_cached_sa_w4 = *(const uint16_t *)(conn + 0x28);
-        g_qrl_cached_cmask = *(const uint64_t *)((const uint8_t *)client + 0x1b0);
+        g_qrl_cached_sa_q0 = SJ_ABI_RD(uint64_t, conn, SJ_LA_CONN_RM3_OFF_SYS_ADDR);
+        g_qrl_cached_sa_w4 = SJ_ABI_RD(uint16_t, conn, SJ_LA_CONN_RM3_OFF_SYS_ADDR_PORT);
+        g_qrl_cached_cmask = SJ_ABI_RD(uint64_t, client, SJ_LA_NETCLI_OFF_SLOT_MASK);
         g_qrl_cache_active = 1;
         set_cache = 1;
       }
     }
 
-    /* Clear newReplicas ([conn+0x70]) and destroyReplicas ([conn+0x80]), exact match 0x3103ff..0x310464. */
-    if (*(uint32_t *)(conn + 0x7c) != 0) {
-      void *p = *(void **)(conn + 0x70);
+    /* Clear newReplicas and destroyReplicas, exact match 0x3103ff..0x310464. */
+    if (SJ_ABI_RD(uint32_t, conn, SJ_LA_CONN_RM3_OFF_NEW_CAP) != 0u) {
+      void *p = (*SJ_ABI_PTR(void *, conn, SJ_LA_CONN_RM3_OFF_NEW_REPS));
       if (p) op_del_arr(p);
-      *(void **)(conn + 0x70) = NULL;
-      *(uint64_t *)(conn + 0x78) = 0;
+      SJ_ABI_WR(void *, conn, SJ_LA_CONN_RM3_OFF_NEW_REPS, NULL);
+      SJ_ABI_WR(uint64_t, conn, SJ_LA_CONN_RM3_OFF_NEW_SIZE, 0ULL);
     }
-    if (*(uint32_t *)(conn + 0x8c) != 0) {
-      void *p = *(void **)(conn + 0x80);
+    if (SJ_ABI_RD(uint32_t, conn, SJ_LA_CONN_RM3_OFF_DES_CAP) != 0u) {
+      void *p = (*SJ_ABI_PTR(void *, conn, SJ_LA_CONN_RM3_OFF_DES_REPS));
       if (p) op_del_arr(p);
-      *(void **)(conn + 0x80) = NULL;
-      *(uint64_t *)(conn + 0x88) = 0;
+      SJ_ABI_WR(void *, conn, SJ_LA_CONN_RM3_OFF_DES_REPS, NULL);
+      SJ_ABI_WR(uint64_t, conn, SJ_LA_CONN_RM3_OFF_DES_SIZE, 0ULL);
     }
 
     if (qrl_fn != (void *)(g_opt_pie + DST_OFF_RM3_QRL_DEFAULT))
-      ((qrl_vfn)qrl_fn)(conn, conn + 0x70, conn + 0x80);
+      ((qrl_vfn)qrl_fn)(conn,
+                        SJ_ABI_PTR(uint8_t, conn, SJ_LA_CONN_RM3_OFF_NEW_REPS),
+                        SJ_ABI_PTR(uint8_t, conn, SJ_LA_CONN_RM3_OFF_DES_REPS));
 
-    /* 45B: Bulk OnLocalReference into [conn+0x30] and [conn+0x50]. */
+    /* 45B: Bulk OnLocalReference into constructedReplicas and queryToConstructReplicaList. */
     {
-      uint32_t n_new = *(const uint32_t *)(conn + 0x78);
+      uint32_t n_new = SJ_ABI_RD(uint32_t, conn, SJ_LA_CONN_RM3_OFF_NEW_SIZE);
       if (n_new > 0)
-        sj_conn_bulk_on_local_ref(conn, *(void *const **)(conn + 0x70), n_new, rm3);
+        sj_conn_bulk_on_local_ref(conn,
+                                  (*SJ_ABI_PTR(void *const *, conn, SJ_LA_CONN_RM3_OFF_NEW_REPS)),
+                                  n_new, rm3);
     }
 
-    /* Process destroyReplicas removals from [conn+0x30] and [conn+0x50] (exact match 0x31050e..0x3105c9). */
+    /* Process destroyReplicas removals (exact match 0x31050e..0x3105c9). */
     {
-      uint32_t n_des = *(const uint32_t *)(conn + 0x88);
+      uint32_t n_des = SJ_ABI_RD(uint32_t, conn, SJ_LA_CONN_RM3_OFF_DES_SIZE);
       if (n_des > 0) {
         ol_get_idx_fn get_idx = (ol_get_idx_fn)(g_opt_pie + DST_OFF_RM3_OL_GET_IDX);
         ol_rem_at_fn rem_at = (ol_rem_at_fn)(g_opt_pie + DST_OFF_RM3_OL_REMOVE_AT);
         void *cmp_fn = (void *)(g_opt_pie + DST_OFF_RM3_CMP_REF_IDX);
         uint32_t i;
-        for (i = 0; i < *(const uint32_t *)(conn + 0x88); i++) {
-          void **des_arr = *(void ***)(conn + 0x80);
+        for (i = 0; i < SJ_ABI_RD(uint32_t, conn, SJ_LA_CONN_RM3_OFF_DES_SIZE); i++) {
+          void **des_arr = (*SJ_ABI_PTR(void **, conn, SJ_LA_CONN_RM3_OFF_DES_REPS));
           uint8_t exists = 0;
-          uint32_t idx = get_idx(conn + 0x30, &des_arr[i], &exists, cmp_fn);
+          uint32_t idx = get_idx(SJ_ABI_PTR(uint8_t, conn, SJ_LA_CONN_RM3_OFF_CONSTR_OL),
+                                 &des_arr[i], &exists, cmp_fn);
           if (exists) {
-            if (idx < *(const uint32_t *)(conn + 0x38))
-              rem_at(conn + 0x30, idx);
+            if (idx < SJ_ABI_RD(uint32_t, conn, SJ_LA_CONN_RM3_OFF_CONSTR_SIZE))
+              rem_at(SJ_ABI_PTR(uint8_t, conn, SJ_LA_CONN_RM3_OFF_CONSTR_OL), idx);
             {
-              uint32_t n50 = *(const uint32_t *)(conn + 0x58);
+              uint32_t n50 = SJ_ABI_RD(uint32_t, conn, SJ_LA_CONN_RM3_OFF_QUERY_SIZE);
               if (n50 > 0) {
-                void *target = (*(void ***)(conn + 0x80))[i];
-                SjMockLsr **arr50 = *(SjMockLsr ***)(conn + 0x50);
+                void *target = (*SJ_ABI_PTR(void **, conn, SJ_LA_CONN_RM3_OFF_DES_REPS))[i];
+                SjMockLsr **arr50 = (*SJ_ABI_PTR(SjMockLsr **, conn, SJ_LA_CONN_RM3_OFF_QUERY_LIST));
                 uint32_t j;
                 for (j = 0; j < n50; j++) {
                   if (arr50[j]->replica == target) {
-                    rem_at(conn + 0x50, j);
+                    rem_at(SJ_ABI_PTR(uint8_t, conn, SJ_LA_CONN_RM3_OFF_QUERY_LIST), j);
                     break;
                   }
                 }
@@ -1639,13 +1659,15 @@ static void sj_autoconstruct_by_query_hook(void *conn_ptr, void *rm3_ptr,
       }
     }
 
-    /* Call SendConstruction (vtbl+0x78) while g_qrl_cache_active == 1! */
+    /* Call SendConstruction while g_qrl_cache_active == 1! */
     vtbl = *(void *const *const *)conn;
-    ((send_constr_vfn)vtbl[0x78 / sizeof(void *)])(
-        conn, conn + 0x70, conn + 0x80,
-        *(const uint64_t *)(rm3 + 0x18),
-        *(const uint64_t *)(rm3 + 0x20),
-        *(const uint64_t *)(rm3 + 0x08),
+    ((send_constr_vfn)vtbl[SJ_LA_CONN_RM3_VTBL_OFF_SEND_CONSTR / sizeof(void *)])(
+        conn,
+        SJ_ABI_PTR(uint8_t, conn, SJ_LA_CONN_RM3_OFF_NEW_REPS),
+        SJ_ABI_PTR(uint8_t, conn, SJ_LA_CONN_RM3_OFF_DES_REPS),
+        SJ_ABI_RD(uint64_t, rm3, SJ_LA_RM3_OFF_SEND_PARAM1),
+        SJ_ABI_RD(uint64_t, rm3, SJ_LA_RM3_OFF_SEND_PARAM2),
+        SJ_ABI_RD(uint64_t, rm3, SJ_LA_RM3_OFF_SEND_PARAM0),
         (uint8_t)send_ts, rm3, cur_time);
 
     if (set_cache)
@@ -1703,11 +1725,11 @@ static void sj_query_replica_list_hook(void *conn, void *out_construct,
   if (g_opt_vismask_on) {
     uint8_t *nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
     if (nm) {
-      void *rm = *(void **)(nm + 0x250);
+      void *rm = (*SJ_ABI_PTR(void *, nm, SJ_LA_NM_OFF_REPLICA_MGR));
       nm_find_client_fn find_cli = (nm_find_client_fn)(g_opt_pie + DST_OFF_NM_FIND_CLIENT);
-      void *client = find_cli(nm, (uint8_t *)conn + 0x20);
+      void *client = find_cli(nm, SJ_ABI_PTR(uint8_t, conn, SJ_LA_CONN_RM3_OFF_SYS_ADDR));
       if (client && rm) {
-        uint64_t cmask = *(const uint64_t *)((const uint8_t *)client + 0x1b0);
+        uint64_t cmask = SJ_ABI_RD(uint64_t, client, SJ_LA_NETCLI_OFF_SLOT_MASK);
         if (cmask != 0) {
           int slot = __builtin_ctzll(cmask);
           if (rm != g_rm_ptr) {
@@ -1751,8 +1773,8 @@ static int install_opt_vismask(void)
   if (!opt_verify_bytes(DST_OFF_RM_REM_ALL, p_remall, sizeof(p_remall), "rm_remove_all") ||
       !opt_verify_bytes(DST_OFF_RM_UPDATE_VIS, p_vis, sizeof(p_vis), "rm_update_vis") ||
       !opt_verify_bytes(DST_OFF_RM_RESET_SLOTS, p_reset, sizeof(p_reset), "rm_reset_slots") ||
-      !opt_verify_vtable_slot(DST_OFF_RM_VTBL + 0x00, DST_OFF_RM_DTOR, "rm_dtor") ||
-      !opt_verify_vtable_slot(DST_OFF_RM_VTBL + 0x08, DST_OFF_RM_DEL_DTOR, "rm_del_dtor"))
+      !opt_verify_vtable_slot(DST_OFF_RM_VTBL + SJ_LA_VTBL_OFF_DTOR, DST_OFF_RM_DTOR, "rm_dtor") ||
+      !opt_verify_vtable_slot(DST_OFF_RM_VTBL + SJ_LA_VTBL_OFF_DEL_DTOR, DST_OFF_RM_DEL_DTOR, "rm_del_dtor"))
     return 0;
 
   void *orig_qrl = NULL;
@@ -1770,9 +1792,9 @@ static int install_opt_vismask(void)
                            (void *)sj_rm_update_vis_mask, "rm_update_vis") &&
         opt_install_dropin(DST_OFF_RM_RESET_SLOTS, p_reset, sizeof(p_reset),
                            (void *)sj_rm_reset_client_slots, "rm_reset_slots") &&
-        opt_patch_vtable_slot(DST_OFF_RM_VTBL + 0x00, DST_OFF_RM_DTOR,
+        opt_patch_vtable_slot(DST_OFF_RM_VTBL + SJ_LA_VTBL_OFF_DTOR, DST_OFF_RM_DTOR,
                               (void *)sj_rm_dtor_hook, &old_d0, "rm_dtor") &&
-        opt_patch_vtable_slot(DST_OFF_RM_VTBL + 0x08, DST_OFF_RM_DEL_DTOR,
+        opt_patch_vtable_slot(DST_OFF_RM_VTBL + SJ_LA_VTBL_OFF_DEL_DTOR, DST_OFF_RM_DEL_DTOR,
                               (void *)sj_rm_del_dtor_hook, &old_d1, "rm_del_dtor")) {
       g_orig_rm_dtor = (rm_dtor_fn)old_d0;
       g_orig_rm_del_dtor = (rm_dtor_fn)old_d1;

@@ -86,7 +86,7 @@ SJ_OPT_API void *sj_ent_dense_pad_get_r34(const uint8_t *ent,
   uint32_t idx;
   if (!ent || !dense)
     return NULL;
-  idx = *(const uint32_t *)(ent + 0x1fc);
+  idx = SJ_ABI_RD(uint32_t, ent, SJ_LA_ENT_OFF_SJ_PAD_IDX);
   if (idx == 0u || idx > dense_used)
     return NULL;
   {
@@ -109,7 +109,7 @@ SJ_OPT_API int sj_rm_gen_stamp_is_present_r34(const uint8_t *replica,
 {
   if (!replica || cur_gen == 0u)
     return 0;
-  return (*(const uint32_t *)(replica + 0x18c) == cur_gen) ? 1 : 0;
+  return (SJ_ABI_RD(uint32_t, replica, SJ_LA_REPLICA3_OFF_SJ_PAD_GEN) == cur_gen) ? 1 : 0;
 }
 
 SJ_OPT_API uint32_t sj_gcstr_hash_cache_lookup_r34(SjGcstrHashSlotR34 *cache,
@@ -215,7 +215,7 @@ SJ_OPT_API uint32_t sj_rm3_preser_drain_r34(SjRm3PreSerDirtyR34 *st,
     for (i = 0u; i < st->cnt; i++) {
       uint8_t *r = (uint8_t *)st->items[i];
       if (r) {
-        r[0x178] = 0u;
+        SJ_ABI_WR(uint8_t, r, SJ_LA_REPLICA3_OFF_PRESER_DIRTY, 0u);
         cleared++;
       }
     }
@@ -223,7 +223,7 @@ SJ_OPT_API uint32_t sj_rm3_preser_drain_r34(SjRm3PreSerDirtyR34 *st,
     for (i = 0u; i < all_cnt; i++) {
       uint8_t *r = (uint8_t *)all_reps[i];
       if (r) {
-        r[0x178] = 0u;
+        SJ_ABI_WR(uint8_t, r, SJ_LA_REPLICA3_OFF_PRESER_DIRTY, 0u);
         cleared++;
       }
     }
@@ -303,7 +303,7 @@ SJ_OPT_API void *sj_anim_find_build_lookup(const uint8_t *beg, const uint8_t *en
   if (out_found) *out_found = 0;
   if (!beg || !end || end <= beg)
     return NULL;
-  n = (size_t)(end - beg) / 24u;
+  n = (size_t)(end - beg) / (size_t)SJ_LA_ANIM_BUILD_ENTRY_SIZE;
   if (n == 0u)
     return NULL;
 
@@ -312,10 +312,10 @@ SJ_OPT_API void *sj_anim_find_build_lookup(const uint8_t *beg, const uint8_t *en
     slot = (hash * 2654435761u) & SJ_BUILD_IDX_CACHE_MASK;
     idx = cache->idx[slot];
     if ((size_t)idx < n) {
-      const uint8_t *e = beg + (size_t)idx * 24u;
+      const uint8_t *e = beg + (size_t)idx * (size_t)SJ_LA_ANIM_BUILD_ENTRY_SIZE;
       if (*(const uint32_t *)e == hash) {
         if (out_found) *out_found = 1;
-        return *(void *const *)(e + 16u);
+        return (*SJ_ABI_PTR(void *, e, SJ_LA_ANIM_BUILD_OFF_PTR));
       }
     }
   }
@@ -324,19 +324,19 @@ SJ_OPT_API void *sj_anim_find_build_lookup(const uint8_t *beg, const uint8_t *en
   hi = n;
   while (lo < hi) {
     size_t mid = lo + ((hi - lo) >> 1);
-    uint32_t kh = *(const uint32_t *)(beg + mid * 24u);
+    uint32_t kh = *(const uint32_t *)(beg + mid * (size_t)SJ_LA_ANIM_BUILD_ENTRY_SIZE);
     if (kh < hash)
       lo = mid + 1u;
     else
       hi = mid;
   }
   if (lo < n) {
-    const uint8_t *e = beg + lo * 24u;
+    const uint8_t *e = beg + lo * (size_t)SJ_LA_ANIM_BUILD_ENTRY_SIZE;
     if (*(const uint32_t *)e == hash) {
       if (cache)
         cache->idx[slot] = (uint32_t)lo;
       if (out_found) *out_found = 1;
-      return *(void *const *)(e + 16u);
+      return (*SJ_ABI_PTR(void *, e, SJ_LA_ANIM_BUILD_OFF_PTR));
     }
   }
   return NULL;
@@ -363,7 +363,7 @@ SJ_OPT_API void *sj_anim_find_anim_lookup(const uint8_t *banks_beg,
   if (out_found) *out_found = 0;
   if (facing > 8u || !banks_beg || !banks_end || banks_end <= banks_beg)
     return NULL;
-  nb = (size_t)(banks_end - banks_beg) / 40u;
+  nb = (size_t)(banks_end - banks_beg) / (size_t)SJ_LA_ANIM_BANK_ENTRY_SIZE;
   if (nb == 0u)
     return NULL;
 
@@ -371,18 +371,18 @@ SJ_OPT_API void *sj_anim_find_anim_lookup(const uint8_t *banks_beg,
     slot = ((bank_hash * 2654435761u) ^ (anim_hash * 2246822519u)) & SJ_ANIM_IDX_CACHE_MASK;
     bi = (size_t)cache->bank_idx[slot];
     if (bi < nb) {
-      const uint8_t *cand_b = banks_beg + bi * 40u;
+      const uint8_t *cand_b = banks_beg + bi * (size_t)SJ_LA_ANIM_BANK_ENTRY_SIZE;
       if (*(const uint32_t *)cand_b == bank_hash) {
         be = cand_b;
-        ab = *(const uint8_t *const *)(be + 0x10u);
-        ae = *(const uint8_t *const *)(be + 0x18u);
-        na = (ab && ae > ab) ? (size_t)(ae - ab) / 80u : 0u;
+        ab = (*SJ_ABI_PTR(const uint8_t *, be, SJ_LA_ANIM_BANK_OFF_ANIMS_BEGIN));
+        ae = (*SJ_ABI_PTR(const uint8_t *, be, SJ_LA_ANIM_BANK_OFF_ANIMS_END));
+        na = (ab && ae > ab) ? (size_t)(ae - ab) / (size_t)SJ_LA_ANIM_DEF_ENTRY_SIZE : 0u;
         ai = (size_t)cache->anim_idx[slot];
         if (ai < na) {
-          const uint8_t *an = ab + ai * 80u;
+          const uint8_t *an = ab + ai * (size_t)SJ_LA_ANIM_DEF_ENTRY_SIZE;
           if (*(const uint32_t *)an == anim_hash) {
             if (out_found) *out_found = 1;
-            return *(void *const *)(an + k_facing_off[facing]);
+            return (*SJ_ABI_PTR(void *, an, k_facing_off[facing]));
           }
         }
       }
@@ -394,28 +394,28 @@ SJ_OPT_API void *sj_anim_find_anim_lookup(const uint8_t *banks_beg,
     hi = nb;
     while (lo < hi) {
       size_t mid = lo + ((hi - lo) >> 1);
-      uint32_t kh = *(const uint32_t *)(banks_beg + mid * 40u);
+      uint32_t kh = *(const uint32_t *)(banks_beg + mid * (size_t)SJ_LA_ANIM_BANK_ENTRY_SIZE);
       if (kh < bank_hash)
         lo = mid + 1u;
       else
         hi = mid;
     }
-    if (lo >= nb || *(const uint32_t *)(banks_beg + lo * 40u) != bank_hash)
+    if (lo >= nb || *(const uint32_t *)(banks_beg + lo * (size_t)SJ_LA_ANIM_BANK_ENTRY_SIZE) != bank_hash)
       return NULL;
     bi = lo;
-    be = banks_beg + bi * 40u;
+    be = banks_beg + bi * (size_t)SJ_LA_ANIM_BANK_ENTRY_SIZE;
   }
 
-  ab = *(const uint8_t *const *)(be + 0x10u);
-  ae = *(const uint8_t *const *)(be + 0x18u);
+  ab = (*SJ_ABI_PTR(const uint8_t *, be, SJ_LA_ANIM_BANK_OFF_ANIMS_BEGIN));
+  ae = (*SJ_ABI_PTR(const uint8_t *, be, SJ_LA_ANIM_BANK_OFF_ANIMS_END));
   if (!ab || !ae || ae <= ab)
     return NULL;
-  na = (size_t)(ae - ab) / 80u;
+  na = (size_t)(ae - ab) / (size_t)SJ_LA_ANIM_DEF_ENTRY_SIZE;
   lo = 0u;
   hi = na;
   while (lo < hi) {
     size_t mid = lo + ((hi - lo) >> 1);
-    uint32_t kh = *(const uint32_t *)(ab + mid * 80u);
+    uint32_t kh = *(const uint32_t *)(ab + mid * (size_t)SJ_LA_ANIM_DEF_ENTRY_SIZE);
     if (kh < anim_hash)
       lo = mid + 1u;
     else
@@ -424,7 +424,7 @@ SJ_OPT_API void *sj_anim_find_anim_lookup(const uint8_t *banks_beg,
   if (lo >= na)
     return NULL;
   {
-    const uint8_t *an = ab + lo * 80u;
+    const uint8_t *an = ab + lo * (size_t)SJ_LA_ANIM_DEF_ENTRY_SIZE;
     if (*(const uint32_t *)an != anim_hash)
       return NULL;
     if (cache) {
@@ -432,7 +432,7 @@ SJ_OPT_API void *sj_anim_find_anim_lookup(const uint8_t *banks_beg,
       cache->anim_idx[slot] = (uint32_t)lo;
     }
     if (out_found) *out_found = 1;
-    return *(void *const *)(an + k_facing_off[facing]);
+    return (*SJ_ABI_PTR(void *, an, k_facing_off[facing]));
   }
 }
 
@@ -676,20 +676,24 @@ SJ_OPT_API int sj_luna_resolve_mfunc(uintptr_t mfunc_raw, intptr_t adj,
 SJ_OPT_API int sj_ent_set_prefab_sso_fast(uint8_t *ent, const char *name,
                                           uint32_t hash)
 {
+  SjGccSsoStr *prefab_str;
+  SjDstHashedString *prefab_hs;
   size_t len;
   if (!ent || !name)
     return 0;
-  if (*(uint8_t *const *)(ent + 0x30) != (ent + 0x40))
+  prefab_str = SJ_ABI_PTR(SjGccSsoStr, ent, SJ_ENT_OFF_PREFAB_STR);
+  if (prefab_str->data != prefab_str->u.local_buf)
     return 0; /* Already heap-allocated std::string -> let stock handle it */
   len = 0u;
   while (len <= 15u && name[len] != '\0')
     len++;
   if (len > 15u)
     return 0; /* Exceeds 15-byte SSO capacity -> let stock allocate */
-  memcpy(ent + 0x40, name, len + 1u);
-  *(uint64_t *)(ent + 0x38) = (uint64_t)len;
-  *(uint32_t *)(ent + 0x50) = hash;
-  *(uint64_t *)(ent + 0x58) = 0u;
+  memcpy(prefab_str->u.local_buf, name, len + 1u);
+  prefab_str->len = len;
+  prefab_hs = SJ_ABI_PTR(SjDstHashedString, ent, SJ_ENT_OFF_PREFAB_HASH);
+  prefab_hs->hash = hash;
+  prefab_hs->str = NULL;
   return 1;
 }
 
@@ -730,92 +734,105 @@ SJ_OPT_API int sj_netcomp_comp_postser_inline_r24(uint8_t *comp,
   vtbl = *(void *const *const *)comp;
   if (!vtbl)
     return 0;
-  if (vtbl[0x88 / sizeof(void *)] == (void *)(pie_base + DST_OFF_COMP_GETNET_NULL))
+  if (vtbl[SJ_LA_COMP_VTBL_OFF_AS_NET / sizeof(void *)] == (void *)(pie_base + DST_OFF_COMP_GETNET_NULL))
     return 1;
   if ((uintptr_t)vtbl < pie_base)
     return 0;
   v_rva = (uintptr_t)vtbl - pie_base;
   if (v_rva == DST_OFF_VTBL_COMP_TRANSFORM) {
-    /* 0x14e950: inline when p30 == NULL; otherwise stock calls 0xc8a40(p30). */
+    /* 0x14e950: inline when follower_comp == NULL; otherwise stock calls 0xc8a40(follower). */
     uint16_t d;
-    if (*(void *const *)(comp + 0x30) != NULL)
+    if ((*SJ_ABI_PTR(void *, comp, SJ_TR_OFF_FOLLOWER_COMP)) != NULL)
       return 0;
-    d = *(const uint16_t *)(comp + 0x1ba);
+    d = SJ_ABI_RD(uint16_t, comp, SJ_TR_OFF_DIRTY_REP_FLAGS);
     if (d != 0u) {
-      *(uint16_t *)(comp + 0x1b8) |= (uint16_t)(d & 0xef9fu);
-      *(uint16_t *)(comp + 0x1ba) = 0u;
+      SJ_ABI_WR(uint16_t, comp, SJ_TR_OFF_PRIOR_REP_FLAGS,
+                (uint16_t)(SJ_ABI_RD(uint16_t, comp, SJ_TR_OFF_PRIOR_REP_FLAGS) | (uint16_t)(d & 0xef9fu)));
+      SJ_ABI_WR(uint16_t, comp, SJ_TR_OFF_DIRTY_REP_FLAGS, 0u);
     }
     return 1;
   }
   if (v_rva == DST_OFF_VTBL_COMP_ANIMSTATE) {
-    /* 0x0af6c0: exact bitwise update of +0x9c and clear of +0xa0. */
-    uint32_t d = *(const uint32_t *)(comp + 0xa0);
-    uint32_t s = *(const uint32_t *)(comp + 0x9c);
+    /* 0x0af6c0: exact bitwise update of prior_rep_flags and clear of dirty_rep_flags. */
+    uint32_t d = SJ_ABI_RD(uint32_t, comp, SJ_ANIM_OFF_DIRTY_REP_FLAGS);
+    uint32_t s = SJ_ABI_RD(uint32_t, comp, SJ_ANIM_OFF_PRIOR_REP_FLAGS);
     uint32_t r = ((d & 0x9efeffdfu) | s) ^ (d & 0x61010020u);
-    if ((r & 4u) == 0u && comp[0x99] == 0u && *(const uint32_t *)(comp + 0x90) != 2u)
+    if ((r & 4u) == 0u &&
+        SJ_ABI_RD(uint8_t, comp, SJ_ANIM_OFF_PAUSED) == 0u &&
+        SJ_ABI_RD(uint32_t, comp, SJ_ANIM_OFF_PLAY_MODE) != 2u)
       r |= 4u;
-    *(uint32_t *)(comp + 0x9c) = r;
-    *(uint32_t *)(comp + 0xa0) = 0u;
+    SJ_ABI_WR(uint32_t, comp, SJ_ANIM_OFF_PRIOR_REP_FLAGS, r);
+    SJ_ABI_WR(uint32_t, comp, SJ_ANIM_OFF_DIRTY_REP_FLAGS, 0u);
     return 1;
   }
   if (v_rva == DST_OFF_VTBL_COMP_PHYSICS) {
     /* 0x1281f0 */
-    uint16_t d = *(const uint16_t *)(comp + SJ_PHYS_LIN_OFF_DIRTY_REP_FLAGS);
+    uint16_t d = SJ_ABI_RD(uint16_t, comp, SJ_PHYS_OFF_DIRTY_REP_FLAGS);
     if (d != 0u) {
-      uint16_t s = *(const uint16_t *)(comp + SJ_PHYS_LIN_OFF_PRIOR_REP_FLAGS);
-      *(uint16_t *)(comp + SJ_PHYS_LIN_OFF_PRIOR_REP_FLAGS) = (uint16_t)(((d & 0xfbfcu) | s) ^ (d & 0x0403u));
-      *(uint16_t *)(comp + SJ_PHYS_LIN_OFF_DIRTY_REP_FLAGS) = 0u;
+      uint16_t s = SJ_ABI_RD(uint16_t, comp, SJ_PHYS_OFF_PRIOR_REP_FLAGS);
+      SJ_ABI_WR(uint16_t, comp, SJ_PHYS_OFF_PRIOR_REP_FLAGS,
+                (uint16_t)(((d & 0xfbfcu) | s) ^ (d & 0x0403u)));
+      SJ_ABI_WR(uint16_t, comp, SJ_PHYS_OFF_DIRTY_REP_FLAGS, 0u);
     }
     return 1;
   }
   if (v_rva == DST_OFF_VTBL_COMP_SOUNDEMITTER) {
     /* 0x0ec040 */
-    uint8_t d = comp[0x83];
+    uint8_t d = SJ_ABI_RD(uint8_t, comp, SJ_SOUND_OFF_DIRTY_REP_FLAGS);
     if (d != 0u) {
-      comp[0x83] = 0u;
-      comp[0x82] ^= (uint8_t)(d & 0x02u);
+      SJ_ABI_WR(uint8_t, comp, SJ_SOUND_OFF_DIRTY_REP_FLAGS, 0u);
+      SJ_ABI_WR(uint8_t, comp, SJ_SOUND_OFF_PRIOR_REP_FLAGS,
+                (uint8_t)(SJ_ABI_RD(uint8_t, comp, SJ_SOUND_OFF_PRIOR_REP_FLAGS) ^ (uint8_t)(d & 0x02u)));
     }
     return 1;
   }
   if (v_rva == DST_OFF_VTBL_COMP_DYNSHADOW) {
     /* 0x147970 */
-    uint8_t d = comp[0x2a];
+    uint8_t d = SJ_ABI_RD(uint8_t, comp, SJ_LA_DYNSHADOW_OFF_DIRTY_REP_FLAGS);
     if (d != 0u) {
-      comp[0x2a] = 0u;
-      comp[0x29] = (uint8_t)(((d & 0xfeu) | comp[0x29]) ^ (d & 0x01u));
+      uint8_t s = SJ_ABI_RD(uint8_t, comp, SJ_LA_DYNSHADOW_OFF_PRIOR_REP_FLAGS);
+      SJ_ABI_WR(uint8_t, comp, SJ_LA_DYNSHADOW_OFF_DIRTY_REP_FLAGS, 0u);
+      SJ_ABI_WR(uint8_t, comp, SJ_LA_DYNSHADOW_OFF_PRIOR_REP_FLAGS,
+                (uint8_t)(((d & 0xfeu) | s) ^ (d & 0x01u)));
     }
     return 1;
   }
   if (v_rva == DST_OFF_VTBL_COMP_MINIMAP) {
     /* 0x0dc870 */
-    uint8_t d = comp[0x3a];
+    uint8_t d = SJ_ABI_RD(uint8_t, comp, SJ_MINIMAP_OFF_DIRTY_REP_FLAGS);
     if (d != 0u) {
-      comp[0x3a] = 0u;
-      comp[0x39] = (uint8_t)(((d & 0xfcu) | comp[0x39]) ^ (d & 0x03u));
+      uint8_t s = SJ_ABI_RD(uint8_t, comp, SJ_MINIMAP_OFF_PRIOR_REP_FLAGS);
+      SJ_ABI_WR(uint8_t, comp, SJ_MINIMAP_OFF_DIRTY_REP_FLAGS, 0u);
+      SJ_ABI_WR(uint8_t, comp, SJ_MINIMAP_OFF_PRIOR_REP_FLAGS,
+                (uint8_t)(((d & 0xfcu) | s) ^ (d & 0x03u)));
     }
     return 1;
   }
   if (v_rva == DST_OFF_VTBL_COMP_LIGHT) {
     /* 0x13f710 */
-    uint8_t d = comp[0x38];
+    uint8_t d = SJ_ABI_RD(uint8_t, comp, SJ_LIGHT_OFF_DIRTY_REP_FLAGS);
     if (d != 0u) {
-      comp[0x38] = 0u;
-      comp[0x37] = (uint8_t)(((d & 0xbcu) | comp[0x37]) ^ (d & 0x43u));
+      uint8_t s = SJ_ABI_RD(uint8_t, comp, SJ_LIGHT_OFF_PRIOR_REP_FLAGS);
+      SJ_ABI_WR(uint8_t, comp, SJ_LIGHT_OFF_DIRTY_REP_FLAGS, 0u);
+      SJ_ABI_WR(uint8_t, comp, SJ_LIGHT_OFF_PRIOR_REP_FLAGS,
+                (uint8_t)(((d & 0xbcu) | s) ^ (d & 0x43u)));
     }
     return 1;
   }
   if (v_rva == DST_OFF_VTBL_COMP_NET7148) {
     /* 0x0cb4f0 */
-    uint8_t d = comp[0x4d];
+    uint8_t d = SJ_ABI_RD(uint8_t, comp, SJ_LA_NET7148_OFF_DIRTY_REP_FLAGS);
     if (d != 0u) {
-      comp[0x4d] = 0u;
-      comp[0x4c] |= d;
+      SJ_ABI_WR(uint8_t, comp, SJ_LA_NET7148_OFF_DIRTY_REP_FLAGS, 0u);
+      SJ_ABI_WR(uint8_t, comp, SJ_LA_NET7148_OFF_PRIOR_REP_FLAGS,
+                (uint8_t)(SJ_ABI_RD(uint8_t, comp, SJ_LA_NET7148_OFF_PRIOR_REP_FLAGS) | d));
     }
     return 1;
   }
   if (v_rva == DST_OFF_VTBL_COMP_NET7BF8) {
     /* 0x1015e0 */
-    comp[0x20] &= 0xfdu;
+    SJ_ABI_WR(uint8_t, comp, SJ_LA_NET7BF8_OFF_REP_FLAGS,
+              (uint8_t)(SJ_ABI_RD(uint8_t, comp, SJ_LA_NET7BF8_OFF_REP_FLAGS) & 0xfdu));
     return 1;
   }
   if (v_rva == DST_OFF_VTBL_COMP_NET6C28)
@@ -836,7 +853,7 @@ SJ_OPT_API int sj_netcomp_comp_uses_u32_size_r24(const uint8_t *comp,
   vtbl = *(void *const *const *)comp;
   if (!vtbl)
     return -1;
-  fn = vtbl[0x98 / sizeof(void *)];
+  fn = vtbl[SJ_LA_COMP_VTBL_OFF_USES_U32_SIZE / sizeof(void *)];
   if (fn == (void *)(pie_base + DST_OFF_COMP_USES32_FALSE))
     return 0;
   if (fn == (void *)(pie_base + DST_OFF_COMP_USES32_TRUE))
@@ -912,27 +929,36 @@ SJ_OPT_API int sj_bt_predict_integrated_zero_angvel(const uint8_t *body,
   float ox, oy, oz, vx, vy, vz;
   if (!body || !out_tr)
     return 0;
-  memcpy(&ax, body + 0x164, 4u);
-  memcpy(&ay, body + 0x168, 4u);
-  memcpy(&az, body + 0x16c, 4u);
+  const float *ang = SJ_ABI_CPTR(float, body, SJ_BT_BODY_OFF_ANGULAR_VELOCITY);
+  const float *lin = SJ_ABI_CPTR(float, body, SJ_BT_BODY_OFF_LINEAR_VELOCITY);
+  const uint8_t *wtr = SJ_ABI_CPTR(uint8_t, body, SJ_BT_BODY_OFF_WORLD_TRANSFORM);
+  const float *r0 = SJ_ABI_CPTR(float, wtr, SJ_LA_BT_TR_OFF_ROW0);
+  const float *r1 = SJ_ABI_CPTR(float, wtr, SJ_LA_BT_TR_OFF_ROW1);
+  const float *r2 = SJ_ABI_CPTR(float, wtr, SJ_LA_BT_TR_OFF_ROW2);
+  const float *orig = SJ_ABI_CPTR(float, wtr, SJ_LA_BT_TR_OFF_ORIGIN);
+  float *or0, *or1, *or2, *oorig;
+  memcpy(&ax, &ang[0], 4u);
+  memcpy(&ay, &ang[1], 4u);
+  memcpy(&az, &ang[2], 4u);
   if (((ax | ay | az) & 0x7fffffffu) != 0u)
     return 0;
-  /* Copy 3x3 basis rows first (safe even if out_tr aliases body+0x08). */
-  memcpy(&b00, body + 0x08, 4u); memcpy(&b01, body + 0x0c, 4u); memcpy(&b02, body + 0x10, 4u);
-  memcpy(&b10, body + 0x18, 4u); memcpy(&b11, body + 0x1c, 4u); memcpy(&b12, body + 0x20, 4u);
-  memcpy(&b20, body + 0x28, 4u); memcpy(&b21, body + 0x2c, 4u); memcpy(&b22, body + 0x30, 4u);
-  memcpy(&ox, body + 0x38, 4u);  memcpy(&oy, body + 0x3c, 4u);  memcpy(&oz, body + 0x40, 4u);
-  memcpy(&vx, body + 0x154, 4u); memcpy(&vy, body + 0x158, 4u); memcpy(&vz, body + 0x15c, 4u);
-  *(float *)(out_tr + 0x00) = b00; *(float *)(out_tr + 0x04) = b01;
-  *(float *)(out_tr + 0x08) = b02; *(uint32_t *)(out_tr + 0x0c) = 0u;
-  *(float *)(out_tr + 0x10) = b10; *(float *)(out_tr + 0x14) = b11;
-  *(float *)(out_tr + 0x18) = b12; *(uint32_t *)(out_tr + 0x1c) = 0u;
-  *(float *)(out_tr + 0x20) = b20; *(float *)(out_tr + 0x24) = b21;
-  *(float *)(out_tr + 0x28) = b22; *(uint32_t *)(out_tr + 0x2c) = 0u;
-  *(float *)(out_tr + 0x30) = ox + vx * dt;
-  *(float *)(out_tr + 0x34) = oy + vy * dt;
-  *(float *)(out_tr + 0x38) = oz + vz * dt;
-  *(uint32_t *)(out_tr + 0x3c) = 0u;
+  /* Copy 3x3 basis rows first (safe even if out_tr aliases wtr). */
+  b00 = r0[0]; b01 = r0[1]; b02 = r0[2];
+  b10 = r1[0]; b11 = r1[1]; b12 = r1[2];
+  b20 = r2[0]; b21 = r2[1]; b22 = r2[2];
+  ox = orig[0]; oy = orig[1]; oz = orig[2];
+  vx = lin[0];  vy = lin[1];  vz = lin[2];
+  or0 = SJ_ABI_PTR(float, out_tr, SJ_LA_BT_TR_OFF_ROW0);
+  or1 = SJ_ABI_PTR(float, out_tr, SJ_LA_BT_TR_OFF_ROW1);
+  or2 = SJ_ABI_PTR(float, out_tr, SJ_LA_BT_TR_OFF_ROW2);
+  oorig = SJ_ABI_PTR(float, out_tr, SJ_LA_BT_TR_OFF_ORIGIN);
+  or0[0] = b00; or0[1] = b01; or0[2] = b02; *(uint32_t *)&or0[3] = 0u;
+  or1[0] = b10; or1[1] = b11; or1[2] = b12; *(uint32_t *)&or1[3] = 0u;
+  or2[0] = b20; or2[1] = b21; or2[2] = b22; *(uint32_t *)&or2[3] = 0u;
+  oorig[0] = ox + vx * dt;
+  oorig[1] = oy + vy * dt;
+  oorig[2] = oz + vz * dt;
+  *(uint32_t *)&oorig[3] = 0u;
   return 1;
 }
 
@@ -1110,10 +1136,11 @@ SJ_OPT_API void sj_tag_add_cache_store_r25(SjTagAddSlot *cache, const char *s,
             0 = SBO/heap full (caller calls stock 0x3463f0 + invalidates). */
 SJ_OPT_API int sj_tagset_add_merged_u32(uint8_t *tagset, uint32_t hash)
 {
-  uint32_t *ptr = *(uint32_t **)(tagset + 0x30);
-  uint32_t *heap = *(uint32_t **)(tagset + 0x38);
-  uint32_t n = *(uint32_t *)(tagset + 0x40);
-  uint32_t cap = *(uint32_t *)(tagset + 0x44);
+  SjDstTagSet *ts = (SjDstTagSet *)tagset;
+  uint32_t *ptr = ts ? ts->data : NULL;
+  uint32_t *heap = ts ? (uint32_t *)ts->heap_buf : NULL;
+  uint32_t n = ts ? ts->count : 0u;
+  uint32_t cap = ts ? ts->cap : 0u;
   uint32_t lo = 0, hi = n, i;
 
   if (!ptr)
@@ -1129,7 +1156,7 @@ SJ_OPT_API int sj_tagset_add_merged_u32(uint8_t *tagset, uint32_t hash)
   if (lo < n && ptr[lo] == hash)
     return 1; /* already present, dirty untouched */
 
-  if (ptr == (uint32_t *)tagset) {
+  if (ptr == ts->inline_tags) {
     if (n >= 12u)
       return 0; /* SBO full -> spill via 0x3463f0 */
   } else if (ptr == heap) {
@@ -1142,8 +1169,8 @@ SJ_OPT_API int sj_tagset_add_merged_u32(uint8_t *tagset, uint32_t hash)
   for (i = n; i > lo; i--)
     ptr[i] = ptr[i - 1u];
   ptr[lo] = hash;
-  *(uint32_t *)(tagset + 0x40) = n + 1u;
-  tagset[0x48] = 1u;
+  ts->count = n + 1u;
+  ts->dirty = 1u;
   return 2;
 }
 
@@ -1207,46 +1234,56 @@ SJ_OPT_API int sj_bt_integrate_body_zero_angvel_r26(uint8_t *body, float dt,
 {
   uint32_t wx, wy, wz;
   float nx, ny, nz;
+  uint8_t *wtr, *iwtr;
+  float *worig, *iworig;
+  const float *lin, *ang;
 
   /* Require non-static/non-kinematic (already checked by loop, defensive here). */
-  if ((*(const uint32_t *)(body + 0xe0) & 3u) != 0u)
+  if ((SJ_ABI_RD(uint32_t, body, SJ_BT_BODY_OFF_COLLISION_FLAGS) & 3u) != 0u)
     return 0;
 
   /* Require CCD inactive on this body. */
   if (use_ccd) {
-    float ccd = *(const float *)(body + 0x118);
+    float ccd = SJ_ABI_RD(float, body, SJ_BT_BODY_OFF_CCD_MOTION_THRESHOLD);
     if ((ccd * ccd) != 0.0f)
       return 0;
   }
 
-  /* Check angVel (+0x164..+0x16c) == (0, 0, 0) (both +0.0f and -0.0f). */
-  memcpy(&wx, body + 0x164, 4);
-  memcpy(&wy, body + 0x168, 4);
-  memcpy(&wz, body + 0x16c, 4);
+  ang = SJ_ABI_CPTR(float, body, SJ_BT_BODY_OFF_ANGULAR_VELOCITY);
+  /* Check angVel == (0, 0, 0) (both +0.0f and -0.0f). */
+  memcpy(&wx, &ang[0], 4);
+  memcpy(&wy, &ang[1], 4);
+  memcpy(&wz, &ang[2], 4);
   if (((wx | wy | wz) & 0x7fffffffu) != 0u)
     return 0;
 
+  wtr = SJ_ABI_PTR(uint8_t, body, SJ_BT_BODY_OFF_WORLD_TRANSFORM);
+  iwtr = SJ_ABI_PTR(uint8_t, body, SJ_BT_BODY_OFF_INTERP_WORLD_TRANSFORM);
+  worig = SJ_ABI_PTR(float, wtr, SJ_LA_BT_TR_OFF_ORIGIN);
+  iworig = SJ_ABI_PTR(float, iwtr, SJ_LA_BT_TR_OFF_ORIGIN);
+  lin = SJ_ABI_CPTR(float, body, SJ_BT_BODY_OFF_LINEAR_VELOCITY);
+
   /* Compute predicted origin: origin + linVel * dt (exact match 0x36d5d0). */
-  nx = *(const float *)(body + 0x38) + *(const float *)(body + 0x154) * dt;
-  ny = *(const float *)(body + 0x3c) + *(const float *)(body + 0x158) * dt;
-  nz = *(const float *)(body + 0x40) + *(const float *)(body + 0x15c) * dt;
+  nx = worig[0] + lin[0] * dt;
+  ny = worig[1] + lin[1] * dt;
+  nz = worig[2] + lin[2] * dt;
 
   /* proceedToTransform (0x36f7b0 for non-kinematic):
-     1. m_interpolationWorldTransform (+0x48..+0x7f) = newTransform
-     2. m_interpolationLinearVelocity (+0x88) = m_linearVelocity (+0x154)
-     3. m_interpolationAngularVelocity (+0x98) = m_angularVelocity (+0x164)
-     4. m_worldTransform.origin (+0x38..+0x47) = newOrigin (basis unchanged!) */
-  memcpy(body + 0x48, body + 0x08, 48u);
-  *(float *)(body + 0x78) = nx;
-  *(float *)(body + 0x7c) = ny;
-  *(float *)(body + 0x80) = nz;
-  *(uint32_t *)(body + 0x84) = 0u;
-  memcpy(body + 0x88, body + 0x154, 16u);
-  memcpy(body + 0x98, body + 0x164, 16u);
-  *(float *)(body + 0x38) = nx;
-  *(float *)(body + 0x3c) = ny;
-  *(float *)(body + 0x40) = nz;
-  *(uint32_t *)(body + 0x44) = 0u;
+     1. m_interpolationWorldTransform = newTransform
+     2. m_interpolationLinearVelocity = m_linearVelocity
+     3. m_interpolationAngularVelocity = m_angularVelocity
+     4. m_worldTransform.origin = newOrigin (basis unchanged!) */
+  memcpy(iwtr, wtr, (size_t)SJ_LA_BT_TR_BASIS_BYTES);
+  iworig[0] = nx;
+  iworig[1] = ny;
+  iworig[2] = nz;
+  *(uint32_t *)&iworig[3] = 0u;
+  memcpy(SJ_ABI_PTR(uint8_t, body, SJ_BT_BODY_OFF_INTERP_LIN_VEL), lin, (size_t)SJ_LA_BT_VEC3_STRIDE);
+  memcpy(SJ_ABI_PTR(uint8_t, body, SJ_BT_BODY_OFF_INTERP_ANG_VEL), ang, (size_t)SJ_LA_BT_VEC3_STRIDE);
+  worig[0] = nx;
+  worig[1] = ny;
+  worig[2] = nz;
+  *(uint32_t *)&worig[3] = 0u;
   return 1;
 }
 
@@ -1256,33 +1293,32 @@ SJ_OPT_API int sj_bt_integrate_body_zero_angvel_r26(uint8_t *body, float dt,
 SJ_OPT_API int sj_bt_update_inertia_tensor_fast_r26(uint8_t *body)
 {
   uint32_t b00, b01, b02, b10, b11, b12, b20, b21, b22;
+  const uint8_t *wtr = SJ_ABI_CPTR(uint8_t, body, SJ_BT_BODY_OFF_WORLD_TRANSFORM);
+  const uint32_t *r0 = SJ_ABI_CPTR(uint32_t, wtr, SJ_LA_BT_TR_OFF_ROW0);
+  const uint32_t *r1 = SJ_ABI_CPTR(uint32_t, wtr, SJ_LA_BT_TR_OFF_ROW1);
+  const uint32_t *r2 = SJ_ABI_CPTR(uint32_t, wtr, SJ_LA_BT_TR_OFF_ROW2);
+  const float *inv_loc = SJ_ABI_CPTR(float, body, SJ_LA_BT_BODY_OFF_INV_INERTIA_LOCAL);
   float ix, iy, iz;
 
-  memcpy(&b00, body + 0x08, 4);
-  memcpy(&b01, body + 0x0c, 4);
-  memcpy(&b02, body + 0x10, 4);
-  memcpy(&b10, body + 0x18, 4);
-  memcpy(&b11, body + 0x1c, 4);
-  memcpy(&b12, body + 0x20, 4);
-  memcpy(&b20, body + 0x28, 4);
-  memcpy(&b21, body + 0x2c, 4);
-  memcpy(&b22, body + 0x30, 4);
+  b00 = r0[0]; b01 = r0[1]; b02 = r0[2];
+  b10 = r1[0]; b11 = r1[1]; b12 = r1[2];
+  b20 = r2[0]; b21 = r2[1]; b22 = r2[2];
 
   if (b00 != 0x3f800000u || b11 != 0x3f800000u || b22 != 0x3f800000u)
     return 0;
   if (((b01 | b02 | b10 | b12 | b20 | b21) & 0x7fffffffu) != 0u)
     return 0;
 
-  ix = *(const float *)(body + 0x1a8);
-  iy = *(const float *)(body + 0x1ac);
-  iz = *(const float *)(body + 0x1b0);
+  ix = inv_loc[0];
+  iy = inv_loc[1];
+  iz = inv_loc[2];
   if (!(fabsf(ix) <= FLT_MAX && fabsf(iy) <= FLT_MAX && fabsf(iz) <= FLT_MAX))
     return 0;
 
-  memset(body + 0x124, 0, 48u);
-  *(float *)(body + 0x124) = ix;
-  *(float *)(body + 0x138) = iy;
-  *(float *)(body + 0x14c) = iz;
+  memset(SJ_ABI_PTR(uint8_t, body, SJ_LA_BT_BODY_OFF_INV_INERTIA_WORLD), 0, (size_t)SJ_LA_BT_TR_BASIS_BYTES);
+  SJ_ABI_WR(float, body, SJ_LA_BT_BODY_OFF_INV_INERTIA_WORLD, ix);
+  SJ_ABI_WR(float, body, SJ_LA_BT_BODY_OFF_INV_INERTIA_DIAG1, iy);
+  SJ_ABI_WR(float, body, SJ_LA_BT_BODY_OFF_INV_INERTIA_DIAG2, iz);
   return 1;
 }
 
@@ -1290,40 +1326,38 @@ SJ_OPT_API int sj_bt_update_inertia_tensor_fast_r26(uint8_t *body)
    kernel (0x364240..0x364420) with inlined setActivationState (0x38e530). */
 static inline void sj_bt_set_act_state_inline(uint8_t *body, int32_t new_state)
 {
-  int32_t cur = *(const int32_t *)(body + 0xec);
+  int32_t cur = SJ_ABI_RD(int32_t, body, SJ_BT_BODY_OFF_ACTIVATION_STATE);
   if ((uint32_t)(cur - 4) > 1u)
-    *(int32_t *)(body + 0xec) = new_state;
+    SJ_ABI_WR(int32_t, body, SJ_BT_BODY_OFF_ACTIVATION_STATE, new_state);
 }
 
 SJ_OPT_API void sj_bt_update_activation_body_r26(uint8_t *body, float dt,
                                                  uint8_t disable_deact,
                                                  float deact_time)
 {
-  int32_t state = *(const int32_t *)(body + 0xec);
+  int32_t state = SJ_ABI_RD(int32_t, body, SJ_BT_BODY_OFF_ACTIVATION_STATE);
+  const float *lin = SJ_ABI_CPTR(float, body, SJ_BT_BODY_OFF_LINEAR_VELOCITY);
+  const float *ang = SJ_ABI_CPTR(float, body, SJ_BT_BODY_OFF_ANGULAR_VELOCITY);
 
   if (((uint32_t)(state - 2) & ~2u) != 0u) {
-    float vx = *(const float *)(body + 0x154);
-    float vy = *(const float *)(body + 0x158);
-    float vz = *(const float *)(body + 0x15c);
-    float lt = *(const float *)(body + 0x1f4);
+    float vx = lin[0], vy = lin[1], vz = lin[2];
+    float lt = SJ_ABI_RD(float, body, SJ_BT_BODY_OFF_LIN_SLEEP_THRESH);
     float lv2 = vx * vx + vy * vy + vz * vz;
     if (lt * lt > lv2) {
-      float wx = *(const float *)(body + 0x164);
-      float wy = *(const float *)(body + 0x168);
-      float wz = *(const float *)(body + 0x16c);
-      float at = *(const float *)(body + 0x1f8);
+      float wx = ang[0], wy = ang[1], wz = ang[2];
+      float at = SJ_ABI_RD(float, body, SJ_BT_BODY_OFF_ANG_SLEEP_THRESH);
       float av2 = wx * wx + wy * wy + wz * wz;
       if (at * at > av2) {
-        *(float *)(body + 0xf0) += dt;
+        *SJ_ABI_PTR(float, body, SJ_BT_BODY_OFF_DEACTIVATION_TIME) += dt;
       } else {
-        *(float *)(body + 0xf0) = 0.0f;
+        SJ_ABI_WR(float, body, SJ_BT_BODY_OFF_DEACTIVATION_TIME, 0.0f);
         sj_bt_set_act_state_inline(body, 0);
-        state = *(const int32_t *)(body + 0xec);
+        state = SJ_ABI_RD(int32_t, body, SJ_BT_BODY_OFF_ACTIVATION_STATE);
       }
     } else {
-      *(float *)(body + 0xf0) = 0.0f;
+      SJ_ABI_WR(float, body, SJ_BT_BODY_OFF_DEACTIVATION_TIME, 0.0f);
       sj_bt_set_act_state_inline(body, 0);
-      state = *(const int32_t *)(body + 0xec);
+      state = SJ_ABI_RD(int32_t, body, SJ_BT_BODY_OFF_ACTIVATION_STATE);
     }
   }
 
@@ -1331,14 +1365,15 @@ SJ_OPT_API void sj_bt_update_activation_body_r26(uint8_t *body, float dt,
     return;
 
   if (!disable_deact && !(deact_time == 0.0f)) {
-    if ((uint32_t)(state - 2) <= 1u || *(const float *)(body + 0xf0) > deact_time) {
-      if ((*(const uint32_t *)(body + 0xe0) & 3u) != 0u) {
+    if ((uint32_t)(state - 2) <= 1u ||
+        SJ_ABI_RD(float, body, SJ_BT_BODY_OFF_DEACTIVATION_TIME) > deact_time) {
+      if ((SJ_ABI_RD(uint32_t, body, SJ_BT_BODY_OFF_COLLISION_FLAGS) & 3u) != 0u) {
         sj_bt_set_act_state_inline(body, 2);
       } else if (state == 1) {
         sj_bt_set_act_state_inline(body, 3);
-      } else if (*(const int32_t *)(body + 0xec) == 2) {
-        *(int32_t *)(body + 0x120) += 2;
-        memset(body + 0x154, 0, 32u);
+      } else if (SJ_ABI_RD(int32_t, body, SJ_BT_BODY_OFF_ACTIVATION_STATE) == 2) {
+        *SJ_ABI_PTR(int32_t, body, SJ_LA_BT_BODY_OFF_UPDATE_REV) += 2;
+        memset(SJ_ABI_PTR(uint8_t, body, SJ_BT_BODY_OFF_LINEAR_VELOCITY), 0, 2u * (size_t)SJ_LA_BT_VEC3_STRIDE);
       }
       return;
     }
@@ -1505,26 +1540,29 @@ SJ_OPT_API int sj_find_ent_match_tags_sse2_r26(const uint32_t *etags, uint32_t e
 SJ_OPT_API int sj_bt_predict_unconstrained_body_r27(uint8_t *body, float dt,
                                                     SjBtDampCache *dc)
 {
+  const float *ang;
+  float *lin;
   float avx, avy, avz;
   float lin_damp, ang_damp;
 
   if (!body || !dc)
     return 0;
-  /* m_additionalDamping (+0x1e0) -> delegate to stock applyDamping. */
-  if (body[0x1e0] != 0u)
+  /* m_additionalDamping -> delegate to stock applyDamping. */
+  if (SJ_ABI_RD(uint8_t, body, SJ_BT_BODY_OFF_ADDITIONAL_DAMPING) != 0u)
     return 0;
   /* Non-finite or negative dt -> delegate to stock. */
   if (!(dt >= 0.0f && dt < 1e30f))
     return 0;
   /* Non-zero angular velocity -> delegate to stock (needs axis-angle quat). */
-  avx = *(const float *)(body + 0x164);
-  avy = *(const float *)(body + 0x168);
-  avz = *(const float *)(body + 0x16c);
+  ang = SJ_ABI_CPTR(float, body, SJ_BT_BODY_OFF_ANGULAR_VELOCITY);
+  avx = ang[0];
+  avy = ang[1];
+  avz = ang[2];
   if (avx != 0.0f || avy != 0.0f || avz != 0.0f)
     return 0;
 
-  lin_damp = *(const float *)(body + 0x1d8);
-  ang_damp = *(const float *)(body + 0x1dc);
+  lin_damp = SJ_ABI_RD(float, body, SJ_BT_BODY_OFF_LINEAR_DAMPING);
+  ang_damp = SJ_ABI_RD(float, body, SJ_BT_BODY_OFF_ANGULAR_DAMPING);
   /* Guard NaN or >1.0 damping (1 - damp < 0 -> powf domain edge). */
   if (!(lin_damp >= 0.0f && lin_damp <= 1.0f) ||
       !(ang_damp >= 0.0f && ang_damp <= 1.0f))
@@ -1532,18 +1570,20 @@ SJ_OPT_API int sj_bt_predict_unconstrained_body_r27(uint8_t *body, float dt,
 
   if (lin_damp != 0.0f) {
     float f = sj_bt_damping_factor_cached(dc, lin_damp, dt);
-    *(float *)(body + 0x154) *= f;
-    *(float *)(body + 0x158) *= f;
-    *(float *)(body + 0x15c) *= f;
+    lin = SJ_ABI_PTR(float, body, SJ_BT_BODY_OFF_LINEAR_VELOCITY);
+    lin[0] *= f;
+    lin[1] *= f;
+    lin[2] *= f;
   }
   /* angVel is identically (0, 0, 0) and ang_damp in [0, 1] -> 0 * factor == 0
      (preserves +0.0f cleanly without calling powf). */
-  return sj_bt_predict_integrated_zero_angvel(body, dt, body + 0x48);
+  return sj_bt_predict_integrated_zero_angvel(
+      body, dt, SJ_ABI_PTR(uint8_t, body, SJ_BT_BODY_OFF_INTERP_WORLD_TRANSFORM));
 }
 
-/* Opt 74B-1: Check whether every child in ent+0x70..0x78 is a transformless
+/* Opt 74B-1: Check whether every child in ent->children is a transformless
    classified child (e.g., inventoryitem_classified) skipped by UpdateTransform
-   (0x15092f: ch+0x1c0 == NULL) and free of grandchildren/followers/scene_node/
+   (0x15092f: ch->transform_comp == NULL) and free of grandchildren/followers/minimap/
    platform-walk tag. */
 SJ_OPT_API int sj_ent_children_all_classified_r31(const uint8_t *ent)
 {
@@ -1551,26 +1591,30 @@ SJ_OPT_API int sj_ent_children_all_classified_r31(const uint8_t *ent)
   void *const *cend;
   void *const *it;
   if (!ent) return 0;
-  cbeg = *(void *const *const *)(ent + 0x70);
-  cend = *(void *const *const *)(ent + 0x78);
+  cbeg = (*SJ_ABI_PTR(void *const *, ent, SJ_ENT_OFF_CHILDREN_BEGIN));
+  cend = (*SJ_ABI_PTR(void *const *, ent, SJ_ENT_OFF_CHILDREN_END));
   if (cbeg == cend) return 1;
   if (!cbeg || cend < cbeg) return 0;
   for (it = cbeg; it < cend; it++) {
     const uint8_t *ch = (const uint8_t *)(*it);
+    const SjDstTagSet *ts;
     uint32_t n;
-    if (!ch || ch[0x1f4] != 0u)
+    if (!ch || SJ_ABI_RD(uint8_t, ch, SJ_ENT_OFF_RETIRED) != 0u)
       return 0;
-    if (*(const void *const *)(ch + 0x1c0) != NULL)
+    if ((*SJ_ABI_PTR(const void *, ch, SJ_ENT_OFF_TRANSFORM_COMP)) != NULL)
       return 0;
-    if (*(const void *const *)(ch + 0x70) != *(const void *const *)(ch + 0x78))
+    if ((*SJ_ABI_PTR(const void *, ch, SJ_ENT_OFF_CHILDREN_BEGIN)) !=
+        (*SJ_ABI_PTR(const void *, ch, SJ_ENT_OFF_CHILDREN_END)))
       return 0;
-    if (*(const void *const *)(ch + 0x90) != *(const void *const *)(ch + 0x98))
+    if ((*SJ_ABI_PTR(const void *, ch, SJ_ENT_OFF_PLATFORM_CHILDREN_BEGIN)) !=
+        (*SJ_ABI_PTR(const void *, ch, SJ_ENT_OFF_PLATFORM_CHILDREN_END)))
       return 0;
-    if (*(const void *const *)(ch + 0x1d0) != NULL)
+    if ((*SJ_ABI_PTR(const void *, ch, SJ_LA_ENT_OFF_MINIMAP_COMP)) != NULL)
       return 0;
-    n = *(const uint32_t *)(ch + 0x160);
+    ts = SJ_ABI_CPTR(SjDstTagSet, ch, SJ_ENT_OFF_TAGSET);
+    n = ts->count;
     if (n > 0u) {
-      const uint32_t *tags = *(const uint32_t *const *)(ch + 0x150);
+      const uint32_t *tags = ts->data;
       uint32_t lo = 0u, hi = n;
       if (!tags) return 0;
       while (lo < hi) {
@@ -1592,19 +1636,23 @@ SJ_OPT_API int sj_em_update_pos_can_fast_r27(const uint8_t *ent,
                                              uint8_t em_wake_enabled,
                                              float dx, float dy, float dz)
 {
+  const SjDstTagSet *ts;
   const uint32_t *tags;
   uint32_t n, lo, hi;
   float dist_sq;
 
   if (!ent)
     return 0;
-  /* Must have no platform children (+0x90..+0x98) and no children (+0x70..+0x78). */
-  if (*(const void *const *)(ent + 0x90) != *(const void *const *)(ent + 0x98))
+  /* Must have no platform children and no children. */
+  if ((*SJ_ABI_PTR(const void *, ent, SJ_ENT_OFF_PLATFORM_CHILDREN_BEGIN)) !=
+      (*SJ_ABI_PTR(const void *, ent, SJ_ENT_OFF_PLATFORM_CHILDREN_END)))
     return 0;
-  if (*(const void *const *)(ent + 0x70) != *(const void *const *)(ent + 0x78))
+  if ((*SJ_ABI_PTR(const void *, ent, SJ_ENT_OFF_CHILDREN_BEGIN)) !=
+      (*SJ_ABI_PTR(const void *, ent, SJ_ENT_OFF_CHILDREN_END)))
     return 0;
-  /* If entity has map/ocean node (+0x1d0) and is active (+0x1ac == 0), stock updates it. */
-  if (*(const void *const *)(ent + 0x1d0) != NULL && ent[0x1ac] == 0u)
+  /* If entity has minimap/ocean node and is active (sleeping == 0), stock updates it. */
+  if ((*SJ_ABI_PTR(const void *, ent, SJ_LA_ENT_OFF_MINIMAP_COMP)) != NULL &&
+      SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_SLEEPING) == 0u)
     return 0;
   /* If em wake-blast enabled (SJ_EM_LIN_OFF_SLEEP_ON != 0) and dist_sq > 1.0f (or NaN),
      or in 768999+ deferred sleep mode (SJ_EM_LIN_OFF_SLEEP_ON == 0) and dist_sq > 1.6e10f,
@@ -1621,10 +1669,11 @@ SJ_OPT_API int sj_em_update_pos_can_fast_r27(const uint8_t *ent,
       return 0;
   }
 #endif
-  /* Inline sorted binary search for DST_TAG_HASH_PLATFORM_WALK (0x383225a1) in ent+0x120. */
-  n = *(const uint32_t *)(ent + 0x160);
+  /* Inline sorted binary search for DST_TAG_HASH_PLATFORM_WALK (0x383225a1) in ent->tagset. */
+  ts = SJ_ABI_CPTR(SjDstTagSet, ent, SJ_ENT_OFF_TAGSET);
+  n = ts->count;
   if (n > 0u) {
-    tags = *(const uint32_t *const *)(ent + 0x150);
+    tags = ts->data;
     if (!tags)
       return 0;
     lo = 0u;
@@ -1736,8 +1785,8 @@ SJ_OPT_API int sj_dir_ent_retire_is_nonreentrant_r27(const void *netcomp,
 static inline int sj_dir_ent_has_phys_waker_linux(const uint8_t *ent)
 {
   typedef uint32_t (*get_tid_fn)(void *);
-  void *const *beg = *(void *const *const *)(ent + 0xd0);
-  void *const *end = *(void *const *const *)(ent + 0xd8);
+  void *const *beg = (*SJ_ABI_PTR(void *const *, (uintptr_t)ent + SJ_ENT_LIN_OFF_COMPS_BEGIN, 0));
+  void *const *end = (*SJ_ABI_PTR(void *const *, (uintptr_t)ent + SJ_ENT_LIN_OFF_COMPS_END, 0));
   size_t lo = 0, hi;
   if (!beg || !end || end <= beg)
     return 0;
@@ -1747,7 +1796,7 @@ static inline int sj_dir_ent_has_phys_waker_linux(const uint8_t *ent)
     void *c = beg[mid];
     uint32_t tid;
     if (!c) return 1;
-    tid = ((get_tid_fn)(*(void *const *const *)c)[7])(c);
+    tid = ((get_tid_fn)(*(void *const *const *)c)[SJ_LA_COMP_VTBL_OFF_GET_TYPEID / sizeof(void *)])(c);
     if (tid < SJ_LIN_COMP_TYPEID_PHYSICS_WAKER)
       lo = mid + 1;
     else
@@ -1756,7 +1805,8 @@ static inline int sj_dir_ent_has_phys_waker_linux(const uint8_t *ent)
   if (lo < (size_t)(end - beg)) {
     void *c = beg[lo];
     if (!c) return 1;
-    if (((get_tid_fn)(*(void *const *const *)c)[7])(c) == SJ_LIN_COMP_TYPEID_PHYSICS_WAKER)
+    if (((get_tid_fn)(*(void *const *const *)c)[SJ_LA_COMP_VTBL_OFF_GET_TYPEID / sizeof(void *)])(c) ==
+        SJ_LIN_COMP_TYPEID_PHYSICS_WAKER)
       return 1;
   }
   return 0;
@@ -1779,9 +1829,11 @@ static inline int sj_dir_ent_retire_check_linux(const uint8_t *ent)
   if (!ent)
     return 1;
   if (!sj_dir_ent_retire_is_nonreentrant_r27(
-          *(void *const *)(ent + 0x1b8),
-          *(void *const *)(ent + 0x70), *(void *const *)(ent + 0x78),
-          *(void *const *)(ent + 0xb0), *(void *const *)(ent + 0xb8)))
+          (*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_NET_COMP, 0)),
+          (*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_CHILDREN_BEGIN, 0)),
+          (*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_CHILDREN_END, 0)),
+          (*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_LA_ENT_OFF_FOLLOWERS_BEGIN, 0)),
+          (*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_LA_ENT_OFF_FOLLOWERS_END, 0))))
     return 0;
   if (sj_dir_ent_has_phys_waker_linux(ent))
     return 0;
@@ -1912,43 +1964,43 @@ SJ_OPT_API int sj_bt_dbvt_collide_tv_sse2_r28(const uint8_t *root,
   if (!root || !self_proxy || !q_min || !q_max)
     return 0;
 
-  s_grp = *(const uint16_t *)(self_proxy + 0x08);
-  s_msk = *(const uint16_t *)(self_proxy + 0x0a);
-  self_uid = *(const int32_t *)(self_proxy + 0x18);
+  s_grp = SJ_ABI_RD(uint16_t, self_proxy, SJ_BT_PROXY_OFF_COLLISION_FILTER_GROUP);
+  s_msk = SJ_ABI_RD(uint16_t, self_proxy, SJ_BT_PROXY_OFF_COLLISION_FILTER_MASK);
+  self_uid = SJ_ABI_RD(int32_t, self_proxy, SJ_LA_BT_PROXY_OFF_UNIQUE_ID);
   qmin = _mm_loadu_ps(q_min);
   qmax = _mm_loadu_ps(q_max);
 
   stack[sp++] = root;
   while (sp > 0) {
     const uint8_t *nd = stack[--sp];
-    __m128 nmin = _mm_loadu_ps((const float *)(nd + 0x00));
-    __m128 nmax = _mm_loadu_ps((const float *)(nd + 0x10));
+    __m128 nmin = _mm_loadu_ps(SJ_ABI_CPTR(float, nd, SJ_LA_BT_DBVT_OFF_VOL_MIN));
+    __m128 nmax = _mm_loadu_ps(SJ_ABI_CPTR(float, nd, SJ_LA_BT_DBVT_OFF_VOL_MAX));
     /* Bit-exact to 0x393540..0x3935a1 `comiss; jb` including NaN! */
     __m128 sep = _mm_or_ps(_mm_cmpnge_ps(qmax, nmin),
                            _mm_cmpnge_ps(nmax, qmin));
     if ((_mm_movemask_ps(sep) & 0x7) != 0)
       continue;
 
-    if (*(const void *const *)(nd + 0x30) != NULL) {
-      /* Internal node: push children[0] (+0x28) then children[1] (+0x30) matching 0x3935b5..0x3935d9. */
+    if ((*SJ_ABI_PTR(const void *, nd, SJ_LA_BT_DBVT_OFF_CHILD1)) != NULL) {
+      /* Internal node: push children[0] then children[1] matching 0x3935b5..0x3935d9. */
       if (sp + 2 > 256)
         return -1;
-      stack[sp++] = *(const uint8_t *const *)(nd + 0x28);
-      stack[sp++] = *(const uint8_t *const *)(nd + 0x30);
+      stack[sp++] = (*SJ_ABI_PTR(const uint8_t *, nd, SJ_LA_BT_DBVT_OFF_CHILD0));
+      stack[sp++] = (*SJ_ABI_PTR(const uint8_t *, nd, SJ_LA_BT_DBVT_OFF_CHILD1));
     } else if (nd != self_leaf) {
-      uint8_t *other = *(uint8_t *const *)(nd + 0x28);
+      uint8_t *other = (*SJ_ABI_PTR(uint8_t *, nd, SJ_LA_BT_DBVT_OFF_CHILD0));
       if (!other || other == self_proxy)
         continue;
       /* Dedup new-vs-new pairs in bulk flush via uniqueId > prev_gid:
          emit iff other is pre-existing (<= prev_gid) OR self_uid > other_uid. */
       {
-        int32_t other_uid = *(const int32_t *)(other + 0x18);
+        int32_t other_uid = SJ_ABI_RD(int32_t, other, SJ_LA_BT_PROXY_OFF_UNIQUE_ID);
         if (other_uid > prev_gid && self_uid <= other_uid)
           continue;
       }
       if (check_filter) {
-        uint16_t o_grp = *(const uint16_t *)(other + 0x08);
-        uint16_t o_msk = *(const uint16_t *)(other + 0x0a);
+        uint16_t o_grp = SJ_ABI_RD(uint16_t, other, SJ_BT_PROXY_OFF_COLLISION_FILTER_GROUP);
+        uint16_t o_msk = SJ_ABI_RD(uint16_t, other, SJ_BT_PROXY_OFF_COLLISION_FILTER_MASK);
         if ((s_grp & o_msk) == 0u || (o_grp & s_msk) == 0u)
           continue;
       }
@@ -2232,9 +2284,9 @@ SJ_OPT_API uint64_t sj_nv_entity_extract_netid_r28(const uint8_t *ent)
   const uint8_t *net;
   if (!ent)
     return UINT64_MAX;
-  net = *(const uint8_t *const *)(ent + 0x1b8);
+  net = (*SJ_ABI_PTR(const uint8_t *, ent, SJ_ENT_OFF_NET_COMP));
   if (!net)
     return UINT64_MAX;
-  return *(const uint64_t *)(net + 0x28);
+  return SJ_ABI_RD(uint64_t, net, SJ_LA_NETCOMP_OFF_NETWORK_ID);
 }
 

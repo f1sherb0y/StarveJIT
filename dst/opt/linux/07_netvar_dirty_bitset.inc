@@ -42,6 +42,11 @@ typedef struct SjRbNode {
   uint8_t *val;
 } SjRbNode;
 
+_Static_assert(sizeof(SjRbNode) == 0x30, "SjRbNode must be 0x30 bytes");
+_Static_assert(offsetof(SjRbNode, parent) == offsetof(SjGccRbNode, parent), "SjRbNode.parent offset");
+_Static_assert(offsetof(SjRbNode, hash) == 0x20, "SjRbNode.hash offset");
+_Static_assert(offsetof(SjRbNode, val) == 0x28, "SjRbNode.val offset");
+
 typedef struct SjEntCacheSlot {
   uintptr_t key; /* 0 = empty, 1 = tombstone, else cEntity* */
   SjEntNetCache *val;
@@ -131,9 +136,9 @@ static inline void sj_bs_write_zero_bits(void *bs, uint32_t count)
   uint8_t *b = (uint8_t *)bs;
   if (count == 0) return;
   ((bs_add_bits_fn)(g_opt_pie + DST_OFF_BS_ADD_BITS_REALLOC))(bs, count);
-  uint32_t *bits_used = (uint32_t *)b;
-  uint32_t bits_alloc = *(const uint32_t *)(b + 0x04);
-  uint8_t *data = *(uint8_t **)(b + 0x10);
+  uint32_t *bits_used = SJ_ABI_PTR(uint32_t, b, SJ_LA_RAK_BS_OFF_BITS_USED);
+  uint32_t bits_alloc = SJ_ABI_RD(uint32_t, b, SJ_LA_RAK_BS_OFF_BITS_ALLOC);
+  uint8_t *data = (*SJ_ABI_PTR(uint8_t *, b, SJ_LA_RAK_BS_OFF_DATA));
   if (!data || (uint64_t)(*bits_used) + (uint64_t)count > (uint64_t)bits_alloc)
     return;
   sj_bs_write_zero_bits_raw(bits_used, data, count);
@@ -283,7 +288,7 @@ static inline void sj_ent_cache_prefetch(const void *ent)
 {
   if (g_opt_opt75a_r34 && g_ent_pad_idx_ok_r34) {
     if ((uintptr_t)ent > 1u) {
-      uint32_t idx = *(const uint32_t *)((const uint8_t *)ent + 0x1fc);
+      uint32_t idx = SJ_ABI_RD(uint32_t, ent, SJ_LA_ENT_OFF_SJ_PAD_IDX);
       if (idx != 0u && idx <= g_ent_cache_dense_used_r34 &&
           g_ent_cache_dense_r34[idx - 1u])
         __builtin_prefetch(g_ent_cache_dense_r34[idx - 1u], 0, 1);
@@ -300,7 +305,7 @@ static inline void sj_ent_cache_prefetch_val(const void *ent)
 {
   if (g_opt_opt75a_r34 && g_ent_pad_idx_ok_r34) {
     if ((uintptr_t)ent > 1u) {
-      uint32_t idx = *(const uint32_t *)((const uint8_t *)ent + 0x1fc);
+      uint32_t idx = SJ_ABI_RD(uint32_t, ent, SJ_LA_ENT_OFF_SJ_PAD_IDX);
       if (idx != 0u && idx <= g_ent_cache_dense_used_r34 &&
           g_ent_cache_dense_r34[idx - 1u])
         __builtin_prefetch(g_ent_cache_dense_r34[idx - 1u], 1, 1);
@@ -366,7 +371,7 @@ static SjEntNetCache *sj_ent_cache_dense_create_r34(void *ent)
   }
   sj_ent_cache_init(c, ent);
   g_ent_cache_dense_r34[new_idx - 1u] = c;
-  *(uint32_t *)((uint8_t *)ent + 0x1fc) = new_idx;
+  SJ_ABI_WR(uint32_t, ent, SJ_LA_ENT_OFF_SJ_PAD_IDX, new_idx);
   return c;
 }
 
@@ -461,17 +466,18 @@ sj_ent_cache_get(void *ent, int create)
    A ShardNetwork without Network has no setter back-pointer (0x195eba). */
 static inline uint8_t sj_ent_pending_flags(const uint8_t *e)
 {
-  uint8_t flags = e[0x1a9];
-  if ((flags & 2u) != 0 && g_opt_netvar_on && *(void *const *)(e + 0x1b8)) {
-    uint64_t count = *(const uint64_t *)(e + 0x1a0);
-    if (count != 0) {
+  uint8_t flags = SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM);
+  if ((flags & SJ_LA_NV_FLAG_WIRE_DIRTY) != 0 && g_opt_netvar_on &&
+      (*SJ_ABI_PTR(void *, e, SJ_ENT_OFF_NET_COMP))) {
+    size_t count = SJ_ABI_CPTR(SjGccRbTreeHeader, e, SJ_ENT_OFF_NETVARS_TREE)->node_count;
+    if (count != 0u) {
       const SjEntNetCache *c = sj_ent_cache_get((void *)e, 0);
       if (!c || c->layout_dirty || c->has_unknown_dirty || c->count != count)
         return flags;
       for (uint32_t w = 0; w < c->mask_words; w++)
         if (c->dirty_mask[w]) return flags;
     }
-    flags &= (uint8_t)~2u;
+    flags &= (uint8_t)~SJ_LA_NV_FLAG_WIRE_DIRTY;
   }
   return flags;
 }
@@ -483,8 +489,8 @@ static void sj_ent_cache_remove(void *ent)
   if (g_opt_opt75a_r34 && g_ent_pad_idx_ok_r34) {
     uint32_t pidx;
     if (k <= 1u) return;
-    pidx = *(const uint32_t *)((const uint8_t *)ent + 0x1fc);
-    *(uint32_t *)((uint8_t *)ent + 0x1fc) = 0u;
+    pidx = SJ_ABI_RD(uint32_t, ent, SJ_LA_ENT_OFF_SJ_PAD_IDX);
+    SJ_ABI_WR(uint32_t, ent, SJ_LA_ENT_OFF_SJ_PAD_IDX, 0u);
     if (pidx > 0u && pidx <= g_ent_cache_dense_used_r34) {
       SjEntNetCache *c = g_ent_cache_dense_r34[pidx - 1u];
       if (c && c->ent == ent) {
@@ -541,8 +547,9 @@ static void sj_ent_cache_remove(void *ent)
 
 SJ_OPT_API int sj_ent_cache_rebuild(uint8_t *ent, SjEntNetCache *c)
 {
-  uint64_t node_count = *(const uint64_t *)(ent + 0x1a0);
-  if (node_count == 0 || node_count > SJ_NV_MAX_VARS)
+  const SjGccRbTreeHeader *tree = SJ_ABI_CPTR(SjGccRbTreeHeader, ent, SJ_ENT_OFF_NETVARS_TREE);
+  size_t node_count = tree->node_count;
+  if (node_count == 0u || node_count > SJ_NV_MAX_VARS)
     return 0;
 
   if (node_count <= sizeof(c->inline_vars)/sizeof(c->inline_vars[0])) {
@@ -573,24 +580,23 @@ SJ_OPT_API int sj_ent_cache_rebuild(uint8_t *ent, SjEntNetCache *c)
   if (gen == 0) gen = ++g_nv_layout_gen;
   c->layout_gen = gen;
 
-  const SjRbNode *header = (const SjRbNode *)(ent + 0x180);
-  const SjRbNode *node = *(const SjRbNode *const *)(ent + 0x190);
+  const SjRbNode *header = (const SjRbNode *)&tree->header;
+  const SjRbNode *node = (const SjRbNode *)tree->header.left;
   uint32_t idx = 0;
 
   while (node && node != header && idx < (uint32_t)node_count) {
     uint8_t *nv = node->val;
     if (!nv) return 0;
     c->vars[idx] = nv;
-    uint16_t sidx = (uint16_t)idx;
-    memcpy(nv + 0x0a, &sidx, sizeof(sidx));
-    memcpy(nv + 0x0c, &gen, sizeof(gen));
+    sj_abi_wr_u16(nv, SJ_LA_NV_OFF_SJ_SLOT_IDX, (uint16_t)idx);
+    sj_abi_wr_u32(nv, SJ_LA_NV_OFF_SJ_LAYOUT_GEN, gen);
 
-    uint8_t f = nv[0x08];
+    uint8_t f = SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS);
     uint64_t bit = 1ULL << (idx & 63u);
     uint32_t w = idx >> 6;
-    if (f & 0x02u) c->dirty_mask[w]      |= bit;
-    if (f != 0x00u) c->nondefault_mask[w] |= bit;
-    if (f & 0x01u) c->event_mask[w]      |= bit;
+    if (f & SJ_LA_NV_FLAG_WIRE_DIRTY)    c->dirty_mask[w]      |= bit;
+    if (f != 0x00u)                      c->nondefault_mask[w] |= bit;
+    if (f & SJ_LA_NV_FLAG_EVENT_PENDING) c->event_mask[w]      |= bit;
 
     node = sj_rb_next(node);
     idx++;
@@ -687,7 +693,7 @@ SJ_OPT_API void sj_ent_cache_on_register_nv(SjEntNetCache *c)
 SJ_OPT_API int sj_nv_has_event_name(const uint8_t *nv)
 {
   if (!nv) return 0;
-  return (*(const uint64_t *)(nv + 0x18) != 0ULL) ? 1 : 0;
+  return (SJ_ABI_RD(size_t, nv, SJ_NETVAR_OFF_EVENT_LEN) != 0u) ? 1 : 0;
 }
 
 SJ_OPT_API int sj_ent_cache_has_pending_events(const SjEntNetCache *c,
@@ -712,11 +718,9 @@ SJ_OPT_API int sj_ent_cache_has_pending_events(const SjEntNetCache *c,
 
 SJ_OPT_API void sj_ent_cache_on_set(SjEntNetCache *c, uint8_t *nv)
 {
-  uint16_t idx;
-  uint32_t gen;
+  uint16_t idx = sj_abi_rd_u16(nv, SJ_LA_NV_OFF_SJ_SLOT_IDX);
+  uint32_t gen = sj_abi_rd_u32(nv, SJ_LA_NV_OFF_SJ_LAYOUT_GEN);
   int has_ev = sj_nv_has_event_name(nv);
-  memcpy(&idx, nv + 0x0a, sizeof(idx));
-  memcpy(&gen, nv + 0x0c, sizeof(gen));
   if (!c->layout_dirty && gen == c->layout_gen && gen != 0 &&
       idx < c->count && c->vars[idx] == nv) {
     uint64_t bit = 1ULL << (idx & 63u);
@@ -738,10 +742,8 @@ SJ_OPT_API void sj_ent_cache_on_set(SjEntNetCache *c, uint8_t *nv)
 
 SJ_OPT_API void sj_ent_cache_on_set_local(SjEntNetCache *c, uint8_t *nv)
 {
-  uint16_t idx;
-  uint32_t gen;
-  memcpy(&idx, nv + 0x0a, sizeof(idx));
-  memcpy(&gen, nv + 0x0c, sizeof(gen));
+  uint16_t idx = sj_abi_rd_u16(nv, SJ_LA_NV_OFF_SJ_SLOT_IDX);
+  uint32_t gen = sj_abi_rd_u32(nv, SJ_LA_NV_OFF_SJ_LAYOUT_GEN);
   if (!c->layout_dirty && gen == c->layout_gen && gen != 0 &&
       idx < c->count && c->vars[idx] == nv) {
     c->nondefault_mask[idx >> 6] |= (1ULL << (idx & 63u));
@@ -755,9 +757,9 @@ SJ_OPT_API void sj_ent_cache_on_post_serialize_fast(SjEntNetCache *c,
                                                     uint8_t *ent_ever)
 {
   uint8_t dirty = *ent_dirty;
-  if (dirty & 0x02u) {
+  if (dirty & SJ_LA_NV_FLAG_WIRE_DIRTY) {
     uint32_t w, nw = c->mask_words;
-    dirty &= (uint8_t)~0x02u;
+    dirty &= (uint8_t)~SJ_LA_NV_FLAG_WIRE_DIRTY;
     for (w = 0; w < nw; w++) {
       uint64_t bits = c->dirty_mask[w];
       if (!bits) continue;
@@ -766,15 +768,18 @@ SJ_OPT_API void sj_ent_cache_on_post_serialize_fast(SjEntNetCache *c,
         uint32_t b = (uint32_t)__builtin_ctzll(bits);
         bits &= bits - 1;
         uint8_t *nv = c->vars[(w << 6) + b];
-        if (nv[0x08] & 0x02u) {
-          dirty |= 0x02u;
-          nv[0x08] &= (uint8_t)~0x02u;
+        uint8_t f = SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS);
+        if (f & SJ_LA_NV_FLAG_WIRE_DIRTY) {
+          dirty |= SJ_LA_NV_FLAG_WIRE_DIRTY;
+          SJ_ABI_WR(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS,
+                    (uint8_t)(f & ~SJ_LA_NV_FLAG_WIRE_DIRTY));
         }
       }
     }
   }
-  *ent_dirty = 0x02u;  /* Stock PostSerialize, 0x1ac510. */
-  *ent_ever = (uint8_t)((*ent_ever | (dirty & (uint8_t)~0x04u)) ^ (dirty & 0x04u));
+  *ent_dirty = SJ_ENT_NV_REARM_CLEAN_VAL; /* Stock PostSerialize re-arm (0x1ac510) */
+  *ent_ever = (uint8_t)((*ent_ever | (dirty & (uint8_t)~SJ_LA_NV_FLAG_LOCAL_SET)) ^
+                        (dirty & SJ_LA_NV_FLAG_LOCAL_SET));
 }
 
 SJ_OPT_API void sj_ent_cache_on_set_pristine(SjEntNetCache *c)
@@ -796,19 +801,23 @@ static int sj_nv_set_common(void *nv, void *L, nv_lua_fn orig_fn)
 
   if (*q_end - *q_beg > old_cnt) {
     uint8_t *n = (uint8_t *)nv;
-    uint8_t *owner = *(uint8_t **)(n + 0x30);
+    uint8_t *owner = (*SJ_ABI_PTR(uint8_t *, n, SJ_NETVAR_OFF_OWNER_ENT));
     if (!owner) {
       if (*q_end > *q_beg && *(*q_end - 1) == NULL)
         (*q_end)--;
       return rc;
     }
-    owner[0x1a9] |= 0x02u;
+    SJ_ABI_WR(uint8_t, owner, SJ_ENT_OFF_NV_DIRTY_REARM,
+              (uint8_t)(SJ_ABI_RD(uint8_t, owner, SJ_ENT_OFF_NV_DIRTY_REARM) |
+                        SJ_LA_NV_FLAG_WIRE_DIRTY));
     /* Opt 47A: Eventless NetVars (event_name.len == 0) never fire events ->
        clear bit 0x01 (keep 0x02/0x08 replication bits), pop owner from
        dirty_nv_vec, and never lazily allocate SjEntNetCache or ev_dirty_list! */
     if (g_opt_netvar_evfast && !sj_nv_has_event_name(n)) {
       SjEntNetCache *c;
-      n[0x08] &= (uint8_t)~0x01u;
+      SJ_ABI_WR(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS,
+                (uint8_t)(SJ_ABI_RD(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS) &
+                          ~SJ_LA_NV_FLAG_EVENT_PENDING));
       if (*q_end > *q_beg && *(*q_end - 1) == (void *)owner)
         (*q_end)--;
       c = sj_ent_cache_get(owner, 0);
@@ -836,9 +845,11 @@ static int sj_nv_set_local_common(void *nv, void *L, nv_lua_fn orig_fn)
 {
   int rc = orig_fn(nv, L);
   uint8_t *n = (uint8_t *)nv;
-  uint8_t *owner = *(uint8_t **)(n + 0x30);
+  uint8_t *owner = (*SJ_ABI_PTR(uint8_t *, n, SJ_NETVAR_OFF_OWNER_ENT));
   if (owner) {
-    owner[0x1a8] |= 0x02u;
+    SJ_ABI_WR(uint8_t, owner, SJ_ENT_OFF_NV_EVER_DIRTY,
+              (uint8_t)(SJ_ABI_RD(uint8_t, owner, SJ_ENT_OFF_NV_EVER_DIRTY) |
+                        SJ_LA_NV_FLAG_WIRE_DIRTY));
     SjEntNetCache *c = sj_ent_cache_get(owner, 0);
     if (c) sj_ent_cache_on_set_local(c, n);
   }
@@ -937,14 +948,14 @@ static void sj_nv_u16vec_unslab(uint8_t *n)
   uint16_t *beg;
   if (!g_slab_u16vec_active || !n)
     return;
-  beg = *(uint16_t **)(n + 0x40);
+  beg = (*SJ_ABI_PTR(uint16_t *, n, SJ_NETVAR_OFF_USHORTARRAY_BEGIN));
   if (!beg)
     return;
   if (!sj_slab_owns(&g_slab_u16vec16, beg) &&
       !sj_slab_owns(&g_slab_u16vec32, beg))
     return;
   {
-    uint16_t *end = *(uint16_t **)(n + 0x48);
+    uint16_t *end = (*SJ_ABI_PTR(uint16_t *, n, SJ_NETVAR_OFF_USHORTARRAY_END));
     size_t len = (end > beg) ? (size_t)(end - beg) : 0;
     size_t new_cap = (len < 8u) ? 8u : len;
     uint16_t *nbuf = (uint16_t *)sj_u16vec_op_new_wrap(new_cap * sizeof(uint16_t));
@@ -953,9 +964,9 @@ static void sj_nv_u16vec_unslab(uint8_t *n)
     if (len > 0)
       memcpy(nbuf, beg, len * sizeof(uint16_t));
     sj_nv_u16vec_free_buf(beg);
-    *(uint16_t **)(n + 0x40) = nbuf;
-    *(uint16_t **)(n + 0x48) = nbuf + len;
-    *(uint16_t **)(n + 0x50) = nbuf + new_cap;
+    SJ_ABI_WR(uint16_t *, n, SJ_NETVAR_OFF_USHORTARRAY_BEGIN, nbuf);
+    SJ_ABI_WR(uint16_t *, n, SJ_NETVAR_OFF_USHORTARRAY_END, nbuf + len);
+    SJ_ABI_WR(uint16_t *, n, SJ_NETVAR_OFF_USHORTARRAY_CAP, nbuf + new_cap);
   }
 }
 
@@ -986,9 +997,9 @@ static void sj_nv_deser_13_hook(void *nv, void *bs, uint8_t flag)
 static int sj_nv_ushortarray_apply_u16s(uint8_t *n, const uint16_t *tmp,
                                         size_t len)
 {
-  uint16_t *beg   = *(uint16_t **)(n + 0x40);
-  uint16_t *end   = *(uint16_t **)(n + 0x48);
-  uint16_t *cap_p = *(uint16_t **)(n + 0x50);
+  uint16_t *beg   = (*SJ_ABI_PTR(uint16_t *, n, SJ_NETVAR_OFF_USHORTARRAY_BEGIN));
+  uint16_t *end   = (*SJ_ABI_PTR(uint16_t *, n, SJ_NETVAR_OFF_USHORTARRAY_END));
+  uint16_t *cap_p = (*SJ_ABI_PTR(uint16_t *, n, SJ_NETVAR_OFF_USHORTARRAY_CAP));
   size_t old_n = (size_t)(end - beg);
   size_t cap   = (size_t)(cap_p - beg);
   int changed  = sj_ushort_vec_diff(beg, old_n, tmp, len);
@@ -1012,13 +1023,13 @@ static int sj_nv_ushortarray_apply_u16s(uint8_t *n, const uint16_t *tmp,
         memcpy(nbuf, tmp, len * sizeof(uint16_t));
       if (beg)
         sj_nv_u16vec_free_buf(beg);
-      *(uint16_t **)(n + 0x40) = nbuf;
-      *(uint16_t **)(n + 0x48) = nbuf + len;
-      *(uint16_t **)(n + 0x50) = nbuf + new_cap;
+      SJ_ABI_WR(uint16_t *, n, SJ_NETVAR_OFF_USHORTARRAY_BEGIN, nbuf);
+      SJ_ABI_WR(uint16_t *, n, SJ_NETVAR_OFF_USHORTARRAY_END, nbuf + len);
+      SJ_ABI_WR(uint16_t *, n, SJ_NETVAR_OFF_USHORTARRAY_CAP, nbuf + new_cap);
     } else {
       if (len > 0)
         memcpy(beg, tmp, len * sizeof(uint16_t));
-      *(uint16_t **)(n + 0x48) = beg + len;
+      SJ_ABI_WR(uint16_t *, n, SJ_NETVAR_OFF_USHORTARRAY_END, beg + len);
     }
   }
   return changed;

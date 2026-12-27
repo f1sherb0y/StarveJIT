@@ -4,20 +4,22 @@
 static int sj_ev_collect_nv_ptr(uint8_t *nv, const char *ev_ptrs[32],
                                 uint32_t ev_lens[32], size_t *io_ev_count)
 {
-  uint64_t slen;
+  const SjGccSsoStr *evstr;
+  size_t slen;
   const char *sptr;
   size_t k, cnt = *io_ev_count;
-  if (!nv || !(nv[0x08] & 0x01u))
+  if (!nv || !(SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_EVENT_PENDING))
     return 1;
-  slen = *(const uint64_t *)(nv + 0x18);
-  if (slen == 0)
+  evstr = SJ_ABI_CPTR(SjGccSsoStr, nv, SJ_NETVAR_OFF_EVENT_STR);
+  slen = evstr->len;
+  if (slen == 0u)
     return 1;
   if (slen >= 96u)
     return 0; /* overflow -> safe fallback */
-  sptr = *(const char *const *)(nv + 0x10);
+  sptr = evstr->data;
   for (k = 0; k < cnt; k++) {
     if (ev_lens[k] == (uint32_t)slen &&
-        (ev_ptrs[k] == sptr || memcmp(ev_ptrs[k], sptr, (size_t)slen) == 0))
+        (ev_ptrs[k] == sptr || memcmp(ev_ptrs[k], sptr, slen) == 0))
       return 1;
   }
   if (cnt >= 32u)
@@ -32,24 +34,26 @@ static int sj_ev_collect_nv_ptr(uint8_t *nv, const char *ev_ptrs[32],
 static int sj_ev_collect_nv_name(uint8_t *nv, char ev_names[32][96],
                                  size_t *io_ev_count)
 {
-  uint64_t slen;
+  const SjGccSsoStr *evstr;
+  size_t slen;
   const char *sptr;
   size_t k, cnt = *io_ev_count;
-  if (!nv || !(nv[0x08] & 0x01u))
+  if (!nv || !(SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_EVENT_PENDING))
     return 1;
-  slen = *(const uint64_t *)(nv + 0x18);
-  if (slen == 0)
+  evstr = SJ_ABI_CPTR(SjGccSsoStr, nv, SJ_NETVAR_OFF_EVENT_STR);
+  slen = evstr->len;
+  if (slen == 0u)
     return 1;
   if (slen >= 96u)
     return 0; /* overflow */
-  sptr = *(const char *const *)(nv + 0x10);
+  sptr = evstr->data;
   for (k = 0; k < cnt; k++) {
     if (strcmp(ev_names[k], sptr) == 0)
       return 1;
   }
   if (cnt >= 32u)
     return 0; /* overflow */
-  memcpy(ev_names[cnt], sptr, (size_t)slen + 1u);
+  memcpy(ev_names[cnt], sptr, slen + 1u);
   *io_ev_count = cnt + 1u;
   return 1;
 }
@@ -158,14 +162,17 @@ static void sj_ent_push_dirty_events_impl(void *ent, SjEntNetCache *c_hint,
   int overflow = 0;
 
   if (c) c->in_wall_queue = 0;
+  if (!e) return;
 
-  node_count = *(const uint64_t *)(e + 0x1a0);
+  node_count = (uint64_t)SJ_ABI_CPTR(SjGccRbTreeHeader, e, SJ_ENT_OFF_NETVARS_TREE)->node_count;
   if (node_count == 0)
     return;
 
   if (g_opt_netvar_evfast) {
     /* Fast O(1) zero-work skip when no NetVar on this entity was ever dirtied. */
-    if (!c && ((e[0x1a9] | e[0x1a8]) & 0x02u) == 0)
+    if (!c &&
+        ((SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM) |
+          SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_NV_EVER_DIRTY)) & SJ_LA_NV_FLAG_WIRE_DIRTY) == 0)
       return;
 
     if (c && !c->ev_dirty_overflow) {
@@ -206,8 +213,8 @@ static void sj_ent_push_dirty_events_impl(void *ent, SjEntNetCache *c_hint,
     use_mask = 1;
   }
 
-  sim = *(void **)(e + 0xc8);
-  guid = *(const uint32_t *)(e + 0x08);
+  sim = (*SJ_ABI_PTR(void *, e, SJ_ENT_OFF_SIM));
+  guid = SJ_ABI_RD(uint32_t, e, SJ_ENT_OFF_GUID);
 
 #if defined(STARVEJIT_HAS_R12_TABLE_HELPERS) && defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES)
   /* Opt 52 + Opt 56: Single-probe zero-stack GCtab* dirty-event filter +
@@ -246,9 +253,10 @@ static void sj_ent_push_dirty_events_impl(void *ent, SjEntNetCache *c_hint,
         if (__builtin_expect(g_opt_profile_cpp, 0)) g_prof_emwu.n_inc1++;
         /* Ultra-fast 1-event path (>90% of spawned entities: actioncomponentsdirty). */
         uint8_t *nv = c->ev_dirty_list[0];
-        if (nv && (nv[0x08] & 0x01u)) {
-          uint64_t slen = *(const uint64_t *)(nv + 0x18);
-          if (slen > 0) {
+        if (nv && (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_EVENT_PENDING)) {
+          const SjGccSsoStr *evstr = SJ_ABI_CPTR(SjGccSsoStr, nv, SJ_NETVAR_OFF_EVENT_STR);
+          size_t slen = evstr->len;
+          if (slen > 0u) {
             if (slen >= 96u) {
               sj_ent_cache_clear_ev_dirty(c);
               memset(c->event_mask, 0, sizeof(c->event_mask));
@@ -256,11 +264,12 @@ static void sj_ent_push_dirty_events_impl(void *ent, SjEntNetCache *c_hint,
               g_orig_ent_push_dirty_ev(ent);
               return;
             }
-            ev_ptrs[0] = *(const char *const *)(nv + 0x10);
+            ev_ptrs[0] = evstr->data;
             ev_lens[0] = (uint32_t)slen;
             zc_count = 1u;
           }
-          nv[0x08] &= (uint8_t)~0x01u;
+          SJ_ABI_WR(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS,
+                    (uint8_t)(SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
         }
         sj_ent_cache_clear_ev_dirty(c);
       } else {
@@ -285,7 +294,9 @@ static void sj_ent_push_dirty_events_impl(void *ent, SjEntNetCache *c_hint,
           memcpy(snap, c->ev_dirty_list, (size_t)cnt * sizeof(uint8_t *));
           sj_ent_cache_clear_ev_dirty(c);
           for (i = 0; i < cnt; i++) {
-            if (snap[i]) snap[i][0x08] &= (uint8_t)~0x01u;
+            if (snap[i])
+              SJ_ABI_WR(uint8_t, snap[i], SJ_NETVAR_OFF_DIRTY_FLAGS,
+                        (uint8_t)(SJ_ABI_RD(uint8_t, snap[i], SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
           }
         }
       }
@@ -327,21 +338,25 @@ static void sj_ent_push_dirty_events_impl(void *ent, SjEntNetCache *c_hint,
         while (bits != 0) {
           uint32_t b = (uint32_t)__builtin_ctzll(bits);
           bits &= bits - 1;
-          c->vars[(w << 6) + b][0x08] &= (uint8_t)~0x01u;
+          uint8_t *nv = c->vars[(w << 6) + b];
+          SJ_ABI_WR(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS,
+                    (uint8_t)(SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
         }
       }
       if (c->ev_dirty_cnt > 0 && c->ev_dirty_list) {
         uint8_t i;
         for (i = 0; i < c->ev_dirty_cnt; i++) {
           if (c->ev_dirty_list[i])
-            c->ev_dirty_list[i][0x08] &= (uint8_t)~0x01u;
+            SJ_ABI_WR(uint8_t, c->ev_dirty_list[i], SJ_NETVAR_OFF_DIRTY_FLAGS,
+                      (uint8_t)(SJ_ABI_RD(uint8_t, c->ev_dirty_list[i], SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
         }
       }
       sj_ent_cache_clear_ev_dirty(c);
     } else {
       if (__builtin_expect(g_opt_profile_cpp, 0)) g_prof_emwu.n_rbtree++;
-      const SjRbNode *header = (const SjRbNode *)(e + 0x180);
-      const SjRbNode *node = *(const SjRbNode *const *)(e + 0x190);
+      const SjGccRbTreeHeader *tree = SJ_ABI_CPTR(SjGccRbTreeHeader, e, SJ_ENT_OFF_NETVARS_TREE);
+      const SjRbNode *header = (const SjRbNode *)&tree->header;
+      const SjRbNode *node = (const SjRbNode *)tree->header.left;
       uint64_t visited = 0;
       while (node && node != header && visited < node_count) {
         if (!sj_ev_collect_nv_ptr(node->val, ev_ptrs, ev_lens, &zc_count)) {
@@ -552,7 +567,9 @@ static void sj_ent_push_dirty_events_impl(void *ent, SjEntNetCache *c_hint,
       memcpy(snap, c->ev_dirty_list, (size_t)cnt * sizeof(uint8_t *));
       sj_ent_cache_clear_ev_dirty(c);
       for (i = 0; i < cnt; i++) {
-        if (snap[i]) snap[i][0x08] &= (uint8_t)~0x01u;
+        if (snap[i])
+          SJ_ABI_WR(uint8_t, snap[i], SJ_NETVAR_OFF_DIRTY_FLAGS,
+                    (uint8_t)(SJ_ABI_RD(uint8_t, snap[i], SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
       }
     }
   } else if (use_mask) {
@@ -592,22 +609,26 @@ static void sj_ent_push_dirty_events_impl(void *ent, SjEntNetCache *c_hint,
       while (bits != 0) {
         uint32_t b = (uint32_t)__builtin_ctzll(bits);
         bits &= bits - 1;
-        c->vars[(w << 6) + b][0x08] &= (uint8_t)~0x01u;
+        uint8_t *nv = c->vars[(w << 6) + b];
+        SJ_ABI_WR(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS,
+                  (uint8_t)(SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
       }
     }
     if (c->ev_dirty_cnt > 0 && c->ev_dirty_list) {
       uint8_t i;
       for (i = 0; i < c->ev_dirty_cnt; i++) {
         if (c->ev_dirty_list[i])
-          c->ev_dirty_list[i][0x08] &= (uint8_t)~0x01u;
+          SJ_ABI_WR(uint8_t, c->ev_dirty_list[i], SJ_NETVAR_OFF_DIRTY_FLAGS,
+                    (uint8_t)(SJ_ABI_RD(uint8_t, c->ev_dirty_list[i], SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
       }
     }
     sj_ent_cache_clear_ev_dirty(c);
   } else {
     /* Overflow or uncached entity: single RB-tree walk WITHOUT rebuilding
        SjEntNetCache (no malloc, no stamping). */
-    const SjRbNode *header = (const SjRbNode *)(e + 0x180);
-    const SjRbNode *node = *(const SjRbNode *const *)(e + 0x190);
+    const SjGccRbTreeHeader *tree = SJ_ABI_CPTR(SjGccRbTreeHeader, e, SJ_ENT_OFF_NETVARS_TREE);
+    const SjRbNode *header = (const SjRbNode *)&tree->header;
+    const SjRbNode *node = (const SjRbNode *)tree->header.left;
     uint64_t visited = 0;
     while (node && node != header && visited < node_count) {
       if (!sj_ev_collect_nv_name(node->val, ev_names, &ev_count)) {
@@ -770,7 +791,7 @@ static void sj_net_comp_wall_update_hook(void)
 #else
   uint8_t *nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
 #endif
-  if (!nm || nm[0x2d1] == 0) {
+  if (!nm || SJ_ABI_RD(uint8_t, nm, SJ_LA_NM_OFF_IS_SERVER) == 0u) {
     void **p;
     for (p = beg; p < end; p++) {
       if (*p) {
@@ -832,7 +853,7 @@ static void sj_net_comp_wall_update_hook(void)
       c->in_wall_queue = 0;
       /* Opt 47B: O(1) skip entities with zero pending events (no Lua touch!). */
       if (!sj_ent_cache_has_pending_events(
-              c, *(const uint64_t *)((const uint8_t *)ent + 0x1a0),
+              c, (uint64_t)SJ_ABI_CPTR(SjGccRbTreeHeader, ent, SJ_ENT_OFF_NETVARS_TREE)->node_count,
               g_opt_netvar_evfast)) {
         if (__builtin_expect(wall_t0 != 0, 0)) g_prof_emwu.skip_nopend++;
         continue;
@@ -871,8 +892,9 @@ static void sj_net_comp_wall_update_hook(void)
       void *sim0 = NULL;
       for (i = 0; i < count; i++) {
         uint8_t *e = (uint8_t *)scratch[i];
-        if (e[0x1f4] == 0 && *(void **)(e + 0xc8) != NULL) {
-          sim0 = *(void **)(e + 0xc8);
+        if (SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_RETIRED) == 0u &&
+            (*SJ_ABI_PTR(void *, e, SJ_ENT_OFF_SIM)) != NULL) {
+          sim0 = (*SJ_ABI_PTR(void *, e, SJ_ENT_OFF_SIM));
           break;
         }
       }
@@ -918,13 +940,13 @@ static void sj_net_comp_wall_update_hook(void)
           for (i = 0; i < count; i++) {
             if (i + 8u < count) {
               const uint8_t *e8 = (const uint8_t *)scratch[i + 8u];
-              sj_lj_tab_prefetch_u32_fastmod(ents_tab, *(const uint32_t *)(e8 + 0x08),
+              sj_lj_tab_prefetch_u32_fastmod(ents_tab, SJ_ABI_RD(uint32_t, e8, SJ_ENT_OFF_GUID),
                                              ents_inv, ents_hmod);
             }
             {
               const uint8_t *e = (const uint8_t *)scratch[i];
               cTValue *tv = sj_lj_tab_getu32_fastmod(
-                  ents_tab, *(const uint32_t *)(e + 0x08), ents_inv, ents_hmod);
+                  ents_tab, SJ_ABI_RD(uint32_t, e, SJ_ENT_OFF_GUID), ents_inv, ents_hmod);
               const GCtab *it = (tv && tvistab(tv)) ? tabV(tv) : NULL;
               insts[i] = it;
               if (it) __builtin_prefetch(it, 0, 1);
@@ -996,12 +1018,13 @@ static void sj_net_comp_wall_update_hook(void)
                 s_el     = g_ev_key_gstrs[SJ_EVK_EVENT_LISTENERS];
                 for (j = i; j < count; j++) {
                   uint8_t *ej = (uint8_t *)scratch[j];
-                  scratch_c[j] = (ej[0x1f4] == 0) ? sj_ent_cache_get(ej, 0) : NULL;
-                  if (ej[0x1f4] != 0) {
+                  uint8_t retj = SJ_ABI_RD(uint8_t, ej, SJ_ENT_OFF_RETIRED);
+                  scratch_c[j] = (retj == 0u) ? sj_ent_cache_get(ej, 0) : NULL;
+                  if (retj != 0u) {
                     insts[j] = NULL;
                   } else {
                     cTValue *tv = sj_lj_tab_getu32_fastmod(
-                        ents_tab, *(const uint32_t *)(ej + 0x08), ents_inv, ents_hmod);
+                        ents_tab, SJ_ABI_RD(uint32_t, ej, SJ_ENT_OFF_GUID), ents_inv, ents_hmod);
                     insts[j] = (tv && tvistab(tv)) ? tabV(tv) : NULL;
                   }
                 }
@@ -1038,7 +1061,7 @@ static void sj_net_comp_wall_update_hook(void)
               } else {
                 for (; i < count; i++) {
                   uint8_t *er = (uint8_t *)scratch[i];
-                  if (er[0x1f4] == 0)
+                  if (SJ_ABI_RD(uint8_t, er, SJ_ENT_OFF_RETIRED) == 0u)
                     sj_ent_push_dirty_events_impl(er, NULL, &batch);
                 }
                 break;
@@ -1060,14 +1083,14 @@ static void sj_net_comp_wall_update_hook(void)
                 __builtin_prefetch(scratch_c[i + 4u]->ev_dirty_list[0], 1, 1);
               }
             }
-            if (e[0x1f4] != 0)
+            if (SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_RETIRED) != 0u)
               continue;
-            node_count = *(const uint64_t *)(e + 0x1a0);
+            node_count = (uint64_t)SJ_ABI_CPTR(SjGccRbTreeHeader, e, SJ_ENT_OFF_NETVARS_TREE)->node_count;
             if (node_count == 0) {
               if (c) c->in_wall_queue = 0;
               continue;
             }
-            if (sb->st <= 1u && *(void **)(e + 0xc8) == sim0 && c &&
+            if (sb->st <= 1u && (*SJ_ABI_PTR(void *, e, SJ_ENT_OFF_SIM)) == sim0 && c &&
                 !c->ev_dirty_overflow && c->ev_dirty_list && c->ev_dirty_cnt > 0 &&
                 (c->layout_dirty || c->has_unknown_dirty ||
                  c->count != (uint16_t)node_count || !c->vars)) {
@@ -1077,7 +1100,8 @@ static void sj_net_comp_wall_update_hook(void)
                 uint8_t k, cnt_d = c->ev_dirty_cnt;
                 for (k = 0; k < cnt_d; k++) {
                   if (c->ev_dirty_list[k])
-                    c->ev_dirty_list[k][0x08] &= (uint8_t)~0x01u;
+                    SJ_ABI_WR(uint8_t, c->ev_dirty_list[k], SJ_NETVAR_OFF_DIRTY_FLAGS,
+                              (uint8_t)(SJ_ABI_RD(uint8_t, c->ev_dirty_list[k], SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
                 }
                 sj_ent_cache_clear_ev_dirty(c);
                 if (__builtin_expect(wall_t0 != 0, 0)) {
@@ -1090,10 +1114,7 @@ static void sj_net_comp_wall_update_hook(void)
                 }
                 continue;
               }
-              /* Opt 72B-4 + Opt 73C-4: Ultra-fast no-sg/no-brain inline el-only path.
-                 R29 handled ev_dirty_cnt == 1; R30 extends to ev_dirty_cnt >= 1 so
-                 newly spawned entities (2..8 dirty netvars, no sg/br) skip stack
-                 copy, strcmp sort, and full filter whenever no event is listened! */
+              /* Opt 72B-4 + Opt 73C-4: Ultra-fast no-sg/no-brain inline el-only path. */
               if (((g_opt_empu_emwu_r30 && c->ev_dirty_cnt >= 1u) ||
                    (g_opt_empu_flush_r29 && c->ev_dirty_cnt == 1u)) &&
                   sb->sg == NULL && sb->br == NULL && sb->el != NULL) {
@@ -1101,11 +1122,11 @@ static void sj_net_comp_wall_update_hook(void)
                 int all_unheard = 1;
                 for (k = 0; k < cnt_d; k++) {
                   uint8_t *nv = c->ev_dirty_list[k];
-                  if (nv && (nv[0x08] & 0x01u)) {
-                    uint64_t slen = *(const uint64_t *)(nv + 0x18);
+                  if (nv && (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_EVENT_PENDING)) {
+                    const SjGccSsoStr *evstr = SJ_ABI_CPTR(SjGccSsoStr, nv, SJ_NETVAR_OFF_EVENT_STR);
+                    size_t slen = evstr->len;
                     if (slen > 0u && slen < 96u) {
-                      const char *ep = *(const char *const *)(nv + 0x10);
-                      const GCstr *sev = sj_emwu_resolve_ev_ptr_r29(&batch, ep, (uint32_t)slen);
+                      const GCstr *sev = sj_emwu_resolve_ev_ptr_r29(&batch, evstr->data, (uint32_t)slen);
                       if (!sev) { all_unheard = 0; break; }
                       if (sev != SJ_EV_GSTR_ABSENT) {
                         cTValue *v = sj_lj_tab_getstr_fast(sb->el, sev);
@@ -1120,7 +1141,8 @@ static void sj_net_comp_wall_update_hook(void)
                 if (all_unheard) {
                   for (k = 0; k < cnt_d; k++) {
                     if (c->ev_dirty_list[k])
-                      c->ev_dirty_list[k][0x08] &= (uint8_t)~0x01u;
+                      SJ_ABI_WR(uint8_t, c->ev_dirty_list[k], SJ_NETVAR_OFF_DIRTY_FLAGS,
+                                (uint8_t)(SJ_ABI_RD(uint8_t, c->ev_dirty_list[k], SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
                   }
                   sj_ent_cache_clear_ev_dirty(c);
                   if (__builtin_expect(wall_t0 != 0, 0)) {
@@ -1141,17 +1163,19 @@ static void sj_net_comp_wall_update_hook(void)
                 int ovf = 0;
                 if (c->ev_dirty_cnt == 1u) {
                   uint8_t *nv = c->ev_dirty_list[0];
-                  if (nv && (nv[0x08] & 0x01u)) {
-                    uint64_t slen = *(const uint64_t *)(nv + 0x18);
+                  if (nv && (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_EVENT_PENDING)) {
+                    const SjGccSsoStr *evstr = SJ_ABI_CPTR(SjGccSsoStr, nv, SJ_NETVAR_OFF_EVENT_STR);
+                    size_t slen = evstr->len;
                     if (slen >= 96u) {
                       ovf = 1;
-                    } else if (slen > 0) {
-                      ev_ptrs[0] = *(const char *const *)(nv + 0x10);
+                    } else if (slen > 0u) {
+                      ev_ptrs[0] = evstr->data;
                       ev_lens[0] = (uint32_t)slen;
                       zc_count = 1u;
                     }
                     if (!ovf)
-                      nv[0x08] &= (uint8_t)~0x01u;
+                      SJ_ABI_WR(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS,
+                                (uint8_t)(SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
                   }
                   if (!ovf) {
                     sj_ent_cache_clear_ev_dirty(c);
@@ -1168,7 +1192,8 @@ static void sj_net_comp_wall_update_hook(void)
                   if (!ovf) {
                     for (k = 0; k < cnt_d; k++) {
                       if (c->ev_dirty_list[k])
-                        c->ev_dirty_list[k][0x08] &= (uint8_t)~0x01u;
+                        SJ_ABI_WR(uint8_t, c->ev_dirty_list[k], SJ_NETVAR_OFF_DIRTY_FLAGS,
+                                  (uint8_t)(SJ_ABI_RD(uint8_t, c->ev_dirty_list[k], SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
                     }
                     sj_ent_cache_clear_ev_dirty(c);
                     if (__builtin_expect(wall_t0 != 0, 0)) g_prof_emwu.n_incN++;
@@ -1183,7 +1208,7 @@ static void sj_net_comp_wall_update_hook(void)
                 {
                   uint8_t skip_mask[32];
                   int frc;
-                  uint32_t guid = *(const uint32_t *)(e + 0x08);
+                  uint32_t guid = SJ_ABI_RD(uint32_t, e, SJ_ENT_OFF_GUID);
                   memset(skip_mask, 0, zc_count);
                   frc = sj_emwu_filter_preextracted_fast(
                       &batch, sb->sg, sb->br, sb->el, sg_br_ok,
@@ -1217,7 +1242,7 @@ static void sj_net_comp_wall_update_hook(void)
                subs[i] + g_preflush_ev_buf side-buffer (0 extra Ents probes,
                0 RB-tree walks on newly spawned entities!). */
             if (g_opt_emwu_preflush_r31 && c == NULL && sb->st <= 1u &&
-                *(void **)(e + 0xc8) == sim0) {
+                (*SJ_ABI_PTR(void *, e, SJ_ENT_OFF_SIM)) == sim0) {
               int32_t pf_head = sj_preflush_buf_find_head_r31(&g_preflush_ev_buf, e);
               if (pf_head == -1) {
                 /* Tracked in side-buffer with zero event-bearing netvars! */
@@ -1234,8 +1259,9 @@ static void sj_net_comp_wall_update_hook(void)
                   int32_t idx = pf_head;
                   while (idx >= 0) {
                     uint8_t *nv = g_preflush_ev_buf.nodes[idx].nv;
-                    if (nv && (nv[0x08] & 0x01u))
-                      nv[0x08] &= (uint8_t)~0x01u;
+                    if (nv && (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_EVENT_PENDING))
+                      SJ_ABI_WR(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS,
+                                (uint8_t)(SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
                     idx = g_preflush_ev_buf.nodes[idx].next;
                   }
                   if (__builtin_expect(wall_t0 != 0, 0)) {
@@ -1252,11 +1278,11 @@ static void sj_net_comp_wall_update_hook(void)
                   int all_unheard = 1;
                   while (idx >= 0) {
                     uint8_t *nv = g_preflush_ev_buf.nodes[idx].nv;
-                    if (nv && (nv[0x08] & 0x01u)) {
-                      uint64_t slen = *(const uint64_t *)(nv + 0x18);
+                    if (nv && (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_EVENT_PENDING)) {
+                      const SjGccSsoStr *evstr = SJ_ABI_CPTR(SjGccSsoStr, nv, SJ_NETVAR_OFF_EVENT_STR);
+                      size_t slen = evstr->len;
                       if (slen > 0u && slen < 96u) {
-                        const char *ep = *(const char *const *)(nv + 0x10);
-                        const GCstr *sev = sj_emwu_resolve_ev_ptr_r29(&batch, ep, (uint32_t)slen);
+                        const GCstr *sev = sj_emwu_resolve_ev_ptr_r29(&batch, evstr->data, (uint32_t)slen);
                         if (!sev) { all_unheard = 0; break; }
                         if (sev != SJ_EV_GSTR_ABSENT) {
                           cTValue *v = sj_lj_tab_getstr_fast(sb->el, sev);
@@ -1273,8 +1299,9 @@ static void sj_net_comp_wall_update_hook(void)
                     idx = pf_head;
                     while (idx >= 0) {
                       uint8_t *nv = g_preflush_ev_buf.nodes[idx].nv;
-                      if (nv && (nv[0x08] & 0x01u))
-                        nv[0x08] &= (uint8_t)~0x01u;
+                      if (nv && (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_EVENT_PENDING))
+                        SJ_ABI_WR(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS,
+                                  (uint8_t)(SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
                       idx = g_preflush_ev_buf.nodes[idx].next;
                     }
                     if (__builtin_expect(wall_t0 != 0, 0)) {
@@ -1297,7 +1324,7 @@ static void sj_net_comp_wall_update_hook(void)
                   while (idx >= 0) {
                     uint8_t *nv = g_preflush_ev_buf.nodes[idx].nv;
                     idx = g_preflush_ev_buf.nodes[idx].next;
-                    if (!nv || !(nv[0x08] & 0x01u))
+                    if (!nv || !(SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_EVENT_PENDING))
                       continue;
                     {
                       size_t s;
@@ -1317,14 +1344,15 @@ static void sj_net_comp_wall_update_hook(void)
                   if (!ovf) {
                     size_t s;
                     for (s = 0u; s < n_seen; s++)
-                      seen_nv[s][0x08] &= (uint8_t)~0x01u;
+                      SJ_ABI_WR(uint8_t, seen_nv[s], SJ_NETVAR_OFF_DIRTY_FLAGS,
+                                (uint8_t)(SJ_ABI_RD(uint8_t, seen_nv[s], SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
                     if (__builtin_expect(wall_t0 != 0, 0)) g_prof_emwu.n_incN++;
                     if (zc_count == 0u)
                       continue;
                     {
                       uint8_t skip_mask[32];
                       int frc;
-                      uint32_t guid = *(const uint32_t *)(e + 0x08);
+                      uint32_t guid = SJ_ABI_RD(uint32_t, e, SJ_ENT_OFF_GUID);
                       memset(skip_mask, 0, zc_count);
                       frc = sj_emwu_filter_preextracted_fast(
                           &batch, sb->sg, sb->br, sb->el, sg_br_ok,
@@ -1390,7 +1418,7 @@ static void sj_net_comp_wall_update_hook(void)
             __builtin_prefetch(scratch_c[i + 4u], 1, 1);
         }
       }
-      if (e[0x1f4] == 0)
+      if (SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_RETIRED) == 0u)
         sj_ent_push_dirty_events_impl(
             e, (g_opt_net_wall_fast && batch.release_gen == 0u) ? scratch_c[i] : NULL, &batch);
     }
@@ -1514,13 +1542,14 @@ static int install_opt_netvar(void)
   };
   /* Confirm ClearNetVarOwners still unconditionally tail-jumps to ClearNetVarDirtyQueue. */
   static const uint8_t p_clr_own_tail[5] = {
-    0xe9, SJ_REL32_BYTES(DST_OFF_NV_CLEAR_DIRTY_QUEUE, DST_OFF_ENT_CLEAR_NV_OWNERS + 0x42UL + 5UL)
+    0xe9, SJ_REL32_BYTES(DST_OFF_NV_CLEAR_DIRTY_QUEUE,
+                         DST_OFF_ENT_CLEAR_NV_OWNERS + SJ_LA_CLEAR_NV_OWNERS_TAIL_OFF + 5UL)
   };
 
   int i;
   for (i = 0; i < SJ_NV_NUM_TYPES; i++) {
-    if (!opt_verify_vtable_slot(specs[i].vtbl_rva + 0x38, specs[i].sl_rva, specs[i].name) ||
-        !opt_verify_vtable_slot(specs[i].vtbl_rva + 0x40, specs[i].set_rva, specs[i].name))
+    if (!opt_verify_vtable_slot(specs[i].vtbl_rva + SJ_LA_NV_VTBL_OFF_SET_LOCAL, specs[i].sl_rva, specs[i].name) ||
+        !opt_verify_vtable_slot(specs[i].vtbl_rva + SJ_LA_NV_VTBL_OFF_SET, specs[i].set_rva, specs[i].name))
       return 0;
   }
 
@@ -1534,7 +1563,8 @@ static int install_opt_netvar(void)
       !opt_verify_bytes(DST_OFF_NET_COMP_WALL_UPDATE, p_wall_upd, sizeof(p_wall_upd), "net_comp_wall_update") ||
       !opt_verify_bytes(DST_OFF_ENT_DTOR, p_dtor, sizeof(p_dtor), "ent_dtor") ||
       !opt_verify_bytes(DST_OFF_NV_CLEAR_DIRTY_QUEUE, p_clr_q, sizeof(p_clr_q), "nv_clear_dirty_queue") ||
-      !opt_verify_bytes(DST_OFF_ENT_CLEAR_NV_OWNERS + 0x42, p_clr_own_tail, sizeof(p_clr_own_tail), "ent_clear_nv_owners_tail"))
+      !opt_verify_bytes(DST_OFF_ENT_CLEAR_NV_OWNERS + SJ_LA_CLEAR_NV_OWNERS_TAIL_OFF,
+                        p_clr_own_tail, sizeof(p_clr_own_tail), "ent_clear_nv_owners_tail"))
     return 0;
 
   void *o_ser = NULL, *o_ser_lua = NULL, *o_post = NULL, *o_prist = NULL;
@@ -1565,9 +1595,9 @@ static int install_opt_netvar(void)
 
   for (i = 0; i < SJ_NV_NUM_TYPES; i++) {
     void *old_sl = NULL, *old_set = NULL;
-    if (!opt_patch_vtable_slot(specs[i].vtbl_rva + 0x38, specs[i].sl_rva,
+    if (!opt_patch_vtable_slot(specs[i].vtbl_rva + SJ_LA_NV_VTBL_OFF_SET_LOCAL, specs[i].sl_rva,
                                (void *)specs[i].hook_sl, &old_sl, specs[i].name) ||
-        !opt_patch_vtable_slot(specs[i].vtbl_rva + 0x40, specs[i].set_rva,
+        !opt_patch_vtable_slot(specs[i].vtbl_rva + SJ_LA_NV_VTBL_OFF_SET, specs[i].set_rva,
                                (void *)specs[i].hook_set, &old_set, specs[i].name))
       return 0;
     g_orig_nv_set_local[i] = (nv_lua_fn)old_sl;
@@ -1685,19 +1715,19 @@ static int sj_tilechunk_serialize_hook(void *chunk, void *sp)
                                    uint32_t nbits, uint8_t right_aligned);
   uint8_t *c = (uint8_t *)chunk;
   uint8_t *s = (uint8_t *)sp;
-  uint8_t *grid = *(uint8_t **)(c + 0x1a8);
-  uint16_t *cached = *(uint16_t **)(c + 0x1b8);
-  uint8_t *sp_last = *(uint8_t **)(s + 0x120);
-  uint8_t *chunk_last = c + 0x50;
+  uint8_t *grid = (*SJ_ABI_PTR(uint8_t *, c, SJ_LA_TILECHUNK_OFF_GRID));
+  uint16_t *cached = (*SJ_ABI_PTR(uint16_t *, c, SJ_LA_TILECHUNK_OFF_CACHED_TILES));
+  uint8_t *sp_last = (*SJ_ABI_PTR(uint8_t *, s, SJ_LA_RM3_SP_OFF_LAST_SENT_BS));
+  uint8_t *chunk_last = SJ_ABI_PTR(uint8_t, c, SJ_LA_TILECHUNK_OFF_LAST_BS);
   int cache_valid = 1;
 
   if (!grid || !cached)
     return g_orig_tilechunk_serialize(chunk, sp);
 
-  int32_t w = *(const int32_t *)(grid + 0x08);
-  int32_t h = *(const int32_t *)(grid + 0x0c);
-  int32_t grid_w = *(const int32_t *)(grid + 0x10);
-  const uint16_t *tiles = *(const uint16_t *const *)(grid + 0x18);
+  int32_t w = SJ_ABI_RD(int32_t, grid, SJ_LA_TILEGRID_OFF_CHUNK_W);
+  int32_t h = SJ_ABI_RD(int32_t, grid, SJ_LA_TILEGRID_OFF_CHUNK_H);
+  int32_t grid_w = SJ_ABI_RD(int32_t, grid, SJ_LA_TILEGRID_OFF_GRID_W);
+  const uint16_t *tiles = (*SJ_ABI_PTR(const uint16_t *, grid, SJ_LA_TILEGRID_OFF_TILES));
   if (!tiles || w <= 0 || h <= 0 || grid_w <= 0)
     return g_orig_tilechunk_serialize(chunk, sp);
 
@@ -1706,8 +1736,8 @@ static int sj_tilechunk_serialize_hook(void *chunk, void *sp)
       cache_valid = 0;
   }
 
-  int32_t cx = *(const int32_t *)(c + 0x19c);
-  int32_t cy = *(const int32_t *)(c + 0x1a0);
+  int32_t cx = SJ_ABI_RD(int32_t, c, SJ_LA_TILECHUNK_OFF_CX);
+  int32_t cy = SJ_ABI_RD(int32_t, c, SJ_LA_TILECHUNK_OFF_CY);
   int64_t off = (int64_t)(cy * grid_w * h) + (int64_t)(cx * w);
   const uint16_t *src = tiles + off;
   const uint16_t *dst = cached;
@@ -1729,11 +1759,11 @@ static int sj_tilechunk_serialize_hook(void *chunk, void *sp)
   if (!same) {
     int rc = g_orig_tilechunk_serialize(chunk, sp);
     /* Race guard: if SendConstruction (sp_last != chunk_last) serialized a
-       modified chunk before SerializeOnTick updated chunk+0x50, mark chunk's
+       modified chunk before SerializeOnTick updated chunk_last, mark chunk's
        cache out-of-band invalid so the next SerializeOnTick broadcasts cleanly
        without mutating cached[0] or colliding with any uint16_t tile value. */
     if (sp_last != chunk_last) {
-      if (*(const uint32_t *)chunk_last > 0u || !cache_valid)
+      if (SJ_ABI_RD(uint32_t, chunk_last, SJ_LA_RAK_BS_OFF_BITS_USED) > 0u || !cache_valid)
         sj_tc_invalid_add(chunk);
     } else if (__builtin_expect(!cache_valid, 0)) {
       sj_tc_invalid_remove(chunk);
@@ -1741,12 +1771,12 @@ static int sj_tilechunk_serialize_hook(void *chunk, void *sp)
     return rc;
   }
 
-  if (sp_last && *(const uint32_t *)sp_last > 0)
+  if (sp_last && SJ_ABI_RD(uint32_t, sp_last, SJ_LA_RAK_BS_OFF_BITS_USED) > 0u)
     return 5; /* RM3SR_DO_NOT_SERIALIZE */
 
-  uint32_t cached_bits = *(const uint32_t *)chunk_last;
-  if (cached_bits > 0) {
-    const void *cached_data = *(const void *const *)(chunk_last + 0x10);
+  uint32_t cached_bits = SJ_ABI_RD(uint32_t, chunk_last, SJ_LA_RAK_BS_OFF_BITS_USED);
+  if (cached_bits > 0u) {
+    const void *cached_data = (*SJ_ABI_PTR(const void *, chunk_last, SJ_LA_RAK_BS_OFF_DATA));
     if (cached_data) {
 #ifdef STARVEJIT_OPT_UNIT_TEST
       bs_write_bits_fn wfn = g_ut_bs_write_bits
@@ -1755,8 +1785,8 @@ static int sj_tilechunk_serialize_hook(void *chunk, void *sp)
 #else
       bs_write_bits_fn wfn = (bs_write_bits_fn)(g_opt_pie + DST_OFF_BS_WRITE_BITS);
 #endif
-      *(uint32_t *)(s + 0x134) = 3u;
-      *(uint32_t *)(s + 0x13c) = 0u;
+      SJ_ABI_WR(uint32_t, s, SJ_LA_RM3_SP_OFF_PRO_PRIO, 3u);
+      SJ_ABI_WR(uint32_t, s, SJ_LA_RM3_SP_OFF_PRO_REL, 0u);
       wfn(sp, cached_data, cached_bits, 0);
       return 0; /* RM3SR_BROADCAST_IDENTICALLY */
     }

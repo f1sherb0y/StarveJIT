@@ -63,10 +63,10 @@ SJ_OPT_API int sj_bt_transform_translate_only_r29(uint8_t *tr, const float pos[3
   if (!isfinite(px) || !isfinite(py) || !isfinite(pz))
     return 0;
 
-  lmat  = (float *)(tr + 0x90);
-  imat  = (float *)(tr + 0xd0);
-  wmat  = (float *)(tr + 0x110);
-  iwmat = (float *)(tr + 0x150);
+  lmat  = SJ_ABI_PTR(float, tr, SJ_TR_OFF_LOCAL_MAT);
+  imat  = SJ_ABI_PTR(float, tr, SJ_TR_OFF_LOCAL_INV_MAT);
+  wmat  = SJ_ABI_PTR(float, tr, SJ_TR_OFF_WORLD_MAT);
+  iwmat = SJ_ABI_PTR(float, tr, SJ_TR_OFF_WORLD_INV_MAT);
 
   /* Require already-initialized affine local/inverse matrices (bottom row 0,0,0,1). */
   if (lmat[12] != 0.0f || lmat[13] != 0.0f || lmat[14] != 0.0f || lmat[15] != 1.0f ||
@@ -74,25 +74,25 @@ SJ_OPT_API int sj_bt_transform_translate_only_r29(uint8_t *tr, const float pos[3
     return 0;
 
   /* Exact match to 0x150bbc..0x150c22 dirty-flag update. */
-  flags = *(const uint16_t *)(tr + 0x1ba);
-  if (px != *(const float *)(tr + 0x38)) flags |= 0x02u;
-  if (py != *(const float *)(tr + 0x3c)) flags |= 0x04u;
-  if (pz != *(const float *)(tr + 0x40)) flags |= 0x08u;
+  flags = SJ_ABI_RD(uint16_t, tr, SJ_TR_OFF_DIRTY_REP_FLAGS);
+  if (px != SJ_ABI_RD(float, tr, SJ_TR_OFF_LOCAL_POS_X)) flags |= 0x02u;
+  if (py != SJ_ABI_RD(float, tr, SJ_TR_OFF_LOCAL_POS_Y)) flags |= 0x04u;
+  if (pz != SJ_ABI_RD(float, tr, SJ_TR_OFF_LOCAL_POS_Z)) flags |= 0x08u;
   if ((flags & 0x0eu) != 0u) flags |= 0x01u;
-  *(uint16_t *)(tr + 0x1ba) = flags;
+  SJ_ABI_WR(uint16_t, tr, SJ_TR_OFF_DIRTY_REP_FLAGS, flags);
 
   /* Save old world pos for cEntityManager::UpdateEntityPosition (0x1bb060). */
-  out_old_wpos[0] = *(const float *)(tr + 0x50);
-  out_old_wpos[1] = *(const float *)(tr + 0x54);
-  out_old_wpos[2] = *(const float *)(tr + 0x58);
+  out_old_wpos[0] = SJ_ABI_RD(float, tr, SJ_LA_TR_OFF_WORLD_POS_X);
+  out_old_wpos[1] = SJ_ABI_RD(float, tr, SJ_LA_TR_OFF_WORLD_POS_Y);
+  out_old_wpos[2] = SJ_ABI_RD(float, tr, SJ_LA_TR_OFF_WORLD_POS_Z);
 
-  /* Update local pos (+0x38) and world pos (+0x50). */
-  *(float *)(tr + 0x38) = px;
-  *(float *)(tr + 0x3c) = py;
-  *(float *)(tr + 0x40) = pz;
-  *(float *)(tr + 0x50) = px;
-  *(float *)(tr + 0x54) = py;
-  *(float *)(tr + 0x58) = pz;
+  /* Update local pos and world pos. */
+  SJ_ABI_WR(float, tr, SJ_TR_OFF_LOCAL_POS_X, px);
+  SJ_ABI_WR(float, tr, SJ_TR_OFF_LOCAL_POS_Y, py);
+  SJ_ABI_WR(float, tr, SJ_TR_OFF_LOCAL_POS_Z, pz);
+  SJ_ABI_WR(float, tr, SJ_LA_TR_OFF_WORLD_POS_X, px);
+  SJ_ABI_WR(float, tr, SJ_LA_TR_OFF_WORLD_POS_Y, py);
+  SJ_ABI_WR(float, tr, SJ_LA_TR_OFF_WORLD_POS_Z, pz);
 
   /* Update translation column of local_mat (+0x90) and copy to world_mat (+0x110). */
   lmat[3]  = px;
@@ -124,18 +124,18 @@ SJ_OPT_API void sj_bt_merge_worker_deltas_r29(uint8_t *main_bodies,
     const uint8_t *wb = worker_bodies[w];
     if (!wb) continue;
     for (i = 0; i < n_bodies; i++) {
-      uint8_t *dst = main_bodies + (size_t)i * 0xf8u;
-      const uint8_t *src = wb + (size_t)i * 0xf8u;
-      /* Sum deltaLinearVelocity (+0x40), deltaAngularVelocity (+0x50),
-         pushVelocity (+0x90), turnVelocity (+0xa0) (3 floats each). */
-      float *dl = (float *)(dst + 0x40);
-      const float *sl = (const float *)(src + 0x40);
-      float *da = (float *)(dst + 0x50);
-      const float *sa = (const float *)(src + 0x50);
-      float *dp = (float *)(dst + 0x90);
-      const float *sp = (const float *)(src + 0x90);
-      float *dt = (float *)(dst + 0xa0);
-      const float *st = (const float *)(src + 0xa0);
+      uint8_t *dst = main_bodies + (size_t)i * (size_t)SJ_LA_BT_SBODY_SIZE;
+      const uint8_t *src = wb + (size_t)i * (size_t)SJ_LA_BT_SBODY_SIZE;
+      /* Sum deltaLinearVelocity, deltaAngularVelocity,
+         pushVelocity, turnVelocity (3 floats each). */
+      float *dl = SJ_ABI_PTR(float, dst, SJ_LA_BT_SBODY_OFF_DLIN);
+      const float *sl = SJ_ABI_CPTR(float, src, SJ_LA_BT_SBODY_OFF_DLIN);
+      float *da = SJ_ABI_PTR(float, dst, SJ_LA_BT_SBODY_OFF_DANG);
+      const float *sa = SJ_ABI_CPTR(float, src, SJ_LA_BT_SBODY_OFF_DANG);
+      float *dp = SJ_ABI_PTR(float, dst, SJ_LA_BT_SBODY_OFF_PUSH);
+      const float *sp = SJ_ABI_CPTR(float, src, SJ_LA_BT_SBODY_OFF_PUSH);
+      float *dt = SJ_ABI_PTR(float, dst, SJ_LA_BT_SBODY_OFF_TURN);
+      const float *st = SJ_ABI_CPTR(float, src, SJ_LA_BT_SBODY_OFF_TURN);
       dl[0] += sl[0]; dl[1] += sl[1]; dl[2] += sl[2];
       da[0] += sa[0]; da[1] += sa[1]; da[2] += sa[2];
       dp[0] += sp[0]; dp[1] += sp[1]; dp[2] += sp[2];
@@ -152,10 +152,11 @@ SJ_OPT_API void sj_bt_merge_worker_frics_r29(uint8_t *dst_frics,
   int32_t i;
   if (!dst_frics || !src_frics || n_frics <= 0)
     return;
-  memcpy(dst_frics, src_frics, (size_t)n_frics * 0xa0u);
+  memcpy(dst_frics, src_frics, (size_t)n_frics * (size_t)SJ_LA_BT_SCONSTR_SIZE);
   if (contact_base_off != 0) {
     for (i = 0; i < n_frics; i++) {
-      int32_t *fi = (int32_t *)(dst_frics + (size_t)i * 0xa0u + 0x94u);
+      uint8_t *fc = dst_frics + (size_t)i * (size_t)SJ_LA_BT_SCONSTR_SIZE;
+      int32_t *fi = SJ_ABI_PTR(int32_t, fc, SJ_LA_BT_SCONSTR_OFF_FRIC_IDX);
       if (*fi >= 0)
         *fi += contact_base_off;
     }
@@ -279,21 +280,32 @@ static inline int sj_dir_ent_setparent_check_linux(const uint8_t *ent,
   int has_platform, has_plat_children, has_children, em_sleep_on, same_spawn_tick;
   if (!ent)
     return 0;
-  if (!allow_post_flush && ent[0x1b1] != 0u) {
+  if (!allow_post_flush && SJ_ABI_RD(uint8_t, (uintptr_t)ent + SJ_ENT_LIN_OFF_IN_SPATIAL_HASH, 0) != 0u) {
     /* Post-flush direct SetParent disabled: still allow pure no-op, bail otherwise. */
-    return (*(void *const *)(ent + 0x88) == parent_ent) ? 0 : -1;
+    return ((*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_PARENT, 0)) == parent_ent) ? 0 : -1;
   }
-  sim = *(const uint8_t *const *)(ent + 0xc8);
-  em  = sim ? *(const uint8_t *const *)(sim + 0xa0) : NULL;
-  has_platform      = (*(void *const *)(ent + 0xa8) != NULL) ? 1 : 0;
-  has_plat_children = (*(void *const *)(ent + 0x90) != *(void *const *)(ent + 0x98)) ? 1 : 0;
-  has_children      = (*(void *const *)(ent + 0x70) != *(void *const *)(ent + 0x78)) ? 1 : 0;
-  em_sleep_on       = em ? (em[SJ_EM_LIN_OFF_SLEEP_ON] != 0u) : 1;
-  same_spawn_tick   = (!sim || *(const uint32_t *)(ent + 0xfc) == *(const uint32_t *)(sim + 0xa8)) ? 1 : 0;
-  return sj_dir_setparent_decide_v3(ent, *(void *const *)(ent + 0x88), parent_ent,
-                                    ent[0x1f4], has_platform, has_plat_children,
-                                    ent[0x1b1], em_sleep_on, ent[0x1ae], ent[0x1ac],
-                                    has_children, same_spawn_tick);
+  sim = (*SJ_ABI_PTR(const uint8_t *, (uintptr_t)ent + SJ_ENT_LIN_OFF_SIM, 0));
+  em  = sim ? (*SJ_ABI_PTR(const uint8_t *, (uintptr_t)sim + SJ_SIM_LIN_OFF_ENTITY_MGR, 0)) : NULL;
+  has_platform      = ((*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_PLATFORM, 0)) != NULL) ? 1 : 0;
+  has_plat_children = ((*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_PLATFORM_CHILDREN_BEGIN, 0)) !=
+                       (*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_PLATFORM_CHILDREN_END, 0))) ? 1 : 0;
+  has_children      = ((*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_CHILDREN_BEGIN, 0)) !=
+                       (*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_CHILDREN_END, 0))) ? 1 : 0;
+  /* SetParent may also invoke cComponent::OnEntityParentChanged across mComponents;
+     non-spatial-hash entities have zero registered waker/sleep callbacks, while
+     registered entities without children or sleep enabled have zero sleep predicates. */
+  (void)(*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_COMPS_BEGIN, 0));
+  (void)(*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_COMPS_END, 0));
+  em_sleep_on       = em ? (SJ_ABI_RD(uint8_t, (uintptr_t)em + SJ_EM_LIN_OFF_SLEEP_ON, 0) != 0u) : 1;
+  same_spawn_tick   = (!sim || SJ_ABI_RD(uint32_t, (uintptr_t)ent + SJ_LA_ENT_OFF_SPAWN_STEP, 0) ==
+                               SJ_ABI_RD(uint32_t, (uintptr_t)sim + SJ_SIM_LIN_OFF_SIM_STEP, 0)) ? 1 : 0;
+  return sj_dir_setparent_decide_v3(
+      ent, (*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_PARENT, 0)), parent_ent,
+      SJ_ABI_RD(uint8_t, (uintptr_t)ent + SJ_ENT_LIN_OFF_RETIRED, 0), has_platform, has_plat_children,
+      SJ_ABI_RD(uint8_t, (uintptr_t)ent + SJ_ENT_LIN_OFF_IN_SPATIAL_HASH, 0), em_sleep_on,
+      SJ_ABI_RD(uint8_t, (uintptr_t)ent + SJ_ENT_LIN_OFF_CAN_SLEEP, 0),
+      SJ_ABI_RD(uint8_t, (uintptr_t)ent + SJ_ENT_LIN_OFF_SLEEPING, 0),
+      has_children, same_spawn_tick);
 }
 
 /* =========================================================================
@@ -407,9 +419,9 @@ SJ_OPT_API int sj_transform_wall_update_is_noop(const uint8_t *tr)
   if (!tr)
     return 1;
   /* Exact match to cTransform::WallUpdate (0x1512e0..0x15132e):
-     client-only interpolation queues at +0x1a8 and +0x1a0 are NULL on server. */
-  return (*(void *const *)(tr + 0x1a8) == NULL &&
-          *(void *const *)(tr + 0x1a0) == NULL) ? 1 : 0;
+     client-only interpolation queues are NULL on server. */
+  return ((*SJ_ABI_PTR(void *, tr, SJ_LA_TR_OFF_INTERP_Q1)) == NULL &&
+          (*SJ_ABI_PTR(void *, tr, SJ_LA_TR_OFF_INTERP_Q0)) == NULL) ? 1 : 0;
 }
 
 /* Opt 62D: Exact clean-component & clean-entity checks for SendSerializeIfChanged
@@ -423,34 +435,34 @@ SJ_OPT_API int sj_netcomp_comp_is_clean_r19(const uint8_t *comp, uintptr_t pie_b
   vtbl = *(void *const *const *)comp;
   if (!vtbl)
     return 0;
-  if (vtbl[0x88 / sizeof(void *)] == (void *)(pie_base + DST_OFF_COMP_GETNET_NULL))
+  if (vtbl[SJ_LA_COMP_VTBL_OFF_AS_NET / sizeof(void *)] == (void *)(pie_base + DST_OFF_COMP_GETNET_NULL))
     return 1; /* 32/42 components return NULL from GetNetworkInterface(). */
   if ((uintptr_t)vtbl < pie_base)
     return 0;
   v_rva = (uintptr_t)vtbl - pie_base;
   if (v_rva == DST_OFF_VTBL_COMP_TRANSFORM) {
-    /* 0x14ea6b..0x14ec63: dirty u16 at +0x1ba, plus parent-override check at +0x30. */
-    const uint8_t *p30 = *(const uint8_t *const *)(comp + 0x30);
-    if (*(const uint16_t *)(comp + 0x1ba) != 0u)
+    /* 0x14ea6b..0x14ec63: dirty_rep_flags, plus follower->target_ent check. */
+    const uint8_t *foll = (*SJ_ABI_PTR(const uint8_t *, comp, SJ_TR_OFF_FOLLOWER_COMP));
+    if (SJ_ABI_RD(uint16_t, comp, SJ_TR_OFF_DIRTY_REP_FLAGS) != 0u)
       return 0;
-    if (p30 != NULL && *(void *const *)(p30 + 0x50) != NULL)
+    if (foll != NULL && (*SJ_ABI_PTR(void *, foll, SJ_FOLLOWER_OFF_TARGET_ENT)) != NULL)
       return 0;
     return 1;
   }
   if (v_rva == DST_OFF_VTBL_COMP_ANIMSTATE)
-    return (*(const uint32_t *)(comp + 0xa0) == 0u) ? 1 : 0;
+    return (SJ_ABI_RD(uint32_t, comp, SJ_ANIM_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_PHYSICS)
-    return (*(const uint16_t *)(comp + SJ_PHYS_LIN_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
+    return (SJ_ABI_RD(uint16_t, comp, SJ_PHYS_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_MINIMAP)
-    return (comp[0x3a] == 0u) ? 1 : 0;
+    return (SJ_ABI_RD(uint8_t, comp, SJ_MINIMAP_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_LIGHT)
-    return (comp[0x38] == 0u) ? 1 : 0;
+    return (SJ_ABI_RD(uint8_t, comp, SJ_LIGHT_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_NET7148)
-    return (comp[0x4d] == 0u) ? 1 : 0;
+    return (SJ_ABI_RD(uint8_t, comp, SJ_LA_NET7148_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_NET7BF8)
-    return ((comp[0x20] & 0x02u) == 0u) ? 1 : 0;
+    return ((SJ_ABI_RD(uint8_t, comp, SJ_LA_NET7BF8_OFF_REP_FLAGS) & 0x02u) == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_NET6C28)
-    return (comp[0x158] == 0u) ? 1 : 0;
+    return (SJ_ABI_RD(uint8_t, comp, SJ_LA_NET6C28_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
   return 0; /* Unknown/other networked component -> fall through to stock! */
 }
 
@@ -465,10 +477,11 @@ SJ_OPT_API int sj_netcomp_entity_is_clean_r19(const uint8_t *ent, uintptr_t pie_
   if (!ent)
     return 0;
   /* Match the incremental entity serializer, including the armed NetVar bit. */
-  if (ent[0x168] != 0u || (sj_ent_pending_flags(ent) & 0xfeu) != 0u)
+  if (SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_TAGS_DIRTY) != 0u ||
+      (sj_ent_pending_flags(ent) & 0xfeu) != 0u)
     return 0;
-  cbeg = *(void *const *const *)(ent + 0xd0);
-  cend = *(void *const *const *)(ent + 0xd8);
+  cbeg = (*SJ_ABI_PTR(void *const *, ent, SJ_ENT_OFF_COMPS_BEGIN));
+  cend = (*SJ_ABI_PTR(void *const *, ent, SJ_ENT_OFF_COMPS_END));
   for (; cbeg < cend; cbeg++) {
     int clean = g_opt_rm3_ser_v2
         ? sj_netcomp_comp_is_clean_r20((const uint8_t *)(*cbeg), pie_base)
@@ -721,49 +734,49 @@ SJ_OPT_API int sj_nv_scalar_apply_num(uint8_t *nv, int nv_kind, double v)
   switch (nv_kind) {
   case 0: { /* net_float */
     float fv = (float)v;
-    float old = *(const float *)(nv + 0x38);
+    float old = SJ_ABI_RD(float, nv, SJ_NETVAR_OFF_VAL);
     if (!(fv == old)) {
-      *(float *)(nv + 0x38) = fv;
+      SJ_ABI_WR(float, nv, SJ_NETVAR_OFF_VAL, fv);
       changed = 1;
     }
     break;
   }
   case 1: { /* net_byte / net_tinybyte / net_smallbyte */
     uint8_t val = (uint8_t)(int32_t)v;
-    if (nv[0x38] != val) {
-      nv[0x38] = val;
+    if (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_VAL) != val) {
+      SJ_ABI_WR(uint8_t, nv, SJ_NETVAR_OFF_VAL, val);
       changed = 1;
     }
     break;
   }
   case 2: { /* net_shortint */
     int16_t val = (int16_t)(int32_t)v;
-    if (*(const int16_t *)(nv + 0x38) != val) {
-      *(int16_t *)(nv + 0x38) = val;
+    if (SJ_ABI_RD(int16_t, nv, SJ_NETVAR_OFF_VAL) != val) {
+      SJ_ABI_WR(int16_t, nv, SJ_NETVAR_OFF_VAL, val);
       changed = 1;
     }
     break;
   }
   case 3: { /* net_ushortint */
     uint16_t val = (uint16_t)(int32_t)v;
-    if (*(const uint16_t *)(nv + 0x38) != val) {
-      *(uint16_t *)(nv + 0x38) = val;
+    if (SJ_ABI_RD(uint16_t, nv, SJ_NETVAR_OFF_VAL) != val) {
+      SJ_ABI_WR(uint16_t, nv, SJ_NETVAR_OFF_VAL, val);
       changed = 1;
     }
     break;
   }
   case 4: { /* net_int */
     int32_t val = (int32_t)v;
-    if (*(const int32_t *)(nv + 0x38) != val) {
-      *(int32_t *)(nv + 0x38) = val;
+    if (SJ_ABI_RD(int32_t, nv, SJ_NETVAR_OFF_VAL) != val) {
+      SJ_ABI_WR(int32_t, nv, SJ_NETVAR_OFF_VAL, val);
       changed = 1;
     }
     break;
   }
   case 5: { /* net_uint */
     uint32_t val = (uint32_t)(int64_t)v;
-    if (*(const uint32_t *)(nv + 0x38) != val) {
-      *(uint32_t *)(nv + 0x38) = val;
+    if (SJ_ABI_RD(uint32_t, nv, SJ_NETVAR_OFF_VAL) != val) {
+      SJ_ABI_WR(uint32_t, nv, SJ_NETVAR_OFF_VAL, val);
       changed = 1;
     }
     break;
@@ -771,7 +784,7 @@ SJ_OPT_API int sj_nv_scalar_apply_num(uint8_t *nv, int nv_kind, double v)
   default:
     return -1;
   }
-  return (changed || (nv[0x08] & 0x04u)) ? 1 : 0;
+  return (changed || (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_LOCAL_SET)) ? 1 : 0;
 }
 
 SJ_OPT_API int sj_nv_scalar_apply_bool(uint8_t *nv, int b)
@@ -781,25 +794,27 @@ SJ_OPT_API int sj_nv_scalar_apply_bool(uint8_t *nv, int b)
   if (!nv)
     return 0;
   val = (b != 0) ? 1u : 0u;
-  if (nv[0x38] != val) {
-    nv[0x38] = val;
+  if (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_VAL) != val) {
+    SJ_ABI_WR(uint8_t, nv, SJ_NETVAR_OFF_VAL, val);
     changed = 1;
   }
-  return (changed || (nv[0x08] & 0x04u)) ? 1 : 0;
+  return (changed || (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_LOCAL_SET)) ? 1 : 0;
 }
 
 SJ_OPT_API int sj_nv_scalar_apply_hash(uint8_t *nv, uint32_t hash)
 {
+  SjDstHashedString *hs;
   int changed = 0;
   if (!nv)
     return 0;
-  if (*(const uint32_t *)(nv + 0x38) != hash) {
-    *(uint32_t *)(nv + 0x38) = hash;
-    *(uint32_t *)(nv + 0x3c) = 0u;
-    *(uint64_t *)(nv + 0x40) = 0ULL;
+  hs = SJ_ABI_PTR(SjDstHashedString, nv, SJ_NETVAR_OFF_VAL);
+  if (hs->hash != hash) {
+    hs->hash = hash;
+    hs->pad04 = 0u;
+    hs->str = NULL;
     changed = 1;
   }
-  return (changed || (nv[0x08] & 0x04u)) ? 1 : 0;
+  return (changed || (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_LOCAL_SET)) ? 1 : 0;
 }
 
 SJ_OPT_API int sj_nv_string_is_unchanged(const uint8_t *nv, const char *s)
@@ -808,10 +823,10 @@ SJ_OPT_API int sj_nv_string_is_unchanged(const uint8_t *nv, const char *s)
   const char *cur;
   if (!nv || !s)
     return 0;
-  ss = *(const uint8_t *const *)(nv + 0x38);
+  ss = (*SJ_ABI_PTR(const uint8_t *, nv, SJ_NETVAR_OFF_VAL));
   if (!ss)
     return 0;
-  cur = *(const char *const *)(ss + 0x20);
+  cur = (*SJ_ABI_PTR(const char *, ss, SJ_LA_RAKSTR_SHARED_OFF_CSTR));
   if (!cur)
     return 0;
   return (strcmp(cur, s) == 0) ? 1 : 0;
@@ -832,20 +847,21 @@ SJ_OPT_API int sj_netcomp_comp_is_clean_r20(const uint8_t *comp, uintptr_t pie_b
     return 0;
   v_rva = (uintptr_t)vtbl - pie_base;
   if (v_rva == DST_OFF_VTBL_COMP_DYNSHADOW) {
-    /* 0x1479ce..0x1479dd: when fullSync==0, comp[0x2a]==0 -> immediate ret. */
-    return (comp[0x2a] == 0u) ? 1 : 0;
+    /* 0x1479ce..0x1479dd: when fullSync==0, dirty_rep_flags==0 -> immediate ret. */
+    return (SJ_ABI_RD(uint8_t, comp, SJ_LA_DYNSHADOW_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
   }
   if (v_rva == DST_OFF_VTBL_COMP_SOUNDEMITTER) {
-    /* 0xeca1b..0xecb44: when fullSync==0, pending-vec empty & comp[0x83]==0 -> ret. */
-    const uint8_t *p88 = *(const uint8_t *const *)(comp + 0x88);
-    if (p88 && *(void *const *)p88 == *(void *const *)(p88 + 8) &&
-        comp[0x83] == 0u)
+    /* 0xeca1b..0xecb44: when fullSync==0, param_sounds vec empty & dirty_rep_flags==0 -> ret. */
+    const SjDstPtrVec *pvec = (*SJ_ABI_PTR(const SjDstPtrVec *, comp, SJ_SOUND_OFF_PARAM_SOUNDS));
+    if (pvec && pvec->begin == pvec->end &&
+        SJ_ABI_RD(uint8_t, comp, SJ_SOUND_OFF_DIRTY_REP_FLAGS) == 0u)
       return 1;
     return 0;
   }
   if (v_rva == DST_OFF_VTBL_COMP_SHARDCLIENT) {
-    /* 0xf2f9e..0xf3080: when fullSync==0, comp[0x41]!=0 && comp[0x40]==0 -> ret (0 mutation). */
-    return (comp[0x41] != 0u && comp[0x40] == 0u) ? 1 : 0;
+    /* 0xf2f9e..0xf3080: when fullSync==0, ready!=0 && dirty==0 -> ret (0 mutation). */
+    return (SJ_ABI_RD(uint8_t, comp, SJ_LA_SHARDCLI_OFF_READY) != 0u &&
+            SJ_ABI_RD(uint8_t, comp, SJ_LA_SHARDCLI_OFF_DIRTY) == 0u) ? 1 : 0;
   }
   return 0;
 }
@@ -861,38 +877,38 @@ SJ_OPT_API int sj_netcomp_comp_postser_is_noop_r20(const uint8_t *comp, uintptr_
   vtbl = *(void *const *const *)comp;
   if (!vtbl)
     return 0;
-  if (vtbl[0x88 / sizeof(void *)] == (void *)(pie_base + DST_OFF_COMP_GETNET_NULL))
+  if (vtbl[SJ_LA_COMP_VTBL_OFF_AS_NET / sizeof(void *)] == (void *)(pie_base + DST_OFF_COMP_GETNET_NULL))
     return 1;
   if ((uintptr_t)vtbl < pie_base)
     return 0;
   v_rva = (uintptr_t)vtbl - pie_base;
   if (v_rva == DST_OFF_VTBL_COMP_TRANSFORM) {
-    /* 0x14e958..0x14e982: no-op iff p30==NULL && dirty u16 at +0x1ba==0. */
-    return (*(void *const *)(comp + 0x30) == NULL &&
-            *(const uint16_t *)(comp + 0x1ba) == 0u) ? 1 : 0;
+    /* 0x14e958..0x14e982: no-op iff follower_comp==NULL && dirty_rep_flags==0. */
+    return ((*SJ_ABI_PTR(void *, comp, SJ_TR_OFF_FOLLOWER_COMP)) == NULL &&
+            SJ_ABI_RD(uint16_t, comp, SJ_TR_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
   }
   if (v_rva == DST_OFF_VTBL_COMP_ANIMSTATE) {
-    /* 0xaf6c0..0xaf70e: no-op iff +0xa0==0 && ((+0x9c & 4) || +0x99!=0 || +0x90==2). */
-    if (*(const uint32_t *)(comp + 0xa0) != 0u)
+    /* 0xaf6c0..0xaf70e: no-op iff dirty_rep==0 && ((prior_rep & 4) || paused!=0 || play_mode==2). */
+    if (SJ_ABI_RD(uint32_t, comp, SJ_ANIM_OFF_DIRTY_REP_FLAGS) != 0u)
       return 0;
-    return (((*(const uint32_t *)(comp + 0x9c) & 4u) != 0u) ||
-            comp[0x99] != 0u ||
-            *(const uint32_t *)(comp + 0x90) == 2u) ? 1 : 0;
+    return (((SJ_ABI_RD(uint32_t, comp, SJ_ANIM_OFF_PRIOR_REP_FLAGS) & 4u) != 0u) ||
+            SJ_ABI_RD(uint8_t, comp, SJ_ANIM_OFF_PAUSED) != 0u ||
+            SJ_ABI_RD(uint32_t, comp, SJ_ANIM_OFF_PLAY_MODE) == 2u) ? 1 : 0;
   }
   if (v_rva == DST_OFF_VTBL_COMP_PHYSICS)
-    return (*(const uint16_t *)(comp + SJ_PHYS_LIN_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
+    return (SJ_ABI_RD(uint16_t, comp, SJ_PHYS_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_SOUNDEMITTER)
-    return (comp[0x83] == 0u) ? 1 : 0;
+    return (SJ_ABI_RD(uint8_t, comp, SJ_SOUND_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_DYNSHADOW)
-    return (comp[0x2a] == 0u) ? 1 : 0;
+    return (SJ_ABI_RD(uint8_t, comp, SJ_LA_DYNSHADOW_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_MINIMAP)
-    return (comp[0x3a] == 0u) ? 1 : 0;
+    return (SJ_ABI_RD(uint8_t, comp, SJ_MINIMAP_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_LIGHT)
-    return (comp[0x38] == 0u) ? 1 : 0;
+    return (SJ_ABI_RD(uint8_t, comp, SJ_LIGHT_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_NET7148)
-    return (comp[0x4d] == 0u) ? 1 : 0;
+    return (SJ_ABI_RD(uint8_t, comp, SJ_LA_NET7148_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_NET7BF8)
-    return ((comp[0x20] & 0x02u) == 0u) ? 1 : 0;
+    return ((SJ_ABI_RD(uint8_t, comp, SJ_LA_NET7BF8_OFF_REP_FLAGS) & 0x02u) == 0u) ? 1 : 0;
   if (v_rva == DST_OFF_VTBL_COMP_NET6C28)
     return 1; /* MapExplorer::PostSerialize (0xbbcd0) is literally `ret`. */
   return 0; /* ShardClient or unknown -> call stock vtbl[0xb0]. */
@@ -950,15 +966,16 @@ SJ_OPT_API int sj_phys_should_be_active(const uint8_t *phys);
 
 static inline int sj_dir_ent_subtree_has_plat_children_linux(const uint8_t *ent)
 {
-  void *const *cbeg = *(void *const *const *)(ent + 0x70);
-  void *const *cend = *(void *const *const *)(ent + 0x78);
+  void *const *cbeg = (*SJ_ABI_PTR(void *const *, (uintptr_t)ent + SJ_ENT_LIN_OFF_CHILDREN_BEGIN, 0));
+  void *const *cend = (*SJ_ABI_PTR(void *const *, (uintptr_t)ent + SJ_ENT_LIN_OFF_CHILDREN_END, 0));
   while (cbeg < cend) {
     const uint8_t *ch = (const uint8_t *)(*cbeg++);
     if (!ch) continue;
-    /* Linux 0x1bae60 recurses into mChildren (+0x70/+0x78) and loops each
-       child's mPlatformChildren (+0x90/+0x98). */
-    if (*(void *const *)(ch + 0x90) != *(void *const *)(ch + 0x98) ||
-        *(void *const *)(ch + 0x70) != *(void *const *)(ch + 0x78))
+    /* Linux 0x1bae60 recurses into mChildren and loops each child's mPlatformChildren. */
+    if ((*SJ_ABI_PTR(void *, (uintptr_t)ch + SJ_ENT_LIN_OFF_PLATFORM_CHILDREN_BEGIN, 0)) !=
+        (*SJ_ABI_PTR(void *, (uintptr_t)ch + SJ_ENT_LIN_OFF_PLATFORM_CHILDREN_END, 0)) ||
+        (*SJ_ABI_PTR(void *, (uintptr_t)ch + SJ_ENT_LIN_OFF_CHILDREN_BEGIN, 0)) !=
+        (*SJ_ABI_PTR(void *, (uintptr_t)ch + SJ_ENT_LIN_OFF_CHILDREN_END, 0)))
       return 1;
   }
   return 0;
@@ -968,7 +985,7 @@ static inline int sj_dir_setpos_check_leaf_safe_impl(const uint8_t *tr,
                                                      const uint8_t *phys,
                                                      float fx, float fy, float fz)
 {
-  const uint8_t *ent = tr ? *(const uint8_t *const *)(tr + 0x18) : NULL;
+  const uint8_t *ent = tr ? (*SJ_ABI_PTR(const uint8_t *, (uintptr_t)tr + SJ_TR_LIN_OFF_OWNER_ENT, 0)) : NULL;
   int ent_reg = 0, em_sleep_on = 0, has_parent = 0, has_plat_children = 0;
   float dx = 0.0f, dy = 0.0f, dz = 0.0f;
   int has_phys = (phys != NULL), in_bullet = 0, want_act = 0, body_flag0 = 0;
@@ -976,23 +993,25 @@ static inline int sj_dir_setpos_check_leaf_safe_impl(const uint8_t *tr,
   if (!tr || !ent)
     return 0;
   /* STARVEJIT-31: Linux OnEntityMoved (0x1bb060) -> 0x1bae60 loops platform
-     children [ent+0x90..ent+0x98] even when delta_sq <= 1.0f -> OffsetPosition
-     (0x1298e0) -> UpdateActiveState -> OnPhysicsSleep. */
-  if (*(void *const *)(ent + 0x90) != *(void *const *)(ent + 0x98))
+     children even when delta_sq <= 1.0f -> OffsetPosition (0x1298e0) ->
+     UpdateActiveState -> OnPhysicsSleep. */
+  if ((*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_PLATFORM_CHILDREN_BEGIN, 0)) !=
+      (*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_PLATFORM_CHILDREN_END, 0)))
     return 0;
-  if (*(void *const *)(ent + 0xb0) != *(void *const *)(ent + 0xb8))
-    return 0; /* STARVEJIT-AY: Linux ent->mFollowers [ent+0xb0..0xb8] -> UpdatePosition -> Lua */
-  if (ent[0x1b1] != 0u) {
-    const uint8_t *sim = *(const uint8_t *const *)(ent + 0xc8);
-    const uint8_t *em  = sim ? *(const uint8_t *const *)(sim + 0xa0) : NULL;
+  if ((*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_LA_ENT_OFF_FOLLOWERS_BEGIN, 0)) !=
+      (*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_LA_ENT_OFF_FOLLOWERS_END, 0)))
+    return 0; /* STARVEJIT-AY: Linux ent->mFollowers -> UpdatePosition -> Lua */
+  if (SJ_ABI_RD(uint8_t, (uintptr_t)ent + SJ_ENT_LIN_OFF_IN_SPATIAL_HASH, 0) != 0u) {
+    const uint8_t *sim = (*SJ_ABI_PTR(const uint8_t *, (uintptr_t)ent + SJ_ENT_LIN_OFF_SIM, 0));
+    const uint8_t *em  = sim ? (*SJ_ABI_PTR(const uint8_t *, (uintptr_t)sim + SJ_SIM_LIN_OFF_ENTITY_MGR, 0)) : NULL;
     ent_reg = 1;
     if (sj_dir_ent_subtree_has_plat_children_linux(ent))
       has_plat_children = 1;
-    em_sleep_on = (em && em[SJ_EM_LIN_OFF_SLEEP_ON] != 0u) ? 1 : 0;
+    em_sleep_on = (em && SJ_ABI_RD(uint8_t, (uintptr_t)em + SJ_EM_LIN_OFF_SLEEP_ON, 0) != 0u) ? 1 : 0;
     if (em_sleep_on) {
-      has_parent = (*(void *const *)(ent + 0x88) != NULL) ? 1 : 0;
+      has_parent = ((*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_PARENT, 0)) != NULL) ? 1 : 0;
       if (!has_parent) {
-        const float *oldp = (const float *)(tr + 0x50);
+        const float *oldp = SJ_ABI_CPTR(float, (uintptr_t)tr + SJ_LA_TR_OFF_WORLD_POS_X, 0);
         dx = fx - oldp[0];
         dy = fy - oldp[1];
         dz = fz - oldp[2];
@@ -1000,11 +1019,11 @@ static inline int sj_dir_setpos_check_leaf_safe_impl(const uint8_t *tr,
     }
   }
   if (phys) {
-    const uint8_t *body = *(const uint8_t *const *)(phys + SJ_PHYS_LIN_OFF_BODY);
-    if (body && *(void *const *)(body + 0xc0) != NULL) {
+    const uint8_t *body = (*SJ_ABI_PTR(const uint8_t *, (uintptr_t)phys + SJ_PHYS_LIN_OFF_BODY, 0));
+    if (body && (*SJ_ABI_PTR(void *, (uintptr_t)body + SJ_BT_BODY_LIN_OFF_BROADPHASE_HANDLE, 0)) != NULL) {
       in_bullet = 1;
       want_act = sj_phys_should_be_active(phys);
-      body_flag0 = ((body[0xe0] & 1u) != 0u) ? 1 : 0;
+      body_flag0 = ((SJ_ABI_RD(uint8_t, (uintptr_t)body + SJ_BT_BODY_LIN_OFF_COLLISION_FLAGS, 0) & 1u) != 0u) ? 1 : 0;
     }
   }
   return sj_dir_setpos_is_leaf_safe_v2(ent_reg, em_sleep_on, has_parent,
@@ -1045,20 +1064,23 @@ SJ_OPT_API int sj_dir_setrot_is_leaf_safe(int has_platform_children,
 
 static inline int sj_dir_setrot_check_leaf_safe_impl(const uint8_t *tr)
 {
-  const uint8_t *ent = tr ? *(const uint8_t *const *)(tr + 0x18) : NULL;
+  const uint8_t *ent = tr ? (*SJ_ABI_PTR(const uint8_t *, (uintptr_t)tr + SJ_TR_LIN_OFF_OWNER_ENT, 0)) : NULL;
   const uint8_t *phys;
   int has_plat_children, has_phys, vel_safe;
   if (!tr || !ent)
     return 0;
-  if (*(void *const *)(ent + 0xb0) != *(void *const *)(ent + 0xb8))
-    return 0; /* STARVEJIT-AY: Linux ent->mFollowers [ent+0xb0..0xb8] -> UpdatePosition -> Lua */
-  has_plat_children = (*(void *const *)(ent + 0x90) != *(void *const *)(ent + 0x98)) ? 1 : 0;
-  phys = *(const uint8_t *const *)(tr + 0x28);
+  if ((*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_LA_ENT_OFF_FOLLOWERS_BEGIN, 0)) !=
+      (*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_LA_ENT_OFF_FOLLOWERS_END, 0)))
+    return 0; /* STARVEJIT-AY: Linux ent->mFollowers -> UpdatePosition -> Lua */
+  has_plat_children = ((*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_PLATFORM_CHILDREN_BEGIN, 0)) !=
+                       (*SJ_ABI_PTR(void *, (uintptr_t)ent + SJ_ENT_LIN_OFF_PLATFORM_CHILDREN_END, 0))) ? 1 : 0;
+  phys = (*SJ_ABI_PTR(const uint8_t *, (uintptr_t)tr + SJ_LA_TR_OFF_PHYSICS_COMP, 0));
   has_phys = (phys != NULL) ? 1 : 0;
   if (phys) {
-    const uint8_t *waker = *(const uint8_t *const *)(phys + SJ_PHYS_LIN_OFF_WAKER);
-    vel_safe = sj_phys_vel_is_leaf_safe_decide(waker != NULL,
-                                               (waker && waker[0x68] != 0u) ? 1 : 0);
+    const uint8_t *waker = (*SJ_ABI_PTR(const uint8_t *, (uintptr_t)phys + SJ_PHYS_LIN_OFF_WAKER, 0));
+    vel_safe = sj_phys_vel_is_leaf_safe_decide(
+        waker != NULL,
+        (waker && SJ_ABI_RD(uint8_t, (uintptr_t)waker + SJ_LA_PHYS_WAKER_OFF_ENABLED, 0) != 0u) ? 1 : 0);
   } else {
     vel_safe = 1;
   }
@@ -1069,7 +1091,7 @@ static inline int sj_dir_setrot_check_leaf_safe_impl(const uint8_t *tr)
 static inline int sj_dir_setfaced_decide_linux(const uint8_t *tr, int faced)
 {
   if (!tr) return -1;
-  if (*(const int32_t *)(tr + 0x194) == faced)
+  if (SJ_ABI_RD(int32_t, (uintptr_t)tr + SJ_LA_TR_OFF_FACING_MODEL, 0) == faced)
     return 0;
   return sj_dir_setrot_check_leaf_safe_impl(tr) ? 1 : -1;
 }
@@ -1077,17 +1099,17 @@ static inline int sj_dir_setfaced_decide_linux(const uint8_t *tr, int faced)
 /* EntityProxy::Resolve() matching 0x1af2b0 / 0x1af770 / 0x1af5d0.
    Macro form ensures always-inline across both normal and target("no-sse") leaves. */
 #define SJ_RESOLVE_ENTITY_PROXY(proxy_ptr, ent_out) do { \
-  uint8_t *_p = (uint8_t *)(proxy_ptr); \
-  uint8_t *_ent = *(uint8_t **)(_p + 0x00); \
-  uint8_t *_sim = *(uint8_t **)(_p + 0x08); \
+  SjEntityProxy *_p = (SjEntityProxy *)(proxy_ptr); \
+  uint8_t *_ent = (uint8_t *)_p->ent; \
+  uint8_t *_sim = (uint8_t *)_p->sim; \
   if (_sim) { \
-    uint32_t _step = *(const uint32_t *)(_sim + 0xa8); \
-    if (_step > *(const uint32_t *)(_p + 0x14)) { \
-      if (_ent && *(const uint32_t *)(_ent + 0x08) == *(const uint32_t *)(_p + 0x10)) { \
-        *(uint32_t *)(_p + 0x14) = _step; \
+    uint32_t _step = SJ_ABI_RD(uint32_t, _sim, SJ_SIM_OFF_SIM_STEP); \
+    if (_step > _p->sim_step) { \
+      if (_ent && SJ_ABI_RD(uint32_t, _ent, SJ_ENT_OFF_GUID) == _p->guid) { \
+        _p->sim_step = _step; \
       } else { \
-        *(uint8_t **)(_p + 0x00) = NULL; \
-        *(uint32_t *)(_p + 0x14) = *(const uint32_t *)(_sim + 0xa8); \
+        _p->ent = NULL; \
+        _p->sim_step = SJ_ABI_RD(uint32_t, _sim, SJ_SIM_OFF_SIM_STEP); \
         _ent = NULL; \
       } \
     } \
@@ -1114,32 +1136,31 @@ static inline int32_t sj_dir_ent_flush_local_dirty_nv_impl(void *proxy)
   SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
   return (int32_t)sj_dir_ent_flush_local_dirty_nv_decide(
       ent != NULL,
-      (ent && *(void *const *)(ent + 0x1b8) != NULL) ? 1 : 0,
-      ent ? ent[0x1b3] : 0u);
+      (ent && (*SJ_ABI_PTR(void *, ent, SJ_ENT_OFF_NET_COMP)) != NULL) ? 1 : 0,
+      ent ? SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_HAS_LOCAL_DIRTY_NV) : 0u);
 }
 
 /* STARVEJIT-2R: Shared Linux Direct-Bridge Entity:Retire implementation with
-   same-tick stale-proxy GUID verification (ent+0x08 == proxy+0x10). */
+   same-tick stale-proxy GUID verification (ent->guid == proxy->guid). */
 static inline int32_t sj_dir_ent_retire_impl_linux(void *proxy,
                                                    void (*fn_ent_retire)(void *))
 {
+  SjEntityProxy *ep = (SjEntityProxy *)proxy;
   uint8_t *ent;
-  uint8_t *sim = *(uint8_t **)((uint8_t *)proxy + 0x08);
+  uint8_t *sim = (uint8_t *)ep->sim;
   uint8_t *st;
   SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
   if (!ent) return 0; /* Dead entity -> stock Retire returns immediately. */
-  if (*(const uint32_t *)(ent + 0x08) !=
-      *(const uint32_t *)((const uint8_t *)proxy + 0x10)) {
-    *(void **)proxy = NULL;
+  if (SJ_ABI_RD(uint32_t, (uintptr_t)ent + SJ_ENT_LIN_OFF_GUID, 0) != ep->guid) {
+    ep->ent = NULL;
     return 0;
   }
-  /* A-06: Match Entity::Retire (0x1af115): skip if sim->mGameState (sim+0xe0)->+0x38 == 2. */
-  st = sim ? *(uint8_t **)(sim + 0xe0) : NULL;
-  if (st && *(const uint32_t *)(st + 0x38) == 2u)
+  /* A-06: Match Entity::Retire (0x1af115): skip if sim->game_ptr->shutdown_state == 2. */
+  st = sim ? (*SJ_ABI_PTR(uint8_t *, (uintptr_t)sim + SJ_SIM_LIN_OFF_GAME_PTR, 0)) : NULL;
+  if (st && SJ_ABI_RD(uint32_t, (uintptr_t)st + SJ_LA_GAME_OFF_SHUTDOWN_STATE, 0) == 2u)
     return 0;
   /* CRITICAL SOUNDNESS GUARD: cEntity::Retire (0x1acac0) can re-enter Lua
-     via cNetworkComponent (+0x1b8), children (+0x70/+0x78), followers
-     (+0xb0/+0xb8), or cPhysicsWaker::Disable (0x1439d0 -> OnPhysicsSleep). */
+     via cNetworkComponent, children, followers, or cPhysicsWaker::Disable. */
   if (!sj_dir_ent_retire_check_linux(ent))
     return -1;
   fn_ent_retire(ent);
@@ -1151,20 +1172,20 @@ static inline int32_t sj_dir_ent_retire_impl_linux(void *proxy,
 static inline int sj_luna_ent_retire_impl_linux(lua_State *L, void *proxy,
                                                 void (*fn_ent_retire)(void *))
 {
+  SjEntityProxy *ep = (SjEntityProxy *)proxy;
   uint8_t *ent;
-  uint8_t *sim = *(uint8_t **)((uint8_t *)proxy + 0x08);
+  uint8_t *sim = (uint8_t *)ep->sim;
   SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
   if (ent) {
-    /* Klei increments sim->current_tick (+0xa8) only AFTER cEntityManager::PostUpdate
-       returns; always verify ent->mGUID (+0x08) == proxy->expected_guid (+0x10) so
-       same-tick PostUpdate stale proxies cannot double-free or retire a reused slot. */
-    if (*(const uint32_t *)(ent + 0x08) !=
-        *(const uint32_t *)((const uint8_t *)proxy + 0x10)) {
-      *(void **)proxy = NULL;
+    /* Klei increments sim->sim_step only AFTER cEntityManager::PostUpdate
+       returns; always verify ent->guid == proxy->guid so same-tick PostUpdate
+       stale proxies cannot double-free or retire a reused slot. */
+    if (SJ_ABI_RD(uint32_t, ent, SJ_ENT_OFF_GUID) != ep->guid) {
+      ep->ent = NULL;
     } else {
-      /* Match Entity::Retire (0x1af115): skip if sim->mGameState (sim+0xe0)->+0x38 == 2. */
-      uint8_t *st = sim ? *(uint8_t **)(sim + 0xe0) : NULL;
-      if (!st || *(const uint32_t *)(st + 0x38) != 2u)
+      /* Match Entity::Retire (0x1af115): skip if sim->game_ptr->shutdown_state == 2. */
+      uint8_t *st = sim ? (*SJ_ABI_PTR(uint8_t *, sim, SJ_SIM_OFF_GAME_PTR)) : NULL;
+      if (!st || SJ_ABI_RD(uint32_t, st, SJ_LA_GAME_OFF_SHUTDOWN_STATE) != 2u)
         fn_ent_retire(ent);
     }
   }

@@ -13,7 +13,7 @@ static int sj_map_get_tile_coords_hook_r30(void *proxy, lua_State *L)
   TValue *top  = L->top;
   if (g_opt_direct_r30 && (top - base) >= 3 &&
       tvisnumber(&base[0]) && tvisnumber(&base[1]) && tvisnumber(&base[2])) {
-    void *map = *(void **)((uint8_t *)proxy + 0x08);
+    void *map = ((const SjComponentProxy *)proxy)->comp;
     if (map) {
       float pos[3], out[2];
       pos[0] = (float)numberVnum(&base[0]);
@@ -37,7 +37,7 @@ static int sj_map_get_tile_xy_hook_r30(void *proxy, lua_State *L)
   TValue *top  = L->top;
   if (g_opt_direct_r30 && (top - base) >= 3 &&
       tvisnumber(&base[0]) && tvisnumber(&base[1]) && tvisnumber(&base[2])) {
-    void *map = *(void **)((uint8_t *)proxy + 0x08);
+    void *map = ((const SjComponentProxy *)proxy)->comp;
     if (map) {
       float pos[3];
       int32_t tx = 0, ty = 0;
@@ -154,11 +154,13 @@ static int sj_sim_proxy_get_light_hook(void *sim_proxy, lua_State *L)
         fabs(zd) <= (double)FLT_MAX && fabs(td) <= (double)FLT_MAX))
     return g_orig_sim_proxy_get_light(sim_proxy, L);
 
-  amb = sj_sim_ambient_lum_f32(sim[0x244], sim[0x245], sim[0x246]);
+  amb = sj_sim_ambient_lum_f32(SJ_ABI_RD(uint8_t, sim, SJ_LA_SIM_OFF_AMBIENT_R),
+                               SJ_ABI_RD(uint8_t, sim, SJ_LA_SIM_OFF_AMBIENT_G),
+                               SJ_ABI_RD(uint8_t, sim, SJ_LA_SIM_OFF_AMBIENT_B));
   t_f = (float)td;
   light = amb;
   if (amb < t_f) {
-    void *em = *(void *const *)(sim + 0xa0);
+    void *em = (*SJ_ABI_PTR(void *, sim, SJ_SIM_OFF_ENTITY_MGR));
     if (!em)
       return g_orig_sim_proxy_get_light(sim_proxy, L);
     {
@@ -314,18 +316,16 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
   for (i = 0; i < nspec; i++) {
     const SjDirectSpec *s = &g_dst_direct_specs[i];
     const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
-    const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
-    uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
-    uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+    const SjLunaRegSysV *reg = SJ_ABI_CPTR(SjLunaRegSysV, g_opt_pie, s->reg_rva);
     uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
 
     if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name))
       return 0;
     if (!cn_str || strcmp(cn_str, s->class_name) != 0)
       return 0;
-    if (!reg_name || strcmp(reg_name, s->method_name) != 0)
+    if (!reg->name || strcmp(reg->name, s->method_name) != 0)
       return 0;
-    if (reg_mfunc != exp_mfunc || reg_adj != 0)
+    if (reg->mfunc_ptr_or_voff != exp_mfunc || reg->mfunc_this_adj != 0)
       return 0;
   }
 
@@ -333,15 +333,13 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
   g_direct_bridge_r11_raytest_ok = 0;
   if (g_opt_spawn_c_direct) {
     const char *cn_str = *(const char *const *)(g_opt_pie + DST_OFF_DB_ANIM_CN);
-    const char *reg_name = *(const char *const *)(g_opt_pie + DST_OFF_DB_ANIM_SETRAYTEST);
-    uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + DST_OFF_DB_ANIM_SETRAYTEST + 8);
-    uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + DST_OFF_DB_ANIM_SETRAYTEST + 16);
+    const SjLunaRegSysV *reg = SJ_ABI_CPTR(SjLunaRegSysV, g_opt_pie, DST_OFF_DB_ANIM_SETRAYTEST);
     if (opt_verify_bytes(DST_OFF_DB_ANIM_THUNK, endbr64, 4, "AnimState") &&
         opt_verify_bytes(DST_OFF_DB_ANIM_SETRAYTEST_FN, endbr64, 4, "SetRayTestOnBB") &&
         cn_str && strcmp(cn_str, "AnimState") == 0 &&
-        reg_name && strcmp(reg_name, "SetRayTestOnBB") == 0 &&
-        reg_mfunc == (g_opt_pie + DST_OFF_DB_ANIM_SETRAYTEST_M) &&
-        reg_adj == 0) {
+        reg->name && strcmp(reg->name, "SetRayTestOnBB") == 0 &&
+        reg->mfunc_ptr_or_voff == (g_opt_pie + DST_OFF_DB_ANIM_SETRAYTEST_M) &&
+        reg->mfunc_this_adj == 0) {
       g_direct_bridge_r11_raytest_ok = 1;
       extra += 1;
     }
@@ -379,14 +377,12 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
       for (i = 0; i < nr17; i++) {
         const SjDirectSpec *s = &g_dst_direct_specs_r17[i];
         const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
-        const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
-        uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
-        uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+        const SjLunaRegSysV *reg = SJ_ABI_CPTR(SjLunaRegSysV, g_opt_pie, s->reg_rva);
         uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
         if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name) ||
             !cn_str || strcmp(cn_str, s->class_name) != 0 ||
-            !reg_name || strcmp(reg_name, s->method_name) != 0 ||
-            reg_mfunc != exp_mfunc || reg_adj != 0) {
+            !reg->name || strcmp(reg->name, s->method_name) != 0 ||
+            reg->mfunc_ptr_or_voff != exp_mfunc || reg->mfunc_this_adj != 0) {
           r17_ok = 0;
           break;
         }
@@ -429,14 +425,12 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
       for (i = 0; i < nr18; i++) {
         const SjDirectSpec *s = &g_dst_direct_specs_r18[i];
         const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
-        const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
-        uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
-        uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+        const SjLunaRegSysV *reg = SJ_ABI_CPTR(SjLunaRegSysV, g_opt_pie, s->reg_rva);
         uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
         if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name) ||
             !cn_str || strcmp(cn_str, s->class_name) != 0 ||
-            !reg_name || strcmp(reg_name, s->method_name) != 0 ||
-            reg_mfunc != exp_mfunc || reg_adj != 0) {
+            !reg->name || strcmp(reg->name, s->method_name) != 0 ||
+            reg->mfunc_ptr_or_voff != exp_mfunc || reg->mfunc_this_adj != 0) {
           r18_ok = 0;
           break;
         }
@@ -456,14 +450,12 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
     for (i = 0; i < nr19; i++) {
       const SjDirectSpec *s = &g_dst_direct_specs_r19[i];
       const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
-      const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
-      uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
-      uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+      const SjLunaRegSysV *reg = SJ_ABI_CPTR(SjLunaRegSysV, g_opt_pie, s->reg_rva);
       uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
       if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name) ||
           !cn_str || strcmp(cn_str, s->class_name) != 0 ||
-          !reg_name || strcmp(reg_name, s->method_name) != 0 ||
-          reg_mfunc != exp_mfunc || reg_adj != 0) {
+          !reg->name || strcmp(reg->name, s->method_name) != 0 ||
+          reg->mfunc_ptr_or_voff != exp_mfunc || reg->mfunc_this_adj != 0) {
         r19_ok = 0;
         break;
       }
@@ -490,14 +482,12 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
       for (i = 0; i < nr20; i++) {
         const SjDirectSpec *s = &g_dst_direct_specs_r20[i];
         const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
-        const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
-        uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
-        uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+        const SjLunaRegSysV *reg = SJ_ABI_CPTR(SjLunaRegSysV, g_opt_pie, s->reg_rva);
         uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
         if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name) ||
             !cn_str || strcmp(cn_str, s->class_name) != 0 ||
-            !reg_name || strcmp(reg_name, s->method_name) != 0 ||
-            reg_mfunc != exp_mfunc || reg_adj != 0) {
+            !reg->name || strcmp(reg->name, s->method_name) != 0 ||
+            reg->mfunc_ptr_or_voff != exp_mfunc || reg->mfunc_this_adj != 0) {
           r20_ok = 0;
           break;
         }
@@ -520,14 +510,12 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
       for (i = 0; i < nr21; i++) {
         const SjDirectSpec *s = &g_dst_direct_specs_r21[i];
         const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
-        const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
-        uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
-        uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+        const SjLunaRegSysV *reg = SJ_ABI_CPTR(SjLunaRegSysV, g_opt_pie, s->reg_rva);
         uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
         if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name) ||
             !cn_str || strcmp(cn_str, s->class_name) != 0 ||
-            !reg_name || strcmp(reg_name, s->method_name) != 0 ||
-            reg_mfunc != exp_mfunc || reg_adj != 0) {
+            !reg->name || strcmp(reg->name, s->method_name) != 0 ||
+            reg->mfunc_ptr_or_voff != exp_mfunc || reg->mfunc_this_adj != 0) {
           r21_ok = 0;
           break;
         }
@@ -566,14 +554,12 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
       for (i = 0; i < nr24; i++) {
         const SjDirectSpec *s = &g_dst_direct_specs_r24[i];
         const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
-        const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
-        uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
-        uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+        const SjLunaRegSysV *reg = SJ_ABI_CPTR(SjLunaRegSysV, g_opt_pie, s->reg_rva);
         uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
         if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name) ||
             !cn_str || strcmp(cn_str, s->class_name) != 0 ||
-            !reg_name || strcmp(reg_name, s->method_name) != 0 ||
-            reg_mfunc != exp_mfunc || reg_adj != 0) {
+            !reg->name || strcmp(reg->name, s->method_name) != 0 ||
+            reg->mfunc_ptr_or_voff != exp_mfunc || reg->mfunc_this_adj != 0) {
           r24_ok = 0;
           break;
         }
@@ -606,14 +592,12 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
       for (i = 0; i < nr25; i++) {
         const SjDirectSpec *s = &g_dst_direct_specs_r25[i];
         const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
-        const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
-        uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
-        uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+        const SjLunaRegSysV *reg = SJ_ABI_CPTR(SjLunaRegSysV, g_opt_pie, s->reg_rva);
         uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
         if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name) ||
             !cn_str || strcmp(cn_str, s->class_name) != 0 ||
-            !reg_name || strcmp(reg_name, s->method_name) != 0 ||
-            reg_mfunc != exp_mfunc || reg_adj != 0) {
+            !reg->name || strcmp(reg->name, s->method_name) != 0 ||
+            reg->mfunc_ptr_or_voff != exp_mfunc || reg->mfunc_this_adj != 0) {
           r25_ok = 0;
           break;
         }
@@ -647,14 +631,12 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
       for (i = 0; i < nr26; i++) {
         const SjDirectSpec *s = &g_dst_direct_specs_r26[i];
         const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
-        const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
-        uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
-        uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+        const SjLunaRegSysV *reg = SJ_ABI_CPTR(SjLunaRegSysV, g_opt_pie, s->reg_rva);
         uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
         if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name) ||
             !cn_str || strcmp(cn_str, s->class_name) != 0 ||
-            !reg_name || strcmp(reg_name, s->method_name) != 0 ||
-            reg_mfunc != exp_mfunc || reg_adj != 0) {
+            !reg->name || strcmp(reg->name, s->method_name) != 0 ||
+            reg->mfunc_ptr_or_voff != exp_mfunc || reg->mfunc_this_adj != 0) {
           r26_ok = 0;
           break;
         }
@@ -689,14 +671,12 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
       for (i = 0; i < nr27; i++) {
         const SjDirectSpec *s = &g_dst_direct_specs_r27[i];
         const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
-        const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
-        uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
-        uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+        const SjLunaRegSysV *reg = SJ_ABI_CPTR(SjLunaRegSysV, g_opt_pie, s->reg_rva);
         uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
         if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name) ||
             !cn_str || strcmp(cn_str, s->class_name) != 0 ||
-            !reg_name || strcmp(reg_name, s->method_name) != 0 ||
-            reg_mfunc != exp_mfunc || reg_adj != 0) {
+            !reg->name || strcmp(reg->name, s->method_name) != 0 ||
+            reg->mfunc_ptr_or_voff != exp_mfunc || reg->mfunc_this_adj != 0) {
           r27_ok = 0;
           break;
         }
@@ -717,14 +697,12 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
       for (i = 0; i < nr28; i++) {
         const SjDirectSpec *s = &g_dst_direct_specs_r28[i];
         const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
-        const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
-        uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
-        uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+        const SjLunaRegSysV *reg = SJ_ABI_CPTR(SjLunaRegSysV, g_opt_pie, s->reg_rva);
         uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
         if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name) ||
             !cn_str || strcmp(cn_str, s->class_name) != 0 ||
-            !reg_name || strcmp(reg_name, s->method_name) != 0 ||
-            reg_mfunc != exp_mfunc || reg_adj != 0) {
+            !reg->name || strcmp(reg->name, s->method_name) != 0 ||
+            reg->mfunc_ptr_or_voff != exp_mfunc || reg->mfunc_this_adj != 0) {
           r28_ok = 0;
           break;
         }
@@ -768,14 +746,12 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
       for (i = 0; i < nr30; i++) {
         const SjDirectSpec *s = &g_dst_direct_specs_r30[i];
         const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
-        const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
-        uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
-        uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+        const SjLunaRegSysV *reg = SJ_ABI_CPTR(SjLunaRegSysV, g_opt_pie, s->reg_rva);
         uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
         if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name) ||
             !cn_str || strcmp(cn_str, s->class_name) != 0 ||
-            !reg_name || strcmp(reg_name, s->method_name) != 0 ||
-            reg_mfunc != exp_mfunc || reg_adj != 0) {
+            !reg->name || strcmp(reg->name, s->method_name) != 0 ||
+            reg->mfunc_ptr_or_voff != exp_mfunc || reg->mfunc_this_adj != 0) {
           r30_ok = 0;
           break;
         }
@@ -807,14 +783,12 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
       for (i = 0; i < nr33; i++) {
         const SjDirectSpec *s = &g_dst_direct_specs_r33[i];
         const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
-        const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
-        uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
-        uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+        const SjLunaRegSysV *reg = SJ_ABI_CPTR(SjLunaRegSysV, g_opt_pie, s->reg_rva);
         uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
         if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name) ||
             !cn_str || strcmp(cn_str, s->class_name) != 0 ||
-            !reg_name || strcmp(reg_name, s->method_name) != 0 ||
-            reg_mfunc != exp_mfunc || reg_adj != 0) {
+            !reg->name || strcmp(reg->name, s->method_name) != 0 ||
+            reg->mfunc_ptr_or_voff != exp_mfunc || reg->mfunc_this_adj != 0) {
           r33_ok = 0;
           break;
         }
@@ -845,14 +819,12 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
       for (i = 0; i < nr34; i++) {
         const SjDirectSpec *s = &g_dst_direct_specs_r34[i];
         const char *cn_str = *(const char *const *)(g_opt_pie + s->cn_rva);
-        const char *reg_name = *(const char *const *)(g_opt_pie + s->reg_rva);
-        uintptr_t reg_mfunc = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 8);
-        uintptr_t reg_adj = *(const uintptr_t *)(g_opt_pie + s->reg_rva + 16);
+        const SjLunaRegSysV *reg = SJ_ABI_CPTR(SjLunaRegSysV, g_opt_pie, s->reg_rva);
         uintptr_t exp_mfunc = s->mfunc_is_rva ? (g_opt_pie + s->expected_mfunc) : s->expected_mfunc;
         if (!opt_verify_bytes(s->thunk_rva, endbr64, 4, s->class_name) ||
             !cn_str || strcmp(cn_str, s->class_name) != 0 ||
-            !reg_name || strcmp(reg_name, s->method_name) != 0 ||
-            reg_mfunc != exp_mfunc || reg_adj != 0) {
+            !reg->name || strcmp(reg->name, s->method_name) != 0 ||
+            reg->mfunc_ptr_or_voff != exp_mfunc || reg->mfunc_this_adj != 0) {
           r34_ok = 0;
           break;
         }
@@ -892,9 +864,9 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
     d.ret_kind = s->ret_kind;
     d.flags = s->flags;
     d.ud_mt_name = s->class_name;
-    d.min_ud_len = 24u;
-    d.tag_ofs = 8u;
-    d.this_ofs = 0u;
+    d.min_ud_len = (uint16_t)sizeof(SjLunaUserdata);
+    d.tag_ofs = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+    d.this_ofs = (uint8_t)offsetof(SjLunaUserdata, obj);
     d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
     d.str_hash_fn = s->str_hash_fn;
     /* Opt 50B: Upgrade AnimState:Show to pure-GPR NOFPRCLOBBER SJ_DARG_STR_HASH leaf. */
@@ -947,9 +919,9 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
     d.ret_kind = SJ_DRET_VOID;
     d.flags = SJ_DCALL_NOFPRCLOBBER;
     d.ud_mt_name = "AnimState";
-    d.min_ud_len = 24u;
-    d.tag_ofs = 8u;
-    d.this_ofs = 0u;
+    d.min_ud_len = (uint16_t)sizeof(SjLunaUserdata);
+    d.tag_ofs = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+    d.this_ofs = (uint8_t)offsetof(SjLunaUserdata, obj);
     d.expected_tag = (void *)(g_opt_pie + DST_OFF_DB_ANIM_CN);
     if (starvejit_register_direct_cfunc(L, &d) == 0)
       reg_ok++;
@@ -971,7 +943,10 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
     d.arg_kinds[3] = SJ_DARG_NUM;
     d.arg_kinds[4] = SJ_DARG_NUM;
     d.ret_kind = SJ_DRET_VOID;
-    d.ud_mt_name = "AnimState"; d.min_ud_len = 24u; d.tag_ofs = 8u; d.this_ofs = 0u;
+    d.ud_mt_name = "AnimState";
+    d.min_ud_len = (uint16_t)sizeof(SjLunaUserdata);
+    d.tag_ofs = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+    d.this_ofs = (uint8_t)offsetof(SjLunaUserdata, obj);
     d.expected_tag = (void *)(g_opt_pie + DST_OFF_DB_ANIM_CN);
     if (starvejit_register_direct_cfunc(L, &d) == 0) reg_ok++;
 
@@ -1003,9 +978,9 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
       d.ret_kind = s->ret_kind;
       d.flags = s->flags;
       d.ud_mt_name = s->class_name;
-      d.min_ud_len = 24u;
-      d.tag_ofs = 8u;
-      d.this_ofs = 0u;
+      d.min_ud_len = (uint16_t)sizeof(SjLunaUserdata);
+      d.tag_ofs = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+      d.this_ofs = (uint8_t)offsetof(SjLunaUserdata, obj);
       d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
       d.str_hash_fn = s->str_hash_fn;
       if (starvejit_register_direct_cfunc(L, &d) == 0)
@@ -1030,9 +1005,9 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
       d.ret_kind = s->ret_kind;
       d.flags = s->flags;
       d.ud_mt_name = s->class_name;
-      d.min_ud_len = 24u;
-      d.tag_ofs = 8u;
-      d.this_ofs = 0u;
+      d.min_ud_len = (uint16_t)sizeof(SjLunaUserdata);
+      d.tag_ofs = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+      d.this_ofs = (uint8_t)offsetof(SjLunaUserdata, obj);
       d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
       d.str_hash_fn = s->str_hash_fn;
       if (starvejit_register_direct_cfunc(L, &d) == 0)
@@ -1057,9 +1032,9 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
       d.ret_kind = s->ret_kind;
       d.flags = s->flags;
       d.ud_mt_name = s->class_name;
-      d.min_ud_len = 24u;
-      d.tag_ofs = 8u;
-      d.this_ofs = 0u;
+      d.min_ud_len = (uint16_t)sizeof(SjLunaUserdata);
+      d.tag_ofs = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+      d.this_ofs = (uint8_t)offsetof(SjLunaUserdata, obj);
       d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
       d.str_hash_fn = s->str_hash_fn;
       if (starvejit_register_direct_cfunc(L, &d) == 0)
@@ -1084,9 +1059,9 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
       d.ret_kind = s->ret_kind;
       d.flags = s->flags;
       d.ud_mt_name = s->class_name;
-      d.min_ud_len = 24u;
-      d.tag_ofs = 8u;
-      d.this_ofs = 0u;
+      d.min_ud_len = (uint16_t)sizeof(SjLunaUserdata);
+      d.tag_ofs = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+      d.this_ofs = (uint8_t)offsetof(SjLunaUserdata, obj);
       d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
       d.str_hash_fn = s->str_hash_fn;
       if (starvejit_register_direct_cfunc(L, &d) == 0)
@@ -1111,9 +1086,9 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
       d.ret_kind = s->ret_kind;
       d.flags = s->flags;
       d.ud_mt_name = s->class_name;
-      d.min_ud_len = 24u;
-      d.tag_ofs = 8u;
-      d.this_ofs = 0u;
+      d.min_ud_len = (uint16_t)sizeof(SjLunaUserdata);
+      d.tag_ofs = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+      d.this_ofs = (uint8_t)offsetof(SjLunaUserdata, obj);
       d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
       d.str_hash_fn = s->str_hash_fn;
       if (starvejit_register_direct_cfunc(L, &d) == 0)
@@ -1138,9 +1113,9 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
       d.ret_kind = s->ret_kind;
       d.flags = s->flags;
       d.ud_mt_name = s->class_name;
-      d.min_ud_len = 24u;
-      d.tag_ofs = 8u;
-      d.this_ofs = 0u;
+      d.min_ud_len = (uint16_t)sizeof(SjLunaUserdata);
+      d.tag_ofs = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+      d.this_ofs = (uint8_t)offsetof(SjLunaUserdata, obj);
       d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
       d.str_hash_fn = s->str_hash_fn;
       if (starvejit_register_direct_cfunc(L, &d) == 0)
@@ -1165,9 +1140,9 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
       d.ret_kind = s->ret_kind;
       d.flags = s->flags;
       d.ud_mt_name = s->class_name;
-      d.min_ud_len = 24u;
-      d.tag_ofs = 8u;
-      d.this_ofs = 0u;
+      d.min_ud_len = (uint16_t)sizeof(SjLunaUserdata);
+      d.tag_ofs = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+      d.this_ofs = (uint8_t)offsetof(SjLunaUserdata, obj);
       d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
       d.str_hash_fn = s->str_hash_fn;
       if (starvejit_register_direct_cfunc(L, &d) == 0)
@@ -1196,9 +1171,9 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
       d.ret_kind = s->ret_kind;
       d.flags = s->flags;
       d.ud_mt_name = s->class_name;
-      d.min_ud_len = 24u;
-      d.tag_ofs = 8u;
-      d.this_ofs = 0u;
+      d.min_ud_len = (uint16_t)sizeof(SjLunaUserdata);
+      d.tag_ofs = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+      d.this_ofs = (uint8_t)offsetof(SjLunaUserdata, obj);
       d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
       d.str_hash_fn = s->str_hash_fn;
       if (starvejit_register_direct_cfunc(L, &d) == 0)
@@ -1245,9 +1220,9 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
       d.ret_kind = s->ret_kind;
       d.flags = s->flags;
       d.ud_mt_name = s->class_name;
-      d.min_ud_len = 24u;
-      d.tag_ofs = 8u;
-      d.this_ofs = 0u;
+      d.min_ud_len = (uint16_t)sizeof(SjLunaUserdata);
+      d.tag_ofs = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+      d.this_ofs = (uint8_t)offsetof(SjLunaUserdata, obj);
       d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
       d.str_hash_fn = s->str_hash_fn;
       if (starvejit_register_direct_cfunc(L, &d) == 0)
@@ -1273,9 +1248,9 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
       d.ret_kind = s->ret_kind;
       d.flags = s->flags;
       d.ud_mt_name = s->class_name;
-      d.min_ud_len = 24u;
-      d.tag_ofs = 8u;
-      d.this_ofs = 0u;
+      d.min_ud_len = (uint16_t)sizeof(SjLunaUserdata);
+      d.tag_ofs = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+      d.this_ofs = (uint8_t)offsetof(SjLunaUserdata, obj);
       d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
       d.str_hash_fn = s->str_hash_fn;
       if (starvejit_register_direct_cfunc(L, &d) == 0)
@@ -1316,9 +1291,9 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
       d.ret_kind = s->ret_kind;
       d.flags = s->flags;
       d.ud_mt_name = s->class_name;
-      d.min_ud_len = 24u;
-      d.tag_ofs = 8u;
-      d.this_ofs = 0u;
+      d.min_ud_len = (uint16_t)sizeof(SjLunaUserdata);
+      d.tag_ofs = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+      d.this_ofs = (uint8_t)offsetof(SjLunaUserdata, obj);
       d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
       d.str_hash_fn = s->str_hash_fn;
       if (starvejit_register_direct_cfunc(L, &d) == 0)
@@ -1349,9 +1324,9 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
       d.ret_kind = s->ret_kind;
       d.flags = s->flags;
       d.ud_mt_name = s->class_name;
-      d.min_ud_len = 24u;
-      d.tag_ofs = 8u;
-      d.this_ofs = 0u;
+      d.min_ud_len = (uint16_t)sizeof(SjLunaUserdata);
+      d.tag_ofs = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+      d.this_ofs = (uint8_t)offsetof(SjLunaUserdata, obj);
       d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
       d.str_hash_fn = s->str_hash_fn;
       if (starvejit_register_direct_cfunc(L, &d) == 0)
@@ -1383,9 +1358,9 @@ int sj_dst_opt_linux_register_direct(struct lua_State *L)
       d.ret_kind = s->ret_kind;
       d.flags = s->flags;
       d.ud_mt_name = s->class_name;
-      d.min_ud_len = 24u;
-      d.tag_ofs = 8u;
-      d.this_ofs = 0u;
+      d.min_ud_len = (uint16_t)sizeof(SjLunaUserdata);
+      d.tag_ofs = (uint8_t)offsetof(SjLunaUserdata, class_tag);
+      d.this_ofs = (uint8_t)offsetof(SjLunaUserdata, obj);
       d.expected_tag = (void *)(g_opt_pie + s->cn_rva);
       d.str_hash_fn = s->str_hash_fn;
       if (starvejit_register_direct_cfunc(L, &d) == 0)

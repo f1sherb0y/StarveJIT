@@ -100,7 +100,7 @@ SJ_OPT_API int sj_preflush_buf_record_r31(SjPreflushDirtyBufR31 *buf,
   }
   if (out_already_queued) *out_already_queued = already;
 
-  if (nv && *(const uint64_t *)(nv + 0x18) > 0u) {
+  if (nv && SJ_ABI_RD(size_t, nv, SJ_NETVAR_OFF_EVENT_LEN) > 0u) {
     int32_t chk;
     for (chk = slot->head; chk >= 0; chk = buf->nodes[chk].next) {
       if (buf->nodes[chk].nv == nv)
@@ -168,7 +168,7 @@ static inline void sj_preflush_buf_drain_to_cache_r31(SjEntNetCache *c, uint8_t 
     int32_t idx = head;
     while (idx >= 0) {
       uint8_t *nv = g_preflush_ev_buf.nodes[idx].nv;
-      if (nv && (nv[0x08] & 0x01u)) {
+      if (nv && (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_EVENT_PENDING)) {
         sj_ent_cache_on_set(c, nv);
         c->in_wall_queue = 1;
       }
@@ -187,13 +187,14 @@ static void sj_nv_enqueue_dirty_owner(uint8_t *owner, uint8_t *n)
 
   if (!owner)
     return;
-  owner[0x1a9] |= 0x02u;
+  SJ_ABI_WR(uint8_t, owner, SJ_ENT_OFF_NV_DIRTY_REARM,
+            (uint8_t)(SJ_ABI_RD(uint8_t, owner, SJ_ENT_OFF_NV_DIRTY_REARM) | SJ_LA_NV_FLAG_WIRE_DIRTY));
   c = sj_ent_cache_get(owner, 0);
-  /* Opt 70C + Opt 74A: During pre-flush spawn (owner[0x1aa]==0), skip allocating
+  /* Opt 70C + Opt 74A: During pre-flush spawn (post_flushed == 0), skip allocating
      SjEntNetCache, record event-bearing netvars into g_preflush_ev_buf, and
      deduplicate g_dirty_nv_vec across non-consecutive pushes! */
   if (g_opt_nv_spawn_r27 && g_opt_emwu_preflush_r31 &&
-      sj_nv_preflush_should_skip_cache_r27(owner[0x1aa], c != NULL)) {
+      sj_nv_preflush_should_skip_cache_r27(SJ_ABI_RD(uint8_t, owner, SJ_LA_ENT_OFF_POST_FLUSHED), c != NULL)) {
     int already_q = 0;
     int tracked = sj_preflush_buf_record_r31(&g_preflush_ev_buf, owner, n, &already_q);
     if (!tracked || !already_q) {
@@ -247,18 +248,21 @@ static int sj_nv_set_13(void *nv, void *L)
   uint8_t *n = (uint8_t *)nv;
   int changed = sj_nv_ushortarray_read_dense(n, (lua_State *)L);
   if (changed >= 0) {
-    if (changed || (n[0x08] & 0x04u)) {
-      uint8_t *owner = *(uint8_t **)(n + 0x30);
+    if (changed || (SJ_ABI_RD(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_LOCAL_SET)) {
+      uint8_t *owner = (*SJ_ABI_PTR(uint8_t *, n, SJ_NETVAR_OFF_OWNER_ENT));
       if (g_opt_netvar_evfast && !sj_nv_has_event_name(n)) {
-        n[0x08] = 0x0au;
+        SJ_ABI_WR(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS,
+                  (uint8_t)(SJ_LA_NV_FLAG_WIRE_DIRTY | SJ_LA_NV_FLAG_NONDEFAULT));
         if (owner) {
           SjEntNetCache *c;
-          owner[0x1a9] |= 0x02u;
+          SJ_ABI_WR(uint8_t, owner, SJ_ENT_OFF_NV_DIRTY_REARM,
+                    (uint8_t)(SJ_ABI_RD(uint8_t, owner, SJ_ENT_OFF_NV_DIRTY_REARM) | SJ_LA_NV_FLAG_WIRE_DIRTY));
           c = sj_ent_cache_get(owner, 0);
           if (c) sj_ent_cache_on_set(c, n);
         }
       } else {
-        n[0x08] = 0x0bu;
+        SJ_ABI_WR(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS,
+                  (uint8_t)(SJ_LA_NV_FLAG_EVENT_PENDING | SJ_LA_NV_FLAG_WIRE_DIRTY | SJ_LA_NV_FLAG_NONDEFAULT));
         sj_nv_enqueue_dirty_owner(owner, n);
       }
     }
@@ -276,11 +280,14 @@ static int sj_nv_sl_13(void *nv, void *L)
   int changed = sj_nv_ushortarray_read_dense(n, (lua_State *)L);
   if (changed >= 0) {
     uint8_t *owner;
-    if (n[0x08] != 0x0bu)
-      n[0x08] |= 0x0cu;
-    owner = *(uint8_t **)(n + 0x30);
+    uint8_t flags = SJ_ABI_RD(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS);
+    if (flags != (uint8_t)(SJ_LA_NV_FLAG_EVENT_PENDING | SJ_LA_NV_FLAG_WIRE_DIRTY | SJ_LA_NV_FLAG_NONDEFAULT))
+      SJ_ABI_WR(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS,
+                (uint8_t)(flags | SJ_LA_NV_FLAG_LOCAL_SET | SJ_LA_NV_FLAG_NONDEFAULT));
+    owner = (*SJ_ABI_PTR(uint8_t *, n, SJ_NETVAR_OFF_OWNER_ENT));
     if (owner) {
-      owner[0x1a8] |= 0x02u;
+      SJ_ABI_WR(uint8_t, owner, SJ_ENT_OFF_NV_EVER_DIRTY,
+                (uint8_t)(SJ_ABI_RD(uint8_t, owner, SJ_ENT_OFF_NV_EVER_DIRTY) | SJ_LA_NV_FLAG_WIRE_DIRTY));
       SjEntNetCache *c = sj_ent_cache_get(owner, 0);
       if (c) sj_ent_cache_on_set_local(c, n);
     }
@@ -306,18 +313,21 @@ static int32_t sj_dir_nv_ushortarray_set(void *nv, void *tab_ptr)
   changed = sj_nv_ushortarray_apply_u16s(n, tmp, (size_t)len);
   if (changed < 0)
     return -1;
-  if (changed || (n[0x08] & 0x04u)) {
-    uint8_t *owner = *(uint8_t **)(n + 0x30);
+  if (changed || (SJ_ABI_RD(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_LOCAL_SET)) {
+    uint8_t *owner = (*SJ_ABI_PTR(uint8_t *, n, SJ_NETVAR_OFF_OWNER_ENT));
     if (g_opt_netvar_evfast && !sj_nv_has_event_name(n)) {
-      n[0x08] = 0x0au;
+      SJ_ABI_WR(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS,
+                (uint8_t)(SJ_LA_NV_FLAG_WIRE_DIRTY | SJ_LA_NV_FLAG_NONDEFAULT));
       if (owner) {
         SjEntNetCache *c;
-        owner[0x1a9] |= 0x02u;
+        SJ_ABI_WR(uint8_t, owner, SJ_ENT_OFF_NV_DIRTY_REARM,
+                  (uint8_t)(SJ_ABI_RD(uint8_t, owner, SJ_ENT_OFF_NV_DIRTY_REARM) | SJ_LA_NV_FLAG_WIRE_DIRTY));
         c = sj_ent_cache_get(owner, 0);
         if (c) sj_ent_cache_on_set(c, n);
       }
     } else {
-      n[0x08] = 0x0bu;
+      SJ_ABI_WR(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS,
+                (uint8_t)(SJ_LA_NV_FLAG_EVENT_PENDING | SJ_LA_NV_FLAG_WIRE_DIRTY | SJ_LA_NV_FLAG_NONDEFAULT));
       sj_nv_enqueue_dirty_owner(owner, n);
     }
   }
@@ -329,7 +339,7 @@ static int32_t sj_dir_nv_ushortarray_set_local(void *nv, void *tab_ptr)
   uint8_t *n = (uint8_t *)nv;
   uint16_t tmp[64];
   int len, changed;
-  uint8_t *owner;
+  uint8_t *owner, flags;
   if (!n || !tab_ptr || !g_opt_nv_direct_v2)
     return -1;
   len = starvejit_read_dense_u16_table(tab_ptr, tmp, 64);
@@ -338,11 +348,14 @@ static int32_t sj_dir_nv_ushortarray_set_local(void *nv, void *tab_ptr)
   changed = sj_nv_ushortarray_apply_u16s(n, tmp, (size_t)len);
   if (changed < 0)
     return -1;
-  if (n[0x08] != 0x0bu)
-    n[0x08] |= 0x0cu;
-  owner = *(uint8_t **)(n + 0x30);
+  flags = SJ_ABI_RD(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS);
+  if (flags != (uint8_t)(SJ_LA_NV_FLAG_EVENT_PENDING | SJ_LA_NV_FLAG_WIRE_DIRTY | SJ_LA_NV_FLAG_NONDEFAULT))
+    SJ_ABI_WR(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS,
+              (uint8_t)(flags | SJ_LA_NV_FLAG_LOCAL_SET | SJ_LA_NV_FLAG_NONDEFAULT));
+  owner = (*SJ_ABI_PTR(uint8_t *, n, SJ_NETVAR_OFF_OWNER_ENT));
   if (owner) {
-    owner[0x1a8] |= 0x02u;
+    SJ_ABI_WR(uint8_t, owner, SJ_ENT_OFF_NV_EVER_DIRTY,
+              (uint8_t)(SJ_ABI_RD(uint8_t, owner, SJ_ENT_OFF_NV_EVER_DIRTY) | SJ_LA_NV_FLAG_WIRE_DIRTY));
     SjEntNetCache *c = sj_ent_cache_get(owner, 0);
     if (c) sj_ent_cache_on_set_local(c, n);
   }
@@ -367,17 +380,20 @@ static inline uint32_t sj_nv_hash_gcstr_fast(const GCstr *gs)
 
 static inline void sj_nv_mark_dirty_r20(uint8_t *n)
 {
-  uint8_t *owner = *(uint8_t **)(n + 0x30);
+  uint8_t *owner = (*SJ_ABI_PTR(uint8_t *, n, SJ_NETVAR_OFF_OWNER_ENT));
   if (g_opt_netvar_evfast && !sj_nv_has_event_name(n)) {
-    n[0x08] = 0x0au;
+    SJ_ABI_WR(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS,
+              (uint8_t)(SJ_LA_NV_FLAG_WIRE_DIRTY | SJ_LA_NV_FLAG_NONDEFAULT));
     if (owner) {
       SjEntNetCache *c;
-      owner[0x1a9] |= 0x02u;
+      SJ_ABI_WR(uint8_t, owner, SJ_ENT_OFF_NV_DIRTY_REARM,
+                (uint8_t)(SJ_ABI_RD(uint8_t, owner, SJ_ENT_OFF_NV_DIRTY_REARM) | SJ_LA_NV_FLAG_WIRE_DIRTY));
       c = sj_ent_cache_get(owner, 0);
       if (c) sj_ent_cache_on_set(c, n);
     }
   } else {
-    n[0x08] = 0x0bu;
+    SJ_ABI_WR(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS,
+              (uint8_t)(SJ_LA_NV_FLAG_EVENT_PENDING | SJ_LA_NV_FLAG_WIRE_DIRTY | SJ_LA_NV_FLAG_NONDEFAULT));
     sj_nv_enqueue_dirty_owner(owner, n);
   }
 }
@@ -385,12 +401,15 @@ static inline void sj_nv_mark_dirty_r20(uint8_t *n)
 static inline void sj_nv_mark_set_local_r20(uint8_t *n)
 {
   uint8_t *owner;
-  if (n[0x08] != 0x0bu)
-    n[0x08] |= 0x0cu;
-  owner = *(uint8_t **)(n + 0x30);
+  uint8_t flags = SJ_ABI_RD(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS);
+  if (flags != (uint8_t)(SJ_LA_NV_FLAG_EVENT_PENDING | SJ_LA_NV_FLAG_WIRE_DIRTY | SJ_LA_NV_FLAG_NONDEFAULT))
+    SJ_ABI_WR(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS,
+              (uint8_t)(flags | SJ_LA_NV_FLAG_LOCAL_SET | SJ_LA_NV_FLAG_NONDEFAULT));
+  owner = (*SJ_ABI_PTR(uint8_t *, n, SJ_NETVAR_OFF_OWNER_ENT));
   if (owner) {
     SjEntNetCache *c;
-    owner[0x1a8] |= 0x02u;
+    SJ_ABI_WR(uint8_t, owner, SJ_ENT_OFF_NV_EVER_DIRTY,
+              (uint8_t)(SJ_ABI_RD(uint8_t, owner, SJ_ENT_OFF_NV_EVER_DIRTY) | SJ_LA_NV_FLAG_WIRE_DIRTY));
     c = sj_ent_cache_get(owner, 0);
     if (c) sj_ent_cache_on_set_local(c, n);
   }
@@ -422,12 +441,12 @@ static inline int sj_nv_lua_num_sl_fast(void *nv, void *Lp, int nv_kind,
       uint8_t *n = (uint8_t *)nv;
       double v = numberVnum(&base[0]);
       switch (nv_kind) {
-      case 0: *(float *)(n + 0x38)    = (float)v; break;
-      case 1: n[0x38]                 = (uint8_t)(int32_t)v; break;
-      case 2: *(int16_t *)(n + 0x38)  = (int16_t)(int32_t)v; break;
-      case 3: *(uint16_t *)(n + 0x38) = (uint16_t)(int32_t)v; break;
-      case 4: *(int32_t *)(n + 0x38)  = (int32_t)v; break;
-      case 5: *(uint32_t *)(n + 0x38) = (uint32_t)(int64_t)v; break;
+      case 0: SJ_ABI_WR(float,    n, SJ_NETVAR_OFF_VAL, (float)v); break;
+      case 1: SJ_ABI_WR(uint8_t,  n, SJ_NETVAR_OFF_VAL, (uint8_t)(int32_t)v); break;
+      case 2: SJ_ABI_WR(int16_t,  n, SJ_NETVAR_OFF_VAL, (int16_t)(int32_t)v); break;
+      case 3: SJ_ABI_WR(uint16_t, n, SJ_NETVAR_OFF_VAL, (uint16_t)(int32_t)v); break;
+      case 4: SJ_ABI_WR(int32_t,  n, SJ_NETVAR_OFF_VAL, (int32_t)v); break;
+      case 5: SJ_ABI_WR(uint32_t, n, SJ_NETVAR_OFF_VAL, (uint32_t)(int64_t)v); break;
       default: return sj_nv_set_local_common(nv, Lp, orig_fn);
       }
       sj_nv_mark_set_local_r20(n);
@@ -487,7 +506,7 @@ static int sj_nv_sl_6(void *nv, void *Lp) /* net_bool:set_local */
     const TValue *base = L->base;
     if (L->top > base && (tvisbool(&base[0]) || tvisnil(&base[0]))) {
       uint8_t *n = (uint8_t *)nv;
-      n[0x38] = (tvisbool(&base[0]) && boolV(&base[0])) ? 1u : 0u;
+      SJ_ABI_WR(uint8_t, n, SJ_NETVAR_OFF_VAL, (tvisbool(&base[0]) && boolV(&base[0])) ? 1u : 0u);
       sj_nv_mark_set_local_r20(n);
       return 0;
     }
@@ -538,9 +557,10 @@ static int sj_nv_sl_7(void *nv, void *Lp) /* net_hash:set_local */
       }
       if (ok) {
         uint8_t *n = (uint8_t *)nv;
-        *(uint32_t *)(n + 0x38) = h;
-        *(uint32_t *)(n + 0x3c) = 0u;
-        *(uint64_t *)(n + 0x40) = 0ULL;
+        SjDstHashedString *hs = SJ_ABI_PTR(SjDstHashedString, n, SJ_NETVAR_OFF_VAL);
+        hs->hash = h;
+        hs->pad04 = 0u;
+        hs->str = NULL;
         sj_nv_mark_set_local_r20(n);
         return 0;
       }
@@ -558,7 +578,7 @@ static int sj_nv_set_8(void *nv, void *Lp) /* net_string */
       uint8_t *n = (uint8_t *)nv;
       const char *s = strdata(strV(&base[0]));
       if (sj_nv_string_is_unchanged(n, s)) {
-        if (n[0x08] & 0x04u)
+        if (SJ_ABI_RD(uint8_t, n, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_LOCAL_SET)
           sj_nv_mark_dirty_r20(n);
         return 0;
       }
@@ -592,8 +612,9 @@ DEFINE_NV_HOOKS(14)
 static void sj_ent_serialize_hook(void *ent, void *bs, uint8_t fullSync)
 {
   const uint8_t *e = (const uint8_t *)ent;
-  if (!fullSync && e[0x168] == 0 && (sj_ent_pending_flags(e) & 0xfeu) == 0 &&
-      *(void *const *)(e + 0x1b8))
+  if (!fullSync && SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_TAGS_DIRTY) == 0u &&
+      (sj_ent_pending_flags(e) & 0xfeu) == 0 &&
+      (*SJ_ABI_PTR(void *, e, SJ_ENT_OFF_NET_COMP)))
     return;
   g_orig_ent_serialize(ent, bs, fullSync);
 }
@@ -604,35 +625,35 @@ static uint8_t sj_ent_serialize_lua_hook(void *ent, void *bs, uint8_t fullSync)
   typedef void (*bs_set_off_fn)(void *bs, uint32_t off);
   uint8_t *e = (uint8_t *)ent;
   /* Ownerless NetVars cannot update dirty_mask or nondefault_mask. */
-  if (!*(void *const *)(e + 0x1b8))
+  if (!(*SJ_ABI_PTR(void *, e, SJ_ENT_OFF_NET_COMP)))
     return g_orig_ent_serialize_lua(ent, bs, fullSync);
-  uint8_t cur = e[0x1a9];
-  uint8_t eff = fullSync ? (uint8_t)(cur | e[0x1a8]) : cur;
+  uint8_t cur = SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM);
+  uint8_t eff = fullSync ? (uint8_t)(cur | SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_NV_EVER_DIRTY)) : cur;
 
-  if ((eff & 0x02u) == 0)
+  if ((eff & SJ_LA_NV_FLAG_WIRE_DIRTY) == 0)
     return 0;
 
-  e[0x1a9] = (uint8_t)(cur & ~0x02u);
+  SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, (uint8_t)(cur & ~SJ_LA_NV_FLAG_WIRE_DIRTY));
 
-  uint64_t node_count = *(const uint64_t *)(e + 0x1a0);
-  if (node_count == 0)
+  size_t node_count = SJ_ABI_CPTR(SjGccRbTreeHeader, e, SJ_ENT_OFF_NETVARS_TREE)->node_count;
+  if (node_count == 0u)
     return 0;
 
   if (node_count > SJ_NV_MAX_VARS) {
-    e[0x1a9] = cur;
+    SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, cur);
     return g_orig_ent_serialize_lua(ent, bs, fullSync);
   }
 
   SjEntNetCache *c = sj_ent_cache_get(e, 1);
   if (!c) {
-    e[0x1a9] = cur;
+    SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, cur);
     return g_orig_ent_serialize_lua(ent, bs, fullSync);
   }
 
   if (c->layout_dirty || c->has_unknown_dirty ||
       c->count != (uint16_t)node_count) {
     if (!sj_ent_cache_rebuild(e, c)) {
-      e[0x1a9] = cur;
+      SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, cur);
       return g_orig_ent_serialize_lua(ent, bs, fullSync);
     }
   }
@@ -654,11 +675,12 @@ static uint8_t sj_ent_serialize_lua_hook(void *ent, void *bs, uint8_t fullSync)
     return 0;
 
   if (any_dirty != 0)
-    e[0x1a9] |= 0x02u;
+    SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM,
+              (uint8_t)(SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM) | SJ_LA_NV_FLAG_WIRE_DIRTY));
 
   bs_write1_fn write1 = (bs_write1_fn)(g_opt_pie + DST_OFF_BS_WRITE1);
   bs_set_off_fn set_off = (bs_set_off_fn)(g_opt_pie + DST_OFF_BS_SET_WRITE_OFFSET);
-  uint32_t start_pos = *(const uint32_t *)bs;
+  uint32_t start_pos = SJ_ABI_RD(uint32_t, bs, SJ_LA_RAK_BS_OFF_BITS_USED);
   uint32_t last_good_pos = start_pos;
   uint32_t cur_idx = 0;
 
@@ -676,12 +698,12 @@ static uint8_t sj_ent_serialize_lua_hook(void *ent, void *bs, uint8_t fullSync)
       write1(bs);
       uint8_t *nv = c->vars[idx];
       void *const *vtbl = *(void *const *const *)nv;
-      nv_ser_fn ser_fn = (nv_ser_fn)vtbl[2]; /* +0x10 */
+      nv_ser_fn ser_fn = (nv_ser_fn)vtbl[SJ_LA_NV_VTBL_OFF_SERIALIZE / sizeof(void *)];
       if (!ser_fn(nv, bs)) {
         set_off(bs, last_good_pos);
         return (uint8_t)(last_good_pos != start_pos);
       }
-      last_good_pos = *(const uint32_t *)bs;
+      last_good_pos = SJ_ABI_RD(uint32_t, bs, SJ_LA_RAK_BS_OFF_BITS_USED);
     }
   }
 
@@ -692,31 +714,34 @@ static void sj_ent_post_serialize_hook(void *ent)
 {
   uint8_t *e = (uint8_t *)ent;
 
-  if (!*(void *const *)(e + 0x1b8)) {
+  if (!(*SJ_ABI_PTR(void *, e, SJ_ENT_OFF_NET_COMP))) {
     g_orig_ent_post_serialize(ent);
     return;
   }
-  if (e[0x168] != 0) {
+  if (SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_TAGS_DIRTY) != 0u) {
     g_orig_ent_post_serialize(ent);
     SjEntNetCache *c = sj_ent_cache_get(e, 0);
     if (c)
       memset(c->dirty_mask, 0, sizeof(c->dirty_mask));
-    e[0x1a9] = 0x02u;
+    SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
     return;
   }
 
-  uint8_t dirty = e[0x1a9];
+  uint8_t dirty = SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM);
   if (dirty == 0) {
-    e[0x1a9] = 0x02u;
+    SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
     return;
   }
 
-  if (dirty & 0x02u) {
-    uint64_t node_count = *(const uint64_t *)(e + 0x1a0);
-    if (node_count == 0) {
-      dirty &= (uint8_t)~0x02u;
-      e[0x1a9] = 0x02u;
-      e[0x1a8] = (uint8_t)((e[0x1a8] | (dirty & (uint8_t)~0x04u)) ^ (dirty & 0x04u));
+  if (dirty & SJ_LA_NV_FLAG_WIRE_DIRTY) {
+    size_t node_count = SJ_ABI_CPTR(SjGccRbTreeHeader, e, SJ_ENT_OFF_NETVARS_TREE)->node_count;
+    if (node_count == 0u) {
+      uint8_t ever = SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_NV_EVER_DIRTY);
+      dirty &= (uint8_t)~SJ_LA_NV_FLAG_WIRE_DIRTY;
+      SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
+      SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_EVER_DIRTY,
+                (uint8_t)((ever | (dirty & (uint8_t)~SJ_LA_NV_FLAG_LOCAL_SET)) ^
+                          (dirty & SJ_LA_NV_FLAG_LOCAL_SET)));
       return;
     }
     SjEntNetCache *c = sj_ent_cache_get(e, 0);
@@ -725,15 +750,22 @@ static void sj_ent_post_serialize_hook(void *ent)
       g_orig_ent_post_serialize(ent);
       if (c)
         memset(c->dirty_mask, 0, sizeof(c->dirty_mask));
-      e[0x1a9] = 0x02u;
+      SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
       return;
     }
-    sj_ent_cache_on_post_serialize_fast(c, &e[0x1a9], &e[0x1a8]);
+    sj_ent_cache_on_post_serialize_fast(c,
+                                        SJ_ABI_PTR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM),
+                                        SJ_ABI_PTR(uint8_t, e, SJ_ENT_OFF_NV_EVER_DIRTY));
     return;
   }
 
-  e[0x1a9] = 0x02u;
-  e[0x1a8] = (uint8_t)((e[0x1a8] | (dirty & (uint8_t)~0x04u)) ^ (dirty & 0x04u));
+  {
+    uint8_t ever = SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_NV_EVER_DIRTY);
+    SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
+    SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_EVER_DIRTY,
+              (uint8_t)((ever | (dirty & (uint8_t)~SJ_LA_NV_FLAG_LOCAL_SET)) ^
+                        (dirty & SJ_LA_NV_FLAG_LOCAL_SET)));
+  }
 }
 
 /* Opt 39C: Pure RB-tree NetVar flag-clear kernel (inlined sj_rb_next,
@@ -746,7 +778,7 @@ SJ_OPT_API uint64_t sj_set_pristine_clear_rbtree(void *header, void *leftmost,
   uint64_t visited = 0;
   while (node && node != hdr && visited < max_nodes) {
     if (node->val)
-      node->val[0x08] = 0u;
+      SJ_ABI_WR(uint8_t, node->val, SJ_NETVAR_OFF_DIRTY_FLAGS, 0u);
     node = sj_rb_next(node);
     visited++;
   }
@@ -759,11 +791,11 @@ static void sj_ent_set_pristine_hook(void *ent)
 {
   uint8_t *e = (uint8_t *)ent;
   uint8_t *nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
-  if (e && !*(void *const *)(e + 0x1b8)) {
+  if (e && !(*SJ_ABI_PTR(void *, e, SJ_ENT_OFF_NET_COMP))) {
     g_orig_ent_set_pristine(ent);
     return;
   }
-  if (e && g_opt_set_pristine_fast && nm && nm[0x2d1] != 0) {
+  if (e && g_opt_set_pristine_fast && nm && SJ_ABI_RD(uint8_t, nm, SJ_LA_NM_OFF_IS_SERVER) != 0u) {
     typedef void *(*comp_asnet_fn)(void *comp);
     typedef void (*comp_void_fn)(void *comp);
     typedef void *(*op_new_fn)(size_t sz);
@@ -771,70 +803,73 @@ static void sj_ent_set_pristine_hook(void *ent)
     void *null1 = (void *)(g_opt_pie + DST_OFF_COMP_ASNET_NULL1);
     void *null2 = (void *)(g_opt_pie + DST_OFF_COMP_ASNET_NULL2);
     void *this_fn = (void *)(g_opt_pie + DST_OFF_COMP_ASNET_THIS);
-    void **it = *(void ***)(e + 0xd0);
+    void **it = (*SJ_ABI_PTR(void **, e, SJ_ENT_OFF_COMPS_BEGIN));
+    SjGccRbTreeHeader *tree;
     uint64_t node_count;
     SjEntNetCache *c;
 
     /* 1. Notify networked components (skipping 32/44 non-networked vtables). */
-    while (it < *(void ***)(e + 0xd8)) {
+    while (it < (*SJ_ABI_PTR(void **, e, SJ_ENT_OFF_COMPS_END))) {
       void *comp = *it;
       void *const *vt = *(void *const *const *)comp;
-      void *as_fn = vt[0x88 / sizeof(void *)];
+      void *as_fn = vt[SJ_LA_COMP_VTBL_OFF_AS_NET / sizeof(void *)];
       if (as_fn != null1 && as_fn != null2) {
         void *nc = (as_fn == this_fn) ? comp : ((comp_asnet_fn)as_fn)(comp);
         if (nc) {
           void *const *nvt = *(void *const *const *)nc;
-          ((comp_void_fn)nvt[0xb8 / sizeof(void *)])(nc);
+          ((comp_void_fn)nvt[SJ_LA_COMP_VTBL_OFF_SET_PRISTINE / sizeof(void *)])(nc);
         }
       }
       it++;
     }
 
     /* 2. Tag dirty copy (exact match to 0x1ab972..0x1ab9b9 & 0x1aba40..0x1aba89). */
-    if (e[0x168] != 0) {
-      uint32_t tag_cnt = *(const uint32_t *)(e + 0x160);
-      void **vec = *(void ***)(e + 0x170);
-      if (tag_cnt == 0) {
-        if (vec && vec[0] != vec[1])
-          vec[1] = vec[0];
+    if (SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_TAGS_DIRTY) != 0u) {
+      SjDstTagSet *ts = SJ_ABI_PTR(SjDstTagSet, e, SJ_ENT_OFF_TAGSET);
+      SjGccVec *vec = (*SJ_ABI_PTR(SjGccVec *, e, SJ_LA_ENT_OFF_SENT_TAGS_VEC));
+      if (ts->count == 0u) {
+        if (vec && vec->begin != vec->end)
+          vec->end = vec->begin;
       } else {
         if (!vec) {
-          vec = (void **)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(0x18u);
+          vec = (SjGccVec *)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(sizeof(SjGccVec));
           if (vec) {
-            vec[0] = NULL;
-            vec[1] = NULL;
-            vec[2] = NULL;
-            *(void ***)(e + 0x170) = vec;
+            vec->begin = NULL;
+            vec->end = NULL;
+            vec->cap = NULL;
+            SJ_ABI_WR(SjGccVec *, e, SJ_LA_ENT_OFF_SENT_TAGS_VEC, vec);
           }
-        } else if (vec[0] != vec[1]) {
-          vec[1] = vec[0];
+        } else if (vec->begin != vec->end) {
+          vec->end = vec->begin;
         }
-        if (vec) {
-          ((tag_copy_fn)(g_opt_pie + DST_OFF_SET_PRISTINE_TAGCOPY))(e + 0x120, vec);
-        }
+        if (vec)
+          ((tag_copy_fn)(g_opt_pie + DST_OFF_SET_PRISTINE_TAGCOPY))(ts, vec);
       }
-      e[0x168] = 0;
+      SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_TAGS_DIRTY, 0u);
     }
 
-    /* 3. Clear all cNetVar dirty/event flags via flat cache or inlined sj_rb_next.
-          Opt 75A-1: Skip RB-tree/flat-cache clear completely when e[0x1a8]==0 && e[0x1a9]==0. */
-    node_count = *(const uint64_t *)(e + 0x1a0);
+    /* 3. Clear all cNetVar dirty/event flags via flat cache or inlined sj_rb_next. */
+    tree = SJ_ABI_PTR(SjGccRbTreeHeader, e, SJ_ENT_OFF_NETVARS_TREE);
+    node_count = (uint64_t)tree->node_count;
     c = sj_ent_cache_get(e, 0);
     if (node_count > 0 &&
-        (!g_opt_opt75a_r34 || !sj_set_pristine_can_skip_nv_r34(node_count, e[0x1a8], e[0x1a9]))) {
+        (!g_opt_opt75a_r34 ||
+         !sj_set_pristine_can_skip_nv_r34(node_count,
+                                          SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_NV_EVER_DIRTY),
+                                          SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM)))) {
       if (c && !c->layout_dirty && c->count == (uint16_t)node_count &&
           node_count <= SJ_NV_MAX_VARS) {
         uint16_t i;
         for (i = 0; i < c->count; i++)
-          c->vars[i][0x08] = 0u;
+          SJ_ABI_WR(uint8_t, c->vars[i], SJ_NETVAR_OFF_DIRTY_FLAGS, 0u);
       } else {
-        sj_set_pristine_clear_rbtree(e + 0x180, *(void **)(e + 0x190), node_count);
+        sj_set_pristine_clear_rbtree(&tree->header, tree->header.left, node_count);
       }
     }
 
     /* 4. Match the pristine word 0x0200 at 0x1ab9ed. */
-    e[0x1a8] = 0x00;
-    e[0x1a9] = 0x02u;
+    SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_EVER_DIRTY, 0x00u);
+    SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
     if (g_opt_nv_spawn_r27) {
       void ***q_beg = (void ***)(g_opt_pie + DST_OFF_DIRTY_NV_VEC_BEGIN);
       void ***q_end = (void ***)(g_opt_pie + DST_OFF_DIRTY_NV_VEC_END);
@@ -847,8 +882,8 @@ static void sj_ent_set_pristine_hook(void *ent)
   }
 
   g_orig_ent_set_pristine(ent);
-  if (nm && nm[0x2d1] != 0) {
-    e[0x1a9] = 0x02u;
+  if (nm && SJ_ABI_RD(uint8_t, nm, SJ_LA_NM_OFF_IS_SERVER) != 0u) {
+    SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
     SjEntNetCache *c = sj_ent_cache_get(e, 0);
     if (c) sj_ent_cache_on_set_pristine(c);
   }
@@ -871,10 +906,11 @@ static void sj_ent_mark_all_dirty_hook(void *ent)
   ptrdiff_t old_cnt = *q_end - *q_beg;
 
   g_orig_ent_mark_all_dirty(ent);
-  if (!*(void *const *)(e + 0x1b8)) return;
+  if (!(*SJ_ABI_PTR(void *, e, SJ_ENT_OFF_NET_COMP))) return;
 
-  if (*(const uint64_t *)(e + 0x1a0) != 0) {
-    e[0x1a9] |= 0x02u;
+  if (SJ_ABI_CPTR(SjGccRbTreeHeader, e, SJ_ENT_OFF_NETVARS_TREE)->node_count != 0u) {
+    SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM,
+              (uint8_t)(SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM) | SJ_LA_NV_FLAG_WIRE_DIRTY));
     SjEntNetCache *c = sj_ent_cache_get(e, 1);
     if (c) {
       sj_ent_cache_on_mark_all_dirty(c);
@@ -1195,20 +1231,18 @@ SJ_OPT_API void sj_rbtree_insert_and_rebalance(int insert_left, void *x_ptr,
   (*root_ptr)->color = 1u; /* _S_black */
 }
 
-/* Opt 25B: Single-pass libstdc++ std::_Rb_tree<uint32_t, cNetVar*> lookup.
-   header layout: +0x08 _M_parent (root), node +0x10 _M_left, +0x18 _M_right,
-   +0x20 uint32_t key, +0x28 void *val. */
+/* Opt 25B: Single-pass libstdc++ std::_Rb_tree<uint32_t, cNetVar*> lookup. */
 SJ_OPT_API void *sj_rbtree_find_insert_pos(void *header, uint32_t key,
                                           int *out_insert_left,
                                           int *out_duplicate)
 {
-  uint8_t *hdr = (uint8_t *)header;
-  uint8_t *parent = hdr;
-  uint8_t *cur = *(uint8_t **)(hdr + 0x08);
+  SjRbNode *hdr = (SjRbNode *)header;
+  SjRbNode *parent = hdr;
+  SjRbNode *cur = hdr->parent;
   int ins_left = 1;
 
   while (cur != NULL) {
-    uint32_t k = *(const uint32_t *)(cur + 0x20);
+    uint32_t k = cur->hash;
     if (key == k) {
       if (out_duplicate) *out_duplicate = 1;
       if (out_insert_left) *out_insert_left = 0;
@@ -1216,10 +1250,10 @@ SJ_OPT_API void *sj_rbtree_find_insert_pos(void *header, uint32_t key,
     }
     parent = cur;
     if (key < k) {
-      cur = *(uint8_t **)(cur + 0x10);
+      cur = cur->left;
       ins_left = 1;
     } else {
-      cur = *(uint8_t **)(cur + 0x18);
+      cur = cur->right;
       ins_left = 0;
     }
   }
@@ -1229,7 +1263,7 @@ SJ_OPT_API void *sj_rbtree_find_insert_pos(void *header, uint32_t key,
   return parent;
 }
 
-/* Opt 39A: Lock-free main-thread slab pool for cEntity::mNetVars RB-tree nodes (0x30B).
+/* Opt 39A: Lock-free main-thread slab pool for cEntity::mNetVars RB-tree nodes (sizeof(SjRbNode) == 0x30).
    Activated ONLY after 0x1accc0 (_M_erase, sole caller ~cEntity 0x1ad2d1) is hooked. */
 static SjSlabPool g_slab_rbnode;
 static int g_slab_rbnode_active = 0;
@@ -1237,16 +1271,15 @@ static int g_slab_rbnode_active = 0;
 static void sj_rbtree_mnetvars_erase_hook(void *tree, void *node_ptr)
 {
   typedef void (*op_del_fn)(void *p);
-  uint8_t *node = (uint8_t *)node_ptr;
+  SjGccRbNode *node = (SjGccRbNode *)node_ptr;
   (void)tree;
   while (node != NULL) {
-    uint8_t *right = *(uint8_t **)(node + 0x18);
-    uint8_t *left = *(uint8_t **)(node + 0x10);
+    SjGccRbNode *right = node->right;
+    SjGccRbNode *left = node->left;
     if (right != NULL)
       sj_rbtree_mnetvars_erase_hook(tree, right);
-    if (!sj_slab_free(&g_slab_rbnode, node)) {
+    if (!sj_slab_free(&g_slab_rbnode, node))
       ((op_del_fn)(g_opt_pie + DST_OFF_OP_DELETE))(node);
-    }
     node = left;
   }
 }
@@ -1259,8 +1292,8 @@ static void sj_ent_register_nv_fast(void *ent, uint32_t hash, void *nv)
 {
   typedef void *(*op_new_fn)(size_t sz);
   typedef void (*rb_ins_rebal_fn)(uint8_t ins_left, void *x, void *p, void *hdr);
-  uint8_t *e = (uint8_t *)ent;
-  void *header = e + 0x180;
+  SjGccRbTreeHeader *tree = SJ_ABI_PTR(SjGccRbTreeHeader, ent, SJ_ENT_OFF_NETVARS_TREE);
+  void *header = &tree->header;
   int ins_left = 1, dup = 0;
   void *parent = sj_rbtree_find_insert_pos(header, hash, &ins_left, &dup);
 #if SJ_DST_CONTRACT_LINUX_REG_NV_RETURNS_BOOL
@@ -1275,11 +1308,11 @@ static void sj_ent_register_nv_fast(void *ent, uint32_t hash, void *nv)
     g_orig_ent_register_nv(ent, hash, nv);
 #endif
   } else {
-    uint8_t *node = g_slab_rbnode_active
-        ? (uint8_t *)sj_slab_alloc(&g_slab_rbnode)
+    SjRbNode *node = g_slab_rbnode_active
+        ? (SjRbNode *)sj_slab_alloc(&g_slab_rbnode)
         : NULL;
     if (!node)
-      node = (uint8_t *)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(0x30u);
+      node = (SjRbNode *)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(sizeof(SjRbNode));
     if (!node) {
 #if SJ_DST_CONTRACT_LINUX_REG_NV_RETURNS_BOOL
       inserted = g_orig_ent_register_nv(ent, hash, nv);
@@ -1287,15 +1320,15 @@ static void sj_ent_register_nv_fast(void *ent, uint32_t hash, void *nv)
       g_orig_ent_register_nv(ent, hash, nv);
 #endif
     } else {
-      *(uint32_t *)(node + 0x20) = hash;
-      *(void **)(node + 0x28) = nv;
+      node->hash = hash;
+      node->val = (uint8_t *)nv;
       if (g_opt_nv_direct_v2) {
         sj_rbtree_insert_and_rebalance(ins_left ? 1 : 0, node, parent, header);
       } else {
         ((rb_ins_rebal_fn)(g_opt_pie + DST_OFF_RBTREE_INS_REBAL))(
             (uint8_t)(ins_left ? 1 : 0), node, parent, header);
       }
-      *(uint64_t *)(e + 0x1a0) += 1u;
+      tree->node_count += 1u;
     }
   }
   {
@@ -1464,7 +1497,7 @@ static int sj_verify_stock_push_event(lua_State *L, const uint8_t *sim,
                                       int *out_sg_brain_ok)
 {
   int top = lua_gettop(L);
-  int push_ref = *(const int *)(sim + 0x200);
+  int push_ref = SJ_ABI_RD(int, sim, SJ_LA_SIM_OFF_PUSH_EVENT_REF);
   int es_idx;
   int ok = 0;
   int sg_brain_ok = 0;
@@ -2074,7 +2107,7 @@ static int sj_ev_batch_ensure(SjEvBatchCtx *b, const void *sim)
     sj_ev_batch_release(b);
   }
   sb = (const uint8_t *)sim;
-  L = *(lua_State *const *)(sb + 0xd8);
+  L = (*SJ_ABI_PTR(lua_State *, sb, SJ_SIM_OFF_LUA_STATE));
   if (!L)
     return 0;
   if (!sj_verify_stock_push_event(L, sb, &sg_br_ok) || !g_ev_stock_es_mt ||
@@ -2611,7 +2644,9 @@ static void sj_ent_clear_all_event_bits_direct(uint8_t *e, SjEntNetCache *c,
     uint8_t i;
     for (i = 0; i < c->ev_dirty_cnt; i++) {
       uint8_t *nv = c->ev_dirty_list[i];
-      if (nv) nv[0x08] &= (uint8_t)~0x01u;
+      if (nv)
+        SJ_ABI_WR(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS,
+                  (uint8_t)(SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
     }
     sj_ent_cache_clear_ev_dirty(c);
     if (!c->layout_dirty) {
@@ -2632,7 +2667,9 @@ static void sj_ent_clear_all_event_bits_direct(uint8_t *e, SjEntNetCache *c,
       while (bits != 0) {
         uint32_t b = (uint32_t)__builtin_ctzll(bits);
         bits &= bits - 1;
-        c->vars[(w << 6) + b][0x08] &= (uint8_t)~0x01u;
+        uint8_t *nv = c->vars[(w << 6) + b];
+        SJ_ABI_WR(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS,
+                  (uint8_t)(SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
       }
     }
     sj_ent_cache_clear_ev_dirty(c);
@@ -2640,13 +2677,15 @@ static void sj_ent_clear_all_event_bits_direct(uint8_t *e, SjEntNetCache *c,
   }
   /* Walk RB-tree directly without allocating or rebuilding SjEntNetCache. */
   {
-    const SjRbNode *header = (const SjRbNode *)(e + 0x180);
-    const SjRbNode *node = *(const SjRbNode *const *)(e + 0x190);
+    const SjGccRbTreeHeader *tree = SJ_ABI_CPTR(SjGccRbTreeHeader, e, SJ_ENT_OFF_NETVARS_TREE);
+    const SjRbNode *header = (const SjRbNode *)&tree->header;
+    const SjRbNode *node = (const SjRbNode *)tree->header.left;
     uint64_t visited = 0;
     while (node && node != header && visited < node_count) {
       uint8_t *nv = node->val;
-      if (nv && (nv[0x08] & 0x01u))
-        nv[0x08] &= (uint8_t)~0x01u;
+      if (nv && (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_EVENT_PENDING))
+        SJ_ABI_WR(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS,
+                  (uint8_t)(SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & ~SJ_LA_NV_FLAG_EVENT_PENDING));
       node = sj_rb_next(node);
       visited++;
     }
