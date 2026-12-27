@@ -30,6 +30,7 @@ from tools.dst_build.layouts import (  # noqa: E402
     CLASS_FIELD_SPECS,
     LAYOUT_CLASS_PREFIXES,
     eval_linux_rva_dict,
+    insn_signed_struct_disps,
 )
 from tools.dst_build.pe_elf import ELF64Image, PE64Image  # noqa: E402
 from tools.dst_build.port import port_dst_build  # noqa: E402
@@ -405,6 +406,11 @@ class DstBuildToolTests(TestCase):
             self.assertEqual(bun_999.meta["layouts"]["cEntityManager"]["win64_msvc"]["sleep_on"], "0x288")
 
     def test_expanded_layouts_and_meta_codegen_determinism_across_all_builds(self) -> None:
+        # Vtable indirect call/jmp [reg+disp] must never be mistaken for struct field displacements
+        self.assertEqual(insn_signed_struct_disps("QWORD PTR [rax+0x18]", ins_mn="call"), [])
+        self.assertEqual(insn_signed_struct_disps("QWORD PTR [rax+0x30]", ins_mn="jmp"), [])
+        self.assertEqual(insn_signed_struct_disps("r8,QWORD PTR [rdx+0x18]", ins_mn="mov"), [0x18])
+
         abi_hdr = (ROOT / "dst/opt/sj_dst_abi.h").read_text(encoding="utf-8")
         self.assertIn("#define SJ_ENT_NV_REARM_CLEAN_VAL", abi_hdr)
 
@@ -544,7 +550,7 @@ int main(void)
   SjGccRbTreeHeader gcc_tree;
   SjGccRbNode gcc_n1;
   SjMsvcTreeHeader msvc_tree;
-  SjMsvcTreeNode msvc_head, msvc_n1;
+  SjMsvcMapNode16 msvc_head, msvc_n1;
   SjDstSsoStr sso;
   SjLunaUserdata ud;
   SjEntityProxy ep;
@@ -599,18 +605,25 @@ int main(void)
     return 6;
 
   msvc_head.is_nil = 1u;
-  msvc_head.left = &msvc_n1;
-  msvc_head.right = &msvc_n1;
-  msvc_head.parent = &msvc_n1;
+  msvc_head.links.left = &msvc_n1.links;
+  msvc_head.links.right = &msvc_n1.links;
+  msvc_head.links.parent = &msvc_n1.links;
+  /* Populate _Myval byte +0x19 with 0xff to prove VC9 iterator checks +0x29, NEVER +0x19! */
+  memset(msvc_n1.val, 0xff, sizeof(msvc_n1.val));
   msvc_n1.is_nil = 0u;
-  msvc_n1.parent = &msvc_head;
-  msvc_n1.left = &msvc_head;
-  msvc_n1.right = &msvc_head;
-  msvc_tree.head = &msvc_head;
+  msvc_n1.links.parent = &msvc_head.links;
+  msvc_n1.links.left = &msvc_head.links;
+  msvc_n1.links.right = &msvc_head.links;
+  msvc_tree.head = &msvc_head.links;
   msvc_tree.size = 1u;
-  if (sj_msvc_tree_first(&msvc_tree) != &msvc_n1 ||
-      sj_msvc_tree_next(&msvc_tree, &msvc_n1) != NULL)
+  if (sj_msvc_map16_first(&msvc_tree) != &msvc_n1 ||
+      sj_msvc_map16_next(&msvc_tree, &msvc_n1) != NULL)
     return 7;
+
+  /* Verify TagSet is 0x50 bytes with dirty at +0x48 on BOTH Linux GCC and Win64 MSVC */
+  if (sizeof(SjDstTagSet) != 0x50u || offsetof(SjDstTagSet, dirty) != 0x48u ||
+      offsetof(SjDstTagSet, count) != 0x40u)
+    return 11;
 
 #ifdef _WIN32
   memcpy(sso.raw.bx.buf, "wilson", 7);

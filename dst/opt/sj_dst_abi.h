@@ -273,34 +273,52 @@ static inline const SjGccRbNode *sj_gcc_rbtree_next(const SjGccRbTreeHeader *hdr
   }
 }
 
-/* MSVC x64 std::_Tree_nod::_Node base (32 bytes: [left, parent, right, color, is_nil]) */
-typedef struct SjMsvcTreeNode {
-  struct SjMsvcTreeNode *left;   /* +0x00 */
-  struct SjMsvcTreeNode *parent; /* +0x08 */
-  struct SjMsvcTreeNode *right;  /* +0x10 */
-  uint8_t                color;  /* +0x18 */
-  uint8_t                is_nil; /* +0x19 (1 on _Myhead sentinel, 0 on data nodes) */
-  uint8_t                pad[6]; /* +0x1a..+0x1f */
-} SjMsvcTreeNode;
+/* MSVC 9.0 (VC9 / MSVCR90 x64) std::_Tree_nod::_Node link header (24 bytes:
+   [left @ +0x00, parent @ +0x08, right @ +0x10], followed immediately at +0x18 by
+   value_type _Myval, then uint8_t _Color at 0x18 + sizeof(_Myval), and
+   uint8_t _Isnil at 0x18 + sizeof(_Myval) + 1) */
+typedef struct SjMsvcTreeLinks {
+  struct SjMsvcTreeLinks *left;   /* +0x00 */
+  struct SjMsvcTreeLinks *parent; /* +0x08 */
+  struct SjMsvcTreeLinks *right;  /* +0x10 */
+} SjMsvcTreeLinks;
 
-_Static_assert(sizeof(SjMsvcTreeNode) == 32, "SjMsvcTreeNode must be 32 bytes");
-_Static_assert(offsetof(SjMsvcTreeNode, left) == 0x00, "SjMsvcTreeNode.left offset");
-_Static_assert(offsetof(SjMsvcTreeNode, parent) == 0x08, "SjMsvcTreeNode.parent offset");
-_Static_assert(offsetof(SjMsvcTreeNode, right) == 0x10, "SjMsvcTreeNode.right offset");
-_Static_assert(offsetof(SjMsvcTreeNode, color) == 0x18, "SjMsvcTreeNode.color offset");
-_Static_assert(offsetof(SjMsvcTreeNode, is_nil) == 0x19, "SjMsvcTreeNode.is_nil offset");
+_Static_assert(sizeof(SjMsvcTreeLinks) == 24, "SjMsvcTreeLinks must be 24 bytes");
+_Static_assert(offsetof(SjMsvcTreeLinks, left) == 0x00, "SjMsvcTreeLinks.left offset");
+_Static_assert(offsetof(SjMsvcTreeLinks, parent) == 0x08, "SjMsvcTreeLinks.parent offset");
+_Static_assert(offsetof(SjMsvcTreeLinks, right) == 0x10, "SjMsvcTreeLinks.right offset");
+
+#define SJ_MSVC_TREE_ISNIL_OFF(val_size) (0x18u + (size_t)(val_size) + 1u)
+#define SJ_MSVC_MAP16_ISNIL_OFF          SJ_MSVC_TREE_ISNIL_OFF(16u) /* 0x29 */
+#define SJ_MSVC_SET_STR_ISNIL_OFF        SJ_MSVC_TREE_ISNIL_OFF(40u) /* 0x41 */
+
+/* Concrete VC9 x64 node for 16-byte std::pair<const K, V> maps (48 bytes = 0x30:
+   cEntity::netvars_tree, SpatialHash::ent_map) */
+typedef struct SjMsvcMapNode16 {
+  SjMsvcTreeLinks links;   /* +0x00..+0x17 */
+  uint8_t         val[16]; /* +0x18..+0x27 (_Myval: e.g. {key_u32, pad, ptr}) */
+  uint8_t         color;   /* +0x28 (_Color) */
+  uint8_t         is_nil;  /* +0x29 (_Isnil: 1 on _Myhead sentinel, 0 on live nodes) */
+  uint8_t         pad[6];  /* +0x2a..+0x2f */
+} SjMsvcMapNode16;
+
+_Static_assert(sizeof(SjMsvcMapNode16) == 0x30, "SjMsvcMapNode16 must be 0x30 bytes");
+_Static_assert(offsetof(SjMsvcMapNode16, links) == 0x00, "SjMsvcMapNode16.links offset");
+_Static_assert(offsetof(SjMsvcMapNode16, val) == 0x18, "SjMsvcMapNode16.val offset");
+_Static_assert(offsetof(SjMsvcMapNode16, color) == 0x28, "SjMsvcMapNode16.color offset");
+_Static_assert(offsetof(SjMsvcMapNode16, is_nil) == 0x29, "SjMsvcMapNode16.is_nil offset");
 
 /* MSVC x64 _Tree head/size pair at SJ_ENT_WIN_OFF_NETVARS_TREE (16 bytes;
    preceded by 8-byte allocator proxy in SjMsvcProxyTree = 24 bytes total) */
 typedef struct SjMsvcTreeHeader {
-  SjMsvcTreeNode *head; /* +0x00 (_Myhead sentinel: head->left = leftmost, head->parent = root) */
-  size_t          size; /* +0x08 (_Mysize) */
+  SjMsvcTreeLinks *head; /* +0x00 (_Myhead sentinel: head->left = leftmost, head->parent = root) */
+  size_t           size; /* +0x08 (_Mysize) */
 } SjMsvcTreeHeader;
 
 typedef struct SjMsvcProxyTree {
-  void           *alloc_proxy; /* +0x00 */
-  SjMsvcTreeNode *head;        /* +0x08 */
-  size_t          size;        /* +0x10 */
+  void            *alloc_proxy; /* +0x00 */
+  SjMsvcTreeLinks *head;        /* +0x08 */
+  size_t           size;        /* +0x10 */
 } SjMsvcProxyTree;
 
 _Static_assert(sizeof(SjMsvcTreeHeader) == 16, "SjMsvcTreeHeader must be 16 bytes");
@@ -308,34 +326,54 @@ _Static_assert(sizeof(SjMsvcProxyTree) == 24, "SjMsvcProxyTree must be 24 bytes"
 _Static_assert(offsetof(SjMsvcProxyTree, head) == 0x08, "SjMsvcProxyTree.head offset");
 _Static_assert(offsetof(SjMsvcProxyTree, size) == 0x10, "SjMsvcProxyTree.size offset");
 
-static inline const SjMsvcTreeNode *sj_msvc_tree_first(const SjMsvcTreeHeader *hdr)
+static inline int sj_msvc_tree_is_nil(const SjMsvcTreeLinks *n, size_t isnil_off)
 {
-  const SjMsvcTreeNode *head = hdr ? hdr->head : NULL;
-  if (!head || hdr->size == 0u || !head->left || head->left == head || head->left->is_nil)
+  return !n || (sj_abi_rd_u8(n, isnil_off) != 0u);
+}
+
+static inline const SjMsvcTreeLinks *sj_msvc_tree_first_at(const SjMsvcTreeHeader *hdr,
+                                                           size_t isnil_off)
+{
+  const SjMsvcTreeLinks *head = hdr ? hdr->head : NULL;
+  if (!head || hdr->size == 0u || !head->left || head->left == head ||
+      sj_msvc_tree_is_nil(head->left, isnil_off))
     return NULL;
   return head->left;
 }
 
-static inline const SjMsvcTreeNode *sj_msvc_tree_next(const SjMsvcTreeHeader *hdr,
-                                                      const SjMsvcTreeNode *x)
+static inline const SjMsvcTreeLinks *sj_msvc_tree_next_at(const SjMsvcTreeHeader *hdr,
+                                                          const SjMsvcTreeLinks *x,
+                                                          size_t isnil_off)
 {
-  const SjMsvcTreeNode *head = hdr ? hdr->head : NULL;
-  if (!head || !x || x->is_nil)
+  const SjMsvcTreeLinks *head = hdr ? hdr->head : NULL;
+  if (!head || sj_msvc_tree_is_nil(x, isnil_off))
     return NULL;
-  if (x->right && !x->right->is_nil) {
+  if (!sj_msvc_tree_is_nil(x->right, isnil_off)) {
     x = x->right;
-    while (x->left && !x->left->is_nil)
+    while (!sj_msvc_tree_is_nil(x->left, isnil_off))
       x = x->left;
-    return x->is_nil ? NULL : x;
+    return sj_msvc_tree_is_nil(x, isnil_off) ? NULL : x;
   }
   {
-    const SjMsvcTreeNode *y = x->parent;
-    while (y && !y->is_nil && x == y->right) {
+    const SjMsvcTreeLinks *y = x->parent;
+    while (!sj_msvc_tree_is_nil(y, isnil_off) && x == y->right) {
       x = y;
       y = y->parent;
     }
-    return (!y || y->is_nil) ? NULL : y;
+    return sj_msvc_tree_is_nil(y, isnil_off) ? NULL : y;
   }
+}
+
+static inline const SjMsvcMapNode16 *sj_msvc_map16_first(const SjMsvcTreeHeader *hdr)
+{
+  return (const SjMsvcMapNode16 *)sj_msvc_tree_first_at(hdr, SJ_MSVC_MAP16_ISNIL_OFF);
+}
+
+static inline const SjMsvcMapNode16 *sj_msvc_map16_next(const SjMsvcTreeHeader *hdr,
+                                                        const SjMsvcMapNode16 *x)
+{
+  return (const SjMsvcMapNode16 *)sj_msvc_tree_next_at(
+      hdr, x ? &x->links : NULL, SJ_MSVC_MAP16_ISNIL_OFF);
 }
 
 /* GCC libstdc++ std::__cxx11::basic_string<char> (32 bytes SSO) */
@@ -491,28 +529,41 @@ typedef struct SjDstHashedString {
 _Static_assert(sizeof(SjDstHashedString) == 16, "SjDstHashedString must be 16 bytes");
 _Static_assert(offsetof(SjDstHashedString, str) == 0x08, "SjDstHashedString.str offset");
 
-/* Klei cTagSet storage (0x48 bytes on Linux GCC, 0x50 bytes on Win64 MSVC) */
+/* Klei cTagSet storage (0x50 bytes = 80B on BOTH Linux x86-64 GCC and Win64 MSVC:
+   verified in Linux cTagSet::AddTag/HasTag & cEntity::PostSerialize where
+   SJ_ENT_LIN_OFF_TAGSET (0x120) + 0x48 == SJ_ENT_LIN_OFF_TAGS_DIRTY (0x168)) */
 typedef struct SjGccTagSet {
-  uint32_t inline_tags[12]; /* +0x00..+0x2f (48B inline buffer) */
-  uint32_t *data;           /* +0x30 */
-  uint32_t  count;          /* +0x38 */
-  uint32_t  cap;            /* +0x3c */
-  uint8_t   dirty;          /* +0x40 */
-  uint8_t   pad41[7];       /* +0x41..+0x47 */
+  uint32_t  inline_tags[12]; /* +0x00..+0x2f (48B inline buffer) */
+  uint32_t *data;            /* +0x30 (active pointer: inline_tags or heap_buf) */
+  void     *heap_buf;        /* +0x38 (Klei heap buffer pointer when spilled) */
+  uint32_t  count;           /* +0x40 */
+  uint32_t  cap;             /* +0x44 */
+  uint8_t   dirty;           /* +0x48 */
+  uint8_t   pad49[7];        /* +0x49..+0x4f */
 } SjGccTagSet;
 
 typedef struct SjMsvcTagSetAbi {
   uint32_t  inline_tags[12]; /* +0x00..+0x2f */
   uint32_t *data;            /* +0x30 */
-  void     *alloc_proxy;     /* +0x38 */
+  void     *heap_or_alloc;   /* +0x38 */
   uint32_t  count;           /* +0x40 */
   uint32_t  cap;             /* +0x44 */
   uint8_t   dirty;           /* +0x48 */
   uint8_t   pad49[7];        /* +0x49..+0x4f */
 } SjMsvcTagSetAbi;
 
-_Static_assert(sizeof(SjGccTagSet) == 0x48, "SjGccTagSet must be 0x48 bytes");
+_Static_assert(sizeof(SjGccTagSet) == 0x50, "SjGccTagSet must be 0x50 bytes");
+_Static_assert(offsetof(SjGccTagSet, data) == 0x30, "SjGccTagSet.data offset");
+_Static_assert(offsetof(SjGccTagSet, heap_buf) == 0x38, "SjGccTagSet.heap_buf offset");
+_Static_assert(offsetof(SjGccTagSet, count) == 0x40, "SjGccTagSet.count offset");
+_Static_assert(offsetof(SjGccTagSet, cap) == 0x44, "SjGccTagSet.cap offset");
+_Static_assert(offsetof(SjGccTagSet, dirty) == 0x48, "SjGccTagSet.dirty offset");
 _Static_assert(sizeof(SjMsvcTagSetAbi) == 0x50, "SjMsvcTagSetAbi must be 0x50 bytes");
+_Static_assert(offsetof(SjMsvcTagSetAbi, data) == 0x30, "SjMsvcTagSetAbi.data offset");
+_Static_assert(offsetof(SjMsvcTagSetAbi, heap_or_alloc) == 0x38, "SjMsvcTagSetAbi.heap_or_alloc offset");
+_Static_assert(offsetof(SjMsvcTagSetAbi, count) == 0x40, "SjMsvcTagSetAbi.count offset");
+_Static_assert(offsetof(SjMsvcTagSetAbi, cap) == 0x44, "SjMsvcTagSetAbi.cap offset");
+_Static_assert(offsetof(SjMsvcTagSetAbi, dirty) == 0x48, "SjMsvcTagSetAbi.dirty offset");
 
 /* SpatialHash cell layout (32 bytes on Linux GCC, 40 bytes on Win64 MSVC) */
 typedef struct SjGccSpatialCell {

@@ -64,7 +64,9 @@ RE_GP8_16 = re.compile(
 )
 
 
-def insn_signed_struct_disps(ins_op: str, *, allow_reg_add: bool = False, ins_mn: str = "") -> List[int]:
+def insn_signed_struct_disps(ins_op: str, *, ins_mn: str, allow_reg_add: bool = False) -> List[int]:
+    if ins_mn in ("call", "callq", "jmp", "jmpq"):
+        return []
     main = ins_op.partition("#")[0].strip()
     out: List[int] = []
     for m in RE_SIGNED_STRUCT_MEM.finditer(main):
@@ -273,7 +275,7 @@ CLASS_FIELD_SPECS: Dict[str, Dict[str, Tuple[FieldSpec, ...]]] = {
             FieldSpec("sort_order", lin_rva("DST_OFF_DB_ANIM_SETSORTORD_FN")),
         ),
         "win64_msvc": (
-            FieldSpec("owner_ent", win_prof("direct", "fn_anim_set_finoff")),
+            FieldSpec("owner_ent", luna_callee("AnimState", "GetCurrentFacing", 0)),
             FieldSpec(
                 "time",
                 win_cli("anim_time_copy", 2),
@@ -1153,7 +1155,7 @@ def extract_aligned_displacement(
     all_db: Set[int] = set()
     for rb in rvas_b[:16]:
         ins = solver.bin_new.insn_by_rva[rb]
-        for d in insn_signed_struct_disps(ins.op):
+        for d in insn_signed_struct_disps(ins.op, ins_mn=ins.mn, allow_reg_add=allow_reg_add):
             if d != 0 or old_disp == 0:
                 all_db.add(d)
         if ins.mn in ("ret", "retq"):
