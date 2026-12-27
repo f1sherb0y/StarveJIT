@@ -3,6 +3,10 @@
 ** Copyright (C) 2005-2026 Mike Pall. See Copyright Notice in luajit.h
 */
 
+#if defined(STARVEJIT) && LJ_GC64 && LJ_TARGET_X64
+#include "sj_asm_bridge_stencils.h"
+#endif
+
 /* -- Guard handling ------------------------------------------------------ */
 
 /* Generate an exit stub group at the bottom of the reserved MCode memory. */
@@ -853,23 +857,32 @@ static void asm_callx(ASMState *as, IRIns *ir)
 
 #if defined(STARVEJIT) && LJ_GC64 && LJ_TARGET_X64
 /* Emit cold stub in [sj_cold_base..mctoporig) calling lj_vm_sj_tc_prune
-** and jumping back to ret_addr. Keeps IR_RETF hot path branch-not-taken. */
+** and jumping back to ret_addr via checked-in Clang C-bridge stencils.
+** Keeps IR_RETF hot path branch-not-taken and >2 GiB ASLR-safe. */
 static MCode *sj_emit_cold_retf(ASMState *as, MCode *ret_addr)
 {
   MCode *p = as->sj_cold_cur;
   MCode *start = p;
   MCode *stub = (MCode *)(void *)lj_vm_sj_tc_prune;
-  if (jmprel_ok(stub, p + 5)) {
-    *p++ = XI_CALL; p += 4;
-    *(int32_t *)(p - 4) = jmprel(as->J, p, stub);
-    *p++ = XI_JMP; p += 4;
-    *(int32_t *)(p - 4) = jmprel(as->J, p, ret_addr);
+  LJ_STATIC_ASSERT(sizeof(sj_stencil_cold_retf_near) <= 20);
+  LJ_STATIC_ASSERT(SJ_STENCIL_COLD_RETF_FAR_TOTAL_SIZE <= 20);
+  if (jmprel_ok(stub, p + SJ_STENCIL_COLD_RETF_NEAR_REL32_CALL + 4)) {
+    memcpy(p, sj_stencil_cold_retf_near, sizeof(sj_stencil_cold_retf_near));
+    sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_COLD_RETF_NEAR_REL32_CALL,
+                        jmprel(as->J, p + SJ_STENCIL_COLD_RETF_NEAR_REL32_CALL + 4, stub));
+    sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_COLD_RETF_NEAR_REL32_JMP,
+                        jmprel(as->J, p + SJ_STENCIL_COLD_RETF_NEAR_REL32_JMP + 4, ret_addr));
+    p += sizeof(sj_stencil_cold_retf_near);
   } else {
-    /* call qword ptr [rip + 5]; jmp ret_addr; .quad stub (6 + 5 + 8 = 19B) */
-    *p++ = 0xff; *p++ = 0x15; *(int32_t *)p = 5; p += 4;
-    *p++ = XI_JMP; p += 4;
-    *(int32_t *)(p - 4) = jmprel(as->J, p, ret_addr);
-    *(uint64_t *)p = (uint64_t)(uintptr_t)stub; p += 8;
+    memcpy(p, sj_stencil_cold_retf_far, sizeof(sj_stencil_cold_retf_far));
+    sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_COLD_RETF_FAR_PC32_PTR,
+                        (int32_t)(SJ_STENCIL_COLD_RETF_FAR_ADDR64_SLOT -
+                                  (SJ_STENCIL_COLD_RETF_FAR_PC32_PTR + 4)));
+    sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_COLD_RETF_FAR_REL32_JMP,
+                        jmprel(as->J, p + SJ_STENCIL_COLD_RETF_FAR_REL32_JMP + 4, ret_addr));
+    sj_bridge_patch_u64((uint8_t *)p, SJ_STENCIL_COLD_RETF_FAR_ADDR64_SLOT,
+                        (uint64_t)(uintptr_t)stub);
+    p += SJ_STENCIL_COLD_RETF_FAR_TOTAL_SIZE;
   }
   lj_assertA(p <= as->mctoporig, "cold retf stub overflow");
   as->sj_cold_cur = p;
@@ -3448,22 +3461,36 @@ static MCode *sj_emit_cold_calldepth_check(ASMState *as, uint32_t need,
   int32_t cur_l_ofs = (int32_t)dispofs(as, &J2G(as->J)->cur_L);
   int32_t budget_ofs = (int32_t)offsetof(lua_State, sj_call_budget);
   LJ_STATIC_ASSERT(offsetof(lua_State, sj_call_budget) < 128);
-  LJ_STATIC_ASSERT((RID_DISPATCH & 7) != 4);
-  *p++ = (MCode)(XI_PUSH + RID_EAX);
-  *p++ = (MCode)(0x48 | ((RID_DISPATCH >> 3) & 1));
-  *p++ = 0x8b;
-  *p++ = (MCode)(0x80 | (RID_DISPATCH & 7));
-  *(int32_t *)p = cur_l_ofs; p += 4;
-  if (checki8((int32_t)need)) {
-    *p++ = 0x83; *p++ = 0x78; *p++ = (MCode)budget_ofs; *p++ = (MCode)(int8_t)need;
-  } else {
-    *p++ = 0x81; *p++ = 0x78; *p++ = (MCode)budget_ofs; *(int32_t *)p = (int32_t)need; p += 4;
-  }
-  *p++ = (MCode)(XI_POP + RID_EAX);  /* Preserves EFLAGS. */
-  *p++ = 0x0f; *p++ = (MCode)(XI_JCCn + (CC_L & 15)); p += 4;
-  *(int32_t *)(p - 4) = jmprel(as->J, p, exit_target);
-  *p++ = XI_JMP; p += 4;
-  *(int32_t *)(p - 4) = jmprel(as->J, p, cont_addr);
+  lj_assertA(need <= 0x7fffffffu, "calldepth need overflow");
+#if LJ_ABI_WIN
+  LJ_STATIC_ASSERT(RID_DISPATCH == RID_EBX);
+  LJ_STATIC_ASSERT(sizeof(sj_stencil_cold_calldepth_check_win64) <= 32);
+  memcpy(p, sj_stencil_cold_calldepth_check_win64,
+         sizeof(sj_stencil_cold_calldepth_check_win64));
+  sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_CHK_WIN64_DISP32_CURL, cur_l_ofs);
+  p[SJ_STENCIL_CD_CHK_WIN64_DISP8_BUDGET] = (MCode)budget_ofs;
+  sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_CHK_WIN64_IMM32_NEED_M1,
+                      (int32_t)need - 1);
+  sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_CHK_WIN64_REL32_CONT,
+                      jmprel(as->J, p + SJ_STENCIL_CD_CHK_WIN64_REL32_CONT + 4, cont_addr));
+  sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_CHK_WIN64_REL32_EXIT,
+                      jmprel(as->J, p + SJ_STENCIL_CD_CHK_WIN64_REL32_EXIT + 4, exit_target));
+  p += sizeof(sj_stencil_cold_calldepth_check_win64);
+#else
+  LJ_STATIC_ASSERT(RID_DISPATCH == RID_R14D);
+  LJ_STATIC_ASSERT(sizeof(sj_stencil_cold_calldepth_check_sysv) <= 32);
+  memcpy(p, sj_stencil_cold_calldepth_check_sysv,
+         sizeof(sj_stencil_cold_calldepth_check_sysv));
+  sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_CHK_SYSV_DISP32_CURL, cur_l_ofs);
+  p[SJ_STENCIL_CD_CHK_SYSV_DISP8_BUDGET] = (MCode)budget_ofs;
+  sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_CHK_SYSV_IMM32_NEED_M1,
+                      (int32_t)need - 1);
+  sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_CHK_SYSV_REL32_CONT,
+                      jmprel(as->J, p + SJ_STENCIL_CD_CHK_SYSV_REL32_CONT + 4, cont_addr));
+  sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_CHK_SYSV_REL32_EXIT,
+                      jmprel(as->J, p + SJ_STENCIL_CD_CHK_SYSV_REL32_EXIT + 4, exit_target));
+  p += sizeof(sj_stencil_cold_calldepth_check_sysv);
+#endif
   lj_assertA(p <= as->mctoporig, "cold calldepth_check stub overflow");
   as->sj_cold_cur = p;
   return start;
@@ -3477,27 +3504,36 @@ static MCode *sj_emit_cold_calldepth_sub(ASMState *as, uint32_t nframes,
   int32_t cur_l_ofs = (int32_t)dispofs(as, &J2G(as->J)->cur_L);
   int32_t stacksize_ofs = (int32_t)offsetof(lua_State, stacksize);
   int32_t budget_ofs = (int32_t)offsetof(lua_State, sj_call_budget);
-  int is_i8 = checki8((int32_t)nframes);
   LJ_STATIC_ASSERT(offsetof(lua_State, stacksize) < 128);
   LJ_STATIC_ASSERT(offsetof(lua_State, sj_call_budget) < 128);
-  LJ_STATIC_ASSERT((RID_DISPATCH & 7) != 4);
-  *p++ = (MCode)(XI_PUSH + RID_EAX);
-  *p++ = (MCode)(0x48 | ((RID_DISPATCH >> 3) & 1));
-  *p++ = 0x8b;
-  *p++ = (MCode)(0x80 | (RID_DISPATCH & 7));
-  *(int32_t *)p = cur_l_ofs; p += 4;
-  *p++ = 0xf7; *p++ = 0x40; *p++ = (MCode)stacksize_ofs;
-  *(int32_t *)p = -32768; p += 4;
-  *p++ = (MCode)(XI_JCCs + (CC_E & 15));
-  *p++ = (MCode)(is_i8 ? 4 : 7);
-  if (is_i8) {
-    *p++ = 0x83; *p++ = 0x68; *p++ = (MCode)budget_ofs; *p++ = (MCode)(int8_t)nframes;
-  } else {
-    *p++ = 0x81; *p++ = 0x68; *p++ = (MCode)budget_ofs; *(int32_t *)p = (int32_t)nframes; p += 4;
-  }
-  *p++ = (MCode)(XI_POP + RID_EAX);
-  *p++ = XI_JMP; p += 4;
-  *(int32_t *)(p - 4) = jmprel(as->J, p, cont_addr);
+  lj_assertA(nframes <= 0x7fffffffu, "calldepth nframes overflow");
+#if LJ_ABI_WIN
+  LJ_STATIC_ASSERT(RID_DISPATCH == RID_EBX);
+  LJ_STATIC_ASSERT(sizeof(sj_stencil_cold_calldepth_sub_win64) <= 32);
+  memcpy(p, sj_stencil_cold_calldepth_sub_win64,
+         sizeof(sj_stencil_cold_calldepth_sub_win64));
+  sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_SUB_WIN64_DISP32_CURL, cur_l_ofs);
+  p[SJ_STENCIL_CD_SUB_WIN64_DISP8_STACKSZ] = (MCode)stacksize_ofs;
+  p[SJ_STENCIL_CD_SUB_WIN64_DISP8_BUDGET] = (MCode)budget_ofs;
+  sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_SUB_WIN64_IMM32_NEG_NFRAMES,
+                      -(int32_t)nframes);
+  sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_SUB_WIN64_REL32_CONT,
+                      jmprel(as->J, p + SJ_STENCIL_CD_SUB_WIN64_REL32_CONT + 4, cont_addr));
+  p += sizeof(sj_stencil_cold_calldepth_sub_win64);
+#else
+  LJ_STATIC_ASSERT(RID_DISPATCH == RID_R14D);
+  LJ_STATIC_ASSERT(sizeof(sj_stencil_cold_calldepth_sub_sysv) <= 32);
+  memcpy(p, sj_stencil_cold_calldepth_sub_sysv,
+         sizeof(sj_stencil_cold_calldepth_sub_sysv));
+  sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_SUB_SYSV_DISP32_CURL, cur_l_ofs);
+  p[SJ_STENCIL_CD_SUB_SYSV_DISP8_STACKSZ] = (MCode)stacksize_ofs;
+  p[SJ_STENCIL_CD_SUB_SYSV_DISP8_BUDGET] = (MCode)budget_ofs;
+  sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_SUB_SYSV_IMM32_NEG_NFRAMES,
+                      -(int32_t)nframes);
+  sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_SUB_SYSV_REL32_CONT,
+                      jmprel(as->J, p + SJ_STENCIL_CD_SUB_SYSV_REL32_CONT + 4, cont_addr));
+  p += sizeof(sj_stencil_cold_calldepth_sub_sysv);
+#endif
   lj_assertA(p <= as->mctoporig, "cold calldepth_sub stub overflow");
   as->sj_cold_cur = p;
   return start;
@@ -4627,9 +4663,9 @@ LJ_STATIC_ASSERT(offsetof(SJPIC, shift) < 128);
 MCode *lj_asm_pic_emit(jit_State *J, SJPIC *pic, MCode *miss_target,
                        MCode *top, MCode *bot)
 {
-  uint8_t buf[160];
-  uint8_t *p = buf;
-  uint8_t *l_probe, *p_je_hit, *p_je_miss, *l_hit, *l_miss;
+  MCode buf[160];
+  ASMState as_buf, *as = &as_buf;
+  MCLabel l_hit, l_miss, l_back;
   uint8_t kreg = pic->reg;
   int32_t tmp_ofs = (int32_t)((intptr_t)&J->sj_pic_tmp -
                               (intptr_t)J2GG(J)->dispatch);
@@ -4639,107 +4675,80 @@ MCode *lj_asm_pic_emit(jit_State *J, SJPIC *pic, MCode *miss_target,
   if (kreg >= 16 || kreg == RID_ESP || kreg == RID_DISPATCH)
     return NULL;
 
-  /* Save scratch GPRs (rax, rcx, rdx, rsi). */
-  *p++ = 0x50;  /* push rax */
-  *p++ = 0x51;  /* push rcx */
-  *p++ = 0x52;  /* push rdx */
-  *p++ = 0x56;  /* push rsi */
+  memset(as, 0, sizeof(*as));
+  as->J = J;
+  as->mcp = buf + sizeof(buf);
+  /* Prevent emit_loadu64 from emitting stack-relative RID_RIP LEAs in buf. */
+  as->mctop = (MCode *)((uintptr_t)as->mcp ^ ((uintptr_t)1 << 40));
+  as->mcbot = buf;
+  as->mclim = buf + 16;
 
-  /* rax = original kreg */
-  if (kreg != RID_EAX) {
-    *p++ = (uint8_t)(0x48 | ((kreg >> 3) << 2));  /* REX.W + REX.R */
-    *p++ = 0x89;                                   /* mov rax, r<kreg> */
-    *p++ = (uint8_t)(0xc0 | ((kreg & 7) << 3));
-  }
-
-  if (pic->kind == 1) {
-    /* Unify all Lua functions onto proto_bc(pt) while keeping GCfunc* for C/FF:
-    **   cmp byte [rax + offsetof(GCfunc, c.ffid)], 0
-    **   jne +4
-    **   mov rax, [rax + offsetof(GCfunc, l.pc)]
-    */
-    LJ_STATIC_ASSERT(offsetof(GCfunc, c.ffid) < 128);
-    LJ_STATIC_ASSERT(offsetof(GCfunc, l.pc) < 128);
-    *p++ = 0x80; *p++ = 0x78; *p++ = (uint8_t)offsetof(GCfunc, c.ffid); *p++ = 0x00;
-    *p++ = 0x75; *p++ = 0x04;
-    *p++ = 0x48; *p++ = 0x8b; *p++ = 0x40; *p++ = (uint8_t)offsetof(GCfunc, l.pc);
-  }
-
-  /* rdx = pic (fixed SJPIC* header) */
-  *p++ = 0x48; *p++ = 0xba;                        /* movabs rdx, imm64 */
-  *(uint64_t *)p = (uint64_t)(uintptr_t)pic; p += 8;
-
-  /* Dynamic Fibonacci hash:
-  **   esi = eax * 0x9e3779b1u
-  **   cl  = pic->shift  (32 - bits - 4)
-  **   esi >>= cl
-  **   ecx = esi
-  **   esi = pic->mask_bytes  (((1<<bits) - 1) << 4)
-  **   rdx = pic->entries
-  **   ecx &= esi
-  */
-  *p++ = 0x69; *p++ = 0xf0;                        /* imul esi, eax, imm32 */
-  *(uint32_t *)p = 0x9e3779b1u; p += 4;
-  *p++ = 0x0f; *p++ = 0xb6; *p++ = 0x4a;           /* movzx ecx, byte [rdx+disp8] */
-  *p++ = (uint8_t)offsetof(SJPIC, shift);
-  *p++ = 0xd3; *p++ = 0xee;                        /* shr esi, cl */
-  *p++ = 0x89; *p++ = 0xf1;                        /* mov ecx, esi */
-  *p++ = 0x8b; *p++ = 0x72;                        /* mov esi, [rdx+disp8] */
-  *p++ = (uint8_t)offsetof(SJPIC, mask_bytes);
-  *p++ = 0x48; *p++ = 0x8b; *p++ = 0x52;           /* mov rdx, [rdx+disp8] */
-  *p++ = (uint8_t)offsetof(SJPIC, entries);
-  *p++ = 0x21; *p++ = 0xf1;                        /* and ecx, esi */
-
-  /* Linear probe loop (load <= 50% -> always terminates on empty key == 0). */
-  l_probe = p;
-  *p++ = 0x48; *p++ = 0x39; *p++ = 0x04; *p++ = 0x0a;              /* cmp [rdx+rcx], rax */
-  *p++ = 0x74; p_je_hit = p++;                                      /* je .hit */
-  *p++ = 0x48; *p++ = 0x83; *p++ = 0x3c; *p++ = 0x0a; *p++ = 0x00;  /* cmp qword [rdx+rcx], 0 */
-  *p++ = 0x74; p_je_miss = p++;                                     /* je .miss */
-  *p++ = 0x83; *p++ = 0xc1; *p++ = 16;                              /* add ecx, 16 */
-  *p++ = 0x21; *p++ = 0xf1;                                         /* and ecx, esi */
-  *p++ = 0xeb;                                                      /* jmp .probe */
-  *p = (uint8_t)(int8_t)(l_probe - (p + 1));
-  p++;
+  /* .miss: restore regs, direct jmp rel32 to hub's exitstub (patched below). */
+  as->mcp -= 4;
+  emit_i8(as, XI_JMP);
+  emit_i8(as, XI_POP + RID_EAX);
+  emit_i8(as, XI_POP + RID_ECX);
+  emit_i8(as, XI_POP + RID_EDX);
+  emit_i8(as, XI_POP + RID_ESI);
+  l_miss = emit_label(as);
 
   /* .hit: store entry.target -> [RID_DISPATCH+tmp_ofs], restore regs, indirect jmp. */
-  l_hit = p;
-  *p_je_hit = (uint8_t)(int8_t)(l_hit - (p_je_hit + 1));
-  *p++ = 0x48; *p++ = 0x8b; *p++ = 0x44; *p++ = 0x0a; *p++ = 0x08;  /* mov rax, [rdx+rcx+8] */
-#if LJ_ABI_WIN
-  LJ_STATIC_ASSERT(RID_DISPATCH == RID_EBX);
-  *p++ = 0x48; *p++ = 0x89; *p++ = 0x83;                            /* mov [rbx+disp32], rax */
-  *(int32_t *)p = tmp_ofs; p += 4;
-  *p++ = 0x5e;                                                      /* pop rsi */
-  *p++ = 0x5a;                                                      /* pop rdx */
-  *p++ = 0x59;                                                      /* pop rcx */
-  *p++ = 0x58;                                                      /* pop rax */
-  *p++ = 0xff; *p++ = 0xa3;                                         /* jmp qword [rbx+disp32] */
-  *(int32_t *)p = tmp_ofs; p += 4;
-#else
-  LJ_STATIC_ASSERT(RID_DISPATCH == RID_R14D);
-  *p++ = 0x49; *p++ = 0x89; *p++ = 0x86;                            /* mov [r14+disp32], rax */
-  *(int32_t *)p = tmp_ofs; p += 4;
-  *p++ = 0x5e;                                                      /* pop rsi */
-  *p++ = 0x5a;                                                      /* pop rdx */
-  *p++ = 0x59;                                                      /* pop rcx */
-  *p++ = 0x58;                                                      /* pop rax */
-  *p++ = 0x41; *p++ = 0xff; *p++ = 0xa6;                            /* jmp qword [r14+disp32] */
-  *(int32_t *)p = tmp_ofs; p += 4;
-#endif
+  emit_rmro(as, XO_GROUP5, XOg_JMP, RID_DISPATCH, tmp_ofs);
+  emit_i8(as, XI_POP + RID_EAX);
+  emit_i8(as, XI_POP + RID_ECX);
+  emit_i8(as, XI_POP + RID_EDX);
+  emit_i8(as, XI_POP + RID_ESI);
+  emit_rmro(as, XO_MOVto, RID_EAX|REX_64, RID_DISPATCH, tmp_ofs);
+  emit_rmrxo(as, XO_MOV, RID_EAX|REX_64, RID_EDX, RID_ECX, XM_SCALE1,
+             (int32_t)offsetof(SJPICEntry, target));
+  l_hit = emit_label(as);
 
-  /* .miss: restore regs, direct jmp to hub's exitstub. */
-  l_miss = p;
-  *p_je_miss = (uint8_t)(int8_t)(l_miss - (p_je_miss + 1));
-  *p++ = 0x5e;                                                      /* pop rsi */
-  *p++ = 0x5a;                                                      /* pop rdx */
-  *p++ = 0x59;                                                      /* pop rcx */
-  *p++ = 0x58;                                                      /* pop rax */
-  *p++ = 0xe9;                                                      /* jmp rel32 */
-  p += 4;
+  /* Linear probe loop (load <= 50% -> always terminates on empty key == 0). */
+  l_back = as->mcp;
+  emit_i8(as, 0);
+  emit_i8(as, XI_JMPs);
+  emit_rr(as, XO_ARITH(XOg_AND), RID_ECX, RID_ESI);
+  emit_gri(as, XG_ARITHi(XOg_ADD), RID_ECX, (int32_t)sizeof(SJPICEntry));
+  emit_sjcc(as, CC_E, l_miss);
+  emit_i8(as, 0);
+  emit_rmrxo(as, XO_ARITHi8, XOg_CMP|REX_64, RID_EDX, RID_ECX, XM_SCALE1, 0);
+  emit_sjcc(as, CC_E, l_hit);
+  emit_rmrxo(as, XO_CMP, RID_EAX|REX_64, RID_EDX, RID_ECX, XM_SCALE1, 0);
+  emit_sfixup(as, l_back);
 
-  len = (size_t)(p - buf);
-  lj_assertJ(len <= sizeof(buf), "PIC stub buffer overflow");
+  /* Dynamic Fibonacci hash setup against fixed SJPIC* header. */
+  emit_rr(as, XO_ARITH(XOg_AND), RID_ECX, RID_ESI);
+  emit_rmro(as, XO_MOV, RID_EDX|REX_64, RID_EDX, (int32_t)offsetof(SJPIC, entries));
+  emit_rmro(as, XO_MOV, RID_ESI, RID_EDX, (int32_t)offsetof(SJPIC, mask_bytes));
+  emit_rr(as, XO_MOV, RID_ECX, RID_ESI);
+  emit_rr(as, XO_SHIFTcl, XOg_SHR, RID_ESI);
+  emit_rmro(as, XO_MOVZXb, RID_ECX, RID_EDX, (int32_t)offsetof(SJPIC, shift));
+  emit_i32(as, (int32_t)0x9e3779b1u);
+  emit_rr(as, XO_IMULi, RID_ESI, RID_EAX);
+  emit_loadu64(as, RID_EDX, (uint64_t)(uintptr_t)pic);
+
+  if (pic->kind == 1) {
+    /* Unify all Lua functions onto proto_bc(pt) while keeping GCfunc* for C/FF. */
+    MCLabel l_not_lua = emit_label(as);
+    LJ_STATIC_ASSERT(offsetof(GCfunc, c.ffid) < 128);
+    LJ_STATIC_ASSERT(offsetof(GCfunc, l.pc) < 128);
+    emit_rmro(as, XO_MOV, RID_EAX|REX_64, RID_EAX, (int32_t)offsetof(GCfunc, l.pc));
+    emit_sjcc(as, CC_NE, l_not_lua);
+    emit_i8(as, 0);
+    emit_rmro(as, XO_ARITHib, XOg_CMP, RID_EAX, (int32_t)offsetof(GCfunc, c.ffid));
+  }
+
+  if (kreg != RID_EAX)
+    emit_rr(as, XO_MOV, RID_EAX|REX_64, (Reg)kreg);
+
+  /* Save scratch GPRs (rax, rcx, rdx, rsi). */
+  emit_i8(as, XI_PUSH + RID_ESI);
+  emit_i8(as, XI_PUSH + RID_EDX);
+  emit_i8(as, XI_PUSH + RID_ECX);
+  emit_i8(as, XI_PUSH + RID_EAX);
+
+  lj_assertJ(as->mcp >= buf, "PIC stub buffer overflow");
+  len = (size_t)((buf + sizeof(buf)) - as->mcp);
   if ((size_t)(top - bot) < len + 32)
     return NULL;
   stub = (MCode *)(((uintptr_t)(top - len)) & ~(uintptr_t)15);
@@ -4748,8 +4757,8 @@ MCode *lj_asm_pic_emit(jit_State *J, SJPIC *pic, MCode *miss_target,
   if (!jmprel_ok(stub + len, miss_target))
     return NULL;
 
-  *(int32_t *)(buf + len - 4) = jmprel(J, stub + len, miss_target);
-  memcpy(stub, buf, len);
+  sj_bridge_patch_i32((uint8_t *)as->mcp, len - 4, jmprel(J, stub + len, miss_target));
+  memcpy(stub, as->mcp, len);
   lj_mcode_sync(stub, stub + len);
   return stub;
 }

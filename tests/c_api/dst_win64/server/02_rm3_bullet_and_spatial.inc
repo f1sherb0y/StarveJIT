@@ -625,6 +625,179 @@ static void test_rm3_v4_full_pipeline_kernels(void)
         "RM3 v4 BitStream fast copy rejects non-zero dst/src offsets");
 }
 
+extern void sj_srv_bt_dbvt_cleanup_midjmp_entry(uint8_t *bp, void *disp,
+                                                int32_t num_clean);
+extern void sj_srv_emit_bt_dbvt_cleanup_midjmp(uint8_t *stub,
+                                               uintptr_t fn_addr,
+                                               uintptr_t end_addr);
+
+typedef struct MockWin64DbvtRemLog {
+  int   calls;
+  void *last_pc;
+  void *last_p0;
+  void *last_p1;
+  void *last_disp;
+  uint8_t *pc_arr;
+} MockWin64DbvtRemLog;
+
+static MockWin64DbvtRemLog g_mock_dbvt_rem_log;
+
+static uint8_t *mock_win64_pc_get_pair_arr(void *pc)
+{
+  (void)pc;
+  return g_mock_dbvt_rem_log.pc_arr;
+}
+
+static void mock_win64_pc_remove_pair(void *pc, void *p0, void *p1, void *disp)
+{
+  uint8_t *arr = g_mock_dbvt_rem_log.pc_arr;
+  int32_t cnt = *(int32_t *)(arr + 0x04);
+  uint8_t *pairs = *(uint8_t **)(arr + 0x10);
+  int32_t i;
+  g_mock_dbvt_rem_log.calls++;
+  g_mock_dbvt_rem_log.last_pc = pc;
+  g_mock_dbvt_rem_log.last_p0 = p0;
+  g_mock_dbvt_rem_log.last_p1 = p1;
+  g_mock_dbvt_rem_log.last_disp = disp;
+  for (i = 0; i < cnt; i++) {
+    uint8_t *pr = pairs + (size_t)i * 0x20u;
+    if (*(void **)(pr + 0x00) == p0 && *(void **)(pr + 0x08) == p1) {
+      if (i != cnt - 1)
+        memcpy(pr, pairs + (size_t)(cnt - 1) * 0x20u, 0x20u);
+      *(int32_t *)(arr + 0x04) = cnt - 1;
+      break;
+    }
+  }
+}
+
+static void test_bt_dbvt_cleanup_midjmp_stencil_live(void)
+{
+  uint8_t bp[0x140];
+  uint8_t pc_arr[0x20];
+  uint8_t pairs[3 * 0x20];
+  uint8_t prox0[0x50], prox1[0x50], prox2[0x50];
+  uint8_t node0[0x30], node1[0x30], node2[0x30];
+  void *pc_vtbl[8];
+  void **mock_pc = pc_vtbl;
+  void *mock_disp = (void *)(uintptr_t)0x13572468ace0ULL;
+  const float n0_min[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+  const float n0_max[4] = { 2.0f, 2.0f, 2.0f, 0.0f };
+  const float n1_min[4] = { 1.0f, 1.0f, 1.0f, 0.0f };
+  const float n1_max[4] = { 3.0f, 3.0f, 3.0f, 0.0f };
+  const float n2_min[4] = { 5.0f, 5.0f, 5.0f, 0.0f };
+  const float n2_max[4] = { 6.0f, 6.0f, 6.0f, 0.0f };
+  uint8_t *exec_page = (uint8_t *)VirtualAlloc(
+      (LPVOID)0x18000000000ULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+  if (!exec_page) {
+    exec_page = (uint8_t *)VirtualAlloc(
+        NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+  }
+  CHECK(exec_page != NULL, "VirtualAlloc RWX page for btDbvt cleanup midjmp stencil");
+  if (!exec_page)
+    return;
+
+  memset(bp, 0, sizeof(bp));
+  memset(pc_arr, 0, sizeof(pc_arr));
+  memset(pairs, 0, sizeof(pairs));
+  memset(prox0, 0, sizeof(prox0));
+  memset(prox1, 0, sizeof(prox1));
+  memset(prox2, 0, sizeof(prox2));
+  memset(node0, 0, sizeof(node0));
+  memset(node1, 0, sizeof(node1));
+  memset(node2, 0, sizeof(node2));
+  memset(pc_vtbl, 0, sizeof(pc_vtbl));
+  memset(&g_mock_dbvt_rem_log, 0, sizeof(g_mock_dbvt_rem_log));
+
+  memcpy(node0 + 0x00, n0_min, 16); memcpy(node0 + 0x10, n0_max, 16);
+  memcpy(node1 + 0x00, n1_min, 16); memcpy(node1 + 0x10, n1_max, 16);
+  memcpy(node2 + 0x00, n2_min, 16); memcpy(node2 + 0x10, n2_max, 16);
+  *(uint8_t **)(prox0 + 0x40) = node0;
+  *(uint8_t **)(prox1 + 0x40) = node1;
+  *(uint8_t **)(prox2 + 0x40) = node2;
+
+  /* Pair 0: (prox0, prox1) overlaps; Pair 1: (prox0, prox2) separated -> removed! */
+  *(uint8_t **)(pairs + 0x00) = prox0; *(uint8_t **)(pairs + 0x08) = prox1;
+  *(uint8_t **)(pairs + 0x20) = prox0; *(uint8_t **)(pairs + 0x28) = prox2;
+  *(int32_t *)(pc_arr + 0x04) = 2;
+  *(uint8_t **)(pc_arr + 0x10) = pairs;
+
+  pc_vtbl[2] = (void *)mock_win64_pc_remove_pair;
+  pc_vtbl[6] = (void *)mock_win64_pc_get_pair_arr;
+  void *pc_obj = &mock_pc;
+  *(void **)(bp + 0xe0) = pc_obj;
+  *(int32_t *)(bp + 0x114) = 0;
+  g_mock_dbvt_rem_log.pc_arr = pc_arr;
+
+  /* Emit checked-in 52B Clang stencil at exec_page+0, landing at exec_page+0x80 (`ret`). */
+  uint8_t *stub = exec_page;
+  uint8_t *end_ret = exec_page + 0x80;
+  end_ret[0] = 0xc3; /* ret */
+  sj_srv_emit_bt_dbvt_cleanup_midjmp(
+      stub, (uintptr_t)sj_srv_bt_dbvt_cleanup_midjmp_entry, (uintptr_t)end_ret);
+  FlushInstructionCache(GetCurrentProcess(), exec_page, 256);
+
+  /* Invoke stub with exact Klei mid-function registers (rdi=bp, r13=disp, esi=2)
+     and sentinel values in rbp, r12 & r14 via a single struct pointer in rcx
+     (avoiding any inline-asm stack-offset hazard with compiler operands). */
+  {
+    struct MidInvokeCtx {
+      uint64_t bp;
+      uint64_t disp;
+      uint64_t num_clean;
+      uint64_t stub_addr;
+      uint64_t out_rdi;
+      uint64_t out_rbp;
+      uint64_t out_r12;
+      uint64_t out_r14;
+    } ctx;
+    ctx.bp = (uint64_t)(uintptr_t)bp;
+    ctx.disp = (uint64_t)(uintptr_t)mock_disp;
+    ctx.num_clean = 2u;
+    ctx.stub_addr = (uint64_t)(uintptr_t)stub;
+    ctx.out_rdi = 0;
+    ctx.out_rbp = 0;
+    ctx.out_r12 = 0;
+    ctx.out_r14 = 0;
+
+    register struct MidInvokeCtx *ctx_rcx __asm__("rcx") = &ctx;
+    __asm__ volatile(
+        "pushq %%rbp\n\t"
+        "pushq %%rcx\n\t"
+        "movq 0(%%rcx), %%rdi\n\t"
+        "movq 8(%%rcx), %%r13\n\t"
+        "movq 16(%%rcx), %%rsi\n\t"
+        "movq 24(%%rcx), %%rax\n\t"
+        "movabsq $0x123456789abcdef0, %%r12\n\t"
+        "movabsq $0x55aa55aa55aa55aa, %%r14\n\t"
+        "movabsq $0x1122334455667788, %%rbp\n\t"
+        "callq *%%rax\n\t"
+        "popq %%rcx\n\t"
+        "movq %%rdi, 32(%%rcx)\n\t"
+        "movq %%rbp, 40(%%rcx)\n\t"
+        "movq %%r12, 48(%%rcx)\n\t"
+        "movq %%r14, 56(%%rcx)\n\t"
+        "popq %%rbp\n\t"
+        : "+r"(ctx_rcx)
+        :
+        : "rax", "rdx", "rdi", "rsi", "r8", "r9", "r10", "r11",
+          "r12", "r13", "r14", "cc", "memory");
+    CHECK(ctx.out_rdi == (uint64_t)(uintptr_t)bp &&
+          ctx.out_rbp == 0x1122334455667788ULL &&
+          ctx.out_r12 == 0x123456789abcdef0ULL &&
+          ctx.out_r14 == 0x55aa55aa55aa55aaULL,
+          "btDbvt cleanup midjmp Clang stencil preserves rdi/rbp/r12/r14/rsp");
+  }
+  CHECK(g_mock_dbvt_rem_log.calls == 1 &&
+        g_mock_dbvt_rem_log.last_pc == pc_obj &&
+        g_mock_dbvt_rem_log.last_p0 == prox0 &&
+        g_mock_dbvt_rem_log.last_p1 == prox2 &&
+        g_mock_dbvt_rem_log.last_disp == mock_disp &&
+        *(int32_t *)(pc_arr + 0x04) == 1,
+        "btDbvt cleanup midjmp Clang stencil removes separated pair via vtbl[2]");
+
+  VirtualFree(exec_page, 0, MEM_RELEASE);
+}
+
 /* =========================================================================
 ** [21] Opt 20: Bullet Physics Wave 5 (bt-phys-w5) Kernels
 ** ========================================================================= */
@@ -707,6 +880,7 @@ static void test_bt_phys_w5_kernels(void)
         sj_srv_bt_dbvt_next_idx(4, 5) == 0 &&
         sj_srv_bt_dbvt_next_idx(0, 0) == 0,
         "btDbvt branchless next_idx exact");
+  test_bt_dbvt_cleanup_midjmp_stencil_live();
 }
 
 /* =========================================================================

@@ -1000,6 +1000,8 @@ static void sj_srv_em_update_ent_pos_hook(void *em, void *ent,
   g_srv_orig_em_upd_pos(em, ent, old_pos, new_pos);
 }
 
+#include "sj_asm_bridge_stencils.h"
+
 static void sj_srv_bt_dbvt_cleanup_pairs(uint8_t *bp, uint8_t *pc_arr,
                                          void *disp, int32_t num_clean)
 {
@@ -1062,6 +1064,47 @@ static void sj_srv_bt_dbvt_cleanup_pairs(uint8_t *bp, uint8_t *pc_arr,
   }
 }
 
+SJ_SRV_API void sj_srv_bt_dbvt_cleanup_midjmp_entry(uint8_t *bp, void *disp,
+                                                    int32_t num_clean);
+SJ_SRV_API void sj_srv_emit_bt_dbvt_cleanup_midjmp(uint8_t *stub,
+                                                   uintptr_t fn_addr,
+                                                   uintptr_t end_addr);
+
+SJ_SRV_API void sj_srv_bt_dbvt_cleanup_midjmp_entry(uint8_t *bp, void *disp,
+                                                    int32_t num_clean)
+{
+  typedef uint8_t *(*get_pair_arr_fn)(void *pc);
+  void *pc;
+  void *const *pc_vtbl;
+  uint8_t *pc_arr;
+  if (!bp)
+    return;
+  pc = *(void **)(bp + 0xe0);
+  if (!pc)
+    return;
+  pc_vtbl = *(void *const *const *)pc;
+  /* MSVC btOverlappingPairCache::getOverlappingPairArrayPtr is vtbl slot 6 (+0x30). */
+  pc_arr = ((get_pair_arr_fn)pc_vtbl[6])(pc);
+  if (!pc_arr)
+    return;
+  sj_srv_bt_dbvt_cleanup_pairs(bp, pc_arr, disp, num_clean);
+}
+
+SJ_SRV_API void sj_srv_emit_bt_dbvt_cleanup_midjmp(uint8_t *stub,
+                                                   uintptr_t fn_addr,
+                                                   uintptr_t end_addr)
+{
+  _Static_assert(sizeof(sj_stencil_win64_bt_dbvt_cleanup_midjmp) <= 64,
+                 "Win64 btDbvt cleanup midjmp stencil must fit in 64B island slot");
+  memset(stub, 0x90, 64);
+  memcpy(stub, sj_stencil_win64_bt_dbvt_cleanup_midjmp,
+         sizeof(sj_stencil_win64_bt_dbvt_cleanup_midjmp));
+  sj_bridge_patch_u64(stub, SJ_STENCIL_WIN64_DBVT_CLEANUP_ADDR64_FN,
+                      (uint64_t)fn_addr);
+  sj_bridge_patch_u64(stub, SJ_STENCIL_WIN64_DBVT_CLEANUP_ADDR64_END,
+                      (uint64_t)end_addr);
+}
+
 static int sj_srv_install_opt20_bt_phys_w5(void)
 {
   static const uint8_t sig_pred_u[16] = {
@@ -1116,29 +1159,14 @@ static int sj_srv_install_opt20_bt_phys_w5(void)
       uint8_t *site = (uint8_t *)(g_srv_base + g_srv_rvas->bullet.dbvt_clean_site);
       intptr_t rel = (intptr_t)(stub - (site + 5));
       if (rel >= INT32_MIN && rel <= INT32_MAX) {
-        uintptr_t fn_addr = (uintptr_t)sj_srv_bt_dbvt_cleanup_pairs;
         uintptr_t end_addr = g_srv_base + g_srv_rvas->bullet.dbvt_clean_end;
         int32_t rel32 = (int32_t)rel;
         uint8_t jmp8[8];
-        memset(stub, 0x90, 64);
-        /* Win64 ABI trampoline: save rbx, align rsp & reserve 32B shadow space,
-           call sj_srv_bt_dbvt_cleanup_pairs(rdi, rbp, r13, esi), restore & jmp end. */
-        stub[0] = 0x53;                                     /* push rbx */
-        stub[1] = 0x48; stub[2] = 0x89; stub[3] = 0xe3;     /* mov rbx, rsp */
-        stub[4] = 0x48; stub[5] = 0x83; stub[6] = 0xe4; stub[7] = 0xf0; /* and rsp, -16 */
-        stub[8] = 0x48; stub[9] = 0x83; stub[10] = 0xec; stub[11] = 0x20; /* sub rsp, 0x20 */
-        stub[12] = 0x48; stub[13] = 0x89; stub[14] = 0xf9;  /* mov rcx, rdi */
-        stub[15] = 0x48; stub[16] = 0x89; stub[17] = 0xea;  /* mov rdx, rbp */
-        stub[18] = 0x4d; stub[19] = 0x89; stub[20] = 0xe8;  /* mov r8, r13 */
-        stub[21] = 0x41; stub[22] = 0x89; stub[23] = 0xf1;  /* mov r9d, esi */
-        stub[24] = 0x48; stub[25] = 0xb8;                   /* movabs rax, fn_addr */
-        memcpy(stub + 26, &fn_addr, sizeof(fn_addr));
-        stub[34] = 0xff; stub[35] = 0xd0;                   /* call rax */
-        stub[36] = 0x48; stub[37] = 0x89; stub[38] = 0xdc;  /* mov rsp, rbx */
-        stub[39] = 0x5b;                                    /* pop rbx */
-        stub[40] = 0xff; stub[41] = 0x25;                   /* jmp [rip+0] -> end_addr */
-        stub[42] = 0x00; stub[43] = 0x00; stub[44] = 0x00; stub[45] = 0x00;
-        memcpy(stub + 46, &end_addr, sizeof(end_addr));
+        /* Checked-in Clang C stencil: aligns rsp + 32B Win64 shadow space,
+           marshals (rdi=bp, r13=disp, esi=num_clean) -> Win64 C helper, and
+           tail-jumps to end_addr while preserving all non-volatiles + r14 + rsp. */
+        sj_srv_emit_bt_dbvt_cleanup_midjmp(
+            stub, (uintptr_t)sj_srv_bt_dbvt_cleanup_midjmp_entry, end_addr);
         FlushInstructionCache(GetCurrentProcess(), stub, 64);
 
         jmp8[0] = 0xe9;
