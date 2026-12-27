@@ -1328,20 +1328,19 @@
     e_ret(c);
 
     /* R31A-P3d: Direct Brent/rehash fast insert for authorized raw string key writes
-    ** (skips full mjit_h_tsets re-decode + metatable/prop-proxy re-validation!).
-    ** Save val in callee-saved R_KBASE (already pushed on entry) to keep exact CFA = rsp+16! */
+    ** (skips full mjit_h_tsets re-decode + metatable/prop-proxy re-validation) with
+    ** full L->base/L->top/cframe_pc sync in mjit_h_tsets_raw before lj_tab_setstr! */
     e_patch_here(c, j_hmask0);
     e_patch_here(c, j_key_nonnil);
     e_patch_here(c, j_col_notstr);
     e_patch_here(c, j_col_diffmp);
     e_patch_here(c, j_col_full);
-    e_mov_rr(c, R_KBASE, X_R8);			/* callee-saved rbp = TValue val */
-    e_mov_mr(c, R_L, OFS_L_BASE, R_BASE);
+    e_mov32_rr(c, R_ARG6, X_RDI);
+    e_shr32_ri(c, R_ARG6, 16);
     e_mov_rr(c, R_ARG1, R_L);
-    e_mov_rr(c, R_ARG2, X_RCX);
-    e_mov_rr(c, R_ARG3, X_RDX);
-    e_call_c(c, (const void *)lj_tab_setstr);
-    e_mov_mr(c, X_RAX, 0, R_KBASE);
+    e_mov_rr(c, R_ARG2, R_BASE);
+    e_call_c(c, (const void *)mjit_h_tsets_raw);
+    e_mov_rm(c, R_BASE, R_L, OFS_L_BASE);
     e_pop(c, R_KBASE);
     e_ret(c);
 

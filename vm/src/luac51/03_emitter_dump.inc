@@ -111,9 +111,12 @@ static uint32_t rev_emit(RevCtx *C, uint32_t ins, int32_t line)
   if (C->ncode >= C->capcode) {
     uint32_t ncap = C->capcode ? C->capcode * 2 : 64;
     uint32_t *nc = (uint32_t *)realloc(C->code, ncap * sizeof(uint32_t));
-    int32_t *nl = (int32_t *)realloc(C->lines, ncap * sizeof(int32_t));
-    if (!nc || !nl) { C->err = 1; free(nc); free(nl); return 0; }
-    C->code = nc; C->lines = nl; C->capcode = ncap;
+    int32_t *nl;
+    if (nc) C->code = nc;
+    nl = (int32_t *)realloc(C->lines, ncap * sizeof(int32_t));
+    if (nl) C->lines = nl;
+    if (!nc || !nl) { C->err = 1; return 0; }
+    C->capcode = ncap;
   }
   C->code[C->ncode] = ins;
   C->lines[C->ncode] = line;

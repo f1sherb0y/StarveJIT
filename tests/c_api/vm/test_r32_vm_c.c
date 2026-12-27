@@ -418,12 +418,145 @@ static void test_tab_setstr_udata_nothrow(void)
   printf("  [OK] 3. starvejit_tab_setstr_udata_nothrow (rehash 0->600, colo-hash, GC barrier, OOM 0-leak)\n");
 }
 
+/* ---- Test 4: STARVEJIT-VW trace-exit stack-growth OOM unwind & Lua 5.1 argerror parity ---- */
+typedef struct TraceExitOomAlloc {
+  int arm_oom;
+  int oom_fired;
+} TraceExitOomAlloc;
+
+static void *trace_exit_oom_allocf(void *ud, void *ptr, size_t osize, size_t nsize)
+{
+  TraceExitOomAlloc *oa = (TraceExitOomAlloc *)ud;
+  (void)osize;
+  if (nsize == 0) {
+    free(ptr);
+    return NULL;
+  }
+  if (oa->arm_oom && nsize > osize) {
+    oa->oom_fired++;
+    return NULL;
+  }
+  return realloc(ptr, nsize);
+}
+
+static int c_leaf_inc(lua_State *L)
+{
+  lua_Number x = lua_tonumber(L, 1);
+  lua_pushnumber(L, x + 1.0);
+  return 1;
+}
+
+static int c_arm_exit_oom(lua_State *L)
+{
+  TraceExitOomAlloc *oa = (TraceExitOomAlloc *)lua_touserdata(L, lua_upvalueindex(1));
+  oa->arm_oom = 1;
+  return 0;
+}
+
+static int c_neg_argerr(lua_State *L)
+{
+  return luaL_argerror(L, -1, "negcheck");
+}
+
+static int c_neg_typerr(lua_State *L)
+{
+  lua_pushboolean(L, 1);
+  return luaL_typerror(L, -1, "number");
+}
+
+static int c_oob_neg_typerr(lua_State *L)
+{
+  return luaL_typerror(L, -5, "number");
+}
+
+static void test_trace_exit_oom_and_argerror_parity(void)
+{
+  TraceExitOomAlloc oa;
+  lua_State *L;
+  int rc;
+
+  memset(&oa, 0, sizeof(oa));
+  L = lua_newstate(trace_exit_oom_allocf, &oa);
+  CHECK(L != NULL, "lua_newstate trace_exit_oom");
+  luaL_openlibs(L);
+
+  lua_pushcfunction(L, c_leaf_inc);
+  lua_setglobal(L, "c_leaf_inc");
+  lua_pushlightuserdata(L, &oa);
+  lua_pushcclosure(L, c_arm_exit_oom, 1);
+  lua_setglobal(L, "c_arm_exit_oom");
+
+  /* 1. Compile hot() into a Tier-2 trace calling c_leaf_inc via sj_jit_ccall
+   *    while L->stacksize is still small (shallow depth). */
+  CHECK(luaL_dostring(L,
+    "function hot_trace()\n"
+    "  local s = 0\n"
+    "  for i = 1, 150 do s = s + c_leaf_inc(i) end\n"
+    "  return s\n"
+    "end\n"
+    "for k = 1, 5 do assert(hot_trace() == 11475) end\n") == 0,
+    "compile hot_trace");
+
+  /* 2. Recurse close to L->maxstack without growing L->stack yet, arm OOM,
+   *    then enter the compiled Tier-2 hot_trace(): sj_jit_ccall sees
+   *    cframe + 2 + nargs + LUA_MINSTACK >= L->maxstack, sets sj_ccall_grow_need,
+   *    and exits via vm_exit_handler -> lj_trace_exit -> lj_state_growstack -> OOM! */
+  CHECK(luaL_loadstring(L,
+    "local function dive(d)\n"
+    "  if d <= 0 then\n"
+    "    c_arm_exit_oom()\n"
+    "    return hot_trace()\n"
+    "  end\n"
+    "  return 1 + dive(d - 1)\n"
+    "end\n"
+    "return dive(18)\n") == 0, "load dive trace_exit_oom chunk");
+
+  rc = lua_pcall(L, 0, 1, 0);
+  oa.arm_oom = 0;
+  CHECK(oa.oom_fired >= 1, "expected OOM inside lj_trace_exit stack growth");
+  CHECK(rc == LUA_ERRMEM, "expected LUA_ERRMEM cleanly unwound from lj_trace_exit");
+  CHECK(lua_isstring(L, -1) && strstr(lua_tostring(L, -1), "not enough memory") != NULL,
+        "expected 'not enough memory' error string");
+  lua_pop(L, 1);
+
+  /* VM must remain healthy and usable after unwinding trace-exit OOM! */
+  CHECK(luaL_dostring(L,
+    "local s = 0; for i = 1, 100 do s = s + i end; assert(s == 5050)\n") == 0,
+    "VM unusable after trace-exit OOM unwind");
+
+  /* PUC-Rio Lua 5.1 luaL_argerror / luaL_typerror parity checks (STARVEJIT-VB / KY): */
+  lua_pushcfunction(L, c_neg_argerr);
+  lua_setglobal(L, "c_neg_argerr");
+  lua_pushcfunction(L, c_neg_typerr);
+  lua_setglobal(L, "c_neg_typerr");
+  lua_pushcfunction(L, c_oob_neg_typerr);
+  lua_setglobal(L, "c_oob_neg_typerr");
+
+  CHECK(luaL_dostring(L,
+    "local ok0, e0 = pcall(c_neg_argerr, 'a')\n"
+    "assert(not ok0 and e0:find(\"bad argument #-1 to '?' (negcheck)\", 1, true), tostring(e0))\n"
+    "local ok1, e1 = pcall(function() return c_neg_argerr('a') end)\n"
+    "assert(not ok1 and e1:find(\"bad argument #-1 to 'c_neg_argerr' (negcheck)\", 1, true), tostring(e1))\n"
+    "local obj = { neg = c_neg_argerr }\n"
+    "local ok2, e2 = pcall(function() return obj:neg('a') end)\n"
+    "assert(not ok2 and e2:find(\"bad argument #-2 to 'neg' (negcheck)\", 1, true), tostring(e2))\n"
+    "local ok3, e3 = pcall(function() return c_neg_typerr() end)\n"
+    "assert(not ok3 and e3:find(\"bad argument #-1 to 'c_neg_typerr' (number expected, got boolean)\", 1, true), tostring(e3))\n"
+    "local ok4, e4 = pcall(function() return c_oob_neg_typerr() end)\n"
+    "assert(not ok4 and e4:find(\"bad argument #-5 to 'c_oob_neg_typerr' (number expected, got no value)\", 1, true), tostring(e4))\n") == 0,
+    lua_tostring(L, -1));
+
+  lua_close(L);
+  printf("  [OK] 4. STARVEJIT-VW trace-exit OOM unwind + PUC-Rio Lua 5.1 luaL_argerror parity\n");
+}
+
 int main(void)
 {
   printf("=== Round 32A VM C-API Tests ===\n");
   test_prefault_reserve();
   test_dret_num2();
   test_tab_setstr_udata_nothrow();
+  test_trace_exit_oom_and_argerror_parity();
   printf("R32_VM_C_OK\n");
   return 0;
 }

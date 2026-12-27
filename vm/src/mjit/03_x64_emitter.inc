@@ -291,10 +291,13 @@ typedef struct MjitCtx {
   int rax_slot;		/* Basic-block slot carry: slot currently live in X_RAX (-1 = none). */
   SJMjitGGetIC *gget_ics;
   uint32_t gget_ic_next;
+  uint32_t ngget_ics;
   SJMjitCallIC *call_ics;
   uint32_t call_ic_next;
+  uint32_t ncall_ics;
   SJMjitIC *tab_ics;
   uint32_t tab_ic_next;
+  uint32_t ntab_ics;
 } MjitCtx;
 
 static void m_grow(MjitCtx *c, size_t need)
@@ -719,8 +722,11 @@ static uint32_t e_branch8(MjitCtx *c, int cc)
 
 static void e_patch8_here(MjitCtx *c, uint32_t pos)
 {
-  if (c->len - pos > 127u) c->oom = 1;
-  if (!c->oom) c->buf[pos-1] = (uint8_t)(c->len-pos);
+  if (c->oom || pos == 0 || pos > c->len || c->len - pos > 127u) {
+    c->oom = 1;
+    return;
+  }
+  c->buf[pos-1] = (uint8_t)(c->len-pos);
 }
 
 static uint32_t e_jmp_rel32(MjitCtx *c)
@@ -737,8 +743,13 @@ static uint32_t e_jcc_rel32(MjitCtx *c, int cc)
 
 static void e_patch_rel32(MjitCtx *c, uint32_t pos, uint32_t target)
 {
-  int32_t rel = (int32_t)target - (int32_t)(pos + 4u);
-  if (!c->oom) memcpy(c->buf + pos, &rel, 4);
+  int32_t rel;
+  if (c->oom || pos + 4u > c->len) {
+    c->oom = 1;
+    return;
+  }
+  rel = (int32_t)target - (int32_t)(pos + 4u);
+  memcpy(c->buf + pos, &rel, 4);
 }
 
 static void e_patch_here(MjitCtx *c, uint32_t pos)

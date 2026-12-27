@@ -352,7 +352,8 @@ static void e_emit_call(MjitCtx *c, uint32_t pc_idx, uint32_t ra,
     m_add_h2c(c, j_s6, cold_slow);
     e_mov_ri32(c, X_RDI, ra | (nres1 << 8) | ((pc_idx + 1u) << 16));
     e_mov_ri32(c, X_RSI, nargs1);
-    if (c->call_ics && nres1 >= 1u && nres1 <= 4u && nargs1 >= 2u) {
+    if (c->call_ics && c->call_ic_next < c->ncall_ics &&
+        nres1 >= 1u && nres1 <= 4u && nargs1 >= 2u) {
       e_mov_ri64(c, X_R8, (uint64_t)(uintptr_t)&c->call_ics[c->call_ic_next++]);
       e_call_stub(c, STUB_CALL_IC);
     } else {
@@ -377,7 +378,8 @@ static void e_emit_call(MjitCtx *c, uint32_t pc_idx, uint32_t ra,
     e_patch_here(c, j_s6);
     e_mov_ri32(c, X_RDI, ra | (nres1 << 8) | ((pc_idx + 1u) << 16));
     e_mov_ri32(c, X_RSI, nargs1);
-    if (c->call_ics && nres1 >= 1u && nres1 <= 4u && nargs1 >= 2u) {
+    if (c->call_ics && c->call_ic_next < c->ncall_ics &&
+        nres1 >= 1u && nres1 <= 4u && nargs1 >= 2u) {
       e_mov_ri64(c, X_R8, (uint64_t)(uintptr_t)&c->call_ics[c->call_ic_next++]);
       e_call_stub(c, STUB_CALL_IC);
     } else {
@@ -1436,7 +1438,7 @@ static int mjit_compile_proto(MjitCtx *c)
     case BC_GGET:
       e_mov_rm(c, X_RDX, R_KBASE, -(int32_t)((rd + 1u) * 8u));
       e_mov_ri32(c, X_RDI, ra | ((pc + 1u) << 16));
-      if (c->gget_ics) {
+      if (c->gget_ics && c->gget_ic_next < c->ngget_ics) {
         e_mov_ri64(c, X_R8, (uint64_t)(uintptr_t)&c->gget_ics[c->gget_ic_next++]);
         e_call_stub(c, STUB_GGET_IC);
       } else {
@@ -1453,7 +1455,7 @@ static int mjit_compile_proto(MjitCtx *c)
     case BC_TGETS:
       if (c->rax_slot == (int)rb) e_mov_rr(c, X_RCX, X_RAX);
       else e_mov_rm(c, X_RCX, R_BASE, (int32_t)(rb * 8u));
-      if (c->tab_ics) {
+      if (c->tab_ics && c->tab_ic_next < c->ntab_ics) {
         SJMjitIC *ic = &c->tab_ics[c->tab_ic_next++];
         GCstr *ks = gco2str(proto_kgc(pt, ~(ptrdiff_t)rc));
         uint32_t j_m1, j_m2, j_m3, j_m4, j_m5, j_done;
@@ -1501,7 +1503,7 @@ static int mjit_compile_proto(MjitCtx *c)
     case BC_TSETS:
       if (c->rax_slot == (int)rb) e_mov_rr(c, X_RCX, X_RAX);
       else e_mov_rm(c, X_RCX, R_BASE, (int32_t)(rb * 8u));
-      if (c->tab_ics) {
+      if (c->tab_ics && c->tab_ic_next < c->ntab_ics) {
         SJMjitIC *ic = &c->tab_ics[c->tab_ic_next++];
         GCstr *ks = gco2str(proto_kgc(pt, ~(ptrdiff_t)rc));
         uint32_t j_m1, j_m2, j_m3, j_m5, j_m5b = 0, j_m6, j_m7, j_m8, j_m9, j_done;
@@ -1956,6 +1958,11 @@ static void *mjit_compile_impl(lua_State *L, GCproto *pt)
     for (i = 1u; i < pt->sizebc; i++) {
       BCIns ins = ctx.bc[i];
       BCOp op = bc_op(ins);
+      if (LJ_UNLIKELY(op == BC_JLOOP)) {
+        has_loop = 1;
+        ins = mjit_orig_loop_ins(g, ins);
+        op = bc_op(ins);
+      }
       if (op == BC_GGET) {
         ngget++;
       } else if (op == BC_TGETS || op == BC_TSETS) {
@@ -1981,6 +1988,7 @@ static void *mjit_compile_impl(lua_State *L, GCproto *pt)
       } else {
         ctx.gget_ics = (SJMjitGGetIC *)calloc(ngget, sizeof(SJMjitGGetIC));
       }
+      if (ctx.gget_ics) ctx.ngget_ics = ngget;
     }
     if (ntab > 0) {
       if (existing && existing->tab_ics && existing->ntab_ics == ntab) {
@@ -1989,6 +1997,7 @@ static void *mjit_compile_impl(lua_State *L, GCproto *pt)
       } else {
         ctx.tab_ics = (SJMjitIC *)calloc(ntab, sizeof(SJMjitIC));
       }
+      if (ctx.tab_ics) ctx.ntab_ics = ntab;
     }
     if (ncall > 0) {
       if (existing && existing->call_ics && existing->ncall_ics == ncall) {
@@ -1997,6 +2006,7 @@ static void *mjit_compile_impl(lua_State *L, GCproto *pt)
       } else {
         ctx.call_ics = (SJMjitCallIC *)calloc(ncall, sizeof(SJMjitCallIC));
       }
+      if (ctx.call_ics) ctx.ncall_ics = ncall;
     }
   }
 

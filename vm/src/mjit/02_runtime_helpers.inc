@@ -79,8 +79,8 @@ static const BCIns *mjit_h_promote_t2(lua_State *L, TValue *base)
     pt->sj_mjit_t2_tries = 0;
     return NULL;
   }
-  /* Prologue already padded missing params up to pt->numparams! */
-  L->top = base + pt->numparams;
+  /* Prologue already padded missing params up to pt->numparams; cover full framesize! */
+  L->top = curr_topL(L);
   setcframe_pc(cframe_raw(L->cframe), bc + 1);
   J->L = L;
   lj_trace_hot(J, bc + 1);
@@ -223,6 +223,17 @@ static const BCIns *mjit_h_tsets(lua_State *L, TValue *base, uint32_t ra_rb_isgs
   if (!setter_prep)
     copyTV(L, L->top + 2, L->base + ra);
   return mjit_run_mm(L, L->top, 3, 1, -1, NULL, 0, pc_next);
+}
+
+/* Authorized raw string-key hash insert from STUB_TSETS with full VM state sync. */
+static void mjit_h_tsets_raw(lua_State *L, TValue *base, GCstr *key,
+                             GCtab *t, uint64_t val_u64, uint32_t pc_idx1)
+{
+  const BCIns *pc_next = proto_bc(funcproto(frame_func(base - 1))) + pc_idx1;
+  TValue *slot;
+  mjit_sync(L, base, pc_next);
+  slot = lj_tab_setstr(L, t, key);
+  slot->u64 = val_u64;
 }
 
 /* BC_TGETB / BC_TGETV / BC_TGETR slow path. */
@@ -1390,8 +1401,9 @@ static const BCIns *mjit_h_call(lua_State *L, TValue *base, uint32_t ra_nres1,
           !cpt->sj_mjit_entry &&
           !(cpt->sj_mjit_flags & SJ_MJIT_F_NO_COMPILE)) {
         if (++cpt->sj_mjit_calls >= g->sj_mjit_hotfunc) {
+          TValue *ctop = curr_topL(L);
           L->base = base;
-          L->top = curr_topL(L);
+          L->top = (new_base + nargs > ctop) ? (new_base + nargs) : ctop;
           setcframe_pc(cf, pc_next);
           (void)lj_mjit_compile(L, cpt);
         }

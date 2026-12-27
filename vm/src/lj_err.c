@@ -305,6 +305,26 @@ extern void __DestructExceptionObject(EXCEPTION_RECORD *rec, int nothrow);
 #define LJ_EXCODE_CHECK(cl)	(((cl) ^ LJ_EXCODE) <= 0xff)
 #define LJ_EXCODE_ERRCODE(cl)	((int)((cl) & 0xff))
 
+#ifdef STARVEJIT
+/* Validate that EstablisherFrame cf actually holds a live canonical lua_State*
+** in SAVE_L before walking Lua frames during Win64 SEH (STARVEJIT-VW). */
+static LJ_AINLINE lua_State *sj_unwind_win_valid_L(void *cf)
+{
+  uintptr_t raw, lp;
+  lua_State *L;
+  if (cf == NULL || ((uintptr_t)cf & 7u) != 0)
+    return NULL;
+  L = cframe_L(cf);
+  lp = (uintptr_t)L;
+  if (lp < 0x10000u || (lp & 7u) != 0 || lp >= ((uintptr_t)1 << 47))
+    return NULL;
+  raw = (uintptr_t)cframe_raw(L->cframe);
+  if (L->gct != (uint8_t)~LJ_TTHREAD || raw == 0 || (raw & 7u) != 0)
+    return NULL;
+  return L;
+}
+#endif
+
 /* Windows exception handler for interpreter frame. */
 LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
   void *f, CONTEXT *ctx, UndocumentedDispatcherContext *dispatch)
@@ -339,9 +359,16 @@ LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
 	code != (DWORD)0x80000029u /* STATUS_UNWIND_CONSOLIDATE */) {
       return 1;  /* ExceptionContinueSearch */
     }
-#endif
+    {
+      lua_State *L = sj_unwind_win_valid_L(cf);
+      if (L == NULL)
+	return 1;  /* ExceptionContinueSearch */
+      err_unwind(L, cf, errcode);
+    }
+#else
     /* Unwind internal frames. */
     err_unwind(cframe_L(cf), cf, errcode);
+#endif
   } else {
     void *cf2;
     lua_State *L;
@@ -351,7 +378,13 @@ LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
       ** etc.), and never walk L->base/frame_pc during the search pass. */
       return 1;  /* ExceptionContinueSearch */
     }
+#ifdef STARVEJIT
+    L = sj_unwind_win_valid_L(cf);
+    if (L == NULL)
+      return 1;  /* ExceptionContinueSearch */
+#else
     L = cframe_L(cf);
+#endif
     errcode = is_lj ? LJ_EXCODE_ERRCODE(code) : LUA_ERRRUN;
     cf2 = err_unwind(L, cf, 0);
     if (cf2) {  /* We catch it, so start unwinding the upper frames. */
@@ -1067,6 +1100,20 @@ void LJ_FASTCALL lj_err_cstkov(lua_State *L)
 LJ_NOINLINE void LJ_FASTCALL lj_err_trace(lua_State *L, int errcode)
 {
 #ifdef STARVEJIT
+  {
+    global_State *g = G(L);
+    jit_State *J = G2J(g);
+    J->sj_exit_pic_key = 0;
+    setgcrefnull(J->sj_exit_pic_anchor);
+    J->sj_exit_pic_is_lua = 0;
+    g->sj_ccall_poly_flag = 0;
+    g->sj_ccall_poly_nwant = 0;
+    g->sj_ccall_poly_multres = 0;
+    g->sj_ccall_grow_need = 0;
+    if (LJ_UNLIKELY(L2GG(L)->sj_def_stack_n != 0 && g->sj_ccall_depth == 0 &&
+                    tvref(g->jit_base) == NULL))
+      sj_state_drain_deferred_stacks(g);
+  }
   if (LJ_UNLIKELY(L2GG(L)->sj_err_handled)) {
     L2GG(L)->sj_err_handled = 0;
     lj_err_throw(L, errcode);
@@ -1259,9 +1306,21 @@ LJ_NORET LJ_NOINLINE static void err_argmsg(lua_State *L, int narg,
 					    const char *msg)
 {
   const char *fname = "?";
-  const char *ftype = lj_debug_funcname(L, L->base - 1, &fname);
+  const char *ftype;
+#ifdef STARVEJIT
+  /* PUC-Rio Lua 5.1 lauxlib.c:luaL_argerror parity:
+  **  1. When no active stack frame exists (!lua_getstack(L, 0, &ar)), omit "to '?'".
+  **  2. Keep negative narg unconverted (#-1, #-2 on methods). */
+  if (L->base - 1 <= tvref(L->stack) + LJ_FR2) {
+    msg = lj_strfmt_pushf(L, "bad argument #%d (%s)", narg, msg);
+    lj_err_callermsg(L, msg);
+  }
+  ftype = lj_debug_funcname(L, L->base - 1, &fname);
+#else
+  ftype = lj_debug_funcname(L, L->base - 1, &fname);
   if (narg < 0 && narg > LUA_REGISTRYINDEX)
     narg = (int)(L->top - L->base) + narg + 1;
+#endif
   if (ftype && ftype[3] == 'h' && --narg == 0)  /* Check for "method". */
     msg = lj_strfmt_pushf(L, err2msg(LJ_ERR_BADSELF), fname, msg);
   else
@@ -1303,7 +1362,11 @@ LJ_NOINLINE void lj_err_argtype(lua_State *L, int narg, const char *xname)
     }
   } else {
     TValue *o = narg < 0 ? L->top + narg : L->base + narg-1;
+#ifdef STARVEJIT
+    tname = (o >= L->base && o < L->top) ? lj_typename(o) : lj_obj_typename[0];
+#else
     tname = o < L->top ? lj_typename(o) : lj_obj_typename[0];
+#endif
   }
   msg = lj_strfmt_pushf(L, err2msg(LJ_ERR_BADTYPE), xname, tname);
   err_argmsg(L, narg, msg);

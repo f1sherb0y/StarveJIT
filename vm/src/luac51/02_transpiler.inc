@@ -109,9 +109,12 @@ static uint32_t tr_emit(TrCtx *T, BCIns ins, int32_t line)
   }
   if (T->nbc >= T->capbc) {
     uint32_t ncap = T->capbc ? T->capbc * 2 : 64;
-    T->bc = (BCIns *)realloc(T->bc, ncap * sizeof(BCIns));
-    T->bcline = (int32_t *)realloc(T->bcline, ncap * sizeof(int32_t));
-    if (!T->bc || !T->bcline) tr_error(T, "out of memory transpiling Lua 5.1");
+    BCIns *nbc = (BCIns *)realloc(T->bc, ncap * sizeof(BCIns));
+    int32_t *nbcline;
+    if (nbc) T->bc = nbc;
+    nbcline = (int32_t *)realloc(T->bcline, ncap * sizeof(int32_t));
+    if (nbcline) T->bcline = nbcline;
+    if (!nbc || !nbcline) tr_error(T, "out of memory transpiling Lua 5.1");
     T->capbc = ncap;
   }
   T->bc[T->nbc] = ins;
@@ -123,8 +126,9 @@ static void tr_add_fixup(TrCtx *T, uint32_t lj_pc, int32_t target51)
 {
   if (T->nfixups >= T->capfixups) {
     uint32_t ncap = T->capfixups ? T->capfixups * 2 : 32;
-    T->fixups = (TrJmpFixup *)realloc(T->fixups, ncap * sizeof(TrJmpFixup));
-    if (!T->fixups) tr_error(T, "out of memory");
+    TrJmpFixup *nfix = (TrJmpFixup *)realloc(T->fixups, ncap * sizeof(TrJmpFixup));
+    if (!nfix) tr_error(T, "out of memory");
+    T->fixups = nfix;
     T->capfixups = ncap;
   }
   T->fixups[T->nfixups].lj_pc = lj_pc;
@@ -138,8 +142,9 @@ static uint32_t tr_add_kext(TrCtx *T, const TValue *tv)
     tr_error(T, "too many constants in Lua 5.1 function");
   if (T->nkext >= T->capkext) {
     uint32_t ncap = T->capkext ? T->capkext * 2 : 64;
-    T->kext = (TValue *)realloc(T->kext, ncap * sizeof(TValue));
-    if (!T->kext) tr_error(T, "out of memory");
+    TValue *nkext = (TValue *)realloc(T->kext, ncap * sizeof(TValue));
+    if (!nkext) tr_error(T, "out of memory");
+    T->kext = nkext;
     T->capkext = ncap;
   }
   T->kext[T->nkext] = *tv;
@@ -158,8 +163,9 @@ static uint32_t tr_add_kgc_pinned(TrCtx *T, GCobj *o)
     tr_error(T, "too many GC constants in Lua 5.1 function");
   if (T->nkgc >= T->capkgc) {
     uint32_t ncap = T->capkgc ? T->capkgc * 2 : 32;
-    T->kgc = (GCobj **)realloc(T->kgc, ncap * sizeof(GCobj *));
-    if (!T->kgc) tr_error(T, "out of memory");
+    GCobj **nkgc = (GCobj **)realloc(T->kgc, ncap * sizeof(GCobj *));
+    if (!nkgc) tr_error(T, "out of memory");
+    T->kgc = nkgc;
     T->capkgc = ncap;
   }
   T->kgc[T->nkgc] = o;
@@ -209,8 +215,9 @@ static uint32_t tr_add_num_pinned(TrCtx *T, TValue tv)
     tr_error(T, "too many number constants in Lua 5.1 function");
   if (T->nkn >= T->capkn) {
     uint32_t ncap = T->capkn ? T->capkn * 2 : 32;
-    T->kn = (TValue *)realloc(T->kn, ncap * sizeof(TValue));
-    if (!T->kn) tr_error(T, "out of memory");
+    TValue *nkn = (TValue *)realloc(T->kn, ncap * sizeof(TValue));
+    if (!nkn) tr_error(T, "out of memory");
+    T->kn = nkn;
     T->capkn = ncap;
   }
   T->kn[T->nkn] = tv;

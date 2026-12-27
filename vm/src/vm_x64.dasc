@@ -900,6 +900,8 @@ static void build_subroutines(BuildCtx *ctx)
   |  jz >9
   |  test byte TAB:TMPR->nomm, SJ_TAB_SELFIDX_BIT
   |  jz >9
+  |  cmp dword TAB:TMPR->sj_freetop_ofs, 0
+  |  jl >9
   |  mov ITYPEd, STR:RC->sid
   |  and ITYPEd, TAB:TMPR->hmask
   |  imul ITYPEd, #NODE
@@ -1327,6 +1329,8 @@ static void build_subroutines(BuildCtx *ctx)
   |  mov TAB:r9, TAB:r8->metatable
   |  test TAB:r9, TAB:r9
   |  jz >9
+  |  cmp dword TAB:r9->sj_freetop_ofs, 0
+  |  jl >9
   |  mov STR:TMPR, [DISPATCH+DISPATCH_GL(gcroot)+8*(GCROOT_MMNAME+MM_call)]
   |  mov ITYPEd, STR:TMPR->sid
   |  mov r8d, TAB:r9->sj_str_bloom
@@ -2750,6 +2754,33 @@ static void build_subroutines(BuildCtx *ctx)
   |//-- Trace exit handler -------------------------------------------------
   |//-----------------------------------------------------------------------
   |
+  |// Protected C-frame wrapper around lj_trace_exit (STARVEJIT-VW).
+  |// Establishes a genuine interpreter CFRAME matching .pdata/.eh_frame saveregs
+  |// so OOM or stack-overflow throws inside lj_trace_exit unwind cleanly here
+  |// instead of reading ExitState bytes from an unaligned rsp != L->cframe.
+  |->vm_trace_exit_call:
+  |.if JIT
+  |  saveregs
+  |  mov SAVE_L, L:RB
+  |  mov TMPR, L:RB->cframe
+  |  mov SAVE_CFRAME, TMPR
+  |  and TMPR, CFRAME_RAWMASK
+  |  mov ITYPE, [TMPR+CFRAME_OFS_PC]
+  |  mov SAVE_PC, ITYPE
+  |  mov SAVE_ERRF, 0
+  |  mov SAVE_NRES, -2*LUAI_MAXSTACK*(int)sizeof(TValue)
+  |  mov L:RB->cframe, rsp
+  |  call extern lj_trace_exit		// (jit_State *J, ExitState *ex)
+  |  mov ITYPE, SAVE_PC
+  |  mov TMPR, SAVE_CFRAME
+  |  mov L:RB->cframe, TMPR
+  |  and TMPR, CFRAME_RAWMASK
+  |  mov [TMPR+CFRAME_OFS_PC], ITYPE
+  |  set_vmstate EXIT
+  |  restoreregs
+  |  ret
+  |.endif
+  |
   |// Called from an exit stub with the exit number on the stack.
   |// The 16 bit exit number is stored with two (sign-extended) push imm8.
   |->vm_exit_handler:
@@ -2793,8 +2824,12 @@ static void build_subroutines(BuildCtx *ctx)
   |.endif
   |  lea CARG1, [DISPATCH+GG_DISP2J]
   |  mov qword [DISPATCH+DISPATCH_GL(jit_base)], 0
-  |  call extern lj_trace_exit		// (jit_State *J, ExitState *ex)
-  |  // MULTRES or negated error code returned in eax (RD).
+  |  call ->vm_trace_exit_call		// (jit_State *J, ExitState *ex)
+  |  // MULTRES or negated error code returned in eax (RD); +errcode if unwound.
+  |  cmp dword [DISPATCH+DISPATCH_GL(vmstate)], ~LJ_VMST_C
+  |  jne >2
+  |  neg RDd
+  |2:
   |  mov RA, L:RB->cframe
   |  and RA, CFRAME_RAWMASK
   |  mov [RA+CFRAME_OFS_L], L:RB	// Set SAVE_L (on-trace resume/yield).
@@ -2832,8 +2867,8 @@ static void build_subroutines(BuildCtx *ctx)
   |  mov r12, [RA]
   |  mov rsp, RA			// Reposition stack to C frame.
   |.endif
-  |  cmp RDd, -LUA_ERRERR; jae >9	// Check for error from exit.
   |  mov L:RB, SAVE_L
+  |  cmp RDd, -LUA_ERRERR; jae >9	// Check for error from exit.
   |  mov MULTRES, RDd
   |  mov LFUNC:KBASE, [BASE-16]
   |  cleartp LFUNC:KBASE

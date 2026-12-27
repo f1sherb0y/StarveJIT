@@ -321,6 +321,7 @@ void lj_state_shrinkstack(lua_State *L, MSize used)
       /* Don't shrink stack of live trace or during active JIT C-call re-entry. */
 #ifdef STARVEJIT
       G(L)->sj_ccall_depth == 0 &&
+      G(L)->sj_mjit_cdepth == 0 &&
 #endif
       (tvref(G(L)->jit_base) == NULL || obj2gco(L) != gcref(G(L)->cur_L)))
     resizestack(L, L->stacksize >> 1);

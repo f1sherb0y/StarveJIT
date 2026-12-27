@@ -509,6 +509,68 @@ const char *lj_debug_slotname(GCproto *pt, const BCIns *ip, BCReg slot,
 			      const char **name)
 {
   const char *lname;
+#ifdef STARVEJIT
+  /* Forward symbolic execution matching PUC-Rio Lua 5.1 ldebug.c:symbexec:
+  ** walk [1, lastpc) taking every forward jump with dest <= lastpc so joined
+  ** short-circuit expressions like `(rawget(t, "inst") or t)(k)` (STARVEJIT-H8)
+  ** and `(c and a or b)(1)` match DST's Lua 5.1 diagnostics 1-for-1. */
+  const BCIns *bc = proto_bc(pt);
+  BCPos lastpc = proto_bcpos(pt, ip);
+restart:
+  lname = debug_varname(pt, lastpc, slot);
+  if (lname != NULL) { *name = lname; return "local"; }
+  {
+    BCPos pc, last = 0;
+    for (pc = 1; pc < lastpc; pc++) {
+      BCIns ins = bc[pc];
+      BCOp op = bc_op(ins);
+      BCReg ra = bc_a(ins);
+      if (bcmode_a(op) == BCMbase) {
+	if (slot >= ra && (op != BC_KNIL || slot <= bc_d(ins)))
+	  last = 0;
+      } else if (bcmode_a(op) == BCMdst && ra == slot) {
+	last = pc;
+      }
+      if (op == BC_JMP || op == BC_UCLO || op == BC_ISNEXT ||
+	  op == BC_FORI || op == BC_JFORI) {
+	BCPos dest = (BCPos)((int32_t)pc + 1 + bc_j(ins));
+	if (pc < dest && dest <= lastpc)
+	  pc = dest - 1;
+      }
+    }
+    if (last == 0)
+      return NULL;
+    {
+      BCIns ins = bc[last];
+      switch (bc_op(ins)) {
+      case BC_MOV:
+	slot = bc_d(ins);
+	lastpc = last;
+	goto restart;
+      case BC_GGET:
+	*name = strdata(gco2str(proto_kgc(pt, ~(ptrdiff_t)bc_d(ins))));
+	return "global";
+      case BC_TGETS:
+	*name = strdata(gco2str(proto_kgc(pt, ~(ptrdiff_t)bc_c(ins))));
+	if (last > 1) {
+	  BCIns insp = bc[last - 1];
+	  /* Match both source LuaJIT (BC_MOV slot+1+LJ_FR2, b; BC_TGETS slot, b)
+	  ** and transpiled Lua 5.1 OP_SELF (BC_MOV slot+1, b; BC_TGETS slot, slot+1). */
+	  if (bc_op(insp) == BC_MOV &&
+	      ((bc_a(insp) == slot+1+LJ_FR2 && bc_d(insp) == bc_b(ins)) ||
+	       (bc_a(insp) == slot+1 && bc_b(ins) == slot+1)))
+	    return "method";
+	}
+	return "field";
+      case BC_UGET:
+	*name = lj_debug_uvname(pt, bc_d(ins));
+	return "upvalue";
+      default:
+	return NULL;
+      }
+    }
+  }
+#else
 restart:
   lname = debug_varname(pt, proto_bcpos(pt, ip), slot);
   if (lname != NULL) { *name = lname; return "local"; }
@@ -545,6 +607,7 @@ restart:
     }
   }
   return NULL;
+#endif
 }
 
 /* Deduce function name from caller of a frame. */
