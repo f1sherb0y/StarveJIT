@@ -84,6 +84,29 @@ template<size_t N> static string field(const char (&buf)[N])
     return string(buf, find(buf, buf + N, '\0'));
 }
 
+static string format_pe_code_id(uint32_t timestamp, uint32_t image_size)
+{
+    char code[24];
+    snprintf(code, sizeof(code), "%08X%x", unsigned(timestamp), unsigned(image_size));
+    return code;
+}
+
+static string format_pe_debug_id(const uint8_t g[16], uint32_t age)
+{
+    uint32_t d1 = uint32_t(g[0]) | (uint32_t(g[1]) << 8) | (uint32_t(g[2]) << 16) | (uint32_t(g[3]) << 24);
+    uint16_t d2 = uint16_t(g[4]) | (uint16_t(g[5]) << 8);
+    uint16_t d3 = uint16_t(g[6]) | (uint16_t(g[7]) << 8);
+    char buf[64];
+    snprintf(buf, sizeof(buf),
+             "%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X-%lx",
+             unsigned(d1), unsigned(d2), unsigned(d3),
+             unsigned(g[8]), unsigned(g[9]),
+             unsigned(g[10]), unsigned(g[11]), unsigned(g[12]),
+             unsigned(g[13]), unsigned(g[14]), unsigned(g[15]),
+             static_cast<unsigned long>(age));
+    return buf;
+}
+
 void Process::snapshot(Diagnostics &s) const
 {
     if (!valid_page()) return;
@@ -159,6 +182,23 @@ void Process::snapshot(Diagnostics &s) const
         t.crash_mcode_off = snap.crash_mcode_off;
         COPY(crash_trace_no);
         t.crash_trace_loc = field(snap.crash_trace_loc);
+        t.crash_images.clear();
+        uint32_t nimgs = min(snap.crash_img_count, SJ_TELEMETRY_MAX_CRASH_IMGS);
+        for (uint32_t i = 0; i < nimgs; ++i) {
+            const auto &ci = snap.crash_imgs[i];
+            if (!ci.image_addr || !ci.image_size) continue;
+            string cfile = field(ci.code_file);
+            if (cfile.empty()) continue;
+            string did = ci.has_cv ? format_pe_debug_id(ci.cv_guid, ci.cv_age) : string{};
+            string dfile = field(ci.debug_file);
+            if (dfile.empty() && !did.empty())
+                dfile = fs::u8path(cfile).stem().u8string() + ".pdb";
+            t.crash_images.push_back(DebugImage{
+                "pe", move(cfile), move(did), move(dfile),
+                format_pe_code_id(ci.timestamp, ci.image_size),
+                ci.image_addr, ci.image_size
+            });
+        }
     }
 #undef COPY
 }
@@ -219,6 +259,13 @@ static string native_key(const NativeSite &site, const TelemetrySnapshot &t,
         (site.dump.empty() || site.region != "external_module"))
         return site.region + ":" + site.image + "+" + hexadecimal(site.offset);
     if (!site.dump.empty()) return "{{ default }}";
+    if (site.pc) {
+        char low[24];
+        snprintf(low, sizeof(low), ":unmapped-%04llx",
+                 static_cast<unsigned long long>(site.pc & 0xffffu));
+        if (code) return role + ":" + exit_fingerprint_token(code) + low;
+        return role + ":unknown-crash" + low;
+    }
     if (code) return role + ":" + exit_fingerprint_token(code);
     if (!fallback.empty() && fallback.rfind("0x", 0) != 0) return role + ":" + fallback;
     return role + ":unknown-crash";
@@ -314,20 +361,27 @@ static int monitor(Process &process, const fs::path &telemetry)
             }
 #endif
             s.finish_trace();
+            const bool server_exit_six = !process.client && code == 6u &&
+                site.dump.empty() && site.pc == 0 && !s.telemetry.crash_recorded &&
+                (site.reason.empty() || site.reason == "0x00000006" || site.reason == "0x00000000");
             if (!s.assertion.empty()) {
                 string key = s.assertion_site == "unknown" ? normalize_for_fingerprint(s.assertion) : s.assertion_site;
                 if (!s.last_asset.empty()) key += " " + s.last_asset;
                 emit("DSTAssertion",s.assertion,key);
             } else if (code == 0xcfffffffu && site.dump.empty() && !s.dump_written && !s.telemetry.crash_recorded) {
                 emit("GameHang","Application hang terminated (0xcfffffff)",s.role+":STATUS_APPLICATION_HANG");
-            } else if (!site.reason.empty() || s.dump_written || s.telemetry.crash_recorded ||
+            } else if ((!site.reason.empty() && !server_exit_six) || (s.dump_written && !server_exit_six) ||
+                       s.telemetry.crash_recorded ||
                        ((code & 0xc0000000u)==0xc0000000u && code!=0xc000013au && code!=0xcfffffffu && code!=0xffffffffu)) {
                 string msg = !site.reason.empty() ? site.reason : code ? s.exit_code : "DST crash dump";
                 emit("NativeCrash",msg,native_key(site,s.telemetry,s.role,code,msg));
-            } else if (!s.pending.empty() && s.sent_lua_keys.size()<6) flush_lua();
-            else if (!s.shutting_down && !(s.teardown_done && code == 1u) &&
-                     !(!process.client && code == 6u && !s.sent_lua_keys.empty()) &&
+            } else if (!s.pending.empty() && s.sent_lua_keys.size()<6) {
+                if (server_exit_six) site = {};
+                flush_lua();
+            } else if (!s.shutting_down && !(s.teardown_done && code == 1u) &&
+                     !(!process.client && code == 6u && (!s.sent_lua_keys.empty() || !s.pending.empty())) &&
                      code && code!=0xc000013au) {
+                if (server_exit_six) site = {};
                 bool active = s.ready ||
                     (s.log.empty() && s.telemetry.valid &&
                      (s.telemetry.tick_count > 10 || s.telemetry.traces_compiled > 100));

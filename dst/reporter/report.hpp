@@ -47,6 +47,7 @@ struct DebugImage {
     std::string type;       // "pe" or "elf"
     std::string code_file;
     std::string debug_id;
+    std::string debug_file;
     std::string code_id;
     uint64_t image_addr = 0;
     uint64_t image_size = 0;
@@ -171,6 +172,7 @@ struct TelemetrySnapshot {
     int32_t crash_mcode_off = 0;
     uint32_t crash_trace_no = 0;
     std::string crash_trace_loc;
+    std::vector<DebugImage> crash_images;
 
     // Classify an address against JIT/MJIT/estub/trampoline ranges.
     bool classify_code_addr(uint64_t addr, std::string &region,

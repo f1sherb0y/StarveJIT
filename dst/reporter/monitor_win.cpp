@@ -128,6 +128,107 @@ static string debug_id(const BYTE *cv)
     return result+suffix;
 }
 
+static void parse_codeview(const BYTE *cv, size_t cv_len, const string &code_leaf,
+                           string &out_id, string &out_file)
+{
+    out_id.clear();
+    out_file.clear();
+    if (!cv || cv_len < 24 || memcmp(cv, "RSDS", 4)) return;
+    out_id = debug_id(cv);
+    if (cv_len > 24) {
+        size_t max_len = min<size_t>(cv_len - 24, 512);
+        const char *raw = reinterpret_cast<const char *>(cv + 24);
+        size_t n = 0;
+        while (n < max_len && raw[n] != '\0') ++n;
+        string pdb(raw, n);
+        auto sep = pdb.find_last_of("\\/");
+        if (sep != string::npos) pdb.erase(0, sep + 1);
+        out_file = move(pdb);
+    }
+    if (out_file.empty() && !out_id.empty() && !code_leaf.empty())
+        out_file = fs::u8path(code_leaf).stem().u8string() + ".pdb";
+}
+
+static bool read_pe_image_from_disk(const fs::path &pe_path, uint64_t base, DebugImage &out)
+{
+    if (!base || pe_path.empty()) return false;
+    Handle file{CreateFileW(pe_path.c_str(), GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+    LARGE_INTEGER length{};
+    if (file.h == INVALID_HANDLE_VALUE || !GetFileSizeEx(file.h, &length) ||
+        length.QuadPart < static_cast<LONGLONG>(sizeof(IMAGE_DOS_HEADER)))
+        return false;
+    const uint64_t file_size = static_cast<uint64_t>(length.QuadPart);
+    auto read_at = [&](uint64_t off, void *dst, size_t sz) -> bool {
+        if (off > file_size || sz > file_size - off) return false;
+        LARGE_INTEGER pos{};
+        pos.QuadPart = static_cast<LONGLONG>(off);
+        DWORD got = 0;
+        return SetFilePointerEx(file.h, pos, nullptr, FILE_BEGIN) &&
+               ReadFile(file.h, dst, static_cast<DWORD>(sz), &got, nullptr) &&
+               got == sz;
+    };
+    IMAGE_DOS_HEADER dos{};
+    IMAGE_NT_HEADERS64 nt{};
+    if (!read_at(0, &dos, sizeof(dos)) || dos.e_magic != IMAGE_DOS_SIGNATURE ||
+        dos.e_lfanew <= 0 ||
+        !read_at(static_cast<uint64_t>(dos.e_lfanew), &nt, sizeof(nt)) ||
+        nt.Signature != IMAGE_NT_SIGNATURE || !nt.OptionalHeader.SizeOfImage)
+        return false;
+
+    string leaf = pe_path.filename().u8string();
+    out = {"pe", leaf, {}, {}, code_id(nt.FileHeader.TimeDateStamp, nt.OptionalHeader.SizeOfImage),
+           base, nt.OptionalHeader.SizeOfImage};
+
+    const uint16_t nsec = min<uint16_t>(nt.FileHeader.NumberOfSections, 96);
+    vector<IMAGE_SECTION_HEADER> secs(nsec);
+    const uint64_t sec_off = static_cast<uint64_t>(dos.e_lfanew) +
+        offsetof(IMAGE_NT_HEADERS64, OptionalHeader) + nt.FileHeader.SizeOfOptionalHeader;
+    if (nsec && !read_at(sec_off, secs.data(), nsec * sizeof(IMAGE_SECTION_HEADER)))
+        secs.clear();
+
+    auto rva_to_off = [&](uint32_t rva, uint64_t &foff) -> bool {
+        if (rva < nt.OptionalHeader.SizeOfHeaders) {
+            foff = rva;
+            return true;
+        }
+        for (const auto &s : secs) {
+            uint32_t span = max<uint32_t>(s.Misc.VirtualSize, s.SizeOfRawData);
+            if (rva >= s.VirtualAddress && rva - s.VirtualAddress < span &&
+                rva - s.VirtualAddress < s.SizeOfRawData) {
+                foff = static_cast<uint64_t>(s.PointerToRawData) + (rva - s.VirtualAddress);
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto dir = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+    uint64_t dir_off = 0;
+    if (dir.VirtualAddress && dir.Size >= sizeof(IMAGE_DEBUG_DIRECTORY) &&
+        rva_to_off(dir.VirtualAddress, dir_off)) {
+        const size_t count = min<size_t>(dir.Size / sizeof(IMAGE_DEBUG_DIRECTORY), 64);
+        for (size_t i = 0; i < count; ++i) {
+            IMAGE_DEBUG_DIRECTORY rec{};
+            if (!read_at(dir_off + i * sizeof(rec), &rec, sizeof(rec))) break;
+            if (rec.Type == IMAGE_DEBUG_TYPE_CODEVIEW && rec.SizeOfData >= 24) {
+                uint64_t cv_off = rec.PointerToRawData;
+                if (!cv_off && rec.AddressOfRawData)
+                    rva_to_off(rec.AddressOfRawData, cv_off);
+                if (!cv_off) continue;
+                BYTE cv[288]{};
+                size_t cv_sz = min<size_t>(rec.SizeOfData, sizeof(cv));
+                if (read_at(cv_off, cv, cv_sz)) {
+                    parse_codeview(cv, cv_sz, leaf, out.debug_id, out.debug_file);
+                    if (!out.debug_id.empty()) break;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 static string pe_region(const fs::path &leaf, uint64_t base, const TelemetrySnapshot &t)
 {
     if (!_wcsicmp(leaf.c_str(),L"dbghelp.dll") && (!t.self_base || t.self_base==base))
@@ -209,25 +310,48 @@ static void dump_site(const fs::path &path, FILETIME start, DWORD pid,
     if (auto list=stream(ModuleListStream,sizeof(count))) {
         memcpy(&count,list,sizeof(count));
         if (count<=4096 && stream(ModuleListStream,sizeof(count)+count*sizeof(MINIDUMP_MODULE))) {
+            vector<DebugImage> essential;
             for (ULONG i=0;i<count;++i) {
                 MINIDUMP_MODULE mod{};
                 memcpy(&mod,list+sizeof(count)+i*sizeof(mod),sizeof(mod));
-                if (site.pc<mod.BaseOfImage || site.pc-mod.BaseOfImage>=mod.SizeOfImage) continue;
+                bool hit = (site.pc>=mod.BaseOfImage && site.pc-mod.BaseOfImage<mod.SizeOfImage);
+                if (!hit && !site.dump.empty()) continue;
                 ULONG len=0;
                 auto name=get(mod.ModuleNameRva,sizeof(len));
-                if (!name) break;
+                if (!name) continue;
                 memcpy(&len,name,sizeof(len));
-                if (len>65536 || len%2 || !get(mod.ModuleNameRva,sizeof(len)+len)) break;
+                if (len>65536 || len%2 || !get(mod.ModuleNameRva,sizeof(len)+len)) continue;
                 wstring full(len/2,L'\0');
                 memcpy(full.data(),name+sizeof(len),len);
                 auto leaf=fs::path(full).filename();
-                site.image=leaf.u8string();
-                site.offset=site.pc-mod.BaseOfImage;
-                site.region=pe_region(leaf,mod.BaseOfImage,telemetry);
-                auto cv=mod.CvRecord.DataSize>=24 ? get(mod.CvRecord.Rva,24) : nullptr;
-                site.images.push_back({"pe",site.image,debug_id(cv),code_id(mod.TimeDateStamp,mod.SizeOfImage),
-                                       mod.BaseOfImage,mod.SizeOfImage});
-                break;
+                string leaf_u8=leaf.u8string();
+                string reg=pe_region(leaf,mod.BaseOfImage,telemetry);
+                if (!hit && reg!="dst" && reg!="starvejit") continue;
+                size_t cv_sz=min<size_t>(mod.CvRecord.DataSize,512);
+                auto cv=cv_sz>=24 ? get(mod.CvRecord.Rva,cv_sz) : nullptr;
+                string did, dfile;
+                parse_codeview(cv,cv ? cv_sz : 0,leaf_u8,did,dfile);
+                DebugImage dimg{"pe",leaf_u8,move(did),move(dfile),
+                                code_id(mod.TimeDateStamp,mod.SizeOfImage),
+                                mod.BaseOfImage,mod.SizeOfImage};
+                if (hit && site.image.empty()) {
+                    site.image=leaf_u8;
+                    site.offset=site.pc-mod.BaseOfImage;
+                    site.region=reg;
+                    site.images.insert(site.images.begin(),move(dimg));
+                    if (!site.dump.empty()) break;
+                } else if (site.dump.empty()) {
+                    essential.push_back(move(dimg));
+                }
+            }
+            if (site.dump.empty()) {
+                for (auto &eimg : essential) {
+                    bool dup=false;
+                    for (const auto &cur : site.images) {
+                        if (cur.image_addr==eimg.image_addr) { dup=true; break; }
+                    }
+                    if (!dup) site.images.push_back(move(eimg));
+                }
             }
         }
     }
@@ -458,7 +582,9 @@ struct WinProcess final : Process {
     bool can_dump=false;
     bool jit_dump_captured=false;
     bool modules_sampled=false;
+    bool was_ready=false;
     NativeSite jit_dump_site;
+    fs::path exe_path;
     fs::path image_dir;
     fs::path telemetry_file;
     ULONGLONG next_sample=0;
@@ -476,8 +602,23 @@ struct WinProcess final : Process {
         }
     }
 
+    static void insert_non_overlapping_or_replace(std::map<uint64_t,DebugImage> &table, DebugImage img) {
+        if (!img.image_addr || !img.image_size) return;
+        const uint64_t lo = img.image_addr;
+        const uint64_t hi = lo + img.image_size;
+        auto it = table.lower_bound(hi);
+        while (it != table.begin()) {
+            auto prev = std::prev(it);
+            if (prev->second.image_addr + prev->second.image_size <= lo) break;
+            table.erase(prev);
+        }
+        table[lo] = move(img);
+    }
+
     // If DST cannot write a dump, the process will already be gone when
-    // we see its exit status. Cache only the loaded modules' PE identities.
+    // we see its exit status. Cache loaded modules' PE identities and retain
+    // non-overlapping unloaded DLL ranges so dangling post-FreeLibrary exec
+    // faults (e.g. crashhandler64.dll+0x47bd) remain attributable.
     void sample_images() {
         HMODULE modules[1024];
         DWORD bytes=0;
@@ -497,7 +638,7 @@ struct WinProcess final : Process {
                 continue;
             }
             auto &img=current[base];
-            img={"pe",leaf,{},{},base,info.SizeOfImage};
+            img={"pe",leaf,{},{},{},base,info.SizeOfImage};
             auto read=[&](uint64_t offset, void *dest, size_t length) {
                 return offset<=img.image_size && length<=img.image_size-offset &&
                     ReadProcessMemory(process.h,reinterpret_cast<const void *>(base+offset),dest,length,nullptr);
@@ -510,24 +651,102 @@ struct WinProcess final : Process {
             auto dir=nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
             for (size_t j=0; j<min<size_t>(dir.Size/sizeof(IMAGE_DEBUG_DIRECTORY),64); ++j) {
                 IMAGE_DEBUG_DIRECTORY record{};
-                BYTE cv[24];
                 if (!read(dir.VirtualAddress+j*sizeof(record),&record,sizeof(record))) break;
-                if (record.Type==IMAGE_DEBUG_TYPE_CODEVIEW && record.SizeOfData>=sizeof(cv) &&
-                    read(record.AddressOfRawData,cv,sizeof(cv))) {
-                    img.debug_id=debug_id(cv);
-                    break;
+                if (record.Type==IMAGE_DEBUG_TYPE_CODEVIEW && record.SizeOfData>=24) {
+                    BYTE cv[288]{};
+                    size_t cv_sz=min<size_t>(record.SizeOfData,sizeof(cv));
+                    if (read(record.AddressOfRawData,cv,cv_sz)) {
+                        parse_codeview(cv,cv_sz,leaf,img.debug_id,img.debug_file);
+                        break;
+                    }
                 }
             }
         }
-        if (!current.empty()) images=move(current);
+        if (!current.empty()) {
+            for (const auto &[old_base, old_img] : images) {
+                if (current.size() >= 2048) break;
+                if (!old_img.image_size) continue;
+                uint64_t old_end = old_base + old_img.image_size;
+                auto it = current.lower_bound(old_end);
+                bool overlaps = false;
+                if (it != current.begin()) {
+                    const auto &prev = std::prev(it)->second;
+                    if (prev.image_addr + prev.image_size > old_base) overlaps = true;
+                }
+                if (!overlaps) current.emplace(old_base, old_img);
+            }
+            images=move(current);
+        }
+    }
+
+    void merge_telemetry_and_disk_images(const TelemetrySnapshot &t) {
+        for (const auto &cimg : t.crash_images)
+            insert_non_overlapping_or_replace(images, cimg);
+        auto has_addr = [&](uint64_t addr) {
+            if (!addr) return true;
+            auto it = images.upper_bound(addr);
+            if (it == images.begin()) return false;
+            const auto &img = std::prev(it)->second;
+            return addr - img.image_addr < img.image_size;
+        };
+        if (t.exe_base && !has_addr(t.exe_base) && !exe_path.empty()) {
+            DebugImage dimg;
+            if (read_pe_image_from_disk(exe_path, t.exe_base, dimg))
+                insert_non_overlapping_or_replace(images, move(dimg));
+        }
+        if (t.self_base && !has_addr(t.self_base) && !image_dir.empty()) {
+            DebugImage dimg;
+            if (read_pe_image_from_disk(image_dir / L"dbghelp.dll", t.self_base, dimg))
+                insert_non_overlapping_or_replace(images, move(dimg));
+        }
+    }
+
+    void append_essential_images(Diagnostics &s) const {
+        auto &site = s.native;
+        set<uint64_t> present;
+        for (const auto &img : site.images) present.insert(img.image_addr);
+        auto add = [&](const DebugImage &img) {
+            if (img.image_addr && img.image_size && !img.code_file.empty() &&
+                present.insert(img.image_addr).second)
+                site.images.push_back(img);
+        };
+        if (s.telemetry.exe_base) {
+            auto it = images.find(s.telemetry.exe_base);
+            if (it != images.end()) add(it->second);
+        }
+        const auto exe_leaf = exe_path.filename();
+        for (const auto &[base, img] : images) {
+            auto leaf = fs::u8path(img.code_file);
+            if (pe_region(leaf, base, s.telemetry) == "dst" ||
+                (!exe_leaf.empty() && !_wcsicmp(leaf.c_str(), exe_leaf.c_str()))) {
+                add(img);
+                break;
+            }
+        }
+        if (s.telemetry.self_base) {
+            auto it = images.find(s.telemetry.self_base);
+            if (it != images.end()) add(it->second);
+        }
+        for (const auto &[base, img] : images) {
+            auto leaf = fs::u8path(img.code_file);
+            if (pe_region(leaf, base, s.telemetry) == "starvejit" ||
+                !_wcsicmp(leaf.c_str(), L"dbghelp.dll")) {
+                add(img);
+                break;
+            }
+        }
     }
 
     void fallback_stack(Diagnostics &s) const {
         auto &site=s.native;
         set<uint64_t> used;
+        for (const auto &img : site.images) used.insert(img.image_addr);
         site.pc=s.telemetry.crash_rip;
         site.reason=hexadecimal(code,8);
-        for (auto addr : s.telemetry.crash_bt) {
+        auto addresses=s.telemetry.crash_bt;
+        if (site.pc && (addresses.empty() || addresses.front()!=site.pc))
+            addresses.insert(addresses.begin(),site.pc);
+        for (auto addr : addresses) {
             if (!addr) continue;
             NativeFrame frame;
             frame.addr=addr;
@@ -544,7 +763,8 @@ struct WinProcess final : Process {
             }
             if (frame.module.empty())
                 s.telemetry.classify_code_addr(addr,frame.region,frame.module,desc,frame.offset);
-            if (site.frames.empty()) {
+            if ((site.region.empty() || site.region=="unknown") &&
+                !frame.region.empty() && frame.region!="unknown") {
                 site.region=frame.region;
                 site.image=frame.module;
                 site.offset=frame.offset;
@@ -574,6 +794,7 @@ struct WinProcess final : Process {
 #endif
         auto expected=client ? L"dontstarve_steam_x64.exe" : L"dontstarve_dedicated_server_nullrenderer_x64.exe";
         if (!fixture && _wcsicmp(leaf.c_str(),expected)) return false;
+        exe_path=image_path;
         image_dir=image_path.parent_path();
         if (!telemetry.empty()) {
             data.h=CreateFileW(telemetry.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
@@ -632,11 +853,13 @@ struct WinProcess final : Process {
     void sample(Diagnostics &s, bool exited) override {
         if (!exited) {
             ULONGLONG now = GetTickCount64();
-            if (now >= next_dll_sample) {
+            const bool ready_edge = s.ready && !was_ready;
+            was_ready = s.ready;
+            if (now >= next_dll_sample || ready_edge) {
                 sample_third_party_dlls(s);
                 next_dll_sample = now + 10000;
             }
-            if (can_dump && page && now >= next_sample) {
+            if (can_dump && page && (now >= next_sample || ready_edge)) {
                 sample_images();
                 next_sample = now + 10000;
             }
@@ -719,9 +942,12 @@ struct WinProcess final : Process {
                 fallback(s.shard=="Caves" ? master : caves);
             }
         }
+        if (!hang) merge_telemetry_and_disk_images(s.telemetry);
         if (!hang && exited && s.telemetry.crash_recorded && s.native.dump.empty() &&
             (s.native.frames.empty() || s.native.pc==s.telemetry.crash_rip)) {
-            if (!s.native.frames.empty() && s.telemetry.crash_bt.size()>1 && !images.empty()) {
+            if (!s.native.frames.empty() &&
+                (s.telemetry.crash_bt.size()>1 || s.native.images.empty()) &&
+                !images.empty()) {
                 s.native.frames.clear();
                 s.native.images.clear();
             }
@@ -734,6 +960,19 @@ struct WinProcess final : Process {
         if (s.dump_written && s.native.status.empty()) s.native.status="incomplete";
         if (!exited && can_dump && (hang || (!s.assertion.empty() && s.native.dump.empty() && s.native.status!="too-large")))
             capture_live_minidump(process.h,pid,s.native);
+        if (!hang && s.native.dump.empty()) {
+            const uint32_t eff_code = !s.exit_code.empty()
+                ? static_cast<uint32_t>(strtoul(s.exit_code.c_str(), nullptr, 0))
+                : code;
+            const bool server_exit_six = !client && eff_code == 6u &&
+                s.native.pc == 0 && !s.telemetry.crash_recorded &&
+                (s.native.reason.empty() || s.native.reason == "0x00000006" || s.native.reason == "0x00000000");
+            const bool native_fault = !server_exit_six &&
+                (!s.native.reason.empty() || s.dump_written || s.telemetry.crash_recorded ||
+                 ((eff_code & 0xc0000000u) == 0xc0000000u && eff_code != 0xc000013au &&
+                  eff_code != 0xcfffffffu && eff_code != 0xffffffffu));
+            if (native_fault) append_essential_images(s);
+        }
     }
     uint32_t exit_code() const override { return code; }
     void cleanup() override {

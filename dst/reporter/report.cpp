@@ -126,6 +126,7 @@ void native_stack(Json &event, Json &exception, const NativeSite &site)
         image.str("type", img.type);
         image.str("code_file", img.code_file);
         image.str("debug_id", img.debug_id);
+        image.str("debug_file", img.debug_file);
         image.str("code_id", img.code_id);
         image.str("image_addr", hexval(img.image_addr));
         image.str("arch", "x86_64");

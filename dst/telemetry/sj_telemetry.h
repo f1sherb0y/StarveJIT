@@ -26,12 +26,13 @@
 #include <sched.h>
 #endif
 
-#define SJ_TELEMETRY_MAGIC      0x544A5353u  /* "SSJT" */
-#define SJ_TELEMETRY_VERSION    3u
-#define SJ_TELEMETRY_MAX_RANGES 64u
-#define SJ_TELEMETRY_MAX_BT     32u
-#define SJ_TELEMETRY_NUM_REGS   14u
-#define SJ_TELEMETRY_MAX_MCODE  32u
+#define SJ_TELEMETRY_MAGIC          0x544A5353u  /* "SSJT" */
+#define SJ_TELEMETRY_VERSION        3u
+#define SJ_TELEMETRY_MAX_RANGES     64u
+#define SJ_TELEMETRY_MAX_BT         32u
+#define SJ_TELEMETRY_NUM_REGS       14u
+#define SJ_TELEMETRY_MAX_MCODE      32u
+#define SJ_TELEMETRY_MAX_CRASH_IMGS 3u
 
 /* Code range kind values (match luajit.h SJCodeRange.kind) */
 #define SJ_RANGE_TRACE_MCODE    1u
@@ -45,6 +46,17 @@ typedef struct SJTelemetryRange {
   uint32_t kind;
   uint32_t pad;
 } SJTelemetryRange;
+
+typedef struct SJTelemetryImage {
+  uint64_t image_addr;
+  uint32_t image_size;
+  uint32_t timestamp;
+  uint32_t cv_age;
+  uint32_t has_cv;
+  uint8_t  cv_guid[16];
+  char     code_file[64];
+  char     debug_file[64];
+} SJTelemetryImage;
 
 typedef struct SJSharedTelemetry {
   uint32_t magic;
@@ -116,6 +128,11 @@ typedef struct SJSharedTelemetry {
   uint64_t crash_regs[SJ_TELEMETRY_NUM_REGS]; /* rax,rbx,rcx,rdx,rsi,rdi,r8..r15 */
   uint8_t  crash_mcode[SJ_TELEMETRY_MAX_MCODE];
   char     crash_trace_loc[128];
+
+  /* In-process crash-time PE module identities (faulting RIP, caller, exe/self) */
+  uint32_t crash_img_count;
+  uint32_t pad3;
+  SJTelemetryImage crash_imgs[SJ_TELEMETRY_MAX_CRASH_IMGS];
 } SJSharedTelemetry;
 typedef char SJTelemetryFitsInPage[sizeof(SJSharedTelemetry) <= 4096 ? 1 : -1];
 typedef char SJTelemetryTickCountAligned[(offsetof(SJSharedTelemetry, tick_count) % 8u) == 0u ? 1 : -1];

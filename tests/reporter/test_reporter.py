@@ -1309,6 +1309,115 @@ scripts/widgets/widget.lua:364 in (method) Kill (Lua) <352-375>
         if WINDOWS:
             self.assertEqual(e["tags"]["session"], "menu")
 
+    def test_require_multiline_and_c_question_frame_truncation(self):
+        # STARVEJIT-SW / E4 / 9W / RX / CQ / D7 / FH / MH / SA / SY:
+        # Location-less multi-line require() errors ("module '...' not found:\n\tno field ...\n\tno file ...")
+        # followed by "LUA ERROR stack traceback:\n        =[C] ?\n        =[C] in function 'require'"
+        # MUST preserve the real "module '...' not found:" headline instead of truncating to "=[C] ?",
+        # and CRSM's "----------Lua Error Start----------" re-dump of a location-less header MUST NOT
+        # escape in_crsm_summary.
+        sw_log = (
+            "[22:09:12]: MOD ERROR: workshop-3825818675 (主线引导手册): Mod: workshop-3825818675 (主线引导手册)  Error loading mod!\n"
+            "module 'questguide/placecache' not found:\n"
+            "\tno field package.preload['questguide/placecache']\n"
+            "\tno file '../mods/workshop-3825818675/scripts/questguide/placecache.lua' (checked with custom loader)\n"
+            "\tno file 'scripts\\questguide/placecache.lua'\n"
+            "LUA ERROR stack traceback:\n"
+            "        =[C] ?\n"
+            "        =[C] in function 'require'\n"
+            "        ../mods/workshop-3825818675/scripts/questguide/store.lua(5,1) in main chunk\n"
+            "        =[C] ?\n"
+            "        =[C] in function 'require'\n"
+            "        ../mods/workshop-3825818675/modmain.lua(20,1) in main chunk\n"
+            "        =[C] in function 'xpcall'\n"
+            "        scripts/util.lua(790,1) in function 'RunInEnvironment'\n"
+            "        scripts/mods.lua(570,1) in function 'InitializeModMain'\n"
+            "\t...\n"
+            "        scripts/main.lua(528,1) in main chunk\n"
+            "[22:09:12]: module 'questguide/placecache' not found:\n"
+            "\tno field package.preload['questguide/placecache']\n"
+            "\tno file 'scripts\\questguide/placecache.lua'\n"
+            "LUA ERROR stack traceback:\n"
+            "        =[C] ?\n"
+            "        =[C] in function 'require'\n"
+            "        ../mods/workshop-3825818675/scripts/questguide/store.lua(5,1) in main chunk\n"
+            "        =[C] ?\n"
+            "        =[C] in function 'require'\n"
+            "        ../mods/workshop-3825818675/modmain.lua(20,1) in main chunk\n"
+            "[22:09:12]: [CRSM] OnDisplayError\t\n"
+            "[22:09:12]: ERROR\tmodule 'questguide/placecache' not found:\n"
+            "\tno field package.preload['questguide/placecache']\n"
+            "\tno file 'scripts\\questguide/placecache.lua'\n"
+            "LUA ERROR stack traceback:\n"
+            "        =[C] ?\n"
+            "        =[C] in function 'require'\n"
+            "        ../mods/workshop-3825818675/scripts/questguide/store.lua(5,1) in main chunk\n"
+            "[22:09:12]: ----------Lua Error Start----------\t\n"
+            "[22:09:12]: module 'questguide/placecache' not found:\t\n"
+            "[22:09:12]: \tno field package.preload['questguide/placecache']\n"
+            "\tno file 'scripts\\questguide/placecache.lua'\n"
+            "LUA ERROR stack traceback:\n"
+            "        =[C] ?\n"
+            "        =[C] in function 'require'\n"
+            "        ../mods/workshop-3825818675/scripts/questguide/store.lua(5,1) in main chunk\n"
+            "[22:09:12]: ----------Lua Error End----------\t\n"
+        )
+        e_sw, _ = self.single("LuaError", body=sw_log)
+        ex_sw = e_sw["exception"]["values"][0]
+        self.assertEqual(ex_sw["value"], "module 'questguide/placecache' not found:")
+        self.assertNotEqual(ex_sw["value"], "=[C] ?")
+        self.assertEqual(e_sw["extra"]["traceback_count"], 3)
+        self.assertEqual(
+            e_sw["fingerprint"],
+            ["LuaError", "module 'questguide/placecache' not found: @ ../mods/workshop-3825818675/scripts/questguide/store.lua:5"],
+        )
+        sw_files = [f["filename"] for f in ex_sw["stacktrace"]["frames"]]
+        self.assertIn("../mods/workshop-3825818675/scripts/questguide/store.lua", sw_files)
+        self.assertIn("../mods/workshop-3825818675/modmain.lua", sw_files)
+
+        # Stamped search-path continuation lines ("[ts]: \tno field ...") + Klei buffer-truncated
+        # function name ("in function 'SavePersistentS") as seen in STARVEJIT-RX / SY / SA.
+        rx_log = (
+            "[00:05:10]: module 'cookassist/missing' not found:\n"
+            "[00:05:10]: \tno field package.preload['cookassist/missing']\n"
+            "[00:05:10]: \tno file '../mods/workshop-3768627730/scripts/cookassist/missing.lua'\n"
+            "[00:05:10]: LUA ERROR stack traceback:\n"
+            "        =[C] ?\n"
+            "        =[C] in function '_require'\n"
+            "        ../mods/workshop-3435352667/main/postinit.lua(398,1) in function '_require'\n"
+            "        ../mods/workshop-3768627730/scripts/cookassist/util.lua(3,1) in main chunk\n"
+            "        scripts/mainfunctions.lua(55,1) in function 'SavePersistentS\n"
+        )
+        e_rx, _ = self.single("LuaError", body=rx_log)
+        ex_rx = e_rx["exception"]["values"][0]
+        self.assertEqual(ex_rx["value"], "module 'cookassist/missing' not found:")
+        self.assertEqual(ex_rx["stacktrace"]["frames"][0]["function"], "SavePersistentS")
+
+        # Other location-less package errors ("loop or previous error loading module '...'"
+        # and "error loading module '...' from file '...':").
+        loop_log = (
+            "[00:06:00]: loop or previous error loading module 'timi/colours'\n"
+            "LUA ERROR stack traceback:\n"
+            "        =[C] ?\n"
+            "        =[C] in function 'require'\n"
+            "        ../mods/workshop-3854895548/scripts/timi/util.lua(100,1) in main chunk\n"
+        )
+        e_loop, _ = self.single("LuaError", body=loop_log)
+        self.assertEqual(
+            e_loop["exception"]["values"][0]["value"],
+            "loop or previous error loading module 'timi/colours'",
+        )
+
+        # Harmless mod pcall(require, "optional_mod") debug print WITHOUT a stack traceback
+        # or crash-logger wrapper MUST NOT emit a false-positive LuaError.
+        pcall_print = (
+            "[00:07:00]: module 'optional_compat_probe' not found:\n"
+            "\tno field package.preload['optional_compat_probe']\n"
+            "\tno file 'scripts/optional_compat_probe.lua'\n"
+            "[00:07:01]: Sim unpaused\n"
+        )
+        self.assertEqual(self.run_case(body=pcall_print), [])
+
     def test_server_exit_six_after_lua_error(self):
         # STARVEJIT-3H: Klei dedicated server intentionally calls exit(6) 2s after
         # DisplayError() logs a Lua error. Once LuaError was already flushed/sent,
@@ -1330,6 +1439,52 @@ scripts/widgets/widget.lua:364 in (method) Kill (Lua) <352-375>
                 self.assertEqual([e["tags"]["fault"] for e, _ in events_cli], ["LuaError", "UnexpectedExit"])
                 self.assertEqual(events_cli[1][0]["contexts"]["dst"]["exit_code"], "0x00000006")
                 self.assertIn("exit-00000006", events_cli[1][0]["fingerprint"][1])
+
+            # 4. STARVEJIT-NR: When Klei dedicated server DisplayError() logs a fatal LuaError
+            #    (e.g. missing scenario module), writes a non-exception/incomplete ".dmp written"
+            #    marker, and calls exit(6) immediately (both within <3s grace BEFORE flush_lua()
+            #    and >3s AFTER flush_lua()), the reporter MUST emit ONLY LuaError — NEVER
+            #    misclassifying exit(6) as "NativeCrash: 0x00000006"!
+            nr_body = (
+                "[00:00:12]: module 'scenarios/colourful_mushroom_farm' not found:\n"
+                "\tno field package.preload['scenarios/colourful_mushroom_farm']\n"
+                "\tno file 'scripts/scenarios/colourful_mushroom_farm.lua'\n"
+                "LUA ERROR stack traceback:\n"
+                "        =[C] ?\n"
+                "        =[C] in function 'require'\n"
+                "        scripts/components/scenariorunner.lua:45 in (method) SetScript (Lua) <38-60>\n"
+                "[00:00:12]: donotstarvetogether_master.dmp written\n"
+            )
+            # Immediate exit(6) with ".dmp written" in initial body (before grace flush_lua):
+            events_nr_imm = self.run_case("exit_one", body=nr_body, role="server", shard="Master")
+            self.assertEqual([e["tags"]["fault"] for e, _ in events_nr_imm], ["LuaError"])
+            self.assertEqual(
+                events_nr_imm[0][0]["exception"]["values"][0]["value"],
+                "module 'scenarios/colourful_mushroom_farm' not found:",
+            )
+            self.assertEqual(events_nr_imm[0][0]["tags"]["minidump"], "none")
+
+            # Delayed exit(6) with ".dmp written" arriving AFTER LuaError was already flushed:
+            events_nr_late = self.run_case(
+                "exit_one",
+                body=LUA,
+                later="[00:00:14]: donotstarvetogether_master.dmp written\n",
+                role="server",
+                shard="Master",
+            )
+            self.assertEqual([e["tags"]["fault"] for e, _ in events_nr_late], ["LuaError"])
+
+            # Server ".dmp written" (no ExceptionStream / no hardware fault) + exit(6) WITHOUT
+            # any prior LuaError must unify into UnexpectedExit (STARVEJIT-3H), NOT NativeCrash!
+            e_nr_nolua, _ = self.single(
+                "UnexpectedExit",
+                "exit_one",
+                body="[00:00:12]: donotstarvetogether_master.dmp written\n",
+                role="server",
+                shard="Master",
+            )
+            self.assertEqual(e_nr_nolua["contexts"]["dst"]["exit_code"], "0x00000006")
+            self.assertIn("exit-00000006", e_nr_nolua["fingerprint"][1])
         finally:
             self.env.pop("SJ_TEST_EXIT_CODE", None)
 
@@ -1592,6 +1747,152 @@ scripts/widgets/widget.lua:364 in (method) Kill (Lua) <352-375>
                 self.assertEqual(e_inj["contexts"]["dst"]["third_party_dlls"], expected)
             finally:
                 self.env.pop("SJ_TEST_LOAD_DLL", None)
+
+    def test_debug_meta_images_and_module_attribution_without_dump(self):
+        # STARVEJIT-2R / DB / TC: Even when no minidump is attached (or crash_rip is in JIT mcode
+        # or unmapped/unloaded memory), debug_meta.images MUST be emitted with exact image_addr,
+        # image_size, code_file, code_id, debug_id, and debug_file, and distinct crash sites
+        # MUST NOT collapse into one blind raw-status fingerprint!
+        def check_main_exe_image(ev):
+            self.assertIn("debug_meta", ev)
+            imgs = ev["debug_meta"]["images"]
+            self.assertGreaterEqual(len(imgs), 1)
+            expected_exe = "sjreportfixture.exe" if WINDOWS else "sj_report_fixture"
+            exe_img = next((i for i in imgs if i["code_file"].lower() == expected_exe), None)
+            self.assertIsNotNone(exe_img, imgs)
+            self.assertRegex(exe_img["image_addr"], r"^0x[0-9a-f]+$")
+            self.assertGreater(int(exe_img["image_addr"], 16), 0)
+            self.assertGreater(exe_img["image_size"], 0)
+            self.assertTrue(exe_img.get("code_id"), exe_img)
+            if not WINDOWS:
+                self.assertTrue(exe_img.get("debug_id"), exe_img)
+                self.assertEqual(exe_img.get("debug_file"), "sj_report_fixture")
+            elif exe_img.get("debug_id"):
+                self.assertTrue(exe_img.get("debug_file", "").lower().endswith(".pdb"), exe_img)
+            return imgs
+
+        # 1. Two distinct unmapped exec-fault RIPs (+0x47bd vs +0x748b) with zero dump:
+        #    both MUST still carry debug_meta.images for the main executable AND produce
+        #    distinct non-0x fingerprints instead of merging into one blind bucket.
+        ev_a, files_a = self.single("NativeCrash", "unmapped_exec_a")
+        ev_b, files_b = self.single("NativeCrash", "unmapped_exec_b")
+        self.assertNotIn("dst.dmp", files_a)
+        self.assertNotIn("dst.dmp", files_b)
+        check_main_exe_image(ev_a)
+        check_main_exe_image(ev_b)
+        self.assertNotEqual(ev_a["fingerprint"], ev_b["fingerprint"])
+        self.assertIn("unmapped-47bd", ev_a["fingerprint"][1])
+        self.assertIn("unmapped-748b", ev_b["fingerprint"][1])
+        self.assertNotIn("0x", ev_a["fingerprint"][1])
+        self.assertNotIn("0x", ev_b["fingerprint"][1])
+
+        if WINDOWS:
+            # 2a. Windows no-VEH fatal NTSTATUS exit (0xc0000374 STATUS_HEAP_CORRUPTION, STARVEJIT-DB):
+            #     even with crash_recorded=false and minidump=none, debug_meta.images MUST be emitted!
+            self.env["SJ_TEST_EXIT_CODE"] = "0xc0000374"
+            try:
+                ev_heap, _ = self.single("NativeCrash", "exit_one")
+                check_main_exe_image(ev_heap)
+                self.assertEqual(ev_heap["fingerprint"], ["NativeCrash", "client:STATUS_HEAP_CORRUPTION"])
+            finally:
+                self.env.pop("SJ_TEST_EXIT_CODE", None)
+
+            # 2b. Windows live call to unmapped function pointer (exec_bad_fnptr):
+            #     sj_capture_win64_bt MUST recover the caller stack via [RSP] + RtlVirtualUnwind
+            #     and attribute region/module+offset to SJReportFixture.exe!
+            ev_call, _ = self.single("NativeCrash", "exec_bad_fnptr")
+            check_main_exe_image(ev_call)
+            self.assertEqual(ev_call["tags"]["crash.region"], "dst")
+            self.assertRegex(ev_call["fingerprint"][1], r"^dst:(?i:sjreportfixture\.exe)\+0x[0-9a-f]+$")
+            pkgs = [f.get("package", "").lower() for f in ev_call["exception"]["values"][0]["stacktrace"]["frames"]]
+            self.assertIn("sjreportfixture.exe", pkgs)
+
+            # 2c. Windows dangling post-FreeLibrary exec fault (STARVEJIT-2R crashhandler64.dll+0x47bd):
+            #     build/load a disposable DLL not preloaded by SJReportFixture.exe, trigger a ready-edge
+            #     sample_images(), FreeLibrary it, and verify external_module:<dll>+0x47bd attribution!
+            sys_root = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+            unload_src = sys_root / "version.dll"
+            unload_copy = self.cwd / "sj_unloaded_probe.dll"
+            if WINE and not unload_src.exists():
+                wine_pfx = Path(self.env["WINEPREFIX"]) / "drive_c/windows/system32/version.dll"
+                if wine_pfx.exists():
+                    unload_src = wine_pfx
+            if unload_src.exists():
+                shutil.copy2(unload_src, unload_copy)
+                self.env["SJ_TEST_UNLOAD_DLL"] = native(unload_copy)
+                pre_ready = START.replace("[00:00:02]: Reset() returning\n", "")
+                def trigger_ready():
+                    def _append():
+                        time.sleep(0.15)
+                        with (self.cwd / "client_log.txt").open("a", encoding="utf8") as h:
+                            h.write("[00:00:02]: Reset() returning\n")
+                    threading.Thread(target=_append, daemon=True).start()
+                try:
+                    ev_unl, _ = self.single(
+                        "NativeCrash",
+                        "unloaded_dll_exec",
+                        prefix=pre_ready,
+                        during=trigger_ready,
+                    )
+                    imgs_unl = check_main_exe_image(ev_unl)
+                    self.assertEqual(ev_unl["tags"]["crash.region"], "external_module")
+                    self.assertEqual(
+                        ev_unl["fingerprint"][1].lower(),
+                        "external_module:sj_unloaded_probe.dll+0x1042",
+                    )
+                    self.assertEqual(imgs_unl[0]["code_file"].lower(), "sj_unloaded_probe.dll")
+                finally:
+                    self.env.pop("SJ_TEST_UNLOAD_DLL", None)
+        else:
+            # 3a. Linux JIT-only backtrace (no ELF frame in crash_bt): debug_meta.images MUST
+            #     still emit the main executable with code_id, debug_id, and debug_file!
+            ev_jit_only, _ = self.single("NativeCrash", "jit_only_bt")
+            check_main_exe_image(ev_jit_only)
+            self.assertEqual(ev_jit_only["tags"]["crash.region"], "jit_trace_mcode")
+
+            # 3b. Linux unmapped crash_rip with resolved caller frame in crash_bt[1]:
+            #     MUST attribute region/fingerprint to dst:sj_report_fixture+0x<offset>!
+            ev_caller, _ = self.single("NativeCrash", "unmapped_with_caller")
+            check_main_exe_image(ev_caller)
+            self.assertEqual(ev_caller["tags"]["crash.region"], "dst")
+            self.assertRegex(ev_caller["fingerprint"][1], r"^dst:sj_report_fixture\+0x[0-9a-f]+$")
+
+            # 3c. Linux post-dlclose dangling exec fault: build a tiny disposable .so with
+            #     --build-id, load it, let ready transition trigger update_maps(), dlclose it,
+            #     and verify unloaded .so module+offset and Build ID are preserved!
+            so_src = self.cwd / "dummy_unload.c"
+            so_bin = self.cwd / "libdummy_unload.so"
+            so_src.write_text("int sj_test_dummy_export(void) { return 42; }\n", encoding="utf8")
+            subprocess.run(
+                ["gcc", "-shared", "-fPIC", "-Wl,--build-id", str(so_src), "-o", str(so_bin)],
+                check=True,
+                timeout=30,
+            )
+            self.env["SJ_TEST_UNLOAD_SO"] = str(so_bin)
+            pre_ready = START.replace("[00:00:02]: Reset() returning\n", "")
+            def trigger_ready_linux():
+                def _append():
+                    time.sleep(0.15)
+                    with (self.cwd / "server_log.txt").open("a", encoding="utf8") as h:
+                        h.write("[00:00:02]: Reset() returning\n")
+                threading.Thread(target=_append, daemon=True).start()
+            try:
+                ev_unl, _ = self.single(
+                    "NativeCrash",
+                    "unloaded_so_exec",
+                    prefix=pre_ready,
+                    during=trigger_ready_linux,
+                )
+                imgs_unl = check_main_exe_image(ev_unl)
+                self.assertEqual(ev_unl["tags"]["crash.region"], "external_module")
+                self.assertRegex(ev_unl["fingerprint"][1], r"^external_module:libdummy_unload\.so\+0x[0-9a-f]+$")
+                so_img = next((i for i in imgs_unl if i["code_file"] == "libdummy_unload.so"), None)
+                self.assertIsNotNone(so_img, imgs_unl)
+                self.assertTrue(so_img["code_id"])
+                self.assertTrue(so_img["debug_id"])
+                self.assertEqual(so_img["debug_file"], "libdummy_unload.so")
+            finally:
+                self.env.pop("SJ_TEST_UNLOAD_SO", None)
 
     def test_panic_and_exit(self):
         e,_=self.single("UnexpectedExit","startup_cold",prefix="")

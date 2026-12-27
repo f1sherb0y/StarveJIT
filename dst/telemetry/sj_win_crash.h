@@ -33,6 +33,44 @@ static void sj_format_event_name(wchar_t *out, const wchar_t *prefix, DWORD pid)
   out[i] = 0;
 }
 
+#ifndef UNW_FLAG_NHANDLER
+#define UNW_FLAG_NHANDLER 0x0
+#endif
+
+static int sj_win_mem_readable(uintptr_t addr, size_t len)
+{
+  uintptr_t cur = addr, end = addr + len;
+  if (addr < 0x10000u || end < addr) return 0;
+  while (cur < end) {
+    MEMORY_BASIC_INFORMATION mbi;
+    DWORD p;
+    uintptr_t rend;
+    if (VirtualQuery((LPCVOID)cur, &mbi, sizeof(mbi)) != sizeof(mbi)) return 0;
+    if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return 0;
+    p = mbi.Protect & 0xffu;
+    if (p != PAGE_EXECUTE_READ && p != PAGE_EXECUTE_READWRITE &&
+        p != PAGE_EXECUTE_WRITECOPY && p != PAGE_READONLY &&
+        p != PAGE_READWRITE && p != PAGE_WRITECOPY)
+      return 0;
+    rend = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+    if (rend <= cur) return 0;
+    cur = rend;
+  }
+  return 1;
+}
+
+static int sj_win_addr_executable(uintptr_t addr)
+{
+  MEMORY_BASIC_INFORMATION mbi;
+  DWORD p;
+  if (addr < 0x10000u) return 0;
+  if (VirtualQuery((LPCVOID)addr, &mbi, sizeof(mbi)) != sizeof(mbi)) return 0;
+  if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return 0;
+  p = mbi.Protect & 0xffu;
+  return p == PAGE_EXECUTE || p == PAGE_EXECUTE_READ ||
+         p == PAGE_EXECUTE_READWRITE || p == PAGE_EXECUTE_WRITECOPY;
+}
+
 static void sj_capture_rip_mcode(SJSharedTelemetry *t)
 {
   MEMORY_BASIC_INFORMATION mbi;
@@ -62,6 +100,202 @@ static void sj_capture_rip_mcode(SJSharedTelemetry *t)
       t->crash_mcode_off = (int32_t)((intptr_t)lo - (intptr_t)rip);
     }
   }
+}
+
+static void sj_capture_win64_bt(SJSharedTelemetry *t, const CONTEXT *orig_ctx, DWORD code)
+{
+  t->crash_bt[0] = t->crash_rip;
+  t->crash_bt_len = 1;
+  if (code == EXCEPTION_STACK_OVERFLOW || !orig_ctx) return;
+
+#if defined(_M_X64) || defined(__x86_64__)
+  {
+    CONTEXT uctx = *orig_ctx;
+    uint32_t step;
+    for (step = 0; step < SJ_TELEMETRY_MAX_BT && t->crash_bt_len < SJ_TELEMETRY_MAX_BT; step++) {
+      DWORD64 img_base = 0;
+      PRUNTIME_FUNCTION rf = (uctx.Rip >= 0x10000u)
+        ? RtlLookupFunctionEntry(uctx.Rip, &img_base, NULL)
+        : NULL;
+      if (rf) {
+        PVOID hdlr_data = NULL;
+        DWORD64 establisher = 0;
+        DWORD64 prev_rsp = uctx.Rsp;
+        if ((uctx.Rsp & 7u) != 0 || !sj_win_mem_readable((uintptr_t)uctx.Rsp, sizeof(uint64_t)))
+          break;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, img_base, uctx.Rip, rf,
+                         &uctx, &hdlr_data, &establisher, NULL);
+        if (!uctx.Rip || uctx.Rsp < prev_rsp || (uctx.Rsp == prev_rsp && step > 0))
+          break;
+        t->crash_bt[t->crash_bt_len++] = uctx.Rip;
+      } else if (step == 0 && (uctx.Rsp & 7u) == 0 &&
+                 sj_win_mem_readable((uintptr_t)uctx.Rsp, sizeof(uint64_t))) {
+        /* Faulting RIP has no .pdata (e.g. call to NULL / unmapped / unloaded DLL
+         * or leaf/JIT code): pop the return address at [RSP] iff it points to
+         * genuine executable/unwindable code, then unwind normally. */
+        uint64_t ret_ip = *(const uint64_t *)(uintptr_t)uctx.Rsp;
+        DWORD64 ret_base = 0;
+        if (ret_ip >= 0x10000u && ret_ip != uctx.Rip &&
+            (RtlLookupFunctionEntry(ret_ip, &ret_base, NULL) != NULL ||
+             sj_telemetry_range_kind(t, ret_ip) != 0 ||
+             sj_win_addr_executable((uintptr_t)ret_ip))) {
+          uctx.Rip = ret_ip;
+          uctx.Rsp += sizeof(uint64_t);
+          t->crash_bt[t->crash_bt_len++] = ret_ip;
+          continue;
+        }
+        break;
+      } else {
+        break;
+      }
+    }
+  }
+#endif
+
+  /* Secondary fallback across KiUserExceptionDispatcher if direct unwind yielded no callers. */
+  if (t->crash_bt_len <= 1) {
+    void *frames[SJ_TELEMETRY_MAX_BT + 8];
+    USHORT n = CaptureStackBackTrace(0, SJ_TELEMETRY_MAX_BT + 8, frames, NULL);
+    USHORT i = 0;
+    while (i < n && (uintptr_t)frames[i] != t->crash_rip) ++i;
+    while (++i < n && t->crash_bt_len < SJ_TELEMETRY_MAX_BT)
+      t->crash_bt[t->crash_bt_len++] = (uintptr_t)frames[i];
+  }
+}
+
+static uintptr_t sj_find_pe_base_for_addr(uintptr_t addr)
+{
+  PVOID fbase = NULL;
+  MEMORY_BASIC_INFORMATION mbi;
+  if (addr < 0x10000u) return 0;
+#if defined(_M_X64) || defined(__x86_64__)
+  if (RtlPcToFileHeader((PVOID)addr, &fbase) && fbase)
+    return (uintptr_t)fbase;
+#endif
+  if (VirtualQuery((LPCVOID)addr, &mbi, sizeof(mbi)) == sizeof(mbi) &&
+      mbi.State == MEM_COMMIT && mbi.Type == MEM_IMAGE && mbi.AllocationBase)
+    return (uintptr_t)mbi.AllocationBase;
+  return 0;
+}
+
+static void sj_record_pe_image(SJSharedTelemetry *t, uintptr_t mod_base)
+{
+  IMAGE_DOS_HEADER dos;
+  IMAGE_NT_HEADERS64 nt;
+  SJTelemetryImage *slot;
+  uint32_t i;
+  if (!t || mod_base < 0x10000u || t->crash_img_count >= SJ_TELEMETRY_MAX_CRASH_IMGS)
+    return;
+  for (i = 0; i < t->crash_img_count; i++) {
+    if (t->crash_imgs[i].image_addr == (uint64_t)mod_base)
+      return;
+  }
+  if (!sj_win_mem_readable(mod_base, sizeof(dos))) return;
+  memcpy(&dos, (const void *)mod_base, sizeof(dos));
+  if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew <= 0 || dos.e_lfanew > 0x100000)
+    return;
+  if (!sj_win_mem_readable(mod_base + (uintptr_t)dos.e_lfanew, sizeof(nt))) return;
+  memcpy(&nt, (const void *)(mod_base + (uintptr_t)dos.e_lfanew), sizeof(nt));
+  if (nt.Signature != IMAGE_NT_SIGNATURE || nt.OptionalHeader.SizeOfImage == 0)
+    return;
+
+  slot = &t->crash_imgs[t->crash_img_count];
+  memset(slot, 0, sizeof(*slot));
+  slot->image_addr = (uint64_t)mod_base;
+  slot->image_size = (uint32_t)nt.OptionalHeader.SizeOfImage;
+  slot->timestamp = (uint32_t)nt.FileHeader.TimeDateStamp;
+
+  {
+    wchar_t wpath[512];
+    DWORD n = GetModuleFileNameW((HMODULE)mod_base, wpath, 511);
+    if (n > 0 && n < 512) {
+      const wchar_t *leaf = wpath;
+      DWORD k;
+      wpath[n] = L'\0';
+      for (k = 0; k < n; k++) {
+        if (wpath[k] == L'\\' || wpath[k] == L'/')
+          leaf = &wpath[k + 1];
+      }
+      WideCharToMultiByte(CP_UTF8, 0, leaf, -1,
+                          slot->code_file, (int)sizeof(slot->code_file), NULL, NULL);
+    }
+  }
+  if (!slot->code_file[0]) {
+    IMAGE_DATA_DIRECTORY exp_dir = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    IMAGE_EXPORT_DIRECTORY exp;
+    if (exp_dir.VirtualAddress && exp_dir.Size >= sizeof(exp) &&
+        sj_win_mem_readable(mod_base + exp_dir.VirtualAddress, sizeof(exp))) {
+      memcpy(&exp, (const void *)(mod_base + exp_dir.VirtualAddress), sizeof(exp));
+      if (exp.Name && sj_win_mem_readable(mod_base + exp.Name, 1)) {
+        size_t k = 0;
+        while (k + 1 < sizeof(slot->code_file) &&
+               sj_win_mem_readable(mod_base + exp.Name + k, 1)) {
+          char ch = *((const char *)(mod_base + exp.Name + k));
+          slot->code_file[k++] = ch;
+          if (!ch) break;
+        }
+        slot->code_file[sizeof(slot->code_file) - 1] = '\0';
+      }
+    }
+  }
+
+  {
+    IMAGE_DATA_DIRECTORY dbg_dir = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+    size_t nrec = dbg_dir.Size / sizeof(IMAGE_DEBUG_DIRECTORY);
+    size_t j;
+    if (nrec > 32) nrec = 32;
+    for (j = 0; dbg_dir.VirtualAddress && j < nrec; j++) {
+      IMAGE_DEBUG_DIRECTORY rec;
+      uintptr_t rec_va = mod_base + dbg_dir.VirtualAddress + j * sizeof(rec);
+      if (!sj_win_mem_readable(rec_va, sizeof(rec))) break;
+      memcpy(&rec, (const void *)rec_va, sizeof(rec));
+      if (rec.Type == IMAGE_DEBUG_TYPE_CODEVIEW && rec.AddressOfRawData && rec.SizeOfData >= 24) {
+        uintptr_t cv_va = mod_base + rec.AddressOfRawData;
+        uint8_t hdr[24];
+        if (!sj_win_mem_readable(cv_va, sizeof(hdr))) continue;
+        memcpy(hdr, (const void *)cv_va, sizeof(hdr));
+        if (memcmp(hdr, "RSDS", 4) != 0) continue;
+        memcpy(slot->cv_guid, hdr + 4, 16);
+        memcpy(&slot->cv_age, hdr + 20, sizeof(uint32_t));
+        slot->has_cv = 1u;
+        if (rec.SizeOfData > 24) {
+          size_t max_pdb = rec.SizeOfData - 24;
+          char pdb_buf[260];
+          size_t k = 0;
+          const char *leaf = pdb_buf;
+          if (max_pdb >= sizeof(pdb_buf)) max_pdb = sizeof(pdb_buf) - 1;
+          while (k < max_pdb && sj_win_mem_readable(cv_va + 24 + k, 1)) {
+            char ch = *((const char *)(cv_va + 24 + k));
+            pdb_buf[k++] = ch;
+            if (!ch) break;
+          }
+          pdb_buf[k < sizeof(pdb_buf) ? k : (sizeof(pdb_buf) - 1)] = '\0';
+          for (k = 0; pdb_buf[k]; k++) {
+            if (pdb_buf[k] == '\\' || pdb_buf[k] == '/')
+              leaf = &pdb_buf[k + 1];
+          }
+          sj_telemetry_copy_str(slot->debug_file, sizeof(slot->debug_file), leaf);
+        }
+        break;
+      }
+    }
+  }
+  if (slot->code_file[0])
+    t->crash_img_count++;
+}
+
+static void sj_capture_win64_crash_images(SJSharedTelemetry *t)
+{
+  uint32_t i;
+  t->crash_img_count = 0;
+  for (i = 0; i < t->crash_bt_len && t->crash_img_count < SJ_TELEMETRY_MAX_CRASH_IMGS; i++) {
+    uintptr_t mbase = sj_find_pe_base_for_addr((uintptr_t)t->crash_bt[i]);
+    if (mbase) sj_record_pe_image(t, mbase);
+  }
+  if (t->exe_base && t->crash_img_count < SJ_TELEMETRY_MAX_CRASH_IMGS)
+    sj_record_pe_image(t, (uintptr_t)t->exe_base);
+  if (t->self_base && t->crash_img_count < SJ_TELEMETRY_MAX_CRASH_IMGS)
+    sj_record_pe_image(t, (uintptr_t)t->self_base);
 }
 
 static LONG CALLBACK sj_observe_exception(EXCEPTION_POINTERS *ep)
@@ -137,28 +371,23 @@ static LONG CALLBACK sj_observe_exception(EXCEPTION_POINTERS *ep)
     t->crash_has_regs = 1;
     t->crash_trace_no = 0;
     t->crash_trace_loc[0] = '\0';
+    t->crash_img_count = 0;
     if (code != EXCEPTION_STACK_OVERFLOW)
       sj_capture_rip_mcode(t);
     else {
       t->crash_mcode_len = 0;
       t->crash_mcode_off = 0;
     }
-    t->crash_bt[0] = t->crash_rip;
-    t->crash_bt_len = 1;
-    /* Some runtimes unwind across KiUserExceptionDispatcher. Never
-     * include frames from the observer or guess an arbitrary stack slot. */
-    if (code != EXCEPTION_STACK_OVERFLOW) {
-      void *frames[SJ_TELEMETRY_MAX_BT + 8];
-      USHORT n = CaptureStackBackTrace(0, SJ_TELEMETRY_MAX_BT + 8, frames, NULL);
-      USHORT i = 0;
-      while (i < n && (uintptr_t)frames[i] != t->crash_rip) ++i;
-      while (++i < n && t->crash_bt_len < SJ_TELEMETRY_MAX_BT)
-        t->crash_bt[t->crash_bt_len++] = (uintptr_t)frames[i];
-    }
-    /* Publish core crash telemetry before optional JIT trace enrichment so
+    sj_capture_win64_bt(t, c, code);
+    /* Publish core crash telemetry before optional module/JIT trace enrichment so
      * crash_rip/regs/bt are never lost if a corrupted heap faults during lookup. */
     MemoryBarrier();
     sj_telem_store_release_u32(&t->crash_recorded, 1u);
+
+    if (code != EXCEPTION_STACK_OVERFLOW) {
+      sj_capture_win64_crash_images(t);
+      MemoryBarrier();
+    }
 
     rkind = sj_telemetry_range_kind(t, t->crash_rip);
     if ((rkind == 0 || rkind == SJ_RANGE_TRACE_MCODE || rkind == SJ_RANGE_ESTUB) &&

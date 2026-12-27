@@ -98,6 +98,7 @@ void build_id(const string &path, DebugImage &image)
                 auto id=hex_bytes(uuid,16);
                 image.debug_id=id.substr(0,8)+"-"+id.substr(8,4)+"-"+id.substr(12,4)+"-"+
                                id.substr(16,4)+"-"+id.substr(20);
+                if (image.debug_file.empty()) image.debug_file=image.code_file;
                 return;
             }
             pos=desc+((size_t(note.n_descsz)+3)&~size_t(3));
@@ -128,6 +129,7 @@ struct LinuxProcess final : Process {
     struct stat identity{};
     LogTail tail;
     bool was_ready = false;
+    string exe_name;
     chrono::steady_clock::time_point next_maps{};
     map<string,DebugImage> images;
     struct Segment { uint64_t lo, hi; string path; };
@@ -146,6 +148,7 @@ struct LinuxProcess final : Process {
         fixture = name=="sj_report_fixture";
 #endif
         if (!fixture && name!="dontstarve_dedicated_server_nullrenderer_x64") return false;
+        exe_name = name.string();
 #ifdef SYS_pidfd_open
         pidfd = int(syscall(SYS_pidfd_open,pid,0));
 #endif
@@ -242,7 +245,27 @@ struct LinuxProcess final : Process {
             if (prev!=images.end() && prev->second.image_addr==img.image_addr) {
                 img.code_id=prev->second.code_id;
                 img.debug_id=prev->second.debug_id;
+                img.debug_file=prev->second.debug_file;
             } else if (img.code_id.empty()) build_id(segment.path,img);
+        }
+        // Retain non-overlapping unloaded shared-library segments so dangling
+        // post-dlclose exec faults still resolve their module + GNU Build ID.
+        for (const auto &old_seg : segments) {
+            if (regions.size() >= 2048) break;
+            if (found.count(old_seg.path)) continue;
+            auto old_it = images.find(old_seg.path);
+            if (old_it == images.end()) continue;
+            bool overlaps = false;
+            for (const auto &cur_seg : regions) {
+                if (cur_seg.lo < old_seg.hi && old_seg.lo < cur_seg.hi) {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if (!overlaps) {
+                found.emplace(old_seg.path, old_it->second);
+                regions.push_back(old_seg);
+            }
         }
         images=move(found);
         segments=move(regions);
@@ -328,7 +351,8 @@ struct LinuxProcess final : Process {
         auto addresses=t.crash_bt;
         if (site.pc && (addresses.empty() || addresses.front()!=site.pc))
             addresses.insert(addresses.begin(),site.pc);
-        set<string> used;
+        set<string> used_files;
+        set<uint64_t> used_addrs;
         for (uint64_t addr:addresses) {
             if (!addr) continue;
             NativeFrame frame;
@@ -345,17 +369,38 @@ struct LinuxProcess final : Process {
                     else if (frame.module=="libstarvejit.so" || frame.module=="libstarvejit_dst.so")
                         frame.region="starvejit";
                     else frame.region="external_module";
-                    if (used.insert(seg.path).second) site.images.push_back(img);
+                    if (used_files.insert(img.code_file).second && used_addrs.insert(img.image_addr).second)
+                        site.images.push_back(img);
                     break;
                 }
             }
-            if (site.frames.empty()) {
+            if ((site.region.empty() || site.region=="unknown") &&
+                !frame.region.empty() && frame.region!="unknown") {
                 site.region=frame.region;
                 site.image=frame.module;
                 site.offset=frame.offset;
                 site.code_range=range;
             }
             site.frames.push_back(move(frame));
+        }
+        // Always include the main executable and StarveJIT shared libraries in
+        // debug_meta.images even when crash_bt only hits JIT mcode or unmapped memory.
+        auto add_essential = [&](const DebugImage &img) {
+            if (img.image_addr && img.image_size && !img.code_file.empty() &&
+                used_files.insert(img.code_file).second && used_addrs.insert(img.image_addr).second)
+                site.images.push_back(img);
+        };
+        for (const auto &[path, img] : images) {
+            if (img.code_file == exe_name ||
+                img.code_file == "dontstarve_dedicated_server_nullrenderer_x64" ||
+                (t.exe_base && img.image_addr == t.exe_base))
+                add_essential(img);
+        }
+        for (const auto &[path, img] : images) {
+            if (img.code_file == "libstarvejit.so" ||
+                img.code_file == "libstarvejit_dst.so" ||
+                (t.self_base && img.image_addr == t.self_base))
+                add_essential(img);
         }
     }
     uint32_t exit_code() const override { return result; }

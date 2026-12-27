@@ -296,7 +296,7 @@ void Diagnostics::finish_trace()
             suppress_console_error = true;
         }
     }
-    if (!suppress_console_error && (collecting || (header_pending && !current.frames.empty()))) {
+    if (!suppress_console_error && (collecting || (header_pending && (!current.frames.empty() || header_wrapped)))) {
         if (!current.frames.empty() || !current.message.empty()) {
             const auto key = current.fingerprint_key();
             if (sent_lua_keys.count(key)) {
@@ -363,7 +363,17 @@ static bool location(string_view &text, Frame &frame, bool traceback,
         size_t len = text[1] == '[' ? 4 : 12;
         frame.file = text.substr(1,len-1);
         text.remove_prefix(len);
-        if (text.substr(0,4) == " in ") return true;
+        if (!text.empty() && text.front() == ':') {
+            auto after = text.substr(1);
+            int ln = 0;
+            auto parsed = from_chars(after.data(), after.data() + after.size(), ln);
+            if (parsed.ec == errc()) {
+                frame.line = ln;
+                text = after.substr(size_t(parsed.ptr - after.data()));
+            }
+            return true;
+        }
+        if (text.empty() || text.front() == ' ' || text.front() == '\t') return true;
     } else if (traceback && text.substr(0,4) == "[C]:") {
         frame.file = "[C]";
         text.remove_prefix(3);
@@ -416,12 +426,50 @@ static bool location(string_view &text, Frame &frame, bool traceback,
     return true;
 }
 
+static bool is_require_continuation_line(string_view body)
+{
+    auto p = body.find_first_not_of(" \t");
+    if (p == string_view::npos || p == 0) return false;
+    auto t = body.substr(p);
+    return t.substr(0, 9) == "no field " ||
+           t.substr(0, 8) == "no file " ||
+           t.substr(0, 10) == "no module ";
+}
+
+static bool parse_traceback_frame(string_view body, Frame &frame);
+
+static bool is_locationless_lua_error_header(string_view s, bool wrapped)
+{
+    if (s.empty()) return false;
+    if (s.substr(0, 8) == "module '" && s.find("' not found:") != string_view::npos)
+        return true;
+    if (s.substr(0, 22) == "error loading module '")
+        return true;
+    if (s.substr(0, 38) == "loop or previous error loading module '")
+        return true;
+    if (s == "C stack overflow" || s == "stack overflow" || s == "not enough memory" ||
+        s == "cannot resume non-suspended coroutine" || s == "cannot resume dead coroutine")
+        return true;
+    if (s.substr(0, 14) == "bad argument #" && s.find(" to '") != string_view::npos)
+        return true;
+    if (s.substr(0, 9) == "calling '" && s.find("' on bad self") != string_view::npos)
+        return true;
+    if (wrapped && s != "nil" && s != "stack traceback:" &&
+        s.substr(0, 26) != "LUA ERROR stack traceback:" &&
+        s.front() != '#' && s.front() != '@') {
+        Frame probe;
+        if (!parse_traceback_frame(s, probe)) return true;
+    }
+    return false;
+}
+
 static bool parse_lua_error_header(string_view body, Frame &frame, string &msg,
                                    bool *from_string = nullptr,
                                    bool *wrapped_error = nullptr)
 {
     if (from_string) *from_string = false;
     if (wrapped_error) *wrapped_error = false;
+    frame = {};
     bool wrapped = false;
     if (body.substr(0, 6) == "ERROR\t") {
         body.remove_prefix(6);
@@ -445,7 +493,21 @@ static bool parse_lua_error_header(string_view body, Frame &frame, string &msg,
         }
     }
     const bool indented = !body.empty() && (body.front() == ' ' || body.front() == '\t');
-    if (!location(body, frame, false, from_string) || body.empty() || body.front() != ':') return false;
+    string_view loc_body = body;
+    if (!location(loc_body, frame, false, from_string) || loc_body.empty() || loc_body.front() != ':') {
+        frame = {};
+        if (from_string) *from_string = false;
+        if (indented && !wrapped) return false;
+        string_view plain = body;
+        while (!plain.empty() && (plain.front() == ' ' || plain.front() == '\t')) plain.remove_prefix(1);
+        while (!plain.empty() && (plain.back() == ' ' || plain.back() == '\t' || plain.back() == '\r'))
+            plain.remove_suffix(1);
+        if (!is_locationless_lua_error_header(plain, wrapped)) return false;
+        msg = string(plain);
+        if (wrapped_error) *wrapped_error = wrapped;
+        return true;
+    }
+    body = loc_body;
     body.remove_prefix(1);
     if (!body.empty() && body.front() == ' ') body.remove_prefix(1);
     while (!body.empty() && (body.back() == ' ' || body.back() == '\t' || body.back() == '\r'))
@@ -490,6 +552,8 @@ static bool parse_traceback_frame(string_view body, Frame &frame)
         desc = trim(desc.substr(9));
         if (desc.size() >= 2 && desc.front() == '\'' && desc.back() == '\'')
             desc = desc.substr(1, desc.size() - 2);
+        else if (desc.size() >= 2 && desc.front() == '\'')
+            desc.erase(0, 1);
     } else if (desc == "main chunk") {
         frame.scope = "main";
         frame.function = "main chunk";
@@ -677,12 +741,13 @@ void Diagnostics::parse(const string &line)
         // Capture an error message printed immediately after "LUA ERROR stack traceback:"
         // before any stack frames, overriding any speculative same-second fallback.
         if (!first_frame_seen && current.frames.empty() && !tbody.empty() &&
-            tbody != "stack traceback:" &&
+            tbody != "stack traceback:" && tbody != "..." &&
+            !is_require_continuation_line(body) &&
             (current.message.empty() || speculative_message)) {
             string msg;
             if (parse_lua_error_header(body, f, msg)) {
                 current.message = move(msg);
-                current.frames.push_back(move(f));
+                if (!f.file.empty()) current.frames.push_back(move(f));
             } else {
                 current.message = tbody;
             }
@@ -700,7 +765,7 @@ void Diagnostics::parse(const string &line)
                 finish_trace();
                 current = {};
                 current.message = move(msg);
-                current.frames.push_back(move(f));
+                if (!f.file.empty()) current.frames.push_back(move(f));
                 header_pending = true;
                 header_stamp.clear();
                 header_from_string = from_str;
@@ -736,15 +801,17 @@ void Diagnostics::parse(const string &line)
             }
             current = {};
             current.message = move(msg);
-            current.frames.push_back(move(f));
+            if (!f.file.empty()) current.frames.push_back(move(f));
             header_pending = true;
             header_stamp.clear();
             header_from_string = from_str;
             header_wrapped = wrapped || (chain_nested && header_wrapped);
             prev_was_lifecycle = false;
         }
-        prev_stamped_body.clear();
-        prev_stamp.clear();
+        if (!is_require_continuation_line(body)) {
+            prev_stamped_body.clear();
+            prev_stamp.clear();
+        }
         return;
     }
 
@@ -775,7 +842,7 @@ void Diagnostics::parse(const string &line)
             }
             current = {};
             current.message = move(msg);
-            current.frames.push_back(move(f));
+            if (!f.file.empty()) current.frames.push_back(move(f));
             header_pending = true;
             header_stamp = stamp;
             header_from_string = from_str;
@@ -785,6 +852,13 @@ void Diagnostics::parse(const string &line)
             prev_was_lifecycle = true;
             return;
         }
+    }
+
+    // Keep an active require() header pending across stamped loader search-path
+    // continuation lines ("[ts]: \tno field ..." / "[ts]: \tno file ...").
+    if (header_pending && header_stamp == stamp && is_require_continuation_line(body)) {
+        prev_was_lifecycle = true;
+        return;
     }
 
     // If a previous stamped line looked like a Lua error header without a following

@@ -141,21 +141,46 @@ int main(int argc, char **argv)
     printf("%u\n",unsigned(pid));
     fflush(stdout);
 #ifdef _WIN32
+    struct StdinTicker {
+        SJSharedTelemetry *page;
+        volatile LONG active;
+        static DWORD WINAPI run(LPVOID param) {
+            auto *self = static_cast<StdinTicker *>(param);
+            while (InterlockedCompareExchange(&self->active, 0, 0) != 0) {
+                Sleep(60);
+                if (InterlockedCompareExchange(&self->active, 0, 0) != 0)
+                    sj_telem_add_fetch_u64(&self->page->tick_count, 1ULL);
+            }
+            return 0;
+        }
+    } ticker{page, 1};
+    HANDLE ticker_thread = nullptr;
     {
         HANDLE in_h = GetStdHandle(STD_INPUT_HANDLE);
-        for (;;) {
-            DWORD avail = 0;
-            if (!PeekNamedPipe(in_h, nullptr, 0, nullptr, &avail, nullptr)) break;
-            if (avail > 0) break;
-            Sleep(60);
-            ++page->tick_count;
+        DWORD avail = 0;
+        if (PeekNamedPipe(in_h, nullptr, 0, nullptr, &avail, nullptr)) {
+            for (;;) {
+                if (!PeekNamedPipe(in_h, nullptr, 0, nullptr, &avail, nullptr) || avail > 0) break;
+                Sleep(60);
+                sj_telem_add_fetch_u64(&page->tick_count, 1ULL);
+            }
+        } else {
+            ticker_thread = CreateThread(nullptr, 0, &StdinTicker::run, &ticker, 0, nullptr);
         }
     }
 #else
     pollfd input{STDIN_FILENO,POLLIN,0};
-    while (poll(&input,1,60)==0) ++page->tick_count;
+    while (poll(&input,1,60)==0) sj_telem_add_fetch_u64(&page->tick_count, 1ULL);
 #endif
-    if (getchar()==EOF) return 4;
+    const int ch = getchar();
+#ifdef _WIN32
+    if (ticker_thread) {
+        InterlockedExchange(&ticker.active, 0);
+        WaitForSingleObject(ticker_thread, 1000);
+        CloseHandle(ticker_thread);
+    }
+#endif
+    if (ch==EOF) return 4;
     if (mode=="startup_cold") {
         page->tick_count=0;
         page->traces_compiled=0;
@@ -198,6 +223,60 @@ int main(int argc, char **argv)
     if (mode=="exit_0409") ExitProcess(0xc0000409u);
     if (mode=="exit_0005") ExitProcess(0xc0000005u);
     if (mode=="exit_hang") ExitProcess(0xcfffffffu);
+    if (mode=="unmapped_exec_a" || mode=="unmapped_exec_b") {
+        no_dump=true;
+        CONTEXT c1{};
+        RtlCaptureContext(&c1);
+        c1.Rip=(mode=="unmapped_exec_a") ? 0x7ffa8d2d47bdULL : 0x7ffa8d2d748bULL;
+        /* Point Rsp at a zeroed slot so no caller module resolves, exercising the
+         * last-resort unmapped RIP fingerprint + essential debug_meta.images path. */
+        uint64_t zero_stack[4]={0,0,0,0};
+        c1.Rsp=reinterpret_cast<DWORD64>(&zero_stack[0]);
+        EXCEPTION_RECORD r1{};
+        r1.ExceptionCode=EXCEPTION_ACCESS_VIOLATION;
+        r1.NumberParameters=2;
+        r1.ExceptionInformation[0]=8;
+        r1.ExceptionInformation[1]=c1.Rip;
+        EXCEPTION_POINTERS ep1{&r1,&c1};
+        sj_observe_exception(&ep1);
+        ExitProcess(EXCEPTION_ACCESS_VIOLATION);
+    }
+    if (mode=="exec_bad_fnptr") {
+        no_dump=true;
+        /* Jump via function-pointer call to a newly reserved (MEM_RESERVE, unmapped)
+         * address so [RSP] holds the real caller return address inside SJReportFixture.exe
+         * and sj_capture_win64_bt unwinds the full caller stack via [RSP] + RtlVirtualUnwind. */
+        void *reserved=VirtualAlloc(nullptr,65536,MEM_RESERVE,PAGE_NOACCESS);
+        uintptr_t bad_pc=reserved ? (reinterpret_cast<uintptr_t>(reserved)+0x47bd) : 0x47bd;
+        auto bad_fn=reinterpret_cast<int(*)()>(bad_pc);
+        return bad_fn();
+    }
+    if (mode=="unloaded_dll_exec") {
+        no_dump=true;
+        const wchar_t *dll_name=_wgetenv(L"SJ_TEST_UNLOAD_DLL");
+        if (!dll_name || !*dll_name) return 8;
+        HMODULE hmod=LoadLibraryW(dll_name);
+        if (!hmod) return 9;
+        uintptr_t base=reinterpret_cast<uintptr_t>(hmod);
+        /* Wait for the ready-transition log append to trigger sample_images(),
+         * then unload the DLL and simulate a dangling post-FreeLibrary exec fault. */
+        Sleep(450);
+        FreeLibrary(hmod);
+        Sleep(100);
+        CONTEXT c1{};
+        RtlCaptureContext(&c1);
+        c1.Rip=base+0x1042;
+        uint64_t zero_stack[4]={0,0,0,0};
+        c1.Rsp=reinterpret_cast<DWORD64>(&zero_stack[0]);
+        EXCEPTION_RECORD r1{};
+        r1.ExceptionCode=EXCEPTION_ACCESS_VIOLATION;
+        r1.NumberParameters=2;
+        r1.ExceptionInformation[0]=8;
+        r1.ExceptionInformation[1]=c1.Rip;
+        EXCEPTION_POINTERS ep1{&r1,&c1};
+        sj_observe_exception(&ep1);
+        ExitProcess(EXCEPTION_ACCESS_VIOLATION);
+    }
     if (mode=="nested_veh") {
         CONTEXT c1{}, c2{};
         RtlCaptureContext(&c1);
@@ -272,6 +351,44 @@ int main(int argc, char **argv)
         page->crash_bt[0]=page->crash_rip;
         page->crash_bt[1]=reinterpret_cast<uintptr_t>(&test_native_caller);
         page->crash_bt_len=2;
+        page->crash_recorded=1;
+    } else if (mode=="jit_only_bt") {
+        page->crash_signal=SIGSEGV;
+        page->crash_rip=0x11000042;
+        page->crash_bt[0]=page->crash_rip;
+        page->crash_bt_len=1;
+        page->crash_recorded=1;
+    } else if (mode=="unmapped_exec_a" || mode=="unmapped_exec_b") {
+        page->crash_signal=SIGSEGV;
+        page->crash_rip=(mode=="unmapped_exec_a") ? 0x7ffa8d2d47bdULL : 0x7ffa8d2d748bULL;
+        page->crash_bt[0]=page->crash_rip;
+        page->crash_bt_len=1;
+        page->crash_recorded=1;
+    } else if (mode=="unmapped_with_caller") {
+        page->crash_signal=SIGSEGV;
+        page->crash_rip=0x7ffa8d2d47bdULL;
+        page->crash_bt[0]=page->crash_rip;
+        page->crash_bt[1]=reinterpret_cast<uintptr_t>(&test_native_caller);
+        page->crash_bt_len=2;
+        page->crash_recorded=1;
+    } else if (mode=="unloaded_so_exec") {
+        const char *so_path=getenv("SJ_TEST_UNLOAD_SO");
+        if (!so_path || !*so_path) return 8;
+        void *h=dlopen(so_path, RTLD_NOW | RTLD_LOCAL);
+        if (!h) return 9;
+        void *sym=dlsym(h, "sj_test_dummy_export");
+        Dl_info dli{};
+        if (!sym || !dladdr(sym, &dli) || !dli.dli_fbase) return 10;
+        uintptr_t fn_pc=reinterpret_cast<uintptr_t>(sym);
+        /* Wait for the background ready-transition log append to trigger
+         * update_maps() while this .so is loaded, then dlclose it. */
+        delay(500);
+        dlclose(h);
+        delay(120);
+        page->crash_signal=SIGSEGV;
+        page->crash_rip=fn_pc;
+        page->crash_bt[0]=page->crash_rip;
+        page->crash_bt_len=1;
         page->crash_recorded=1;
     } else if (mode.rfind("jit",0)==0) {
         unsigned index=unsigned(mode.back()-'0');
