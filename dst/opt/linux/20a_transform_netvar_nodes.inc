@@ -3,6 +3,36 @@
 **         SSE2 Matrix4x4::Inverse
 ** ========================================================================= */
 
+/* Linux C++ internal sub-struct offsets for Opts 22..32 (disassembly-verified
+   @ 0x150420, 0x195e30, 0x1ab910, 0x09a970, 0x099700, 0x2e8aa0, 0x1b0030). */
+#define SJ_L20A_COMP_VSLOT_ON_TRANSFORM   (0x28u / sizeof(void *)) /* cComponent listener vtable +0x28 */
+#define SJ_L20A_GLOGGER_OFF_LOGGER        0x008u /* cGlobalLogger embedded cLogger subobject */
+#define SJ_L20A_NETMGR_LIN_OFF_GAME       0x2d8u /* cNetworkManager::mGame (cGame*) */
+#define SJ_L20A_GAME_LIN_OFF_SIM          0x040u /* cGame::mSimulation (cSimulation*) */
+#define SJ_L20A_ENT_LIN_OFF_PRISTINE      0x1aau /* cEntity::mPristine (uint8_t @ 0x1ab910) */
+#define SJ_L20A_NV_OFF_VTBL               0x000u /* cNetVar vptr */
+#define SJ_L20A_NV_VTBL_OFF_DTOR0         0x000UL /* cNetVar vtable +0x00: complete dtor */
+#define SJ_L20A_NV_VTBL_OFF_DESER         0x018UL /* cNetVar vtable +0x18: Deserialize */
+#define SJ_L20A_NV_RBNODE_ALLOC_SIZE      0x030u /* sizeof(_Rb_tree_node<pair<const uint32_t, cNetVar*>>) */
+#define SJ_L20A_NV_RBNODE_OFF_KEY         0x020u /* SjGccRbNode (32B) + pair.first (uint32_t) */
+#define SJ_L20A_NV_RBNODE_OFF_VAL         0x028u /* SjGccRbNode (32B) + pair.second (cNetVar*) */
+#define SJ_L20A_BT_ALGO_VTBL_OFF_PROCESS  0x010UL /* btCollisionAlgorithm vtable +0x10: processCollision */
+#define SJ_L20A_CNODE_LIN_ALLOC_SIZE      0x0c8u /* sizeof(cNode) = 200B (@ 0x1b00ad) */
+#define SJ_L20A_CNODE_LIN_OFF_HIDDEN      0x008u /* cNode::mHidden (uint8_t) */
+#define SJ_L20A_CNODE_LIN_OFF_LAYER       0x04cu /* cNode::mLayer (uint32_t) */
+#define SJ_L20A_CNODE_LIN_OFF_CHILDREN    0x058u /* cNode::mChildren (SjGccVec: 0x58/0x60/0x68) */
+#define SJ_L20A_CNODE_LIN_OFF_PARENT      0x088u /* cNode::mParent (cNode*) */
+#define SJ_L20A_CNODE_VSLOT_ADD_CHILD     (0x50u / sizeof(void *)) /* cNode vtable +0x50: AddChild */
+#define SJ_L20A_CNODE_VSLOT_REM_CHILD     (0x58u / sizeof(void *)) /* cNode vtable +0x58: RemoveChild */
+#define SJ_L20A_SCENE_LIN_OFF_ROOT_NODE   0x078u /* cScene::mRootNode (cNode*) */
+#define SJ_L20A_NETIDOBJ_OFF_ID           0x008u /* RakNet::NetworkIDObject::networkID (uint64_t) */
+#define SJ_L20A_NETIDOBJ_OFF_NEXT         0x020u /* RakNet::NetworkIDObject::nextInstanceForNetworkIDManager */
+#define SJ_L20A_NETIDOBJ_VSLOT_GET_ID     (0x20u / sizeof(void *)) /* NetworkIDObject vtable +0x20: GetNetworkID */
+#define SJ_L20A_NETIDMGR_OFF_BUCKETS      0x0008u /* RakNet::NetworkIDManager::networkIdHash[1024] */
+#define SJ_L20A_NETIDMGR_OFF_SHARED_ID    0x2008u /* RakNet::NetworkIDManager::sharedNetworkID (uint64_t) */
+#define SJ_L20A_NETIDMGR_OFF_MIN_ID       0x2010u /* RakNet::NetworkIDManager::startingNetworkID (uint64_t) */
+#define SJ_L20A_NETIDMGR_OFF_MAX_ID       0x2018u /* RakNet::NetworkIDManager::endingNetworkID (uint64_t) */
+
 static inline __m128 sj_m2_mul(__m128 a, __m128 b)
 {
   return _mm_add_ps(
@@ -131,22 +161,23 @@ static void sj_transform_update_matrices_hook(void *tr)
   typedef void (*listener_cb_fn)(void *comp);
 
   uint8_t *t = (uint8_t *)tr;
-  float *local_mat = (float *)(t + 0x90);
-  float *local_inv = (float *)(t + 0xd0);
-  float *world_mat = (float *)(t + 0x110);
-  float *world_inv = (float *)(t + 0x150);
+  float *local_mat = SJ_ABI_PTR(float, t, SJ_TR_OFF_LOCAL_MAT);
+  float *local_inv = SJ_ABI_PTR(float, t, SJ_TR_OFF_LOCAL_INV_MAT);
+  float *world_mat = SJ_ABI_PTR(float, t, SJ_TR_OFF_WORLD_MAT);
+  float *world_inv = SJ_ABI_PTR(float, t, SJ_TR_OFF_WORLD_INV_MAT);
   uint8_t *ent;
   uint8_t *parent;
 
-  sj_transform_compute_trs_inv((const float *)(t + 0x38),
-                               (const float *)(t + 0x70),
-                               *(const float *)(t + 0x88),
+  sj_transform_compute_trs_inv(SJ_ABI_CPTR(float, t, SJ_TR_OFF_LOCAL_POS_X),
+                               SJ_ABI_CPTR(float, t, SJ_TR_OFF_SCALE_X),
+                               SJ_ABI_RD(float, t, SJ_TR_OFF_ROTATION),
                                local_mat, local_inv);
 
-  ent = *(uint8_t **)(t + 0x18);
-  parent = *(uint8_t **)(ent + 0x88);
+  ent = (uint8_t *)sj_abi_rd_ptr(t, SJ_TR_OFF_OWNER_ENT);
+  parent = (uint8_t *)sj_abi_rd_ptr(ent, SJ_ENT_OFF_PARENT);
   if (!parent) {
-    memcpy(t + 0x50, t + 0x38, 12);
+    memcpy(SJ_ABI_PTR(float, t, SJ_BT_BP_TR_LIN_OFF_WORLD_POS_X),
+           SJ_ABI_CPTR(float, t, SJ_TR_OFF_LOCAL_POS_X), 12);
     memcpy(world_mat, local_mat, 64);
     memcpy(world_inv, local_inv, 64);
   } else {
@@ -154,40 +185,40 @@ static void sj_transform_update_matrices_hook(void *tr)
     const float *pinv;
     float wpos[3];
     sj_mat4_mul(world_mat, pm, local_mat);
-    parent = *(uint8_t **)((*(uint8_t **)(t + 0x18)) + 0x88);
+    parent = (uint8_t *)sj_abi_rd_ptr(sj_abi_rd_ptr(t, SJ_TR_OFF_OWNER_ENT), SJ_ENT_OFF_PARENT);
     pinv = ((ent_get_mat_fn)(g_opt_pie + DST_OFF_ENT_GET_WORLD_INV_MAT))(parent);
     sj_mat4_mul(world_inv, pinv, local_inv);
     ((mat_mul_vec3_fn)(g_opt_pie + DST_OFF_MAT4_MUL_VEC3))(
         wpos, world_mat, (const float *)(g_opt_pie + DST_OFF_VEC3_ZERO));
-    memcpy(t + 0x50, wpos, 12);
-    ent = *(uint8_t **)(t + 0x18);
+    memcpy(SJ_ABI_PTR(float, t, SJ_BT_BP_TR_LIN_OFF_WORLD_POS_X), wpos, 12);
+    ent = (uint8_t *)sj_abi_rd_ptr(t, SJ_TR_OFF_OWNER_ENT);
   }
 
   ((ent_void_fn)(g_opt_pie + DST_OFF_ENT_UPD_CACHED_POS))(ent);
   {
-    uint8_t *e2 = *(uint8_t **)(t + 0x18);
-    uint8_t *sim = *(uint8_t **)(e2 + 0xc8);
-    void *em = *(void **)(sim + 0xa0);
+    uint8_t *e2 = (uint8_t *)sj_abi_rd_ptr(t, SJ_TR_OFF_OWNER_ENT);
+    uint8_t *sim = (uint8_t *)sj_abi_rd_ptr(e2, SJ_ENT_OFF_SIM);
+    void *em = sj_abi_rd_ptr(sim, SJ_SIM_OFF_ENTITY_MGR);
     ((em_mark_sleep_fn)(g_opt_pie + DST_OFF_EM_MARK_SLEEP_DIRTY))(em, e2);
   }
   {
-    uint8_t *e2 = *(uint8_t **)(t + 0x18);
-    void *sn = *(void **)(e2 + 0xe8);
+    uint8_t *e2 = (uint8_t *)sj_abi_rd_ptr(t, SJ_TR_OFF_OWNER_ENT);
+    void *sn = sj_abi_rd_ptr(e2, SJ_ENT_OFF_SCENE_NODE);
     if (sn) {
       ((scenenode_set_mat_fn)(g_opt_pie + DST_OFF_SCENENODE_SET_MAT))(sn, local_mat);
-      e2 = *(uint8_t **)(t + 0x18);
+      e2 = (uint8_t *)sj_abi_rd_ptr(t, SJ_TR_OFF_OWNER_ENT);
     }
     /* Recursively update child entities (0x150921..0x15095b). */
     {
-      uint8_t **it = *(uint8_t ***)(e2 + 0x70);
-      while (it != *(uint8_t ***)(e2 + 0x78)) {
+      uint8_t **it = (uint8_t **)sj_abi_rd_ptr(e2, SJ_ENT_OFF_CHILDREN_BEGIN);
+      while (it != (uint8_t **)sj_abi_rd_ptr(e2, SJ_ENT_OFF_CHILDREN_END)) {
         uint8_t *child = *it;
-        uint8_t *ct = *(uint8_t **)(child + 0x1c0);
+        uint8_t *ct = (uint8_t *)sj_abi_rd_ptr(child, SJ_ENT_OFF_TRANSFORM_COMP);
         if (ct) {
-          uint8_t *f = *(uint8_t **)(ct + 0x30);
-          if (!f || *(void **)(f + 0x50) == NULL) {
+          uint8_t *f = (uint8_t *)sj_abi_rd_ptr(ct, SJ_TR_OFF_FOLLOWER_COMP);
+          if (!f || sj_abi_rd_ptr(f, SJ_FOLLOWER_OFF_TARGET_ENT) == NULL) {
             sj_transform_update_matrices_hook(ct);
-            e2 = *(uint8_t **)(t + 0x18);
+            e2 = (uint8_t *)sj_abi_rd_ptr(t, SJ_TR_OFF_OWNER_ENT);
           }
         }
         it++;
@@ -195,14 +226,15 @@ static void sj_transform_update_matrices_hook(void *tr)
     }
     /* Notify sleeping follower components (0x15095d..0x1509ad). */
     {
-      uint8_t **it = *(uint8_t ***)(e2 + 0xb0);
-      while (it != *(uint8_t ***)(e2 + 0xb8)) {
+      uint8_t **it = (uint8_t **)sj_abi_rd_ptr(e2, SJ_BT_BP_ENT_LIN_OFF_FOLLOWERS_BEGIN);
+      while (it != (uint8_t **)sj_abi_rd_ptr(e2, SJ_BT_BP_ENT_LIN_OFF_FOLLOWERS_END)) {
         uint8_t *comp = *it;
-        uint8_t *ce = *(uint8_t **)(comp + 0x18);
-        if (ce && ce[0x1ac] != 0 && ce[0x1f4] == 0) {
+        uint8_t *ce = (uint8_t *)sj_abi_rd_ptr(comp, SJ_FOLLOWER_OFF_OWNER_ENT);
+        if (ce && SJ_ABI_RD(uint8_t, ce, SJ_ENT_OFF_SLEEPING) != 0 &&
+            SJ_ABI_RD(uint8_t, ce, SJ_ENT_OFF_RETIRED) == 0) {
           void *const *vtbl = *(void *const *const *)comp;
-          ((listener_cb_fn)vtbl[0x28 / sizeof(void *)])(comp);
-          e2 = *(uint8_t **)(t + 0x18);
+          ((listener_cb_fn)vtbl[SJ_L20A_COMP_VSLOT_ON_TRANSFORM])(comp);
+          e2 = (uint8_t *)sj_abi_rd_ptr(t, SJ_TR_OFF_OWNER_ENT);
         }
         it++;
       }
@@ -242,13 +274,13 @@ static void sj_em_attach_comp_hook(void *mgr, void *ent, void *comp)
 {
   typedef void *(*op_new_fn)(size_t sz);
   if (ent != NULL) {
-    uint8_t *e = (uint8_t *)ent;
-    if (*(void **)(e + 0xd0) == NULL) {
-      uint8_t *buf = (uint8_t *)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(64u);
+    SjGccVec *comps = SJ_ABI_PTR(SjGccVec, ent, SJ_ENT_OFF_COMPS_BEGIN);
+    if (comps->begin == NULL) {
+      void **buf = (void **)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(64u);
       if (buf) {
-        *(uint8_t **)(e + 0xd0) = buf;
-        *(uint8_t **)(e + 0xd8) = buf;
-        *(uint8_t **)(e + 0xe0) = buf + 64u;
+        comps->begin = buf;
+        comps->end   = buf;
+        comps->cap   = buf + (64u / sizeof(void *));
       }
     }
   }
@@ -280,6 +312,24 @@ static int install_opt_comp_reserve(void)
 typedef void (*netvar_ctor_fn)(void *nv, lua_State *L);
 static netvar_ctor_fn g_orig_netvar_ctor = NULL;
 
+static inline void *sj_nm_to_entity_mgr_lin(const uint8_t *nm)
+{
+  const uint8_t *game = nm ? (const uint8_t *)sj_abi_rd_ptr(nm, SJ_L20A_NETMGR_LIN_OFF_GAME) : NULL;
+  const uint8_t *sim = game ? (const uint8_t *)sj_abi_rd_ptr(game, SJ_L20A_GAME_LIN_OFF_SIM) : NULL;
+  return sim ? sj_abi_rd_ptr(sim, SJ_SIM_OFF_ENTITY_MGR) : NULL;
+}
+
+static inline void sj_nv_init_base_lin(uint8_t *nv)
+{
+  SjGccSsoStr *evs = SJ_ABI_PTR(SjGccSsoStr, nv, SJ_NETVAR_OFF_EVENT_STR);
+  sj_abi_wr_ptr(nv, SJ_L20A_NV_OFF_VTBL, (void *)(g_opt_pie + DST_OFF_NETVAR_BASE_VTBL));
+  SJ_ABI_WR(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS, 0u);
+  evs->data = evs->u.local_buf;
+  evs->len = 0u;
+  evs->u.local_buf[0] = '\0';
+  sj_abi_wr_ptr(nv, SJ_NETVAR_OFF_OWNER_ENT, NULL);
+}
+
 #if SJ_DST_CONTRACT_LINUX_REG_NV_RETURNS_BOOL
 /* Match cNetVar::cNetVar duplicate network-variable diagnostic when
    cEntity::RegisterNetVar returns false (0): luaL_where(L, 1) + cLogger::Log. */
@@ -293,11 +343,11 @@ static void sj_nv_log_dup_768513(lua_State *L, const uint8_t *ent, const char *n
   where = lua_tolstring(L, -1, NULL);
   if (glog) {
     ((clogger_log_fn)(g_opt_pie + DST_OFF_CLOGGER_LOG))(
-        glog + 8, 2, 1,
+        SJ_ABI_PTR(uint8_t, glog, SJ_L20A_GLOGGER_OFF_LOGGER), 2, 1,
         (const char *)(g_opt_pie + DST_OFF_STR_DUP_NETVAR_FMT),
         name ? name : "",
-        *(const char *const *)(ent + 0x30),
-        *(const uint32_t *)(ent + 0x8),
+        sj_dst_sso_cstr(SJ_ABI_CPTR(SjDstSsoStr, ent, SJ_ENT_OFF_PREFAB_STR)),
+        SJ_ABI_RD(uint32_t, ent, SJ_ENT_OFF_GUID),
         where ? where : "");
   }
   lua_settop(L, -2);
@@ -324,24 +374,12 @@ static void sj_netvar_ctor_impl(void *nv_ptr, lua_State *L,
   }
 
   /* Match cNetVar::cNetVar (0x195e37..0x195e59) base initialization. */
-  *(void **)(nv + 0x00)    = (void *)(g_opt_pie + DST_OFF_NETVAR_BASE_VTBL);
-  nv[0x08]                 = 0u;
-  *(uint8_t **)(nv + 0x10) = nv + 0x20;
-  *(uint64_t *)(nv + 0x18) = 0ULL;
-  nv[0x20]                 = 0u;
-  *(void **)(nv + 0x30)    = NULL;
+  sj_nv_init_base_lin(nv);
 
   {
     uint32_t guid = (uint32_t)lua_tointeger(L, arg_base);
-    uint8_t *nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
-    uint8_t *ent = NULL;
-    if (nm) {
-      uint8_t *p1 = *(uint8_t **)(nm + 0x2d8);
-      uint8_t *p2 = p1 ? *(uint8_t **)(p1 + 0x40) : NULL;
-      void *em = p2 ? *(void **)(p2 + 0xa0) : NULL;
-      if (em)
-        ent = (uint8_t *)sj_get_entity_by_guid(em, guid);
-    }
+    void *em = sj_nm_to_entity_mgr_lin(*(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR));
+    uint8_t *ent = em ? (uint8_t *)sj_get_entity_by_guid(em, guid) : NULL;
     if (ent) {
       size_t nlen = 0;
       const char *name = lua_tolstring(L, arg_base + 1, &nlen);
@@ -362,8 +400,8 @@ static void sj_netvar_ctor_impl(void *nv_ptr, lua_State *L,
       else
         ((ent_reg_nv_fn)(g_opt_pie + DST_OFF_ENT_REGISTER_NV))(ent, h, nv);
 #endif
-      if (*(void **)(ent + 0x1b8) != NULL)
-        *(void **)(nv + 0x30) = ent;
+      if (sj_abi_rd_ptr(ent, SJ_ENT_OFF_NET_COMP) != NULL)
+        sj_abi_wr_ptr(nv, SJ_NETVAR_OFF_OWNER_ENT, ent);
     }
   }
 
@@ -373,13 +411,14 @@ static void sj_netvar_ctor_impl(void *nv_ptr, lua_State *L,
     size_t evlen = 0;
     const char *ev = lua_tolstring(L, arg_base + 2, &evlen);
     if (ev && evlen > 0) {
+      SjGccSsoStr *evs = SJ_ABI_PTR(SjGccSsoStr, nv, SJ_NETVAR_OFF_EVENT_STR);
       if (evlen <= 15u) {
         /* libstdc++ CXX11 SSO inline buffer: zero strlen@plt / _M_replace@plt. */
-        memcpy(nv + 0x20, ev, evlen + 1u);
-        *(uint64_t *)(nv + 0x18) = (uint64_t)evlen;
+        memcpy(evs->u.local_buf, ev, evlen + 1u);
+        evs->len = evlen;
       } else {
         ((str_m_replace_fn)(g_opt_pie + DST_OFF_STR_M_REPLACE))(
-            nv + 0x10, 0u, 0u, ev, evlen);
+            evs, 0u, 0u, ev, evlen);
       }
     }
   }
@@ -595,51 +634,43 @@ static void sj_nv_free_storage(uint8_t *nv)
   ((op_del_fn)(g_opt_pie + DST_OFF_OP_DELETE))(nv);
 }
 
-static void sj_nv_dtor1_simple(void *nv_ptr)
+static inline void sj_nv_destroy_evstr_lin(uint8_t *nv)
 {
   typedef void (*op_del_fn)(void *p);
-  uint8_t *nv = (uint8_t *)nv_ptr;
-  uint8_t *evp;
-  *(uintptr_t *)(nv + 0x00) = g_opt_pie + DST_OFF_NETVAR_BASE_VTBL;
   if (!g_slab_nv_evstr_active || !sj_nv_evstr_free_if_slab_r28(nv, &g_slab_nv_evstr64)) {
-    evp = *(uint8_t **)(nv + 0x10);
-    if (evp != nv + 0x20)
-      ((op_del_fn)(g_opt_pie + DST_OFF_OP_DELETE))(evp);
+    SjGccSsoStr *evs = SJ_ABI_PTR(SjGccSsoStr, nv, SJ_NETVAR_OFF_EVENT_STR);
+    if (evs->data != evs->u.local_buf)
+      ((op_del_fn)(g_opt_pie + DST_OFF_OP_DELETE))(evs->data);
   }
+}
+
+static void sj_nv_dtor1_simple(void *nv_ptr)
+{
+  uint8_t *nv = (uint8_t *)nv_ptr;
+  SJ_ABI_WR(uintptr_t, nv, SJ_L20A_NV_OFF_VTBL, g_opt_pie + DST_OFF_NETVAR_BASE_VTBL);
+  sj_nv_destroy_evstr_lin(nv);
   sj_nv_free_storage(nv);
 }
 
 static void sj_nv_dtor1_string(void *nv_ptr)
 {
-  typedef void (*op_del_fn)(void *p);
   typedef void (*rakstr_dtor_fn)(void *rs);
   uint8_t *nv = (uint8_t *)nv_ptr;
-  uint8_t *evp;
-  *(uintptr_t *)(nv + 0x00) = g_opt_pie + DST_OFF_NV_VTBL_STRING;
-  ((rakstr_dtor_fn)(g_opt_pie + DST_OFF_RAKSTR_DTOR))(nv + 0x38);
-  *(uintptr_t *)(nv + 0x00) = g_opt_pie + DST_OFF_NETVAR_BASE_VTBL;
-  if (!g_slab_nv_evstr_active || !sj_nv_evstr_free_if_slab_r28(nv, &g_slab_nv_evstr64)) {
-    evp = *(uint8_t **)(nv + 0x10);
-    if (evp != nv + 0x20)
-      ((op_del_fn)(g_opt_pie + DST_OFF_OP_DELETE))(evp);
-  }
+  SJ_ABI_WR(uintptr_t, nv, SJ_L20A_NV_OFF_VTBL, g_opt_pie + DST_OFF_NV_VTBL_STRING);
+  ((rakstr_dtor_fn)(g_opt_pie + DST_OFF_RAKSTR_DTOR))(SJ_ABI_PTR(uint8_t, nv, SJ_NETVAR_OFF_VAL));
+  SJ_ABI_WR(uintptr_t, nv, SJ_L20A_NV_OFF_VTBL, g_opt_pie + DST_OFF_NETVAR_BASE_VTBL);
+  sj_nv_destroy_evstr_lin(nv);
   sj_nv_free_storage(nv);
 }
 
 static void sj_nv_dtor1_array(void *nv_ptr)
 {
-  typedef void (*op_del_fn)(void *p);
   uint8_t *nv = (uint8_t *)nv_ptr;
-  void *buf = *(void **)(nv + 0x40);
-  uint8_t *evp;
+  void *buf = sj_abi_rd_ptr(nv, SJ_NETVAR_OFF_USHORTARRAY_BEGIN);
   if (buf)
     sj_nv_u16vec_free_buf(buf);
-  *(uintptr_t *)(nv + 0x00) = g_opt_pie + DST_OFF_NETVAR_BASE_VTBL;
-  if (!g_slab_nv_evstr_active || !sj_nv_evstr_free_if_slab_r28(nv, &g_slab_nv_evstr64)) {
-    evp = *(uint8_t **)(nv + 0x10);
-    if (evp != nv + 0x20)
-      ((op_del_fn)(g_opt_pie + DST_OFF_OP_DELETE))(evp);
-  }
+  SJ_ABI_WR(uintptr_t, nv, SJ_L20A_NV_OFF_VTBL, g_opt_pie + DST_OFF_NETVAR_BASE_VTBL);
+  sj_nv_destroy_evstr_lin(nv);
   sj_nv_free_storage(nv);
 }
 
@@ -672,17 +703,58 @@ static int sj_nv_get_mt_ref(lua_State *L, int idx, uintptr_t cn_rva)
   return g_nv_mt_refs[idx];
 }
 
+static inline void sj_nv_init_subtype_lin(uint8_t *nv, const SjNvCtorSpec *sp)
+{
+  typedef void (*rakstr_ctor_fn)(void *rs);
+  SJ_ABI_WR(uintptr_t, nv, SJ_L20A_NV_OFF_VTBL, g_opt_pie + sp->vtbl_rva);
+  switch (sp->init_kind) {
+  case SJ_NVI_ZERO_U8:  SJ_ABI_WR(uint8_t,  nv, SJ_NETVAR_OFF_VAL, 0u); break;
+  case SJ_NVI_ZERO_U16: SJ_ABI_WR(uint16_t, nv, SJ_NETVAR_OFF_VAL, 0u); break;
+  case SJ_NVI_ZERO_U32: SJ_ABI_WR(uint32_t, nv, SJ_NETVAR_OFF_VAL, 0u); break;
+  case SJ_NVI_HASH: {
+    SjDstHashedString *hs = SJ_ABI_PTR(SjDstHashedString, nv, SJ_NETVAR_OFF_VAL);
+    hs->hash = 0u;
+    hs->pad04 = 0u;
+    hs->str = (const char *)sj_abi_rd_ptr((const void *)(g_opt_pie + DST_OFF_DB_EMPTY_STR_PTR), 0u);
+    break;
+  }
+  case SJ_NVI_STRING:
+    ((rakstr_ctor_fn)(g_opt_pie + DST_OFF_RAKSTR_CTOR))(SJ_ABI_PTR(uint8_t, nv, SJ_NETVAR_OFF_VAL));
+    break;
+  case SJ_NVI_ENTITY:
+    SJ_ABI_WR(uint64_t, nv, SJ_NETVAR_OFF_VAL, UINT64_MAX);
+    break;
+  case SJ_NVI_ARRAY_U8:
+    SJ_ABI_WR(uint8_t, nv, SJ_NETVAR_OFF_VAL, 0u);
+    memset(SJ_ABI_PTR(SjGccVec, nv, SJ_NETVAR_OFF_USHORTARRAY_BEGIN), 0, sizeof(SjGccVec));
+    break;
+  case SJ_NVI_ARRAY_U16:
+    SJ_ABI_WR(uint16_t, nv, SJ_NETVAR_OFF_VAL, 0u);
+    memset(SJ_ABI_PTR(SjGccVec, nv, SJ_NETVAR_OFF_USHORTARRAY_BEGIN), 0, sizeof(SjGccVec));
+    break;
+  }
+}
+
+static inline void sj_nv_fill_luna_ud_lin(uint8_t *ud, void *nv, const SjNvCtorSpec *sp)
+{
+  SjLunaUserdata *lud = (SjLunaUserdata *)ud;
+  uint32_t cnt = *(uint32_t *)(g_opt_pie + sp->cnt_rva) + 1u;
+  lud->obj = nv;
+  lud->class_tag = (const char *const *)(g_opt_pie + sp->cn_rva);
+  lud->gc_collect = 1u;
+  lud->alloc_seq = cnt;
+  *(uint32_t *)(g_opt_pie + sp->cnt_rva) = cnt;
+}
+
 static int sj_nv_ctor_lua_fast(lua_State *L, int idx)
 {
   typedef void *(*op_new_fn)(size_t sz);
-  typedef void (*rakstr_ctor_fn)(void *rs);
   typedef void (*str_m_replace_fn)(void *str_obj, size_t pos, size_t len1,
                                    const char *s, size_t len2);
   const SjNvCtorSpec *sp = &k_nv_ctor_specs[idx];
   int mt_ref;
   int top;
   uint8_t *nv, *ud;
-  uint32_t cnt;
 
   /* Opt 61A-3: Zero-Lua-API TValue stack fast path on Cold Spawn / Tier-1 MJIT. */
   if (g_opt_spawn_r18 && g_orig_netvar_ctor && g_opt_spawn_c_direct) {
@@ -697,7 +769,8 @@ static int sj_nv_ctor_lua_fast(lua_State *L, int idx)
         const char *ev = NULL;
         size_t evlen = 0;
         uint32_t guid = (uint32_t)(int64_t)guid_d;
-        uint8_t *nm, *ent = NULL;
+        void *em;
+        uint8_t *ent = NULL;
 
         if (top >= 4 && tvisstr(&base[3])) {
           GCstr *es = strV(&base[3]);
@@ -720,21 +793,11 @@ static int sj_nv_ctor_lua_fast(lua_State *L, int idx)
             return luaL_error(L, "out of memory");
         }
 
-        *(void **)(nv + 0x00)    = (void *)(g_opt_pie + DST_OFF_NETVAR_BASE_VTBL);
-        nv[0x08]                 = 0u;
-        *(uint8_t **)(nv + 0x10) = nv + 0x20;
-        *(uint64_t *)(nv + 0x18) = 0ULL;
-        nv[0x20]                 = 0u;
-        *(void **)(nv + 0x30)    = NULL;
+        sj_nv_init_base_lin(nv);
 
-        nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
-        if (nm) {
-          uint8_t *p1 = *(uint8_t **)(nm + 0x2d8);
-          uint8_t *p2 = p1 ? *(uint8_t **)(p1 + 0x40) : NULL;
-          void *em = p2 ? *(void **)(p2 + 0xa0) : NULL;
-          if (em)
-            ent = (uint8_t *)sj_get_entity_by_guid(em, guid);
-        }
+        em = sj_nm_to_entity_mgr_lin(*(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR));
+        if (em)
+          ent = (uint8_t *)sj_get_entity_by_guid(em, guid);
         if (ent) {
           uint32_t h = g_opt_nv_lua_set_fast
               ? sj_nv_hash_gcstr_fast(ns)
@@ -755,17 +818,18 @@ static int sj_nv_ctor_lua_fast(lua_State *L, int idx)
           else
             ((ent_reg_nv_fn)(g_opt_pie + DST_OFF_ENT_REGISTER_NV))(ent, h, nv);
 #endif
-          if (*(void **)(ent + 0x1b8) != NULL)
-            *(void **)(nv + 0x30) = ent;
+          if (sj_abi_rd_ptr(ent, SJ_ENT_OFF_NET_COMP) != NULL)
+            sj_abi_wr_ptr(nv, SJ_NETVAR_OFF_OWNER_ENT, ent);
         }
         if (ev && evlen > 0) {
+          SjGccSsoStr *evs = SJ_ABI_PTR(SjGccSsoStr, nv, SJ_NETVAR_OFF_EVENT_STR);
           if (evlen <= 15u) {
-            memcpy(nv + 0x20, ev, evlen + 1u);
-            *(uint64_t *)(nv + 0x18) = (uint64_t)evlen;
+            memcpy(evs->u.local_buf, ev, evlen + 1u);
+            evs->len = evlen;
           } else if (!(g_opt_nv_evstr_slab_r28 && g_slab_nv_evstr_active && evlen <= 63u &&
                        sj_nv_evstr_write_long_r28(nv, &g_slab_nv_evstr64, ev, evlen))) {
             ((str_m_replace_fn)(g_opt_pie + DST_OFF_STR_M_REPLACE))(
-                nv + 0x10, 0u, 0u, ev, evlen);
+                evs, 0u, 0u, ev, evlen);
           }
         }
         goto nv_init_subtype;
@@ -809,62 +873,18 @@ static int sj_nv_ctor_lua_fast(lua_State *L, int idx)
 
 nv_init_subtype:
   /* Subtype vtable + payload initialization (exact match to 0x195f30..0x196ca0). */
-  *(uintptr_t *)(nv + 0x00) = g_opt_pie + sp->vtbl_rva;
-  switch (sp->init_kind) {
-  case SJ_NVI_ZERO_U8:
-    nv[0x38] = 0u;
-    break;
-  case SJ_NVI_ZERO_U16:
-    *(uint16_t *)(nv + 0x38) = 0u;
-    break;
-  case SJ_NVI_ZERO_U32:
-    *(uint32_t *)(nv + 0x38) = 0u;
-    break;
-  case SJ_NVI_HASH:
-    *(uint32_t *)(nv + 0x38) = 0u;
-    *(uint32_t *)(nv + 0x3c) = 0u;
-    *(void **)(nv + 0x40) = *(void *const *)(g_opt_pie + DST_OFF_DB_EMPTY_STR_PTR);
-    break;
-  case SJ_NVI_STRING:
-    ((rakstr_ctor_fn)(g_opt_pie + DST_OFF_RAKSTR_CTOR))(nv + 0x38);
-    break;
-  case SJ_NVI_ENTITY:
-    *(uint64_t *)(nv + 0x38) = UINT64_MAX;
-    break;
-  case SJ_NVI_ARRAY_U8:
-    nv[0x38] = 0u;
-    *(uint64_t *)(nv + 0x40) = 0ULL;
-    *(uint64_t *)(nv + 0x48) = 0ULL;
-    *(uint64_t *)(nv + 0x50) = 0ULL;
-    break;
-  case SJ_NVI_ARRAY_U16:
-    *(uint16_t *)(nv + 0x38) = 0u;
-    *(uint64_t *)(nv + 0x40) = 0ULL;
-    *(uint64_t *)(nv + 0x48) = 0ULL;
-    *(uint64_t *)(nv + 0x50) = 0ULL;
-    break;
-  }
+  sj_nv_init_subtype_lin(nv, sp);
 
   /* Construct 24B Luna userdata with O(1) cached metatable ref. */
 #ifdef STARVEJIT_HAS_UDATA_HELPERS
-  ud = (uint8_t *)starvejit_newuserdata_mt_push(L, 0x18u, mt_ref);
+  ud = (uint8_t *)starvejit_newuserdata_mt_push(L, sizeof(SjLunaUserdata), mt_ref);
   if (ud) {
-    *(void **)(ud + 0x00) = nv;
-    *(void **)(ud + 0x08) = (void *)(g_opt_pie + sp->cn_rva);
-    ud[0x10] = 1u;
-    cnt = *(uint32_t *)(g_opt_pie + sp->cnt_rva) + 1u;
-    *(uint32_t *)(ud + 0x14) = cnt;
-    *(uint32_t *)(g_opt_pie + sp->cnt_rva) = cnt;
+    sj_nv_fill_luna_ud_lin(ud, nv, sp);
     return 1;
   }
 #endif
-  ud = (uint8_t *)lua_newuserdata(L, 0x18u);
-  *(void **)(ud + 0x00) = nv;
-  *(void **)(ud + 0x08) = (void *)(g_opt_pie + sp->cn_rva);
-  ud[0x10] = 1u;
-  cnt = *(uint32_t *)(g_opt_pie + sp->cnt_rva) + 1u;
-  *(uint32_t *)(ud + 0x14) = cnt;
-  *(uint32_t *)(g_opt_pie + sp->cnt_rva) = cnt;
+  ud = (uint8_t *)lua_newuserdata(L, sizeof(SjLunaUserdata));
+  sj_nv_fill_luna_ud_lin(ud, nv, sp);
   lua_rawgeti(L, LUA_REGISTRYINDEX, mt_ref);
   lua_setmetatable(L, -2);
   return 1;
@@ -881,12 +901,12 @@ static void *sj_dir_nv_ctor_common(lua_State *L, double guid_d,
   typedef void (*op_del_fn)(void *p);
   typedef void (*str_m_replace_fn)(void *str_obj, size_t pos, size_t len1,
                                    const char *s, size_t len2);
-  typedef void (*rakstr_ctor_fn)(void *rs);
 
   const SjNvCtorSpec *sp = &k_nv_ctor_specs[idx];
   int mt_ref;
-  uint32_t guid, h = 0u, cnt;
-  uint8_t *nm, *ent = NULL, *nv = NULL, *rbnode = NULL, *ud_pay = NULL;
+  uint32_t guid, h = 0u;
+  void *em;
+  uint8_t *ent = NULL, *nv = NULL, *rbnode = NULL, *ud_pay = NULL;
   void *rb_parent = NULL, *ud_gc = NULL;
   int ins_left = 1, dup = 0;
 
@@ -903,19 +923,14 @@ static void *sj_dir_nv_ctor_common(lua_State *L, double guid_d,
   guid = (uint32_t)(int64_t)guid_d;
 
   /* Look up entity and verify non-duplicate hash BEFORE allocating anything. */
-  nm = *(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR);
-  if (nm) {
-    uint8_t *p1 = *(uint8_t **)(nm + 0x2d8);
-    uint8_t *p2 = p1 ? *(uint8_t **)(p1 + 0x40) : NULL;
-    void *em = p2 ? *(void **)(p2 + 0xa0) : NULL;
-    if (em) {
-      if (g_opt_nv_evstr_slab_r28 && g_opt_netvar_slab_db && g_opt_ent_dtor_hooked &&
-          em == g_guid_mru_mgr && guid == g_guid_mru_guid && g_guid_mru_ent &&
-          *(const uint32_t *)((const uint8_t *)g_guid_mru_ent + 0x8) == guid) {
-        ent = (uint8_t *)g_guid_mru_ent;
-      } else {
-        ent = (uint8_t *)sj_get_entity_by_guid(em, guid);
-      }
+  em = sj_nm_to_entity_mgr_lin(*(uint8_t **)(g_opt_pie + DST_OFF_NM_GLOBAL_PTR));
+  if (em) {
+    if (g_opt_nv_evstr_slab_r28 && g_opt_netvar_slab_db && g_opt_ent_dtor_hooked &&
+        em == g_guid_mru_mgr && guid == g_guid_mru_guid && g_guid_mru_ent &&
+        SJ_ABI_RD(uint32_t, g_guid_mru_ent, SJ_ENT_OFF_GUID) == guid) {
+      ent = (uint8_t *)g_guid_mru_ent;
+    } else {
+      ent = (uint8_t *)sj_get_entity_by_guid(em, guid);
     }
   }
   if (ent) {
@@ -927,7 +942,8 @@ static void *sj_dir_nv_ctor_common(lua_State *L, double guid_d,
       size_t nlen = strlen(name);
       h = sj_nv_hash_cached(g_nv_hash_cache, name, nlen);
     }
-    rb_parent = sj_rbtree_find_insert_pos(ent + 0x180, h, &ins_left, &dup);
+    rb_parent = sj_rbtree_find_insert_pos(
+        SJ_ABI_PTR(uint8_t, ent, SJ_ENT_OFF_NETVARS_TREE), h, &ins_left, &dup);
     if (dup)
       return NULL; /* Fall back cleanly to duplicate warning path. */
   }
@@ -941,14 +957,14 @@ static void *sj_dir_nv_ctor_common(lua_State *L, double guid_d,
     if (g_slab_rbnode_active)
       rbnode = (uint8_t *)sj_slab_alloc(&g_slab_rbnode);
     if (!rbnode)
-      rbnode = (uint8_t *)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(0x30u);
+      rbnode = (uint8_t *)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(SJ_L20A_NV_RBNODE_ALLOC_SIZE);
     if (!rbnode) {
       sj_nv_free_storage(nv);
       return NULL;
     }
   }
 
-  ud_gc = starvejit_newuserdata_mt_nothrow(L, 0x18u, mt_ref, (void **)&ud_pay);
+  ud_gc = starvejit_newuserdata_mt_nothrow(L, sizeof(SjLunaUserdata), mt_ref, (void **)&ud_pay);
   if (!ud_gc || !ud_pay) {
     if (rbnode) {
       if (!g_slab_rbnode_active || !sj_slab_free(&g_slab_rbnode, rbnode))
@@ -959,84 +975,41 @@ static void *sj_dir_nv_ctor_common(lua_State *L, double guid_d,
   }
 
   /* From here onward, initialization is 100% infallible! */
-  *(void **)(nv + 0x00)    = (void *)(g_opt_pie + DST_OFF_NETVAR_BASE_VTBL);
-  nv[0x08]                 = 0u;
-  *(uint8_t **)(nv + 0x10) = nv + 0x20;
-  *(uint64_t *)(nv + 0x18) = 0ULL;
-  nv[0x20]                 = 0u;
-  *(void **)(nv + 0x30)    = NULL;
+  sj_nv_init_base_lin(nv);
 
   if (ent) {
-    *(uint32_t *)(rbnode + 0x20) = h;
-    *(void **)(rbnode + 0x28)    = nv;
-    sj_rbtree_insert_and_rebalance(ins_left ? 1 : 0, rbnode, rb_parent, ent + 0x180);
-    *(uint64_t *)(ent + 0x1a0) += 1u;
-    if (!g_opt_nv_spawn_r27 || ent[0x1aa] != 0u) {
+    SjGccRbTreeHeader *tree = SJ_ABI_PTR(SjGccRbTreeHeader, ent, SJ_ENT_OFF_NETVARS_TREE);
+    SJ_ABI_WR(uint32_t, rbnode, SJ_L20A_NV_RBNODE_OFF_KEY, h);
+    sj_abi_wr_ptr(rbnode, SJ_L20A_NV_RBNODE_OFF_VAL, nv);
+    sj_rbtree_insert_and_rebalance(ins_left ? 1 : 0, rbnode, rb_parent, tree);
+    tree->node_count += 1u;
+    if (!g_opt_nv_spawn_r27 || SJ_ABI_RD(uint8_t, ent, SJ_L20A_ENT_LIN_OFF_PRISTINE) != 0u) {
       SjEntNetCache *c = sj_ent_cache_get(ent, 0);
       if (c) sj_ent_cache_on_register_nv(c);
     }
-    if (*(void **)(ent + 0x1b8) != NULL)
-      *(void **)(nv + 0x30) = ent;
+    if (sj_abi_rd_ptr(ent, SJ_ENT_OFF_NET_COMP) != NULL)
+      sj_abi_wr_ptr(nv, SJ_NETVAR_OFF_OWNER_ENT, ent);
   }
 
   if (ev && ev[0] != '\0') {
+    SjGccSsoStr *evs = SJ_ABI_PTR(SjGccSsoStr, nv, SJ_NETVAR_OFF_EVENT_STR);
     size_t evlen = g_opt_opt75a_r34
         ? (size_t)(((const GCstr *)ev - 1)->len)
         : (g_opt_nv_evstr_slab_r28
            ? sj_cstr_len_cached_r28(g_cstr_hash_cache, ev)
            : strlen(ev));
     if (evlen <= 15u) {
-      memcpy(nv + 0x20, ev, evlen + 1u);
-      *(uint64_t *)(nv + 0x18) = (uint64_t)evlen;
+      memcpy(evs->u.local_buf, ev, evlen + 1u);
+      evs->len = evlen;
     } else if (!(g_opt_nv_evstr_slab_r28 && g_slab_nv_evstr_active && evlen <= 63u &&
                  sj_nv_evstr_write_long_r28(nv, &g_slab_nv_evstr64, ev, evlen))) {
       ((str_m_replace_fn)(g_opt_pie + DST_OFF_STR_M_REPLACE))(
-          nv + 0x10, 0u, 0u, ev, evlen);
+          evs, 0u, 0u, ev, evlen);
     }
   }
 
-  *(uintptr_t *)(nv + 0x00) = g_opt_pie + sp->vtbl_rva;
-  switch (sp->init_kind) {
-  case SJ_NVI_ZERO_U8:
-    nv[0x38] = 0u;
-    break;
-  case SJ_NVI_ZERO_U16:
-    *(uint16_t *)(nv + 0x38) = 0u;
-    break;
-  case SJ_NVI_ZERO_U32:
-    *(uint32_t *)(nv + 0x38) = 0u;
-    break;
-  case SJ_NVI_HASH:
-    *(uint32_t *)(nv + 0x38) = 0u;
-    *(uint32_t *)(nv + 0x3c) = 0u;
-    *(void **)(nv + 0x40) = *(void *const *)(g_opt_pie + DST_OFF_DB_EMPTY_STR_PTR);
-    break;
-  case SJ_NVI_STRING:
-    ((rakstr_ctor_fn)(g_opt_pie + DST_OFF_RAKSTR_CTOR))(nv + 0x38);
-    break;
-  case SJ_NVI_ENTITY:
-    *(uint64_t *)(nv + 0x38) = UINT64_MAX;
-    break;
-  case SJ_NVI_ARRAY_U8:
-    nv[0x38] = 0u;
-    *(uint64_t *)(nv + 0x40) = 0ULL;
-    *(uint64_t *)(nv + 0x48) = 0ULL;
-    *(uint64_t *)(nv + 0x50) = 0ULL;
-    break;
-  case SJ_NVI_ARRAY_U16:
-    *(uint16_t *)(nv + 0x38) = 0u;
-    *(uint64_t *)(nv + 0x40) = 0ULL;
-    *(uint64_t *)(nv + 0x48) = 0ULL;
-    *(uint64_t *)(nv + 0x50) = 0ULL;
-    break;
-  }
-
-  *(void **)(ud_pay + 0x00) = nv;
-  *(void **)(ud_pay + 0x08) = (void *)(g_opt_pie + sp->cn_rva);
-  ud_pay[0x10] = 1u;
-  cnt = *(uint32_t *)(g_opt_pie + sp->cnt_rva) + 1u;
-  *(uint32_t *)(ud_pay + 0x14) = cnt;
-  *(uint32_t *)(g_opt_pie + sp->cnt_rva) = cnt;
+  sj_nv_init_subtype_lin(nv, sp);
+  sj_nv_fill_luna_ud_lin(ud_pay, nv, sp);
   return ud_gc;
 }
 
@@ -1089,16 +1062,16 @@ static int sj_verify_r12_nv_direct(void)
 #ifdef STARVEJIT_HAS_R12_TABLE_HELPERS
   if (g_opt_netvar_on && g_opt_fast_addnet) {
     const char *cn = *(const char *const *)(g_opt_pie + DST_OFF_NV_CN_USHORTARRAY);
-    const char *set_nm = *(const char *const *)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_SET_REG);
-    uintptr_t set_fn   = *(const uintptr_t *)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_SET_REG + 8);
-    intptr_t  set_adj  = *(const intptr_t  *)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_SET_REG + 16);
-    const char *sl_nm  = *(const char *const *)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_SL_REG);
-    uintptr_t sl_fn    = *(const uintptr_t *)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_SL_REG + 8);
-    intptr_t  sl_adj   = *(const intptr_t  *)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_SL_REG + 16);
+    const SjLunaRegSysV *set_reg =
+        (const SjLunaRegSysV *)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_SET_REG);
+    const SjLunaRegSysV *sl_reg =
+        (const SjLunaRegSysV *)(g_opt_pie + DST_OFF_DB_NV_USHORTARR_SL_REG);
     if (opt_verify_bytes(DST_OFF_DB_NV_USHORTARR_THUNK, endbr64, 4, "nv_u16arr_thunk") &&
         cn && strcmp(cn, "net_ushortarray") == 0 &&
-        set_nm && strcmp(set_nm, "set") == 0 && set_fn == 0x41UL && set_adj == 0 &&
-        sl_nm && strcmp(sl_nm, "set_local") == 0 && sl_fn == 0x39UL && sl_adj == 0) {
+        set_reg->name && strcmp(set_reg->name, "set") == 0 &&
+        set_reg->mfunc_ptr_or_voff == 0x41UL && set_reg->mfunc_this_adj == 0 &&
+        sl_reg->name && strcmp(sl_reg->name, "set_local") == 0 &&
+        sl_reg->mfunc_ptr_or_voff == 0x39UL && sl_reg->mfunc_this_adj == 0) {
       g_direct_bridge_r12_u16arr_ok = 1;
       count += 2;
     }
@@ -1283,14 +1256,14 @@ static int install_opt_netvar_slab_db(int ok_netvar)
            delete can never receive a slab-allocated buffer. */
         if (g_opt_nv_direct_v2 && ok_netvar) {
           void *o_d0 = NULL, *o_ds = NULL;
-          if (opt_verify_vtable_slot(DST_OFF_NV_VTBL_USHORTARRAY + 0x00,
+          if (opt_verify_vtable_slot(DST_OFF_NV_VTBL_USHORTARRAY + SJ_L20A_NV_VTBL_OFF_DTOR0,
                                      DST_OFF_NV_DTOR0_USHORTARRAY, "nv_u16_dtor0") &&
-              opt_verify_vtable_slot(DST_OFF_NV_VTBL_USHORTARRAY + 0x18,
+              opt_verify_vtable_slot(DST_OFF_NV_VTBL_USHORTARRAY + SJ_L20A_NV_VTBL_OFF_DESER,
                                      DST_OFF_NV_DESER_USHORTARRAY, "nv_u16_deser") &&
-              opt_patch_vtable_slot(DST_OFF_NV_VTBL_USHORTARRAY + 0x00,
+              opt_patch_vtable_slot(DST_OFF_NV_VTBL_USHORTARRAY + SJ_L20A_NV_VTBL_OFF_DTOR0,
                                     DST_OFF_NV_DTOR0_USHORTARRAY,
                                     (void *)sj_nv_dtor0_13_hook, &o_d0, "nv_u16_dtor0") &&
-              opt_patch_vtable_slot(DST_OFF_NV_VTBL_USHORTARRAY + 0x18,
+              opt_patch_vtable_slot(DST_OFF_NV_VTBL_USHORTARRAY + SJ_L20A_NV_VTBL_OFF_DESER,
                                     DST_OFF_NV_DESER_USHORTARRAY,
                                     (void *)sj_nv_deser_13_hook, &o_ds, "nv_u16_deser")) {
             g_orig_nv_dtor0_13 = (nv_dtor0_fn)o_d0;
@@ -1307,7 +1280,7 @@ static int install_opt_netvar_slab_db(int ok_netvar)
           for (i = 0; i < SJ_NV_NUM_TYPES; i++) {
             if (i == 13 && g_orig_nv_dtor0_13 != NULL)
               continue; /* Already hooked by sj_nv_dtor0_13_hook (handles evstr too). */
-            if (!opt_verify_vtable_slot(k_nv_ctor_specs[i].vtbl_rva + 0x00UL,
+            if (!opt_verify_vtable_slot(k_nv_ctor_specs[i].vtbl_rva + SJ_L20A_NV_VTBL_OFF_DTOR0,
                                         k_nv_dtor0_rvas[i], k_nv_ctor_specs[i].name)) {
               all_d0_ver = 0;
               break;
@@ -1319,7 +1292,7 @@ static int install_opt_netvar_slab_db(int ok_netvar)
               void *o_d0 = NULL;
               if (i == 13 && g_orig_nv_dtor0_13 != NULL)
                 continue;
-              if (!opt_patch_vtable_slot(k_nv_ctor_specs[i].vtbl_rva + 0x00UL,
+              if (!opt_patch_vtable_slot(k_nv_ctor_specs[i].vtbl_rva + SJ_L20A_NV_VTBL_OFF_DTOR0,
                                          k_nv_dtor0_rvas[i],
                                          (void *)k_nv_dtor0_evstr_hooks[i],
                                          &o_d0, k_nv_ctor_specs[i].name)) {
@@ -1393,7 +1366,7 @@ static uint8_t sj_sim_update_hook(void *sim, float dt, int force)
   sj_cli_cmask_cache_reset_global();
 #if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_JIT_FRAME_BUDGET)
   if (sim != NULL) {
-    lua_State *L = *(lua_State **)((uint8_t *)sim + 0xd8);
+    lua_State *L = (lua_State *)sj_abi_rd_ptr(sim, SJ_SIM_OFF_LUA_STATE);
     if (L != NULL) {
       starvejit_jit_frame_reset(L);
     }
@@ -1406,7 +1379,7 @@ static uint8_t sj_sim_update_hook(void *sim, float dt, int force)
      never pay minor page-fault kernel cycles. Preserve cSimulation::Update's
      bool return value (caller at 0x59be4 tests %al; 0 shuts down the server). */
   if (ret && g_opt_prefault_idle_r33 && sim != NULL) {
-    lua_State *L = *(lua_State **)((uint8_t *)sim + 0xd8);
+    lua_State *L = (lua_State *)sj_abi_rd_ptr(sim, SJ_SIM_OFF_LUA_STATE);
     if (L != NULL) {
       g_prefault_frame_ctr_r33++;
       if (sj_idle_prefault_should_run_r33(
@@ -1463,10 +1436,8 @@ static void sj_bt_cc_dbvt_guard_hook(void *algo, const void *body0Wrap,
                                      const void *body1Wrap,
                                      const void *dispatchInfo, void *resultOut)
 {
-  const uint8_t *w0 = (const uint8_t *)body0Wrap;
-  const uint8_t *w1 = (const uint8_t *)body1Wrap;
-  const uint8_t *s0 = *(const uint8_t *const *)(w0 + 0x08);
-  const uint8_t *s1 = *(const uint8_t *const *)(w1 + 0x08);
+  const uint8_t *s0 = (const uint8_t *)((const SjBtObjWrap *)body0Wrap)->shape;
+  const uint8_t *s1 = (const uint8_t *)((const SjBtObjWrap *)body1Wrap)->shape;
   if (sj_bt_compound_needs_dbvt(s0))
     sj_bt_compound_ensure_dbvt((uint8_t *)(uintptr_t)s0);
   if (sj_bt_compound_needs_dbvt(s1))
@@ -1486,7 +1457,7 @@ static void *sj_sim_spawn_prefab_hook(void *sim_ptr, const char *name)
   void *ent;
 
   if (!sim) return NULL;
-  L = *(lua_State **)(sim + 0xd8);
+  L = (lua_State *)sj_abi_rd_ptr(sim, SJ_SIM_OFF_LUA_STATE);
   if (!L) return NULL;
 
   lua_getfield(L, LUA_GLOBALSINDEX, "SpawnPrefabFromSim");
@@ -1501,7 +1472,7 @@ static void *sj_sim_spawn_prefab_hook(void *sim_ptr, const char *name)
     guid = (uint32_t)((luaL_checkint_fn)(g_opt_pie + DST_OFF_LUAL_CHECKINTEGER))(L, -1);
   lua_pop(L, 1);
 
-  ent = sj_get_entity_by_guid(*(void **)(sim + 0xa0), guid);
+  ent = sj_get_entity_by_guid(sj_abi_rd_ptr(sim, SJ_SIM_OFF_ENTITY_MGR), guid);
   if (ent) {
 #ifdef STARVEJIT_HAS_DIRECT_CFUNC
     if (g_opt_addcomp_v2)
@@ -1533,7 +1504,8 @@ static int install_opt_spawn_bullet(int ok_bullet_narrow, int bt_iters)
     int guard_ok = ok_bullet_narrow;
     if (!guard_ok) {
       void *o_proc = NULL;
-      if (opt_patch_vtable_slot(DST_OFF_BT_CC_VTBL + 0x10, DST_OFF_BT_CC_PROCESS,
+      if (opt_patch_vtable_slot(DST_OFF_BT_CC_VTBL + SJ_L20A_BT_ALGO_VTBL_OFF_PROCESS,
+                                DST_OFF_BT_CC_PROCESS,
                                 (void *)sj_bt_cc_dbvt_guard_hook, &o_proc,
                                 "bt_cc_dbvt_guard")) {
         g_orig_bt_cc_process = (bt_algo_process_fn)o_proc;
@@ -1876,8 +1848,9 @@ static uint8_t sj_cnode_add_child_hook(void *node, void *child, uint8_t prepend)
 {
   uint8_t *p = (uint8_t *)node;
   uint8_t *c = (uint8_t *)child;
-  void **begin = *(void ***)(p + 0x58);
-  void **end = *(void ***)(p + 0x60);
+  SjGccVec *ch_vec = SJ_ABI_PTR(SjGccVec, p, SJ_L20A_CNODE_LIN_OFF_CHILDREN);
+  void **begin = ch_vec->begin;
+  void **end = ch_vec->end;
   size_t len = (size_t)(end - begin);
   SjNodeChildIndex *ci = sj_cnode_idx_get(node, (len >= SJ_CNODE_INDEX_THRESHOLD) ? 1 : 0);
 
@@ -1886,16 +1859,16 @@ static uint8_t sj_cnode_add_child_hook(void *node, void *child, uint8_t prepend)
 
   /* Detach child from any old parent (exact match to 0x9a983..0x9a997). */
   {
-    void *old_parent = *(void **)(c + 0x88);
+    void *old_parent = sj_abi_rd_ptr(c, SJ_L20A_CNODE_LIN_OFF_PARENT);
     if (old_parent) {
       void *const *vtbl = *(void *const *const *)old_parent;
-      ((cnode_rem_child_fn)vtbl[0x58 / 8])(old_parent, child);
+      ((cnode_rem_child_fn)vtbl[SJ_L20A_CNODE_VSLOT_REM_CHILD])(old_parent, child);
     }
   }
 
   /* Re-read mChildren in case old_parent == node modified it. */
-  begin = *(void ***)(p + 0x58);
-  end = *(void ***)(p + 0x60);
+  begin = ch_vec->begin;
+  end = ch_vec->end;
   len = (size_t)(end - begin);
 
   if (prepend) {
@@ -1910,16 +1883,13 @@ static uint8_t sj_cnode_add_child_hook(void *node, void *child, uint8_t prepend)
     return 0;
 
   /* Append child to mChildren (exact match to 0x9a9ca..0x9aa98). */
-  {
-    void **cap_end = *(void ***)(p + 0x68);
-    if (end != cap_end) {
-      *end = child;
-      *(void ***)(p + 0x60) = end + 1;
-    } else {
-      void *tmp_child = child;
-      ((cnode_vec_realloc_fn)(g_opt_pie + DST_OFF_CNODE_VEC_REALLOC))(
-          p + 0x58, end, &tmp_child);
-    }
+  if (end != ch_vec->cap) {
+    *end = child;
+    ch_vec->end = end + 1;
+  } else {
+    void *tmp_child = child;
+    ((cnode_vec_realloc_fn)(g_opt_pie + DST_OFF_CNODE_VEC_REALLOC))(
+        ch_vec, end, &tmp_child);
   }
 
   sj_cnode_idx_record_add(ci, child, (uint32_t)len, len + 1u);
@@ -1928,7 +1898,7 @@ static uint8_t sj_cnode_add_child_hook(void *node, void *child, uint8_t prepend)
     cnode_mark_dirty_fn mark_dirty =
         (cnode_mark_dirty_fn)(g_opt_pie + DST_OFF_CNODE_MARK_DIRTY);
     mark_dirty(node);
-    *(void **)(c + 0x88) = node;
+    sj_abi_wr_ptr(c, SJ_L20A_CNODE_LIN_OFF_PARENT, node);
     mark_dirty(node);
   }
   return 1;
@@ -1936,21 +1906,17 @@ static uint8_t sj_cnode_add_child_hook(void *node, void *child, uint8_t prepend)
 
 static uint8_t sj_cnode_remove_child_hook(void *node, void *child)
 {
-  uint8_t *p = (uint8_t *)node;
+  SjGccVec *ch_vec = SJ_ABI_PTR(SjGccVec, node, SJ_L20A_CNODE_LIN_OFF_CHILDREN);
   SjNodeChildIndex *ci = sj_cnode_idx_get(node, 0);
-  void **begin;
-  void ***end_ptr;
 
   if (!ci)
     return g_orig_cnode_remove_child(node, child);
 
-  begin = *(void ***)(p + 0x58);
-  end_ptr = (void ***)(p + 0x60);
-  if (!sj_cnode_idx_remove(ci, begin, end_ptr, child))
+  if (!sj_cnode_idx_remove(ci, ch_vec->begin, &ch_vec->end, child))
     return 0;
 
   ((cnode_mark_dirty_fn)(g_opt_pie + DST_OFF_CNODE_MARK_DIRTY))(node);
-  *(void **)((uint8_t *)child + 0x88) = NULL;
+  sj_abi_wr_ptr(child, SJ_L20A_CNODE_LIN_OFF_PARENT, NULL);
   return 1;
 }
 
@@ -1958,31 +1924,32 @@ static void sj_cnode_dtor_hook(void *node)
 {
   typedef void (*op_del_fn)(void *);
   uint8_t *n = (uint8_t *)node;
-  uint8_t **beg, **end;
+  SjGccVec *ch_vec = SJ_ABI_PTR(SjGccVec, n, SJ_L20A_CNODE_LIN_OFF_CHILDREN);
+  void **beg, **end;
   void *parent, *buf;
 
   sj_cnode_idx_drop(node);
 
   /* Exact replica of cNode::~cNode (0x99700). */
   *(uintptr_t *)n = g_opt_pie + DST_OFF_CNODE_VTBL;
-  beg = *(uint8_t ***)(n + 0x58);
-  end = *(uint8_t ***)(n + 0x60);
+  beg = ch_vec->begin;
+  end = ch_vec->end;
   if (beg != end) {
-    uint8_t **p = beg;
+    void **p = beg;
     do {
-      *(void **)(*p + 0x88) = NULL;
+      sj_abi_wr_ptr(*p, SJ_L20A_CNODE_LIN_OFF_PARENT, NULL);
       p++;
-    } while (p != *(uint8_t ***)(n + 0x60));
-    beg = *(uint8_t ***)(n + 0x58);
+    } while (p != ch_vec->end);
+    beg = ch_vec->begin;
     if (beg != p)
-      *(uint8_t ***)(n + 0x60) = beg;
+      ch_vec->end = beg;
   }
-  parent = *(void **)(n + 0x88);
+  parent = sj_abi_rd_ptr(n, SJ_L20A_CNODE_LIN_OFF_PARENT);
   if (parent) {
     void *const *vtbl = *(void *const *const *)parent;
-    ((cnode_rem_child_fn)vtbl[0x58 / 8])(parent, n);
+    ((cnode_rem_child_fn)vtbl[SJ_L20A_CNODE_VSLOT_REM_CHILD])(parent, n);
   }
-  buf = *(void **)(n + 0x58);
+  buf = ch_vec->begin;
   if (buf)
     ((op_del_fn)(g_opt_pie + DST_OFF_OP_DELETE))(buf);
 }
@@ -2243,9 +2210,9 @@ static inline uint64_t sj_netid_obj_get_id(void *obj)
 {
   typedef uint64_t (*get_id_fn)(void *);
   void *const *vtbl = *(void *const *const *)obj;
-  void *fn = vtbl[0x20 / 8];
+  void *fn = vtbl[SJ_L20A_NETIDOBJ_VSLOT_GET_ID];
   if ((uintptr_t)fn == g_opt_pie + DST_OFF_NETIDOBJ_GET_ID)
-    return *(const uint64_t *)((const uint8_t *)obj + 0x08);
+    return SJ_ABI_RD(uint64_t, obj, SJ_L20A_NETIDOBJ_OFF_ID);
   return ((get_id_fn)fn)(obj);
 }
 
@@ -2263,13 +2230,13 @@ static SjNetIdMap *sj_netid_get_map(void *mgr, int seed_if_new)
     return NULL;
   sj_netid_map_init(free_slot, mgr);
   if (seed_if_new) {
-    uint8_t **buckets = (uint8_t **)((uint8_t *)mgr + 0x08);
+    uint8_t **buckets = SJ_ABI_PTR(uint8_t *, mgr, SJ_L20A_NETIDMGR_OFF_BUCKETS);
     uint32_t b;
     for (b = 0; b < 1024u; b++) {
       uint8_t *cur = buckets[b];
       while (cur) {
         sj_netid_map_insert(free_slot, sj_netid_obj_get_id(cur), cur);
-        cur = *(uint8_t **)(cur + 0x20);
+        cur = (uint8_t *)sj_abi_rd_ptr(cur, SJ_L20A_NETIDOBJ_OFF_NEXT);
       }
     }
   }
@@ -2294,10 +2261,10 @@ static void sj_netidmgr_ctor_hook(void *mgr)
   if (map) sj_netid_map_clear(map);
   /* Exact replica of 0x2e8aa0. */
   *(uintptr_t *)m = g_opt_pie + DST_OFF_NETIDMGR_VTBL;
-  memset(m + 0x08, 0, 1024u * sizeof(void *));
-  *(uint64_t *)(m + 0x2008) = UINT64_MAX - 1u;
-  *(uint64_t *)(m + 0x2010) = 0u;
-  *(uint64_t *)(m + 0x2018) = UINT64_MAX - 1u;
+  memset(SJ_ABI_PTR(uint8_t, m, SJ_L20A_NETIDMGR_OFF_BUCKETS), 0, 1024u * sizeof(void *));
+  SJ_ABI_WR(uint64_t, m, SJ_L20A_NETIDMGR_OFF_SHARED_ID, UINT64_MAX - 1u);
+  SJ_ABI_WR(uint64_t, m, SJ_L20A_NETIDMGR_OFF_MIN_ID, 0u);
+  SJ_ABI_WR(uint64_t, m, SJ_L20A_NETIDMGR_OFF_MAX_ID, UINT64_MAX - 1u);
 }
 
 static void sj_netidmgr_dtor_hook(void *mgr)
@@ -2319,12 +2286,12 @@ static void *sj_netidmgr_get_obj_hook(void *mgr, uint64_t id)
     return sj_netid_map_find(map, id);
   /* Fallback if pool exhausted */
   {
-    uint8_t **buckets = (uint8_t **)((uint8_t *)mgr + 0x08);
+    uint8_t **buckets = SJ_ABI_PTR(uint8_t *, mgr, SJ_L20A_NETIDMGR_OFF_BUCKETS);
     uint8_t *cur = buckets[id & 0x3ffu];
     while (cur) {
       if (sj_netid_obj_get_id(cur) == id)
         return cur;
-      cur = *(uint8_t **)(cur + 0x20);
+      cur = (uint8_t *)sj_abi_rd_ptr(cur, SJ_L20A_NETIDOBJ_OFF_NEXT);
     }
     return NULL;
   }
@@ -2334,9 +2301,9 @@ static uint64_t sj_netidmgr_get_new_id_hook(void *mgr)
 {
   uint8_t *m = (uint8_t *)mgr;
   SjNetIdMap *map = sj_netid_get_map(mgr, 1);
-  uint64_t *shared_ptr = (uint64_t *)(m + 0x2008);
-  uint64_t min_id = *(const uint64_t *)(m + 0x2010);
-  uint64_t max_id = *(const uint64_t *)(m + 0x2018);
+  uint64_t *shared_ptr = SJ_ABI_PTR(uint64_t, m, SJ_L20A_NETIDMGR_OFF_SHARED_ID);
+  uint64_t min_id = SJ_ABI_RD(uint64_t, m, SJ_L20A_NETIDMGR_OFF_MIN_ID);
+  uint64_t max_id = SJ_ABI_RD(uint64_t, m, SJ_L20A_NETIDMGR_OFF_MAX_ID);
 
   if (map)
     return sj_netid_mgr_get_new_id_kernel(map, shared_ptr, min_id, max_id);
@@ -2367,14 +2334,14 @@ static uint64_t sj_netidmgr_get_new_id_hook(void *mgr)
 
 static void sj_netidmgr_track_hook(void *mgr, void *obj)
 {
-  uint8_t *m = (uint8_t *)mgr;
   uint8_t *o = (uint8_t *)obj;
   SjNetIdMap *map = sj_netid_get_map(mgr, 1);
   uint64_t id = sj_netid_obj_get_id(obj);
-  uint8_t **bucket = (uint8_t **)(m + 0x08 + (id & 0x3ffu) * sizeof(void *));
+  uint8_t **buckets = SJ_ABI_PTR(uint8_t *, mgr, SJ_L20A_NETIDMGR_OFF_BUCKETS);
+  uint8_t **bucket = &buckets[id & 0x3ffu];
 
   /* O(1) head insert keeps RakNet's own 1024-bucket table 100% consistent. */
-  *(uint8_t **)(o + 0x20) = *bucket;
+  sj_abi_wr_ptr(o, SJ_L20A_NETIDOBJ_OFF_NEXT, *bucket);
   *bucket = o;
 
   if (map)
@@ -2383,26 +2350,27 @@ static void sj_netidmgr_track_hook(void *mgr, void *obj)
 
 static void sj_netidmgr_stop_track_hook(void *mgr, void *obj)
 {
-  uint8_t *m = (uint8_t *)mgr;
   uint8_t *o = (uint8_t *)obj;
   SjNetIdMap *map = sj_netid_get_map(mgr, 1);
   uint64_t id = sj_netid_obj_get_id(obj);
-  uint8_t **bucket = (uint8_t **)(m + 0x08 + (id & 0x3ffu) * sizeof(void *));
+  uint8_t **buckets = SJ_ABI_PTR(uint8_t *, mgr, SJ_L20A_NETIDMGR_OFF_BUCKETS);
+  uint8_t **bucket = &buckets[id & 0x3ffu];
   uint8_t *cur = *bucket;
   uint8_t *prev = NULL;
   int found = 0;
 
   while (cur) {
     if (cur == o) {
+      uint8_t *nxt = (uint8_t *)sj_abi_rd_ptr(o, SJ_L20A_NETIDOBJ_OFF_NEXT);
       if (prev)
-        *(uint8_t **)(prev + 0x20) = *(uint8_t **)(o + 0x20);
+        sj_abi_wr_ptr(prev, SJ_L20A_NETIDOBJ_OFF_NEXT, nxt);
       else
-        *bucket = *(uint8_t **)(o + 0x20);
+        *bucket = nxt;
       found = 1;
       break;
     }
     prev = cur;
-    cur = *(uint8_t **)(cur + 0x20);
+    cur = (uint8_t *)sj_abi_rd_ptr(cur, SJ_L20A_NETIDOBJ_OFF_NEXT);
   }
 
   if (found && map) {
@@ -2416,7 +2384,7 @@ static void sj_netidmgr_stop_track_hook(void *mgr, void *obj)
           map->dup_count--;
           break;
         }
-        scan = *(uint8_t **)(scan + 0x20);
+        scan = (uint8_t *)sj_abi_rd_ptr(scan, SJ_L20A_NETIDOBJ_OFF_NEXT);
       }
     }
   }
@@ -2521,41 +2489,38 @@ static void sj_ent_create_scenenode_hook(void *ent)
   typedef void (*cnode_init_fn)(void *node, void *scene, const void *strhash);
   uint8_t *e = (uint8_t *)ent;
   uint8_t *node, *sim, *scene, *parent_ent, *parent_node;
-  struct {
-    uint32_t hash;
-    uint32_t pad;
-    const char *str;
-  } sh;
+  SjDstHashedString sh;
 
-  if (*(void **)(e + 0xf0) != NULL)
+  if (sj_abi_rd_ptr(e, SJ_ENT_OFF_UI_NODE) != NULL)
     return;
 
-  node = (uint8_t *)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(0xc8u);
+  node = (uint8_t *)((op_new_fn)(g_opt_pie + DST_OFF_OP_NEW))(SJ_L20A_CNODE_LIN_ALLOC_SIZE);
   ((cnode_ctor_fn)(g_opt_pie + DST_OFF_CNODE_CTOR))(node);
-  *(void **)(e + 0xf0) = node;
+  sj_abi_wr_ptr(e, SJ_ENT_OFF_UI_NODE, node);
 
-  sh.hash = sj_ent_guid_hash(*(const uint32_t *)(e + 0x08));
-  sh.pad = 0;
+  sh.hash = sj_ent_guid_hash(SJ_ABI_RD(uint32_t, e, SJ_ENT_OFF_GUID));
+  sh.pad04 = 0;
   sh.str = NULL;
 
-  sim = *(uint8_t **)(e + 0xc8);
-  scene = *(uint8_t **)(sim + 0xe0);
+  sim = (uint8_t *)sj_abi_rd_ptr(e, SJ_ENT_OFF_SIM);
+  scene = (uint8_t *)sj_abi_rd_ptr(sim, SJ_SIM_OFF_GAME_PTR);
   ((cnode_init_fn)(g_opt_pie + DST_OFF_CNODE_INIT))(node, scene, &sh);
 
-  node = *(uint8_t **)(e + 0xf0);
-  *(uint32_t *)(node + 0x4c) = 8u;
-  node[0x08] = (uint8_t)(e[0xf8] ^ 1u);
+  node = (uint8_t *)sj_abi_rd_ptr(e, SJ_ENT_OFF_UI_NODE);
+  SJ_ABI_WR(uint32_t, node, SJ_L20A_CNODE_LIN_OFF_LAYER, 8u);
+  SJ_ABI_WR(uint8_t, node, SJ_L20A_CNODE_LIN_OFF_HIDDEN,
+            (uint8_t)(SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_VISIBLE) ^ 1u));
 
-  parent_ent = *(uint8_t **)(e + 0x88);
-  parent_node = (parent_ent != NULL) ? *(uint8_t **)(parent_ent + 0xf0) : NULL;
+  parent_ent = (uint8_t *)sj_abi_rd_ptr(e, SJ_ENT_OFF_PARENT);
+  parent_node = (parent_ent != NULL) ? (uint8_t *)sj_abi_rd_ptr(parent_ent, SJ_ENT_OFF_UI_NODE) : NULL;
   if (!parent_node) {
-    sim = *(uint8_t **)(e + 0xc8);
-    scene = *(uint8_t **)(sim + 0xe0);
-    parent_node = *(uint8_t **)(scene + 0x78);
+    sim = (uint8_t *)sj_abi_rd_ptr(e, SJ_ENT_OFF_SIM);
+    scene = (uint8_t *)sj_abi_rd_ptr(sim, SJ_SIM_OFF_GAME_PTR);
+    parent_node = (uint8_t *)sj_abi_rd_ptr(scene, SJ_L20A_SCENE_LIN_OFF_ROOT_NODE);
   }
   {
     void *const *vtbl = *(void *const *const *)parent_node;
-    ((cnode_add_child_fn)vtbl[0x50 / 8])(parent_node, node, 0);
+    ((cnode_add_child_fn)vtbl[SJ_L20A_CNODE_VSLOT_ADD_CHILD])(parent_node, node, 0);
   }
 }
 

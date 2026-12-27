@@ -2,6 +2,9 @@
 ** Track 16B: Env-gated C++ Engine Sub-Zone Profiler (default OFF)
 ** ========================================================================= */
 
+#define SJ_L21_TRAMP_NEAR_BIAS  0x200000UL /* near-PIE trampoline mmap hint (+2 MiB into .text) */
+#define SJ_L21_FAKE_NETMGR_SIZE 768u       /* unit-test mock cNetworkManager buffer (>= 0x2d2B) */
+
 typedef void (*prof_em_pu_fn)(void *mgr);
 typedef void (*prof_em_cs_fn)(void *mgr);
 typedef void (*prof_bp_calc_fn)(void *bp, void *dispatcher);
@@ -601,9 +604,9 @@ SJ_OPT_API int sj_opt_ut_try_skip_on_physics_wake(void *phys_comp, int in_batch,
   SjFlushWakeBatch batch;
   SjFlushWakeBatch *saved_b = g_flush_wake_batch;
   const uint8_t *p = (const uint8_t *)phys_comp;
-  const uint8_t *ent = p ? *(const uint8_t *const *)(p + 0x18) : NULL;
-  const uint8_t *sim = ent ? *(const uint8_t *const *)(ent + 0xc8) : NULL;
-  lua_State *L = sim ? *(lua_State *const *)(sim + 0xd8) : NULL;
+  const uint8_t *ent = p ? (const uint8_t *)sj_abi_rd_ptr(p, SJ_PHYS_OFF_OWNER_ENT) : NULL;
+  const uint8_t *sim = ent ? (const uint8_t *)sj_abi_rd_ptr(ent, SJ_ENT_OFF_SIM) : NULL;
+  lua_State *L = sim ? (lua_State *)sj_abi_rd_ptr(sim, SJ_SIM_OFF_LUA_STATE) : NULL;
   int rc;
   memset(&batch, 0, sizeof(batch));
   batch.L = (void *)L;
@@ -680,7 +683,7 @@ SJ_OPT_API int sj_opt_ut_try_skip_on_entity_wake(const uint8_t *sim, uint32_t gu
 {
   SjFlushWakeBatch batch;
   SjFlushWakeBatch *saved_b = g_flush_wake_batch;
-  lua_State *L = sim ? *(lua_State *const *)(sim + 0xd8) : NULL;
+  lua_State *L = sim ? (lua_State *)sj_abi_rd_ptr(sim, SJ_SIM_OFF_LUA_STATE) : NULL;
   int rc;
   memset(&batch, 0, sizeof(batch));
   batch.L = (void *)L;
@@ -701,7 +704,7 @@ SJ_OPT_API int sj_opt_ut_try_skip_on_entity_sleep(const uint8_t *sim, uint32_t g
 {
   SjFlushWakeBatch batch;
   SjFlushWakeBatch *saved_b = g_flush_wake_batch;
-  lua_State *L = sim ? *(lua_State *const *)(sim + 0xd8) : NULL;
+  lua_State *L = sim ? (lua_State *)sj_abi_rd_ptr(sim, SJ_SIM_OFF_LUA_STATE) : NULL;
   int rc;
   memset(&batch, 0, sizeof(batch));
   batch.L = (void *)L;
@@ -781,8 +784,8 @@ SJ_OPT_API int sj_opt_ut_call_ent_intercept_in_batch(void *ent, int is_sleep,
   int skipped;
 
   const uint8_t *e_p = (const uint8_t *)ent;
-  const uint8_t *s_p = e_p ? *(const uint8_t *const *)(e_p + 0xc8) : NULL;
-  lua_State *L = s_p ? *(lua_State *const *)(s_p + 0xd8) : NULL;
+  const uint8_t *s_p = e_p ? (const uint8_t *)sj_abi_rd_ptr(e_p, SJ_ENT_OFF_SIM) : NULL;
+  lua_State *L = s_p ? (lua_State *)sj_abi_rd_ptr(s_p, SJ_SIM_OFF_LUA_STATE) : NULL;
   memset(&batch, 0, sizeof(batch));
   batch.ents_verified = ents_v_inout ? *ents_v_inout : 1;
   batch.ew_verified = ew_v_inout ? *ew_v_inout : 1;
@@ -925,7 +928,7 @@ SJ_OPT_API void sj_opt_ut_r6_run_wall_update(void **ents, size_t n_ents,
                                              int emwu_fast, int evfast_sg,
                                              void (*mock_push_ev)(void *, const char *, uint32_t))
 {
-  uint8_t fake_nm[0x300];
+  uint8_t fake_nm[SJ_L21_FAKE_NETMGR_SIZE];
   int saved_skip = g_opt_event_wake_skip;
   int saved_fast = g_opt_emwu_fast;
   int saved_sg   = g_opt_netvar_evfast_sg;
@@ -933,7 +936,7 @@ SJ_OPT_API void sj_opt_ut_r6_run_wall_update(void **ents, size_t n_ents,
   size_t i;
 
   memset(fake_nm, 0, sizeof(fake_nm));
-  fake_nm[0x2d1] = 1u;
+  SJ_ABI_WR(uint8_t, fake_nm, SJ_L20B_NETMGR_LIN_OFF_IS_SERVER, 1u);
   for (i = 0; i < n_ents; i++) {
     if (ents[i]) {
       SjEntNetCache *c = sj_ent_cache_get(ents[i], 0);
@@ -1328,7 +1331,7 @@ void sj_dst_opt_linux_init(uintptr_t pie_base)
   g_opt_main_tid = pthread_self();
   g_opt_main_tid_valid = 1;
 #endif
-  g_opt_tramp = opt_alloc_near_trampoline(pie_base + 0x200000UL, 32768);
+  g_opt_tramp = opt_alloc_near_trampoline(pie_base + SJ_L21_TRAMP_NEAR_BIAS, 32768);
   if (!g_opt_tramp) {
     strcpy(g_opt_summary, "skipped: failed to mmap near trampoline");
     fprintf(stderr, "[StarveJIT] Engine opts skipped: failed to mmap near trampoline\n");

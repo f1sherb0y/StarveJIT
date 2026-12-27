@@ -3,6 +3,68 @@
 **         Deterministic Parallel Narrowphase + Parallel Island Solver)
 ** ========================================================================= */
 
+#include "../sj_dst_abi.h"
+
+/* Bullet 2.8x narrowphase sub-struct offsets (disassembly-verified @ 0x38d49a, 0x38d830, 0x3d4e30). */
+#define SJ_BT_NP_CO_OFF_CHECK_COLLIDE_WITH 0x11cu /* btCollisionObject::m_checkCollideWith (int) */
+#define SJ_BT_NP_SHAPE_OFF_TYPE            0x08u  /* btCollisionShape::m_shapeType (int) */
+#define SJ_BT_NP_CONVEX_OFF_LOCAL_SCALE    0x18u  /* btConvexInternalShape::m_localScaling (float[3]) */
+#define SJ_BT_NP_CONCAVE_OFF_MARGIN        0x18u  /* btConcaveShape::m_collisionMargin (float) */
+#define SJ_BT_NP_COMP_OFF_CHILDREN_SIZE    0x1cu  /* btCompoundShape::m_children.m_size (int) */
+#define SJ_BT_NP_COMP_OFF_CHILDREN_DATA    0x28u  /* btCompoundShape::m_children.m_data (btCompoundShapeChild*) */
+#define SJ_BT_NP_COMP_OFF_UPD_REV          0x60u  /* btCompoundShape::m_updateRevision (int) */
+#define SJ_BT_NP_CHILD_OFF_SHAPE           0x40u  /* btCompoundShapeChild::m_childShape (btCollisionShape*) */
+#define SJ_BT_NP_CAPSULE_OFF_UP_AXIS       0x40u  /* btCapsuleShape::m_upAxis (int; 1 = Y) */
+#define SJ_BT_NP_TRIMESH_OFF_BVH           0x48u  /* btBvhTriangleMeshShape::m_bvh (btOptimizedBvh*) */
+#define SJ_BT_NP_PLANE_OFF_NORMAL_X        0x3cu  /* btStaticPlaneShape::m_planeNormal.x (float) */
+#define SJ_BT_NP_PLANE_OFF_NORMAL_Y        0x40u  /* btStaticPlaneShape::m_planeNormal.y (float) */
+#define SJ_BT_NP_PLANE_OFF_NORMAL_Z        0x44u  /* btStaticPlaneShape::m_planeNormal.z (float) */
+#define SJ_BT_NP_PLANE_OFF_CONSTANT        0x4cu  /* btStaticPlaneShape::m_planeConstant (float) */
+#define SJ_BT_NP_MRES_OFF_MANIFOLD         0x08u  /* btManifoldResult::m_manifoldPtr (btPersistentManifold*) */
+#define SJ_BT_NP_MRES_OFF_PART_ID0         0x20u  /* btManifoldResult::m_partId0 (int) */
+#define SJ_BT_NP_MRES_OFF_PART_ID1         0x24u  /* btManifoldResult::m_partId1 (int) */
+#define SJ_BT_NP_MRES_OFF_INDEX0           0x28u  /* btManifoldResult::m_index0 (int) */
+#define SJ_BT_NP_MRES_OFF_INDEX1           0x2cu  /* btManifoldResult::m_index1 (int) */
+#define SJ_BT_NP_MAN_OFF_BODY0             0x308u /* btPersistentManifold::m_body0 (const btCollisionObject*) */
+#define SJ_BT_NP_MAN_OFF_CACHED_PTS        0x318u /* btPersistentManifold::m_cachedPoints (int) */
+#define SJ_BT_NP_PAIR_STRIDE               0x20u  /* sizeof(btBroadphasePair) = 32B */
+#define SJ_BT_NP_PAIR_OFF_PROXY0           0x00u  /* btBroadphasePair::m_pProxy0 (btBroadphaseProxy*) */
+#define SJ_BT_NP_PAIR_OFF_PROXY1           0x08u  /* btBroadphasePair::m_pProxy1 (btBroadphaseProxy*) */
+#define SJ_BT_NP_PAIR_OFF_ALGO             0x10u  /* btBroadphasePair::m_algorithm (btCollisionAlgorithm*) */
+#define SJ_BT_NP_PCACHE_OFF_PAIRS_SIZE     0x0cu  /* btHashedOverlappingPairCache::m_overlappingPairArray.m_size */
+#define SJ_BT_NP_PCACHE_OFF_PAIRS_DATA     0x18u  /* btHashedOverlappingPairCache::m_overlappingPairArray.m_data */
+#define SJ_BT_NP_SCACHE_OFF_SIZE           0x0cu  /* btHashedSimplePairCache::m_overlappingPairArray.m_size */
+#define SJ_BT_NP_ALGO_OFF_DISPATCHER       0x08u  /* btCollisionAlgorithm::m_dispatcher (btDispatcher*) */
+#define SJ_BT_NP_CC_ALGO_OFF_CHILD_CACHE   0x10u  /* btCompoundCompoundCollisionAlgorithm::m_childCollisionAlgorithmCache */
+#define SJ_BT_NP_COMP_ALGO_OFF_CHILD_SIZE  0x14u  /* btCompoundCollisionAlgorithm::m_childCollisionAlgorithms.m_size */
+#define SJ_BT_NP_COMP_ALGO_OFF_CHILD_DATA  0x20u  /* btCompoundCollisionAlgorithm::m_childCollisionAlgorithms.m_data */
+#define SJ_BT_NP_COMP_ALGO_OFF_IS_SWAPPED  0x30u  /* btCompoundCollisionAlgorithm::m_isSwapped (uint8_t) */
+#define SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD  0x38u  /* btCompound*CollisionAlgorithm::m_sharedManifold */
+#define SJ_BT_NP_ALGO_OFF_OWNS_MANIFOLD    0x40u  /* btCompound*CollisionAlgorithm::m_ownsManifold (uint8_t) */
+#define SJ_BT_NP_ALGO_OFF_COMP_REV0        0x44u  /* btCompound*CollisionAlgorithm::m_compoundShapeRevision[0] */
+#define SJ_BT_NP_ALGO_OFF_COMP_REV1        0x48u  /* btCompoundCompoundCollisionAlgorithm::m_compoundShapeRevision1 */
+#define SJ_BT_NP_CONCAVE_ALGO_OFF_MANIFOLD 0x70u  /* btConvexConcaveCollisionAlgorithm::m_btConvexTriangleCallback.m_manifoldPtr */
+#define SJ_BT_NP_DISP_OFF_MAN_SIZE         0x14u  /* btCollisionDispatcher::m_manifoldsPtr.m_size (int32_t) */
+#define SJ_BT_NP_DISP_OFF_MAN_CAP          0x18u  /* btCollisionDispatcher::m_manifoldsPtr.m_capacity (int32_t) */
+#define SJ_BT_NP_DISP_OFF_MAN_DATA         0x20u  /* btCollisionDispatcher::m_manifoldsPtr.m_data (void**) */
+#define SJ_BT_NP_DISP_OFF_MAN_OWNS         0x28u  /* btCollisionDispatcher::m_manifoldsPtr.m_ownsMemory (uint8_t) */
+#define SJ_BT_NP_DISP_OFF_NEAR_CB          0x60u  /* btCollisionDispatcher::m_nearCallback */
+#define SJ_BT_NP_DISP_VSLOT_FIND_ALGO      (0x10u / sizeof(void *)) /* btDispatcher vtable: findAlgorithm */
+#define SJ_BT_NP_DISP_VSLOT_NEW_MANIFOLD   (0x18u / sizeof(void *)) /* btDispatcher vtable: getNewManifold */
+#define SJ_BT_NP_DISP_VSLOT_NEEDS_COLL     (0x30u / sizeof(void *)) /* btDispatcher vtable: needsCollision */
+#define SJ_BT_NP_DINFO_OFF_DISPATCH_FUNC   0x08u  /* btDispatcherInfo::m_dispatchFunc (int; 1 = DISPATCH_DISCRETE) */
+#define SJ_BT_NP_QBVH_OFF_AABB_MIN         0x08u  /* btQuantizedBvh::m_bvhAabbMin (float[3]) */
+#define SJ_BT_NP_QBVH_OFF_AABB_MAX         0x18u  /* btQuantizedBvh::m_bvhAabbMax (float[3]) */
+#define SJ_BT_NP_QBVH_OFF_QUANTIZATION     0x28u  /* btQuantizedBvh::m_bvhQuantization (float[3]) */
+#define SJ_BT_NP_QBVH_OFF_CUR_NODE_IDX     0x3cu  /* btQuantizedBvh::m_curNodeIndex (int32_t) */
+#define SJ_BT_NP_QBVH_OFF_USE_QUANT        0x40u  /* btQuantizedBvh::m_useQuantization (uint8_t) */
+#define SJ_BT_NP_QBVH_OFF_NODES_DATA       0xb8u  /* btQuantizedBvh::m_quantizedContiguousNodes.m_data */
+#define SJ_BT_NP_QBVH_OFF_TRAVERSAL_MODE   0xc8u  /* btQuantizedBvh::m_traversalMode (int32_t; 0 = stackless) */
+#define SJ_BT_NP_QBVH_NODE_STRIDE          16u    /* sizeof(btQuantizedBvhNode) = 16B */
+#define SJ_BT_NP_QNODE_OFF_MIN             0x00u  /* btQuantizedBvhNode::m_quantizedAabbMin (uint16_t[3]) */
+#define SJ_BT_NP_QNODE_OFF_MAX             0x06u  /* btQuantizedBvhNode::m_quantizedAabbMax (uint16_t[3]) */
+#define SJ_BT_NP_QNODE_OFF_ESCAPE          0x0cu  /* btQuantizedBvhNode::m_escapeIndexOrTriangleIndex (int32_t) */
+
 #ifndef STARVEJIT_OPT_UNIT_TEST
 #define SJ_BT_POOL_MAX_THREADS 8
 typedef void (*sj_bt_job_fn)(int tid, int nthreads, void *ctx);
@@ -306,6 +368,68 @@ static int32_t *g_bt_col_f_ci       = NULL;
 static int32_t *g_bt_col_f_ovf      = NULL;
 static size_t   g_bt_col_f_cap      = 0;
 
+#include "../sj_dst_abi.h"
+
+/* Bullet 2.8x narrowphase sub-struct offsets (disassembly-verified @ 0x38d49a, 0x38d830, 0x3d4e30). */
+#define SJ_BT_NP_CO_OFF_CHECK_COLLIDE_WITH 0x11cu /* btCollisionObject::m_checkCollideWith (int) */
+#define SJ_BT_NP_SHAPE_OFF_TYPE            0x08u  /* btCollisionShape::m_shapeType (int) */
+#define SJ_BT_NP_CONVEX_OFF_LOCAL_SCALE    0x18u  /* btConvexInternalShape::m_localScaling (float[3]) */
+#define SJ_BT_NP_CONCAVE_OFF_MARGIN        0x18u  /* btConcaveShape::m_collisionMargin (float) */
+#define SJ_BT_NP_COMP_OFF_CHILDREN_SIZE    0x1cu  /* btCompoundShape::m_children.m_size (int) */
+#define SJ_BT_NP_COMP_OFF_CHILDREN_DATA    0x28u  /* btCompoundShape::m_children.m_data (btCompoundShapeChild*) */
+#define SJ_BT_NP_COMP_OFF_UPD_REV          0x60u  /* btCompoundShape::m_updateRevision (int) */
+#define SJ_BT_NP_CHILD_OFF_SHAPE           0x40u  /* btCompoundShapeChild::m_childShape (btCollisionShape*) */
+#define SJ_BT_NP_CAPSULE_OFF_UP_AXIS       0x40u  /* btCapsuleShape::m_upAxis (int; 1 = Y) */
+#define SJ_BT_NP_TRIMESH_OFF_BVH           0x48u  /* btBvhTriangleMeshShape::m_bvh (btOptimizedBvh*) */
+#define SJ_BT_NP_PLANE_OFF_NORMAL_X        0x3cu  /* btStaticPlaneShape::m_planeNormal.x (float) */
+#define SJ_BT_NP_PLANE_OFF_NORMAL_Y        0x40u  /* btStaticPlaneShape::m_planeNormal.y (float) */
+#define SJ_BT_NP_PLANE_OFF_NORMAL_Z        0x44u  /* btStaticPlaneShape::m_planeNormal.z (float) */
+#define SJ_BT_NP_PLANE_OFF_CONSTANT        0x4cu  /* btStaticPlaneShape::m_planeConstant (float) */
+#define SJ_BT_NP_MRES_OFF_MANIFOLD         0x08u  /* btManifoldResult::m_manifoldPtr (btPersistentManifold*) */
+#define SJ_BT_NP_MRES_OFF_PART_ID0         0x20u  /* btManifoldResult::m_partId0 (int) */
+#define SJ_BT_NP_MRES_OFF_PART_ID1         0x24u  /* btManifoldResult::m_partId1 (int) */
+#define SJ_BT_NP_MRES_OFF_INDEX0           0x28u  /* btManifoldResult::m_index0 (int) */
+#define SJ_BT_NP_MRES_OFF_INDEX1           0x2cu  /* btManifoldResult::m_index1 (int) */
+#define SJ_BT_NP_MAN_OFF_BODY0             0x308u /* btPersistentManifold::m_body0 (const btCollisionObject*) */
+#define SJ_BT_NP_MAN_OFF_CACHED_PTS        0x318u /* btPersistentManifold::m_cachedPoints (int) */
+#define SJ_BT_NP_PAIR_STRIDE               0x20u  /* sizeof(btBroadphasePair) = 32B */
+#define SJ_BT_NP_PAIR_OFF_PROXY0           0x00u  /* btBroadphasePair::m_pProxy0 (btBroadphaseProxy*) */
+#define SJ_BT_NP_PAIR_OFF_PROXY1           0x08u  /* btBroadphasePair::m_pProxy1 (btBroadphaseProxy*) */
+#define SJ_BT_NP_PAIR_OFF_ALGO             0x10u  /* btBroadphasePair::m_algorithm (btCollisionAlgorithm*) */
+#define SJ_BT_NP_PCACHE_OFF_PAIRS_SIZE     0x0cu  /* btHashedOverlappingPairCache::m_overlappingPairArray.m_size */
+#define SJ_BT_NP_PCACHE_OFF_PAIRS_DATA     0x18u  /* btHashedOverlappingPairCache::m_overlappingPairArray.m_data */
+#define SJ_BT_NP_SCACHE_OFF_SIZE           0x0cu  /* btHashedSimplePairCache::m_overlappingPairArray.m_size */
+#define SJ_BT_NP_ALGO_OFF_DISPATCHER       0x08u  /* btCollisionAlgorithm::m_dispatcher (btDispatcher*) */
+#define SJ_BT_NP_CC_ALGO_OFF_CHILD_CACHE   0x10u  /* btCompoundCompoundCollisionAlgorithm::m_childCollisionAlgorithmCache */
+#define SJ_BT_NP_COMP_ALGO_OFF_CHILD_SIZE  0x14u  /* btCompoundCollisionAlgorithm::m_childCollisionAlgorithms.m_size */
+#define SJ_BT_NP_COMP_ALGO_OFF_CHILD_DATA  0x20u  /* btCompoundCollisionAlgorithm::m_childCollisionAlgorithms.m_data */
+#define SJ_BT_NP_COMP_ALGO_OFF_IS_SWAPPED  0x30u  /* btCompoundCollisionAlgorithm::m_isSwapped (uint8_t) */
+#define SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD  0x38u  /* btCompound*CollisionAlgorithm::m_sharedManifold */
+#define SJ_BT_NP_ALGO_OFF_OWNS_MANIFOLD    0x40u  /* btCompound*CollisionAlgorithm::m_ownsManifold (uint8_t) */
+#define SJ_BT_NP_ALGO_OFF_COMP_REV0        0x44u  /* btCompound*CollisionAlgorithm::m_compoundShapeRevision[0] */
+#define SJ_BT_NP_ALGO_OFF_COMP_REV1        0x48u  /* btCompoundCompoundCollisionAlgorithm::m_compoundShapeRevision1 */
+#define SJ_BT_NP_CONCAVE_ALGO_OFF_MANIFOLD 0x70u  /* btConvexConcaveCollisionAlgorithm::m_btConvexTriangleCallback.m_manifoldPtr */
+#define SJ_BT_NP_DISP_OFF_MAN_SIZE         0x14u  /* btCollisionDispatcher::m_manifoldsPtr.m_size (int32_t) */
+#define SJ_BT_NP_DISP_OFF_MAN_CAP          0x18u  /* btCollisionDispatcher::m_manifoldsPtr.m_capacity (int32_t) */
+#define SJ_BT_NP_DISP_OFF_MAN_DATA         0x20u  /* btCollisionDispatcher::m_manifoldsPtr.m_data (void**) */
+#define SJ_BT_NP_DISP_OFF_MAN_OWNS         0x28u  /* btCollisionDispatcher::m_manifoldsPtr.m_ownsMemory (uint8_t) */
+#define SJ_BT_NP_DISP_OFF_NEAR_CB          0x60u  /* btCollisionDispatcher::m_nearCallback */
+#define SJ_BT_NP_DISP_VSLOT_FIND_ALGO      (0x10u / sizeof(void *)) /* btDispatcher vtable: findAlgorithm */
+#define SJ_BT_NP_DISP_VSLOT_NEW_MANIFOLD   (0x18u / sizeof(void *)) /* btDispatcher vtable: getNewManifold */
+#define SJ_BT_NP_DISP_VSLOT_NEEDS_COLL     (0x30u / sizeof(void *)) /* btDispatcher vtable: needsCollision */
+#define SJ_BT_NP_DINFO_OFF_DISPATCH_FUNC   0x08u  /* btDispatcherInfo::m_dispatchFunc (int; 1 = DISPATCH_DISCRETE) */
+#define SJ_BT_NP_QBVH_OFF_AABB_MIN         0x08u  /* btQuantizedBvh::m_bvhAabbMin (float[3]) */
+#define SJ_BT_NP_QBVH_OFF_AABB_MAX         0x18u  /* btQuantizedBvh::m_bvhAabbMax (float[3]) */
+#define SJ_BT_NP_QBVH_OFF_QUANTIZATION     0x28u  /* btQuantizedBvh::m_bvhQuantization (float[3]) */
+#define SJ_BT_NP_QBVH_OFF_CUR_NODE_IDX     0x3cu  /* btQuantizedBvh::m_curNodeIndex (int32_t) */
+#define SJ_BT_NP_QBVH_OFF_USE_QUANT        0x40u  /* btQuantizedBvh::m_useQuantization (uint8_t) */
+#define SJ_BT_NP_QBVH_OFF_NODES_DATA       0xb8u  /* btQuantizedBvh::m_quantizedContiguousNodes.m_data */
+#define SJ_BT_NP_QBVH_OFF_TRAVERSAL_MODE   0xc8u  /* btQuantizedBvh::m_traversalMode (int32_t; 0 = stackless) */
+#define SJ_BT_NP_QBVH_NODE_STRIDE          16u    /* sizeof(btQuantizedBvhNode) = 16B */
+#define SJ_BT_NP_QNODE_OFF_MIN             0x00u  /* btQuantizedBvhNode::m_quantizedAabbMin (uint16_t[3]) */
+#define SJ_BT_NP_QNODE_OFF_MAX             0x06u  /* btQuantizedBvhNode::m_quantizedAabbMax (uint16_t[3]) */
+#define SJ_BT_NP_QNODE_OFF_ESCAPE          0x0cu  /* btQuantizedBvhNode::m_escapeIndexOrTriangleIndex (int32_t) */
+
 #ifndef STARVEJIT_OPT_UNIT_TEST
 #define SJ_BT_SOLVER_MAX_COLORS 64u
 
@@ -479,16 +603,16 @@ static inline int sj_bt_shape_is_single_cap_or_sphere(const uint8_t *comp_shape)
   int stype;
   const float *scale;
   if (!comp_shape) return 0;
-  if (*(const int *)(comp_shape + 0x08) != 31) return 0;
-  if (*(const int *)(comp_shape + 0x1c) != 1)  return 0;
-  child = *(const uint8_t *const *)(comp_shape + 0x28);
+  if (SJ_ABI_RD(int, comp_shape, SJ_BT_NP_SHAPE_OFF_TYPE) != 31) return 0;
+  if (SJ_ABI_RD(int, comp_shape, SJ_BT_NP_COMP_OFF_CHILDREN_SIZE) != 1) return 0;
+  child = (const uint8_t *)sj_abi_rd_ptr(comp_shape, SJ_BT_NP_COMP_OFF_CHILDREN_DATA);
   if (!child) return 0;
-  cs = *(const uint8_t *const *)(child + 0x40);
+  cs = (const uint8_t *)sj_abi_rd_ptr(child, SJ_BT_NP_CHILD_OFF_SHAPE);
   if (!cs) return 0;
-  stype = *(const int *)(cs + 0x08);
+  stype = SJ_ABI_RD(int, cs, SJ_BT_NP_SHAPE_OFF_TYPE);
   if (stype != 8 && stype != 10) return 0;
-  if (stype == 10 && *(const int *)(cs + 0x40) != 1) return 0;
-  scale = (const float *)(cs + 0x18);
+  if (stype == 10 && SJ_ABI_RD(int, cs, SJ_BT_NP_CAPSULE_OFF_UP_AXIS) != 1) return 0;
+  scale = SJ_ABI_CPTR(float, cs, SJ_BT_NP_CONVEX_OFF_LOCAL_SCALE);
   if (scale[0] != 1.0f || scale[1] != 1.0f || scale[2] != 1.0f) return 0;
   return 1;
 }
@@ -518,31 +642,31 @@ static inline void sj_bt_emit_existing_manifold_worker(uint8_t *algo,
   __attribute__((aligned(16))) uint8_t res[64];
   float n4[4], p4[4];
 
-  w0.parent = NULL; w0.shape = *(const void *const *)(co0 + 0xc8);
-  w0.colObj = co0;  w0.worldTrans = co0 + 0x08;
+  w0.parent = NULL; w0.shape = sj_abi_rd_ptr(co0, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+  w0.colObj = co0;  w0.worldTrans = SJ_ABI_CPTR(uint8_t, co0, SJ_BT_BODY_OFF_WORLD_TRANSFORM);
   w0.partId = -1;   w0.index = -1;
-  w1.parent = NULL; w1.shape = *(const void *const *)(co1 + 0xc8);
-  w1.colObj = co1;  w1.worldTrans = co1 + 0x08;
+  w1.parent = NULL; w1.shape = sj_abi_rd_ptr(co1, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+  w1.colObj = co1;  w1.worldTrans = SJ_ABI_CPTR(uint8_t, co1, SJ_BT_BODY_OFF_WORLD_TRANSFORM);
   w1.partId = -1;   w1.index = -1;
 
   ((res_ctor_fn)(g_opt_pie + DST_OFF_BT_MANIFOLD_RES_CTOR))(res, &w0, &w1);
-  *(void **)(res + 0x08) = m;
-  *(int *)(res + 0x20) = -1;
-  *(int *)(res + 0x24) = -1;
-  *(int *)(res + 0x28) = 0;
-  *(int *)(res + 0x2c) = 0;
+  SJ_ABI_WR(void *, res, SJ_BT_NP_MRES_OFF_MANIFOLD, m);
+  SJ_ABI_WR(int, res, SJ_BT_NP_MRES_OFF_PART_ID0, -1);
+  SJ_ABI_WR(int, res, SJ_BT_NP_MRES_OFF_PART_ID1, -1);
+  SJ_ABI_WR(int, res, SJ_BT_NP_MRES_OFF_INDEX0, 0);
+  SJ_ABI_WR(int, res, SJ_BT_NP_MRES_OFF_INDEX1, 0);
 
   n4[0] = normalOnB[0]; n4[1] = normalOnB[1]; n4[2] = normalOnB[2]; n4[3] = 0.0f;
   p4[0] = pointOnB[0];  p4[1] = pointOnB[1];  p4[2] = pointOnB[2];  p4[3] = 0.0f;
   ((add_cp_fn)(g_opt_pie + DST_OFF_BT_MANIFOLD_ADD_CP))(res, n4, p4, depth);
 
-  if (algo[0x40] != 0 && *(const int *)((const uint8_t *)m + 0x318) > 0) {
-    const void *trA = (*(const void *const *)((const uint8_t *)m + 0x308) == (const void *)co0)
-                          ? (const void *)(co0 + 0x08)
-                          : (const void *)(co1 + 0x08);
-    const void *trB = (*(const void *const *)((const uint8_t *)m + 0x308) == (const void *)co0)
-                          ? (const void *)(co1 + 0x08)
-                          : (const void *)(co0 + 0x08);
+  if (SJ_ABI_RD(uint8_t, algo, SJ_BT_NP_ALGO_OFF_OWNS_MANIFOLD) != 0 &&
+      SJ_ABI_RD(int, m, SJ_BT_NP_MAN_OFF_CACHED_PTS) > 0) {
+    const void *m_body0 = sj_abi_rd_ptr(m, SJ_BT_NP_MAN_OFF_BODY0);
+    const void *tr0 = SJ_ABI_CPTR(uint8_t, co0, SJ_BT_BODY_OFF_WORLD_TRANSFORM);
+    const void *tr1 = SJ_ABI_CPTR(uint8_t, co1, SJ_BT_BODY_OFF_WORLD_TRANSFORM);
+    const void *trA = (m_body0 == (const void *)co0) ? tr0 : tr1;
+    const void *trB = (m_body0 == (const void *)co0) ? tr1 : tr0;
     ((refresh_fn)(g_opt_pie + DST_OFF_BT_MANIFOLD_REFRESH))(m, trA, trB);
   }
 }
@@ -590,18 +714,18 @@ SJ_OPT_API int sj_bt_quantized_bvh_has_overlap(const uint8_t *bvh,
 
   if (!bvh || !aabb_min || !aabb_max)
     return 1;
-  if (bvh[0x40] == 0)
+  if (SJ_ABI_RD(uint8_t, bvh, SJ_BT_NP_QBVH_OFF_USE_QUANT) == 0)
     return 1;
-  if (*(const int32_t *)(bvh + 0xc8) != 0)
+  if (SJ_ABI_RD(int32_t, bvh, SJ_BT_NP_QBVH_OFF_TRAVERSAL_MODE) != 0)
     return 1;
-  cur_node_idx = *(const int32_t *)(bvh + 0x3c);
-  nodes = *(const uint8_t *const *)(bvh + 0xb8);
+  cur_node_idx = SJ_ABI_RD(int32_t, bvh, SJ_BT_NP_QBVH_OFF_CUR_NODE_IDX);
+  nodes = (const uint8_t *)sj_abi_rd_ptr(bvh, SJ_BT_NP_QBVH_OFF_NODES_DATA);
   if (cur_node_idx <= 0 || !nodes)
     return 0;
 
-  bmin   = (const float *)(bvh + 0x08);
-  bmax   = (const float *)(bvh + 0x18);
-  bquant = (const float *)(bvh + 0x28);
+  bmin   = SJ_ABI_CPTR(float, bvh, SJ_BT_NP_QBVH_OFF_AABB_MIN);
+  bmax   = SJ_ABI_CPTR(float, bvh, SJ_BT_NP_QBVH_OFF_AABB_MAX);
+  bquant = SJ_ABI_CPTR(float, bvh, SJ_BT_NP_QBVH_OFF_QUANTIZATION);
 
   if (aabb_max[0] < bmin[0] || aabb_min[0] > bmax[0] ||
       aabb_max[1] < bmin[1] || aabb_min[1] > bmax[1] ||
@@ -629,10 +753,10 @@ SJ_OPT_API int sj_bt_quantized_bvh_has_overlap(const uint8_t *bvh,
 
   idx = 0;
   while (idx < cur_node_idx) {
-    const uint8_t *nd = nodes + (size_t)idx * 16u;
-    const uint16_t *nmin = (const uint16_t *)(nd + 0x00);
-    const uint16_t *nmax = (const uint16_t *)(nd + 0x06);
-    int32_t esc = *(const int32_t *)(nd + 0x0c);
+    const uint8_t *nd = nodes + (size_t)idx * SJ_BT_NP_QBVH_NODE_STRIDE;
+    const uint16_t *nmin = SJ_ABI_CPTR(uint16_t, nd, SJ_BT_NP_QNODE_OFF_MIN);
+    const uint16_t *nmax = SJ_ABI_CPTR(uint16_t, nd, SJ_BT_NP_QNODE_OFF_MAX);
+    int32_t esc = SJ_ABI_RD(int32_t, nd, SJ_BT_NP_QNODE_OFF_ESCAPE);
     int overlap = (qmin[0] <= nmax[0] && qmax[0] >= nmin[0] &&
                    qmin[1] <= nmax[1] && qmax[1] >= nmin[1] &&
                    qmin[2] <= nmax[2] && qmax[2] >= nmin[2]);
@@ -681,14 +805,15 @@ static void sj_bt_narrow_worker_fn(int tid, int nthreads, void *ctx)
       int swapped = pp->swapped;
       const uint8_t *compCo  = swapped ? co1 : co0;
       const uint8_t *triCo   = swapped ? co0 : co1;
-      const uint8_t *compShape = *(const uint8_t *const *)(compCo + 0xc8);
-      const uint8_t *triShape  = *(const uint8_t *const *)(triCo + 0xc8);
-      const uint8_t *bvh = *(const uint8_t *const *)(triShape + 0x48);
+      const uint8_t *compShape = (const uint8_t *)sj_abi_rd_ptr(compCo, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+      const uint8_t *triShape  = (const uint8_t *)sj_abi_rd_ptr(triCo, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+      const uint8_t *bvh = (const uint8_t *)sj_abi_rd_ptr(triShape, SJ_BT_NP_TRIMESH_OFF_BVH);
       float c[3], u[3], h, r;
       int has_overlap = 1;
-      if (sj_bt_extract_single_cap_or_sphere(compShape, (const float *)(compCo + 0x08),
-                                             c, u, &h, &r)) {
-        const float *triTr = (const float *)(triCo + 0x08);
+      if (sj_bt_extract_single_cap_or_sphere(
+              compShape, SJ_ABI_CPTR(float, compCo, SJ_BT_BODY_OFF_WORLD_TRANSFORM),
+              c, u, &h, &r)) {
+        const float *triTr = SJ_ABI_CPTR(float, triCo, SJ_BT_BODY_OFF_WORLD_TRANSFORM);
         float dx = c[0] - triTr[12];
         float dy = c[1] - triTr[13];
         float dz = c[2] - triTr[14];
@@ -698,7 +823,7 @@ static void sj_bt_narrow_worker_fn(int tid, int nthreads, void *ctx)
         float lu0 = triTr[0]*u[0] + triTr[4]*u[1] + triTr[8]*u[2];
         float lu1 = triTr[1]*u[0] + triTr[5]*u[1] + triTr[9]*u[2];
         float lu2 = triTr[2]*u[0] + triTr[6]*u[1] + triTr[10]*u[2];
-        float pad = r + *(const float *)(triShape + 0x18) + 0.12f;
+        float pad = r + SJ_ABI_RD(float, triShape, SJ_BT_NP_CONCAVE_OFF_MARGIN) + 0.12f;
         float ex0 = fabsf(lu0) * h + pad;
         float ex1 = fabsf(lu1) * h + pad;
         float ex2 = fabsf(lu2) * h + pad;
@@ -736,15 +861,17 @@ static void sj_bt_narrow_worker_fn(int tid, int nthreads, void *ctx)
     }
 
     if (pp->kind == 1 || pp->kind == 3) {
-      const uint8_t *s0 = *(const uint8_t *const *)(co0 + 0xc8);
-      const uint8_t *s1 = *(const uint8_t *const *)(co1 + 0xc8);
+      const uint8_t *s0 = (const uint8_t *)sj_abi_rd_ptr(co0, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+      const uint8_t *s1 = (const uint8_t *)sj_abi_rd_ptr(co1, SJ_BT_BODY_OFF_COLLISION_SHAPE);
       float c0[3], u0[3], h0, r0, c1[3], u1[3], h1, r1;
-      if (!sj_bt_extract_single_cap_or_sphere(s0, (const float *)(co0 + 0x08), c0, u0, &h0, &r0) ||
-          !sj_bt_extract_single_cap_or_sphere(s1, (const float *)(co1 + 0x08), c1, u1, &h1, &r1))
+      if (!sj_bt_extract_single_cap_or_sphere(
+              s0, SJ_ABI_CPTR(float, co0, SJ_BT_BODY_OFF_WORLD_TRANSFORM), c0, u0, &h0, &r0) ||
+          !sj_bt_extract_single_cap_or_sphere(
+              s1, SJ_ABI_CPTR(float, co1, SJ_BT_BODY_OFF_WORLD_TRANSFORM), c1, u1, &h1, &r1))
         continue;
       if (algo) {
-        *(int *)(algo + 0x44) = *(const int *)(s0 + 0x60);
-        *(int *)(algo + 0x48) = *(const int *)(s1 + 0x60);
+        SJ_ABI_WR(int, algo, SJ_BT_NP_ALGO_OFF_COMP_REV0, SJ_ABI_RD(int, s0, SJ_BT_NP_COMP_OFF_UPD_REV));
+        SJ_ABI_WR(int, algo, SJ_BT_NP_ALGO_OFF_COMP_REV1, SJ_ABI_RD(int, s1, SJ_BT_NP_COMP_OFF_UPD_REV));
       }
       sj_bt_capsule_capsule_contact(c0, u0, h0, r0, c1, u1, h1, r1,
                                     normalOnB, pointOnB, &depth);
@@ -753,18 +880,19 @@ static void sj_bt_narrow_worker_fn(int tid, int nthreads, void *ctx)
       int swapped = pp->swapped;
       const uint8_t *compCo  = swapped ? co1 : co0;
       const uint8_t *otherCo = swapped ? co0 : co1;
-      const uint8_t *compShape  = *(const uint8_t *const *)(compCo + 0xc8);
-      const uint8_t *otherShape = *(const uint8_t *const *)(otherCo + 0xc8);
-      const float *pTr = (const float *)(otherCo + 0x08);
+      const uint8_t *compShape  = (const uint8_t *)sj_abi_rd_ptr(compCo, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+      const uint8_t *otherShape = (const uint8_t *)sj_abi_rd_ptr(otherCo, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+      const float *pTr = SJ_ABI_CPTR(float, otherCo, SJ_BT_BODY_OFF_WORLD_TRANSFORM);
       float c[3], u[3], h, r;
-      float lnx = *(const float *)(otherShape + 0x3c);
-      float lny = *(const float *)(otherShape + 0x40);
-      float lnz = *(const float *)(otherShape + 0x44);
-      float lconst = *(const float *)(otherShape + 0x4c);
+      float lnx = SJ_ABI_RD(float, otherShape, SJ_BT_NP_PLANE_OFF_NORMAL_X);
+      float lny = SJ_ABI_RD(float, otherShape, SJ_BT_NP_PLANE_OFF_NORMAL_Y);
+      float lnz = SJ_ABI_RD(float, otherShape, SJ_BT_NP_PLANE_OFF_NORMAL_Z);
+      float lconst = SJ_ABI_RD(float, otherShape, SJ_BT_NP_PLANE_OFF_CONSTANT);
       float wn[3], wd;
 
-      if (!sj_bt_extract_single_cap_or_sphere(compShape, (const float *)(compCo + 0x08),
-                                              c, u, &h, &r))
+      if (!sj_bt_extract_single_cap_or_sphere(
+              compShape, SJ_ABI_CPTR(float, compCo, SJ_BT_BODY_OFF_WORLD_TRANSFORM),
+              c, u, &h, &r))
         continue;
       wn[0] = pTr[0]*lnx + pTr[1]*lny + pTr[2]*lnz;
       wn[1] = pTr[4]*lnx + pTr[5]*lny + pTr[6]*lnz;
@@ -777,10 +905,10 @@ static void sj_bt_narrow_worker_fn(int tid, int nthreads, void *ctx)
     }
 
     {
-      void *m = algo ? *(void **)(algo + 0x38) : NULL;
+      void *m = algo ? sj_abi_rd_ptr(algo, SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD) : NULL;
       if (m) {
         if (!g_opt_bullet_v4 || depth <= skip_thresh ||
-            *(const int *)((const uint8_t *)m + 0x318) > 0) {
+            SJ_ABI_RD(int, m, SJ_BT_NP_MAN_OFF_CACHED_PTS) > 0) {
           sj_bt_emit_existing_manifold_worker(algo, co0, co1, m,
                                               normalOnB, pointOnB, depth);
         }
@@ -903,7 +1031,7 @@ static void sj_bt_dispatch_fused_worker_fn(int tid, int nthreads, void *ctx)
   ws->bvh_par_local = 0;
 
   for (i = start; i < end; i++) {
-    uint8_t *pair = pairs_base + (size_t)i * 0x20u;
+    uint8_t *pair = pairs_base + (size_t)i * SJ_BT_NP_PAIR_STRIDE;
     uint8_t *p0, *p1, *co0, *co1, *algo;
     int s0_act, s1_act;
     uint32_t cflags;
@@ -911,94 +1039,99 @@ static void sj_bt_dispatch_fused_worker_fn(int tid, int nthreads, void *ctx)
     uint8_t *par_algo = NULL;
 
     if (i + 8 < end) {
-      uint8_t *pr8 = pairs_base + (size_t)(i + 8) * 0x20u;
+      uint8_t *pr8 = pairs_base + (size_t)(i + 8) * SJ_BT_NP_PAIR_STRIDE;
       __builtin_prefetch(pr8, 0, 1);
-      __builtin_prefetch(*(void *const *)(pr8 + 0x00), 0, 1);
-      __builtin_prefetch(*(void *const *)(pr8 + 0x08), 0, 1);
+      __builtin_prefetch(sj_abi_rd_ptr(pr8, SJ_BT_NP_PAIR_OFF_PROXY0), 0, 1);
+      __builtin_prefetch(sj_abi_rd_ptr(pr8, SJ_BT_NP_PAIR_OFF_PROXY1), 0, 1);
     }
     if (i + 4 < end) {
-      uint8_t *pr4 = pairs_base + (size_t)(i + 4) * 0x20u;
-      uint8_t *q0 = *(uint8_t **)(pr4 + 0x00);
-      uint8_t *q1 = *(uint8_t **)(pr4 + 0x08);
-      if (q0) __builtin_prefetch(*(void *const *)q0, 0, 1);
-      if (q1) __builtin_prefetch(*(void *const *)q1, 0, 1);
-      if (*(void *const *)(pr4 + 0x10))
-        __builtin_prefetch(*(void *const *)(pr4 + 0x10), 0, 1);
+      uint8_t *pr4 = pairs_base + (size_t)(i + 4) * SJ_BT_NP_PAIR_STRIDE;
+      uint8_t *q0 = (uint8_t *)sj_abi_rd_ptr(pr4, SJ_BT_NP_PAIR_OFF_PROXY0);
+      uint8_t *q1 = (uint8_t *)sj_abi_rd_ptr(pr4, SJ_BT_NP_PAIR_OFF_PROXY1);
+      if (q0) __builtin_prefetch(sj_abi_rd_ptr(q0, SJ_BT_PROXY_OFF_CLIENT_OBJECT), 0, 1);
+      if (q1) __builtin_prefetch(sj_abi_rd_ptr(q1, SJ_BT_PROXY_OFF_CLIENT_OBJECT), 0, 1);
+      if (sj_abi_rd_ptr(pr4, SJ_BT_NP_PAIR_OFF_ALGO))
+        __builtin_prefetch(sj_abi_rd_ptr(pr4, SJ_BT_NP_PAIR_OFF_ALGO), 0, 1);
     }
 
-    p0 = *(uint8_t **)(pair + 0x00);
-    p1 = *(uint8_t **)(pair + 0x08);
-    co0 = *(uint8_t **)p0;
-    co1 = *(uint8_t **)p1;
-    s0_act = *(const int *)(co0 + 0xec);
-    s1_act = *(const int *)(co1 + 0xec);
+    p0 = (uint8_t *)sj_abi_rd_ptr(pair, SJ_BT_NP_PAIR_OFF_PROXY0);
+    p1 = (uint8_t *)sj_abi_rd_ptr(pair, SJ_BT_NP_PAIR_OFF_PROXY1);
+    co0 = (uint8_t *)sj_abi_rd_ptr(p0, SJ_BT_PROXY_OFF_CLIENT_OBJECT);
+    co1 = (uint8_t *)sj_abi_rd_ptr(p1, SJ_BT_PROXY_OFF_CLIENT_OBJECT);
+    s0_act = SJ_ABI_RD(int, co0, SJ_BT_BODY_OFF_ACTIVATION_STATE);
+    s1_act = SJ_ABI_RD(int, co1, SJ_BT_BODY_OFF_ACTIVATION_STATE);
 
     if ((s0_act == 2 || s0_act == 5) && (s1_act == 2 || s1_act == 5))
       continue;
     /* Rare custom needsCollision filter -> defer to main-thread near_cb safely. */
-    if (*(const int *)(co0 + 0x11c) != 0 || *(const int *)(co1 + 0x11c) != 0) {
+    if (SJ_ABI_RD(int, co0, SJ_BT_NP_CO_OFF_CHECK_COLLIDE_WITH) != 0 ||
+        SJ_ABI_RD(int, co1, SJ_BT_NP_CO_OFF_CHECK_COLLIDE_WITH) != 0) {
       sj_bt_worker_ser_push(ws, (uint32_t)i);
       continue;
     }
 
-    cflags = *(const uint32_t *)(co0 + 0xe0) | *(const uint32_t *)(co1 + 0xe0);
-    algo = *(uint8_t **)(pair + 0x10);
+    cflags = SJ_ABI_RD(uint32_t, co0, SJ_BT_BODY_OFF_COLLISION_FLAGS) |
+             SJ_ABI_RD(uint32_t, co1, SJ_BT_BODY_OFF_COLLISION_FLAGS);
+    algo = (uint8_t *)sj_abi_rd_ptr(pair, SJ_BT_NP_PAIR_OFF_ALGO);
     if ((cflags & 0x8u) == 0 && algo == NULL && g_opt_bullet_mt_v3) {
-      const uint8_t *sh0 = *(const uint8_t *const *)(co0 + 0xc8);
-      const uint8_t *sh1 = *(const uint8_t *const *)(co1 + 0xc8);
+      const uint8_t *sh0 = (const uint8_t *)sj_abi_rd_ptr(co0, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+      const uint8_t *sh1 = (const uint8_t *)sj_abi_rd_ptr(co1, SJ_BT_BODY_OFF_COLLISION_SHAPE);
       if (sh0 && sh1) {
         int s0_cap = sj_bt_shape_is_single_cap_or_sphere(sh0);
         int s1_cap = sj_bt_shape_is_single_cap_or_sphere(sh1);
         if (s0_cap && s1_cap) {
           kind = 3; swapped = 0; par_algo = NULL; ws->null_par_local++;
-        } else if (s0_cap && *(const int *)(sh1 + 0x08) == 28) {
+        } else if (s0_cap && SJ_ABI_RD(int, sh1, SJ_BT_NP_SHAPE_OFF_TYPE) == 28) {
           kind = 4; swapped = 0; par_algo = NULL; ws->null_par_local++;
-        } else if (s1_cap && *(const int *)(sh0 + 0x08) == 28) {
+        } else if (s1_cap && SJ_ABI_RD(int, sh0, SJ_BT_NP_SHAPE_OFF_TYPE) == 28) {
           kind = 4; swapped = 1; par_algo = NULL; ws->null_par_local++;
-        } else if (g_opt_bullet_v4 && s0_cap && *(const int *)(sh1 + 0x08) == 21 &&
+        } else if (g_opt_bullet_v4 && s0_cap &&
+                   SJ_ABI_RD(int, sh1, SJ_BT_NP_SHAPE_OFF_TYPE) == 21 &&
                    *(void *const *)sh1 == trimesh_vtbl &&
-                   *(const void *const *)(sh1 + 0x48) != NULL) {
+                   sj_abi_rd_ptr(sh1, SJ_BT_NP_TRIMESH_OFF_BVH) != NULL) {
           kind = 5; swapped = 0; par_algo = NULL; ws->bvh_par_local++;
-        } else if (g_opt_bullet_v4 && s1_cap && *(const int *)(sh0 + 0x08) == 21 &&
+        } else if (g_opt_bullet_v4 && s1_cap &&
+                   SJ_ABI_RD(int, sh0, SJ_BT_NP_SHAPE_OFF_TYPE) == 21 &&
                    *(void *const *)sh0 == trimesh_vtbl &&
-                   *(const void *const *)(sh0 + 0x48) != NULL) {
+                   sj_abi_rd_ptr(sh0, SJ_BT_NP_TRIMESH_OFF_BVH) != NULL) {
           kind = 5; swapped = 1; par_algo = NULL; ws->bvh_par_local++;
         }
       }
     } else if ((cflags & 0x8u) == 0 && algo != NULL) {
       void *avtbl = *(void **)algo;
       if (avtbl == cc_vtbl) {
-        const uint8_t *cache = *(const uint8_t *const *)(algo + 0x10);
-        const uint8_t *sh0 = *(const uint8_t *const *)(co0 + 0xc8);
-        const uint8_t *sh1 = *(const uint8_t *const *)(co1 + 0xc8);
+        const uint8_t *cache = (const uint8_t *)sj_abi_rd_ptr(algo, SJ_BT_NP_CC_ALGO_OFF_CHILD_CACHE);
+        const uint8_t *sh0 = (const uint8_t *)sj_abi_rd_ptr(co0, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+        const uint8_t *sh1 = (const uint8_t *)sj_abi_rd_ptr(co1, SJ_BT_BODY_OFF_COLLISION_SHAPE);
         /* Only run inline if child cache is already empty (csz==0); non-empty
            child removal mutates allocator so route cleanly to main thread. */
-        if (cache && *(const int *)(cache + 0x0c) == 0 &&
+        if (cache && SJ_ABI_RD(int, cache, SJ_BT_NP_SCACHE_OFF_SIZE) == 0 &&
             sj_bt_shape_is_single_cap_or_sphere(sh0) &&
             sj_bt_shape_is_single_cap_or_sphere(sh1)) {
           kind = 1; swapped = 0; par_algo = algo;
         }
       } else if (avtbl == comp_vtbl) {
-        uint8_t sw = (algo[0x30] != 0) ? 1u : 0u;
+        uint8_t sw = (SJ_ABI_RD(uint8_t, algo, SJ_BT_NP_COMP_ALGO_OFF_IS_SWAPPED) != 0) ? 1u : 0u;
         const uint8_t *compCo  = sw ? co1 : co0;
         const uint8_t *otherCo = sw ? co0 : co1;
-        const uint8_t *compShape  = *(const uint8_t *const *)(compCo + 0xc8);
-        const uint8_t *otherShape = *(const uint8_t *const *)(otherCo + 0xc8);
+        const uint8_t *compShape  = (const uint8_t *)sj_abi_rd_ptr(compCo, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+        const uint8_t *otherShape = (const uint8_t *)sj_abi_rd_ptr(otherCo, SJ_BT_BODY_OFF_COLLISION_SHAPE);
         if (compShape && otherShape &&
-            *(const int *)(compShape + 0x60) == *(const int *)(algo + 0x44) &&
+            SJ_ABI_RD(int, compShape, SJ_BT_NP_COMP_OFF_UPD_REV) ==
+                SJ_ABI_RD(int, algo, SJ_BT_NP_ALGO_OFF_COMP_REV0) &&
             sj_bt_shape_is_single_cap_or_sphere(compShape)) {
-          int otype = *(const int *)(otherShape + 0x08);
+          int otype = SJ_ABI_RD(int, otherShape, SJ_BT_NP_SHAPE_OFF_TYPE);
           if (otype == 28) {
             kind = 2; swapped = sw; par_algo = algo;
           } else if (g_opt_bullet_v4 && otype == 21 &&
                      *(void *const *)otherShape == trimesh_vtbl &&
-                     *(const void *const *)(otherShape + 0x48) != NULL &&
-                     *(const int *)(algo + 0x14) == 1) {
-            uint8_t *const *carr = *(uint8_t *const *const *)(algo + 0x20);
+                     sj_abi_rd_ptr(otherShape, SJ_BT_NP_TRIMESH_OFF_BVH) != NULL &&
+                     SJ_ABI_RD(int, algo, SJ_BT_NP_COMP_ALGO_OFF_CHILD_SIZE) == 1) {
+            uint8_t *const *carr = (uint8_t *const *)sj_abi_rd_ptr(algo, SJ_BT_NP_COMP_ALGO_OFF_CHILD_DATA);
             const uint8_t *calgo = carr ? carr[0] : NULL;
             if (calgo && *(void *const *)calgo == cc_concave_vtbl) {
-              const uint8_t *cman = *(const uint8_t *const *)(calgo + 0x70);
-              if (!cman || *(const int *)(cman + 0x318) == 0) {
+              const uint8_t *cman = (const uint8_t *)sj_abi_rd_ptr(calgo, SJ_BT_NP_CONCAVE_ALGO_OFF_MANIFOLD);
+              if (!cman || SJ_ABI_RD(int, cman, SJ_BT_NP_MAN_OFF_CACHED_PTS) == 0) {
                 kind = 5; swapped = sw; par_algo = NULL; ws->bvh_par_local++;
               }
             }
@@ -1016,14 +1149,15 @@ static void sj_bt_dispatch_fused_worker_fn(int tid, int nthreads, void *ctx)
     if (kind == 5) {
       const uint8_t *compCo  = swapped ? co1 : co0;
       const uint8_t *triCo   = swapped ? co0 : co1;
-      const uint8_t *compShape = *(const uint8_t *const *)(compCo + 0xc8);
-      const uint8_t *triShape  = *(const uint8_t *const *)(triCo + 0xc8);
-      const uint8_t *bvh = *(const uint8_t *const *)(triShape + 0x48);
+      const uint8_t *compShape = (const uint8_t *)sj_abi_rd_ptr(compCo, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+      const uint8_t *triShape  = (const uint8_t *)sj_abi_rd_ptr(triCo, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+      const uint8_t *bvh = (const uint8_t *)sj_abi_rd_ptr(triShape, SJ_BT_NP_TRIMESH_OFF_BVH);
       float c[3], u[3], h, r;
       int has_overlap = 1;
-      if (sj_bt_extract_single_cap_or_sphere(compShape, (const float *)(compCo + 0x08),
-                                             c, u, &h, &r)) {
-        const float *triTr = (const float *)(triCo + 0x08);
+      if (sj_bt_extract_single_cap_or_sphere(
+              compShape, SJ_ABI_CPTR(float, compCo, SJ_BT_BODY_OFF_WORLD_TRANSFORM),
+              c, u, &h, &r)) {
+        const float *triTr = SJ_ABI_CPTR(float, triCo, SJ_BT_BODY_OFF_WORLD_TRANSFORM);
         float dx = c[0] - triTr[12], dy = c[1] - triTr[13], dz = c[2] - triTr[14];
         float lc0 = triTr[0]*dx + triTr[4]*dy + triTr[8]*dz;
         float lc1 = triTr[1]*dx + triTr[5]*dy + triTr[9]*dz;
@@ -1031,7 +1165,7 @@ static void sj_bt_dispatch_fused_worker_fn(int tid, int nthreads, void *ctx)
         float lu0 = triTr[0]*u[0] + triTr[4]*u[1] + triTr[8]*u[2];
         float lu1 = triTr[1]*u[0] + triTr[5]*u[1] + triTr[9]*u[2];
         float lu2 = triTr[2]*u[0] + triTr[6]*u[1] + triTr[10]*u[2];
-        float pad = r + *(const float *)(triShape + 0x18) + 0.12f;
+        float pad = r + SJ_ABI_RD(float, triShape, SJ_BT_NP_CONCAVE_OFF_MARGIN) + 0.12f;
         float ex0 = fabsf(lu0) * h + pad;
         float ex1 = fabsf(lu1) * h + pad;
         float ex2 = fabsf(lu2) * h + pad;
@@ -1052,17 +1186,19 @@ static void sj_bt_dispatch_fused_worker_fn(int tid, int nthreads, void *ctx)
     {
       float normalOnB[3], pointOnB[3], depth = 0.0f, skip_thresh = 0.0f;
       if (kind == 1 || kind == 3) {
-        const uint8_t *s0 = *(const uint8_t *const *)(co0 + 0xc8);
-        const uint8_t *s1 = *(const uint8_t *const *)(co1 + 0xc8);
+        const uint8_t *s0 = (const uint8_t *)sj_abi_rd_ptr(co0, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+        const uint8_t *s1 = (const uint8_t *)sj_abi_rd_ptr(co1, SJ_BT_BODY_OFF_COLLISION_SHAPE);
         float c0[3], u0[3], h0, r0, c1[3], u1[3], h1, r1;
-        if (!sj_bt_extract_single_cap_or_sphere(s0, (const float *)(co0 + 0x08), c0, u0, &h0, &r0) ||
-            !sj_bt_extract_single_cap_or_sphere(s1, (const float *)(co1 + 0x08), c1, u1, &h1, &r1)) {
+        if (!sj_bt_extract_single_cap_or_sphere(
+                s0, SJ_ABI_CPTR(float, co0, SJ_BT_BODY_OFF_WORLD_TRANSFORM), c0, u0, &h0, &r0) ||
+            !sj_bt_extract_single_cap_or_sphere(
+                s1, SJ_ABI_CPTR(float, co1, SJ_BT_BODY_OFF_WORLD_TRANSFORM), c1, u1, &h1, &r1)) {
           sj_bt_worker_ser_push(ws, (uint32_t)i);
           continue;
         }
         if (par_algo) {
-          *(int *)(par_algo + 0x44) = *(const int *)(s0 + 0x60);
-          *(int *)(par_algo + 0x48) = *(const int *)(s1 + 0x60);
+          SJ_ABI_WR(int, par_algo, SJ_BT_NP_ALGO_OFF_COMP_REV0, SJ_ABI_RD(int, s0, SJ_BT_NP_COMP_OFF_UPD_REV));
+          SJ_ABI_WR(int, par_algo, SJ_BT_NP_ALGO_OFF_COMP_REV1, SJ_ABI_RD(int, s1, SJ_BT_NP_COMP_OFF_UPD_REV));
         }
         sj_bt_capsule_capsule_contact(c0, u0, h0, r0, c1, u1, h1, r1,
                                       normalOnB, pointOnB, &depth);
@@ -1070,17 +1206,18 @@ static void sj_bt_dispatch_fused_worker_fn(int tid, int nthreads, void *ctx)
       } else {
         const uint8_t *compCo  = swapped ? co1 : co0;
         const uint8_t *otherCo = swapped ? co0 : co1;
-        const uint8_t *compShape  = *(const uint8_t *const *)(compCo + 0xc8);
-        const uint8_t *otherShape = *(const uint8_t *const *)(otherCo + 0xc8);
-        const float *pTr = (const float *)(otherCo + 0x08);
+        const uint8_t *compShape  = (const uint8_t *)sj_abi_rd_ptr(compCo, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+        const uint8_t *otherShape = (const uint8_t *)sj_abi_rd_ptr(otherCo, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+        const float *pTr = SJ_ABI_CPTR(float, otherCo, SJ_BT_BODY_OFF_WORLD_TRANSFORM);
         float c[3], u[3], h, r;
-        float lnx = *(const float *)(otherShape + 0x3c);
-        float lny = *(const float *)(otherShape + 0x40);
-        float lnz = *(const float *)(otherShape + 0x44);
-        float lconst = *(const float *)(otherShape + 0x4c);
+        float lnx = SJ_ABI_RD(float, otherShape, SJ_BT_NP_PLANE_OFF_NORMAL_X);
+        float lny = SJ_ABI_RD(float, otherShape, SJ_BT_NP_PLANE_OFF_NORMAL_Y);
+        float lnz = SJ_ABI_RD(float, otherShape, SJ_BT_NP_PLANE_OFF_NORMAL_Z);
+        float lconst = SJ_ABI_RD(float, otherShape, SJ_BT_NP_PLANE_OFF_CONSTANT);
         float wn[3], wd;
-        if (!sj_bt_extract_single_cap_or_sphere(compShape, (const float *)(compCo + 0x08),
-                                                c, u, &h, &r)) {
+        if (!sj_bt_extract_single_cap_or_sphere(
+                compShape, SJ_ABI_CPTR(float, compCo, SJ_BT_BODY_OFF_WORLD_TRANSFORM),
+                c, u, &h, &r)) {
           sj_bt_worker_ser_push(ws, (uint32_t)i);
           continue;
         }
@@ -1094,10 +1231,10 @@ static void sj_bt_dispatch_fused_worker_fn(int tid, int nthreads, void *ctx)
       }
 
       {
-        void *m = par_algo ? *(void **)(par_algo + 0x38) : NULL;
+        void *m = par_algo ? sj_abi_rd_ptr(par_algo, SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD) : NULL;
         if (m) {
           if (!g_opt_bullet_v4 || depth <= skip_thresh ||
-              *(const int *)((const uint8_t *)m + 0x318) > 0) {
+              SJ_ABI_RD(int, m, SJ_BT_NP_MAN_OFF_CACHED_PTS) > 0) {
             sj_bt_emit_existing_manifold_worker(par_algo, co0, co1, m,
                                                 normalOnB, pointOnB, depth);
           }
@@ -1130,8 +1267,9 @@ static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
   if (!g_bt_mt_narrow_on || !g_bt_mt_pool || g_bt_mt_pool->num_threads < 2 ||
       !pc || !disp || !dispatchInfo ||
       *(void **)pc != (void *)(g_opt_pie + DST_OFF_BT_PAIRCACHE_VTBL) ||
-      *(void **)(disp + 0x60) != (void *)(g_opt_pie + DST_OFF_BT_DEFAULT_NEAR_CB) ||
-      *(const int *)((const uint8_t *)dispatchInfo + 0x08) != 1) {
+      sj_abi_rd_ptr(disp, SJ_BT_NP_DISP_OFF_NEAR_CB) !=
+          (void *)(g_opt_pie + DST_OFF_BT_DEFAULT_NEAR_CB) ||
+      SJ_ABI_RD(int, dispatchInfo, SJ_BT_NP_DINFO_OFF_DISPATCH_FUNC) != 1) {
     g_orig_bt_dispatch_all_pairs(dispatcher, pairCache, dispatchInfo, dispArg);
     return;
   }
@@ -1146,13 +1284,13 @@ static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
     return;
   }
 
-  pair_count = *(const int *)(pc + 0x0c);
+  pair_count = SJ_ABI_RD(int, pc, SJ_BT_NP_PCACHE_OFF_PAIRS_SIZE);
   if (pair_count < g_bt_mt_min_pairs) {
     g_orig_bt_dispatch_all_pairs(dispatcher, pairCache, dispatchInfo, dispArg);
     return;
   }
 
-  pairs_base = *(uint8_t **)(pc + 0x18);
+  pairs_base = (uint8_t *)sj_abi_rd_ptr(pc, SJ_BT_NP_PCACHE_OFF_PAIRS_DATA);
   if (!pairs_base) {
     g_orig_bt_dispatch_all_pairs(dispatcher, pairCache, dispatchInfo, dispArg);
     return;
@@ -1202,13 +1340,13 @@ static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
     if (g_opt_bt_phys_r29) {
       int any_awake = 0;
       for (i = 0; i < pair_count; i++) {
-        const uint8_t *pair = pairs_base + (size_t)i * 0x20u;
-        const uint8_t *p0 = *(const uint8_t *const *)(pair + 0x00);
-        const uint8_t *p1 = *(const uint8_t *const *)(pair + 0x08);
-        const uint8_t *co0 = *(const uint8_t *const *)p0;
-        const uint8_t *co1 = *(const uint8_t *const *)p1;
-        int s0_act = *(const int *)(co0 + 0xec);
-        int s1_act = *(const int *)(co1 + 0xec);
+        const uint8_t *pair = pairs_base + (size_t)i * SJ_BT_NP_PAIR_STRIDE;
+        const uint8_t *p0 = (const uint8_t *)sj_abi_rd_ptr(pair, SJ_BT_NP_PAIR_OFF_PROXY0);
+        const uint8_t *p1 = (const uint8_t *)sj_abi_rd_ptr(pair, SJ_BT_NP_PAIR_OFF_PROXY1);
+        const uint8_t *co0 = (const uint8_t *)sj_abi_rd_ptr(p0, SJ_BT_PROXY_OFF_CLIENT_OBJECT);
+        const uint8_t *co1 = (const uint8_t *)sj_abi_rd_ptr(p1, SJ_BT_PROXY_OFF_CLIENT_OBJECT);
+        int s0_act = SJ_ABI_RD(int, co0, SJ_BT_BODY_OFF_ACTIVATION_STATE);
+        int s1_act = SJ_ABI_RD(int, co1, SJ_BT_BODY_OFF_ACTIVATION_STATE);
         if (!((s0_act == 2 || s0_act == 5) && (s1_act == 2 || s1_act == 5))) {
           any_awake = 1;
           break;
@@ -1259,47 +1397,49 @@ static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
   }
 
   for (i = 0; i < pair_count; i++) {
-    uint8_t *pair = pairs_base + (size_t)i * 0x20u;
+    uint8_t *pair = pairs_base + (size_t)i * SJ_BT_NP_PAIR_STRIDE;
     if (g_opt_bullet_v4 && i + 8 < pair_count) {
-      uint8_t *pr8 = pairs_base + (size_t)(i + 8) * 0x20u;
+      uint8_t *pr8 = pairs_base + (size_t)(i + 8) * SJ_BT_NP_PAIR_STRIDE;
       __builtin_prefetch(pr8, 0, 1);
-      __builtin_prefetch(*(void *const *)(pr8 + 0x00), 0, 1);
-      __builtin_prefetch(*(void *const *)(pr8 + 0x08), 0, 1);
+      __builtin_prefetch(sj_abi_rd_ptr(pr8, SJ_BT_NP_PAIR_OFF_PROXY0), 0, 1);
+      __builtin_prefetch(sj_abi_rd_ptr(pr8, SJ_BT_NP_PAIR_OFF_PROXY1), 0, 1);
     }
     if (g_opt_bullet_v4 && i + 4 < pair_count) {
-      uint8_t *pr4 = pairs_base + (size_t)(i + 4) * 0x20u;
-      uint8_t *q0 = *(uint8_t **)(pr4 + 0x00);
-      uint8_t *q1 = *(uint8_t **)(pr4 + 0x08);
-      if (q0) __builtin_prefetch(*(void *const *)q0, 0, 1);
-      if (q1) __builtin_prefetch(*(void *const *)q1, 0, 1);
-      if (*(void *const *)(pr4 + 0x10))
-        __builtin_prefetch(*(void *const *)(pr4 + 0x10), 0, 1);
+      uint8_t *pr4 = pairs_base + (size_t)(i + 4) * SJ_BT_NP_PAIR_STRIDE;
+      uint8_t *q0 = (uint8_t *)sj_abi_rd_ptr(pr4, SJ_BT_NP_PAIR_OFF_PROXY0);
+      uint8_t *q1 = (uint8_t *)sj_abi_rd_ptr(pr4, SJ_BT_NP_PAIR_OFF_PROXY1);
+      if (q0) __builtin_prefetch(sj_abi_rd_ptr(q0, SJ_BT_PROXY_OFF_CLIENT_OBJECT), 0, 1);
+      if (q1) __builtin_prefetch(sj_abi_rd_ptr(q1, SJ_BT_PROXY_OFF_CLIENT_OBJECT), 0, 1);
+      if (sj_abi_rd_ptr(pr4, SJ_BT_NP_PAIR_OFF_ALGO))
+        __builtin_prefetch(sj_abi_rd_ptr(pr4, SJ_BT_NP_PAIR_OFF_ALGO), 0, 1);
     }
-    uint8_t *p0 = *(uint8_t **)(pair + 0x00);
-    uint8_t *p1 = *(uint8_t **)(pair + 0x08);
-    uint8_t *co0 = *(uint8_t **)p0;
-    uint8_t *co1 = *(uint8_t **)p1;
-    int s0_act = *(const int *)(co0 + 0xec);
-    int s1_act = *(const int *)(co1 + 0xec);
+    uint8_t *p0 = (uint8_t *)sj_abi_rd_ptr(pair, SJ_BT_NP_PAIR_OFF_PROXY0);
+    uint8_t *p1 = (uint8_t *)sj_abi_rd_ptr(pair, SJ_BT_NP_PAIR_OFF_PROXY1);
+    uint8_t *co0 = (uint8_t *)sj_abi_rd_ptr(p0, SJ_BT_PROXY_OFF_CLIENT_OBJECT);
+    uint8_t *co1 = (uint8_t *)sj_abi_rd_ptr(p1, SJ_BT_PROXY_OFF_CLIENT_OBJECT);
+    int s0_act = SJ_ABI_RD(int, co0, SJ_BT_BODY_OFF_ACTIVATION_STATE);
+    int s1_act = SJ_ABI_RD(int, co1, SJ_BT_BODY_OFF_ACTIVATION_STATE);
     uint8_t *algo;
     uint32_t cflags;
 
     if ((s0_act == 2 || s0_act == 5) && (s1_act == 2 || s1_act == 5))
       continue;
-    if (*(const int *)(co0 + 0x11c) != 0 || *(const int *)(co1 + 0x11c) != 0) {
+    if (SJ_ABI_RD(int, co0, SJ_BT_NP_CO_OFF_CHECK_COLLIDE_WITH) != 0 ||
+        SJ_ABI_RD(int, co1, SJ_BT_NP_CO_OFF_CHECK_COLLIDE_WITH) != 0) {
       void *const *dvtbl = *(void *const *const *)disp;
-      if (!((needs_coll_fn)dvtbl[0x30 / sizeof(void *)])(disp, co0, co1))
+      if (!((needs_coll_fn)dvtbl[SJ_BT_NP_DISP_VSLOT_NEEDS_COLL])(disp, co0, co1))
         continue;
     }
 
-    cflags = *(const uint32_t *)(co0 + 0xe0) | *(const uint32_t *)(co1 + 0xe0);
-    algo = *(uint8_t **)(pair + 0x10);
+    cflags = SJ_ABI_RD(uint32_t, co0, SJ_BT_BODY_OFF_COLLISION_FLAGS) |
+             SJ_ABI_RD(uint32_t, co1, SJ_BT_BODY_OFF_COLLISION_FLAGS);
+    algo = (uint8_t *)sj_abi_rd_ptr(pair, SJ_BT_NP_PAIR_OFF_ALGO);
     if ((cflags & 0x8u) == 0 && algo == NULL && g_opt_bullet_mt_v3) {
       /* Opt 55B: Parallel analytical narrowphase for brand-new (algo == NULL)
          pairs — ~85% of fat-AABB pairs separate cleanly with ZERO findAlgorithm
          or btCompoundCompoundCollisionAlgorithm allocation! */
-      const uint8_t *sh0 = *(const uint8_t *const *)(co0 + 0xc8);
-      const uint8_t *sh1 = *(const uint8_t *const *)(co1 + 0xc8);
+      const uint8_t *sh0 = (const uint8_t *)sj_abi_rd_ptr(co0, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+      const uint8_t *sh1 = (const uint8_t *)sj_abi_rd_ptr(co1, SJ_BT_BODY_OFF_COLLISION_SHAPE);
       if (sh0 && sh1) {
         int s0_cap = sj_bt_shape_is_single_cap_or_sphere(sh0);
         int s1_cap = sj_bt_shape_is_single_cap_or_sphere(sh1);
@@ -1314,7 +1454,7 @@ static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
           pp->co1 = co1;
           null_par++;
           continue;
-        } else if (s0_cap && *(const int *)(sh1 + 0x08) == 28) {
+        } else if (s0_cap && SJ_ABI_RD(int, sh1, SJ_BT_NP_SHAPE_OFF_TYPE) == 28) {
           SjBtParPair *pp = &g_bt_par_pairs[n_par++];
           pp->pair_idx = (uint32_t)i;
           pp->kind = 4;
@@ -1325,7 +1465,7 @@ static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
           pp->co1 = co1;
           null_par++;
           continue;
-        } else if (s1_cap && *(const int *)(sh0 + 0x08) == 28) {
+        } else if (s1_cap && SJ_ABI_RD(int, sh0, SJ_BT_NP_SHAPE_OFF_TYPE) == 28) {
           SjBtParPair *pp = &g_bt_par_pairs[n_par++];
           pp->pair_idx = (uint32_t)i;
           pp->kind = 4;
@@ -1336,9 +1476,10 @@ static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
           pp->co1 = co1;
           null_par++;
           continue;
-        } else if (g_opt_bullet_v4 && s0_cap && *(const int *)(sh1 + 0x08) == 21 &&
+        } else if (g_opt_bullet_v4 && s0_cap &&
+                   SJ_ABI_RD(int, sh1, SJ_BT_NP_SHAPE_OFF_TYPE) == 21 &&
                    *(void *const *)sh1 == trimesh_vtbl &&
-                   *(const void *const *)(sh1 + 0x48) != NULL) {
+                   sj_abi_rd_ptr(sh1, SJ_BT_NP_TRIMESH_OFF_BVH) != NULL) {
           SjBtParPair *pp = &g_bt_par_pairs[n_par++];
           pp->pair_idx = (uint32_t)i;
           pp->kind = 5;
@@ -1349,9 +1490,10 @@ static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
           pp->co1 = co1;
           bvh_par++;
           continue;
-        } else if (g_opt_bullet_v4 && s1_cap && *(const int *)(sh0 + 0x08) == 21 &&
+        } else if (g_opt_bullet_v4 && s1_cap &&
+                   SJ_ABI_RD(int, sh0, SJ_BT_NP_SHAPE_OFF_TYPE) == 21 &&
                    *(void *const *)sh0 == trimesh_vtbl &&
-                   *(const void *const *)(sh0 + 0x48) != NULL) {
+                   sj_abi_rd_ptr(sh0, SJ_BT_NP_TRIMESH_OFF_BVH) != NULL) {
           SjBtParPair *pp = &g_bt_par_pairs[n_par++];
           pp->pair_idx = (uint32_t)i;
           pp->kind = 5;
@@ -1368,16 +1510,16 @@ static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
       void *avtbl = *(void **)algo;
       if (avtbl == cc_vtbl) {
         typedef void (*bt_cc_rem_children_fn)(void *algo);
-        const uint8_t *cache = *(const uint8_t *const *)(algo + 0x10);
-        const uint8_t *sh0 = *(const uint8_t *const *)(co0 + 0xc8);
-        const uint8_t *sh1 = *(const uint8_t *const *)(co1 + 0xc8);
+        const uint8_t *cache = (const uint8_t *)sj_abi_rd_ptr(algo, SJ_BT_NP_CC_ALGO_OFF_CHILD_CACHE);
+        const uint8_t *sh0 = (const uint8_t *)sj_abi_rd_ptr(co0, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+        const uint8_t *sh1 = (const uint8_t *)sj_abi_rd_ptr(co1, SJ_BT_BODY_OFF_COLLISION_SHAPE);
         if (cache &&
             sj_bt_shape_is_single_cap_or_sphere(sh0) &&
             sj_bt_shape_is_single_cap_or_sphere(sh1)) {
-          int csz = *(const int *)(cache + 0x0c);
+          int csz = SJ_ABI_RD(int, cache, SJ_BT_NP_SCACHE_OFF_SIZE);
           if (csz > 0 && g_bt_cc_rem_children_ok) {
             ((bt_cc_rem_children_fn)(g_opt_pie + DST_OFF_BT_CC_REMOVE_CHILDREN))(algo);
-            csz = *(const int *)(cache + 0x0c);
+            csz = SJ_ABI_RD(int, cache, SJ_BT_NP_SCACHE_OFF_SIZE);
           }
           if (csz == 0) {
             SjBtParPair *pp = &g_bt_par_pairs[n_par++];
@@ -1392,15 +1534,16 @@ static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
           }
         }
       } else if (avtbl == comp_vtbl) {
-        uint8_t swapped = (algo[0x30] != 0) ? 1u : 0u;
+        uint8_t swapped = (SJ_ABI_RD(uint8_t, algo, SJ_BT_NP_COMP_ALGO_OFF_IS_SWAPPED) != 0) ? 1u : 0u;
         const uint8_t *compCo  = swapped ? co1 : co0;
         const uint8_t *otherCo = swapped ? co0 : co1;
-        const uint8_t *compShape  = *(const uint8_t *const *)(compCo + 0xc8);
-        const uint8_t *otherShape = *(const uint8_t *const *)(otherCo + 0xc8);
+        const uint8_t *compShape  = (const uint8_t *)sj_abi_rd_ptr(compCo, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+        const uint8_t *otherShape = (const uint8_t *)sj_abi_rd_ptr(otherCo, SJ_BT_BODY_OFF_COLLISION_SHAPE);
         if (compShape && otherShape &&
-            *(const int *)(compShape + 0x60) == *(const int *)(algo + 0x44) &&
+            SJ_ABI_RD(int, compShape, SJ_BT_NP_COMP_OFF_UPD_REV) ==
+                SJ_ABI_RD(int, algo, SJ_BT_NP_ALGO_OFF_COMP_REV0) &&
             sj_bt_shape_is_single_cap_or_sphere(compShape)) {
-          int otype = *(const int *)(otherShape + 0x08);
+          int otype = SJ_ABI_RD(int, otherShape, SJ_BT_NP_SHAPE_OFF_TYPE);
           if (otype == 28) {
             SjBtParPair *pp = &g_bt_par_pairs[n_par++];
             pp->pair_idx = (uint32_t)i;
@@ -1413,13 +1556,13 @@ static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
             continue;
           } else if (g_opt_bullet_v4 && otype == 21 &&
                      *(void *const *)otherShape == trimesh_vtbl &&
-                     *(const void *const *)(otherShape + 0x48) != NULL &&
-                     *(const int *)(algo + 0x14) == 1) {
-            uint8_t *const *carr = *(uint8_t *const *const *)(algo + 0x20);
+                     sj_abi_rd_ptr(otherShape, SJ_BT_NP_TRIMESH_OFF_BVH) != NULL &&
+                     SJ_ABI_RD(int, algo, SJ_BT_NP_COMP_ALGO_OFF_CHILD_SIZE) == 1) {
+            uint8_t *const *carr = (uint8_t *const *)sj_abi_rd_ptr(algo, SJ_BT_NP_COMP_ALGO_OFF_CHILD_DATA);
             const uint8_t *calgo = carr ? carr[0] : NULL;
             if (calgo && *(void *const *)calgo == cc_concave_vtbl) {
-              const uint8_t *cman = *(const uint8_t *const *)(calgo + 0x70);
-              if (!cman || *(const int *)(cman + 0x318) == 0) {
+              const uint8_t *cman = (const uint8_t *)sj_abi_rd_ptr(calgo, SJ_BT_NP_CONCAVE_ALGO_OFF_MANIFOLD);
+              if (!cman || SJ_ABI_RD(int, cman, SJ_BT_NP_MAN_OFF_CACHED_PTS) == 0) {
                 SjBtParPair *pp = &g_bt_par_pairs[n_par++];
                 pp->pair_idx = (uint32_t)i;
                 pp->kind = 5;
@@ -1440,12 +1583,12 @@ static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
     if (__builtin_expect(disp_t0 != 0, 0)) {
       if ((cflags & 0x8u) != 0) g_prof_phys.disp_ser_cf++;
       else if (algo == NULL) {
-        const uint8_t *sh0 = *(const uint8_t *const *)(co0 + 0xc8);
-        const uint8_t *sh1 = *(const uint8_t *const *)(co1 + 0xc8);
+        const uint8_t *sh0 = (const uint8_t *)sj_abi_rd_ptr(co0, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+        const uint8_t *sh1 = (const uint8_t *)sj_abi_rd_ptr(co1, SJ_BT_BODY_OFF_COLLISION_SHAPE);
         g_prof_phys.disp_ser_nsh++;
         if (sh0 && sh1) {
-          g_prof_phys.disp_ser_s0t = (uint32_t)*(const int *)(sh0 + 0x08);
-          g_prof_phys.disp_ser_s1t = (uint32_t)*(const int *)(sh1 + 0x08);
+          g_prof_phys.disp_ser_s0t = (uint32_t)SJ_ABI_RD(int, sh0, SJ_BT_NP_SHAPE_OFF_TYPE);
+          g_prof_phys.disp_ser_s1t = (uint32_t)SJ_ABI_RD(int, sh1, SJ_BT_NP_SHAPE_OFF_TYPE);
         }
       } else {
         void *av = *(void **)algo;
@@ -1490,10 +1633,11 @@ dispatch_phase3:
     typedef void *(*disp_find_algo_fn_t)(void *d, const void *w0, const void *w1, void *sm);
     void *const *hoisted_dvtbl = *(void *const *const *)dispatcher;
     disp_find_algo_fn_t hoisted_find_algo =
-        (disp_find_algo_fn_t)hoisted_dvtbl[0x10 / sizeof(void *)];
+        (disp_find_algo_fn_t)hoisted_dvtbl[SJ_BT_NP_DISP_VSLOT_FIND_ALGO];
     disp_new_manifold_fn hoisted_new_man =
-        (disp_new_manifold_fn)hoisted_dvtbl[0x18 / sizeof(void *)];
-    int disp_step_is_discrete = (*(const int *)((const uint8_t *)dispatchInfo + 0x08) == 1);
+        (disp_new_manifold_fn)hoisted_dvtbl[SJ_BT_NP_DISP_VSLOT_NEW_MANIFOLD];
+    int disp_step_is_discrete =
+        (SJ_ABI_RD(int, dispatchInfo, SJ_BT_NP_DINFO_OFF_DISPATCH_FUNC) == 1);
     int nw = g_bt_mt_pool->num_threads;
     int w = 0;
     size_t sw = 0, iser = 0;
@@ -1510,8 +1654,8 @@ dispatch_phase3:
       int wi;
       for (wi = 0; wi < nw; wi++) tot_staged += g_bt_stages[wi].cnt;
       if (tot_staged >= 64u) {
-        int32_t m_sz  = *(const int32_t *)(disp + 0x14);
-        int32_t m_cap = *(const int32_t *)(disp + 0x18);
+        int32_t m_sz  = SJ_ABI_RD(int32_t, disp, SJ_BT_NP_DISP_OFF_MAN_SIZE);
+        int32_t m_cap = SJ_ABI_RD(int32_t, disp, SJ_BT_NP_DISP_OFF_MAN_CAP);
         int64_t want  = (int64_t)m_sz + (int64_t)tot_staged;
         if (m_sz >= 0 && want > m_cap && want <= 131072) {
           int32_t ncap = (m_cap > 0) ? m_cap : 64;
@@ -1520,14 +1664,14 @@ dispatch_phase3:
             void **na = (void **)((bt_alloc_fn)(g_opt_pie + DST_OFF_BT_ALIGNED_ALLOC))(
                 (size_t)ncap * sizeof(void *), 16);
             if (na) {
-              void **old = *(void ***)(disp + 0x20);
+              void **old = (void **)sj_abi_rd_ptr(disp, SJ_BT_NP_DISP_OFF_MAN_DATA);
               if (m_sz > 0 && old)
                 memcpy(na, old, (size_t)m_sz * sizeof(void *));
-              if (old && disp[0x28] != 0u)
+              if (old && SJ_ABI_RD(uint8_t, disp, SJ_BT_NP_DISP_OFF_MAN_OWNS) != 0u)
                 ((bt_free_fn)(g_opt_pie + DST_OFF_BT_ALIGNED_FREE))(old);
-              disp[0x28] = 1u;
-              *(void ***)(disp + 0x20) = na;
-              *(int32_t *)(disp + 0x18) = ncap;
+              SJ_ABI_WR(uint8_t, disp, SJ_BT_NP_DISP_OFF_MAN_OWNS, 1u);
+              SJ_ABI_WR(void **, disp, SJ_BT_NP_DISP_OFF_MAN_DATA, na);
+              SJ_ABI_WR(int32_t, disp, SJ_BT_NP_DISP_OFF_MAN_CAP, ncap);
             }
           }
         }
@@ -1551,7 +1695,7 @@ dispatch_phase3:
         /* Opt 72A-3: Software prefetch upcoming staged pair + bodies + shapes. */
         if (g_opt_bt_phys_r29 && sw + 4u < g_bt_stages[w].cnt) {
           const SjBtStagedContact *sc4 = &g_bt_stages[w].items[sw + 4u];
-          __builtin_prefetch(pairs_base + (size_t)sc4->pair_idx * 0x20u, 1, 1);
+          __builtin_prefetch(pairs_base + (size_t)sc4->pair_idx * SJ_BT_NP_PAIR_STRIDE, 1, 1);
           __builtin_prefetch(sc4->co0, 0, 1);
           __builtin_prefetch(sc4->co1, 0, 1);
           if (sc4->algo) __builtin_prefetch(sc4->algo, 1, 1);
@@ -1561,60 +1705,57 @@ dispatch_phase3:
              (kind=3) or Capsule-Plane (kind=4) pairs, workers ALREADY computed exact
              contact (normalOnB, pointOnB, depth) in Phase 2! Call hoisted findAlgorithm
              directly and emit the already-computed contact. */
-          uint8_t *pair = pairs_base + (size_t)sc->pair_idx * 0x20u;
+          uint8_t *pair = pairs_base + (size_t)sc->pair_idx * SJ_BT_NP_PAIR_STRIDE;
           int committed = 0;
           null_staged++;
           if (g_opt_bullet_v5 && (sc->kind == 3 || sc->kind == 4) &&
               disp_step_is_discrete) {
-            struct {
-              const void *parent;
-              const void *shape;
-              const void *colObj;
-              const void *worldTr;
-              int32_t partId;
-              int32_t index;
-            } w0, w1;
+            SjBtObjWrap w0, w1;
             uint8_t *new_algo;
-            w0.parent = NULL; w0.shape = *(const void *const *)(sc->co0 + 0xc8);
-            w0.colObj = sc->co0; w0.worldTr = sc->co0 + 0x08;
+            w0.parent = NULL; w0.shape = sj_abi_rd_ptr(sc->co0, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+            w0.colObj = sc->co0; w0.worldTrans = SJ_ABI_CPTR(uint8_t, sc->co0, SJ_BT_BODY_OFF_WORLD_TRANSFORM);
             w0.partId = -1; w0.index = -1;
-            w1.parent = NULL; w1.shape = *(const void *const *)(sc->co1 + 0xc8);
-            w1.colObj = sc->co1; w1.worldTr = sc->co1 + 0x08;
+            w1.parent = NULL; w1.shape = sj_abi_rd_ptr(sc->co1, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+            w1.colObj = sc->co1; w1.worldTrans = SJ_ABI_CPTR(uint8_t, sc->co1, SJ_BT_BODY_OFF_WORLD_TRANSFORM);
             w1.partId = -1; w1.index = -1;
             new_algo = (uint8_t *)hoisted_find_algo(dispatcher, &w0, &w1, NULL);
-            *(void **)(pair + 0x10) = new_algo;
+            SJ_ABI_WR(void *, pair, SJ_BT_NP_PAIR_OFF_ALGO, new_algo);
             if (new_algo) {
               void *av = *(void **)new_algo;
               int can_emit = 0;
               if (sc->kind == 3 && av == cc_vtbl) {
-                const uint8_t *cache = *(const uint8_t *const *)(new_algo + 0x10);
-                if (cache && *(const int *)(cache + 0x0c) == 0) {
-                  *(int *)(new_algo + 0x44) = *(const int *)((const uint8_t *)w0.shape + 0x60);
-                  *(int *)(new_algo + 0x48) = *(const int *)((const uint8_t *)w1.shape + 0x60);
+                const uint8_t *cache = (const uint8_t *)sj_abi_rd_ptr(new_algo, SJ_BT_NP_CC_ALGO_OFF_CHILD_CACHE);
+                if (cache && SJ_ABI_RD(int, cache, SJ_BT_NP_SCACHE_OFF_SIZE) == 0) {
+                  SJ_ABI_WR(int, new_algo, SJ_BT_NP_ALGO_OFF_COMP_REV0,
+                            SJ_ABI_RD(int, w0.shape, SJ_BT_NP_COMP_OFF_UPD_REV));
+                  SJ_ABI_WR(int, new_algo, SJ_BT_NP_ALGO_OFF_COMP_REV1,
+                            SJ_ABI_RD(int, w1.shape, SJ_BT_NP_COMP_OFF_UPD_REV));
                   can_emit = 1;
                 }
               } else if (sc->kind == 4 && av == comp_vtbl) {
                 const uint8_t *cshape = sc->swapped
                     ? (const uint8_t *)w1.shape : (const uint8_t *)w0.shape;
-                if ((new_algo[0x30] != 0) == (sc->swapped != 0) &&
-                    *(const int *)(cshape + 0x60) == *(const int *)(new_algo + 0x44)) {
+                if ((SJ_ABI_RD(uint8_t, new_algo, SJ_BT_NP_COMP_ALGO_OFF_IS_SWAPPED) != 0) ==
+                        (sc->swapped != 0) &&
+                    SJ_ABI_RD(int, cshape, SJ_BT_NP_COMP_OFF_UPD_REV) ==
+                        SJ_ABI_RD(int, new_algo, SJ_BT_NP_ALGO_OFF_COMP_REV0)) {
                   can_emit = 1;
                 }
               }
               if (can_emit) {
-                void *adisp = *(void **)(new_algo + 0x08);
-                void *m = *(void **)(new_algo + 0x38);
+                void *adisp = sj_abi_rd_ptr(new_algo, SJ_BT_NP_ALGO_OFF_DISPATCHER);
+                void *m = sj_abi_rd_ptr(new_algo, SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD);
                 if (!m) {
                   if (adisp == dispatcher) {
                     m = hoisted_new_man(adisp, sc->co0, sc->co1);
                   } else {
                     void *const *advtbl = *(void *const *const *)adisp;
-                    m = ((disp_new_manifold_fn)advtbl[0x18 / sizeof(void *)])(
+                    m = ((disp_new_manifold_fn)advtbl[SJ_BT_NP_DISP_VSLOT_NEW_MANIFOLD])(
                         adisp, sc->co0, sc->co1);
                   }
                   if (m) {
-                    *(void **)(new_algo + 0x38) = m;
-                    new_algo[0x40] = 1;
+                    SJ_ABI_WR(void *, new_algo, SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD, m);
+                    SJ_ABI_WR(uint8_t, new_algo, SJ_BT_NP_ALGO_OFF_OWNS_MANIFOLD, 1u);
                   }
                 }
                 if (m) {
@@ -1631,19 +1772,19 @@ dispatch_phase3:
           if (!committed)
             near_cb(pair, dispatcher, dispatchInfo);
         } else {
-          void *m = *(void **)(algo + 0x38);
+          void *m = sj_abi_rd_ptr(algo, SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD);
           if (!m) {
-            void *adisp = *(void **)(algo + 0x08);
+            void *adisp = sj_abi_rd_ptr(algo, SJ_BT_NP_ALGO_OFF_DISPATCHER);
             if (adisp == dispatcher) {
               m = hoisted_new_man(adisp, sc->co0, sc->co1);
             } else {
               void *const *dvtbl = *(void *const *const *)adisp;
-              m = ((disp_new_manifold_fn)dvtbl[0x18 / sizeof(void *)])(
+              m = ((disp_new_manifold_fn)dvtbl[SJ_BT_NP_DISP_VSLOT_NEW_MANIFOLD])(
                   adisp, sc->co0, sc->co1);
             }
             if (m) {
-              *(void **)(algo + 0x38) = m;
-              algo[0x40] = 1;
+              SJ_ABI_WR(void *, algo, SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD, m);
+              SJ_ABI_WR(uint8_t, algo, SJ_BT_NP_ALGO_OFF_OWNS_MANIFOLD, 1u);
             }
           }
           if (m) {
@@ -1656,12 +1797,12 @@ dispatch_phase3:
         while (w < nw && sw >= g_bt_stages[w].cnt) { w++; sw = 0; }
       } else {
         uint32_t pidx = g_bt_ser_pairs[iser++];
-        uint8_t *pair = pairs_base + (size_t)pidx * 0x20u;
+        uint8_t *pair = pairs_base + (size_t)pidx * SJ_BT_NP_PAIR_STRIDE;
         if (g_opt_bt_phys_r29 && iser + 3u < n_ser) {
-          uint8_t *pr4 = pairs_base + (size_t)g_bt_ser_pairs[iser + 3u] * 0x20u;
+          uint8_t *pr4 = pairs_base + (size_t)g_bt_ser_pairs[iser + 3u] * SJ_BT_NP_PAIR_STRIDE;
           __builtin_prefetch(pr4, 1, 1);
-          __builtin_prefetch(*(void *const *)(pr4 + 0x00), 0, 1);
-          __builtin_prefetch(*(void *const *)(pr4 + 0x08), 0, 1);
+          __builtin_prefetch(sj_abi_rd_ptr(pr4, SJ_BT_NP_PAIR_OFF_PROXY0), 0, 1);
+          __builtin_prefetch(sj_abi_rd_ptr(pr4, SJ_BT_NP_PAIR_OFF_PROXY1), 0, 1);
         }
         near_cb(pair, dispatcher, dispatchInfo);
       }

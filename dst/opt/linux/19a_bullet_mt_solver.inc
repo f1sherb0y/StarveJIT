@@ -1,12 +1,64 @@
 /* Opt 42D: Deterministic Parallel Island Solver (0x3829b0). */
+
+/* Bullet 2.8x constraint solver & island manager offsets (disassembly-verified
+   @ 0x3829b0, 0x376fb0, 0x37bf10, 0x3735c0, 0x365819). */
+#define SJ_BT_SLV_CO_OFF_COMPANION_ID      0x0e8u /* btCollisionObject::m_companionId (int32_t) */
+#define SJ_BT_SLV_MAN_OFF_BODY0            0x308u /* btPersistentManifold::m_body0 (btCollisionObject*) */
+#define SJ_BT_SLV_MAN_OFF_BODY1            0x310u /* btPersistentManifold::m_body1 (btCollisionObject*) */
+#define SJ_BT_SLV_SOLVER_ALLOC_SIZE        0x140u /* btSequentialImpulseConstraintSolver 16B-padded size */
+#define SJ_BT_SLV_OFF_BODIES_SIZE          0x00cu /* m_tmpSolverBodyPool.m_size (int32_t) */
+#define SJ_BT_SLV_OFF_BODIES_CAP           0x010u /* m_tmpSolverBodyPool.m_capacity (int32_t) */
+#define SJ_BT_SLV_OFF_BODIES_DATA          0x018u /* m_tmpSolverBodyPool.m_data (btSolverBody*) */
+#define SJ_BT_SLV_OFF_BODIES_OWNS          0x020u /* m_tmpSolverBodyPool.m_ownsMemory (uint8_t) */
+#define SJ_BT_SLV_OFF_CONTACTS_SIZE        0x02cu /* m_tmpSolverContactConstraintPool.m_size (int32_t) */
+#define SJ_BT_SLV_OFF_CONTACTS_DATA        0x038u /* m_tmpSolverContactConstraintPool.m_data (btSolverConstraint*) */
+#define SJ_BT_SLV_OFF_NONCONT_SIZE         0x04cu /* m_tmpSolverNonContactConstraintPool.m_size (int32_t) */
+#define SJ_BT_SLV_OFF_FRICS_SIZE           0x06cu /* m_tmpSolverContactFrictionConstraintPool.m_size (int32_t) */
+#define SJ_BT_SLV_OFF_FRICS_DATA           0x078u /* m_tmpSolverContactFrictionConstraintPool.m_data */
+#define SJ_BT_SLV_OFF_ROLLS_SIZE           0x08cu /* m_tmpSolverContactRollingFrictionConstraintPool.m_size */
+#define SJ_BT_SLV_OFF_ROLLS_DATA           0x098u /* m_tmpSolverContactRollingFrictionConstraintPool.m_data */
+#define SJ_BT_SLV_OFF_MAX_OVERRIDE_ITERS   0x128u /* m_maxOverrideNumSolverIterations (int32_t) */
+#define SJ_BT_SLV_OFF_FIXED_BODY_ID        0x12cu /* m_fixedBodyId (int32_t) */
+#define SJ_BT_SLV_OFF_SEED2                0x130u /* m_btSeed2 (uint64_t) */
+#define SJ_BT_SLV_BODY_STRIDE              0x0f8u /* sizeof(btSolverBody) = 248B */
+#define SJ_BT_SLV_BODY_OFF_DELTA_LIN_VEL   0x040u /* btSolverBody::m_deltaLinearVelocity + deltaAngularVelocity (32B) */
+#define SJ_BT_SLV_BODY_OFF_PUSH_VEL        0x090u /* btSolverBody::m_pushVelocity + turnVelocity (32B) */
+#define SJ_BT_SLV_BODY_OFF_ORIG_BODY       0x0f0u /* btSolverBody::m_originalBody (btRigidBody*) */
+#define SJ_BT_SLV_CONSTR_STRIDE            0x0a0u /* sizeof(btSolverConstraint) = 160B */
+#define SJ_BT_SLV_CONSTR_OFF_APPLIED_IMP   0x064u /* btSolverConstraint::m_appliedImpulse (float) */
+#define SJ_BT_SLV_CONSTR_OFF_FRICTION      0x068u /* btSolverConstraint::m_friction (float) */
+#define SJ_BT_SLV_CONSTR_OFF_LOWER_LIM     0x078u /* btSolverConstraint::m_lowerLimit (float) */
+#define SJ_BT_SLV_CONSTR_OFF_UPPER_LIM     0x07cu /* btSolverConstraint::m_upperLimit (float) */
+#define SJ_BT_SLV_CONSTR_OFF_FRIC_IDX      0x094u /* btSolverConstraint::m_frictionIndex (int32_t) */
+#define SJ_BT_SLV_CONSTR_OFF_BODY_ID_A     0x098u /* btSolverConstraint::m_solverBodyIdA (int32_t) */
+#define SJ_BT_SLV_CONSTR_OFF_BODY_ID_B     0x09cu /* btSolverConstraint::m_solverBodyIdB (int32_t) */
+#define SJ_BT_SLV_INFO_OFF_TIME_STEP       0x00cu /* btContactSolverInfo::m_timeStep (float) */
+#define SJ_BT_SLV_INFO_OFF_NUM_ITERS       0x014u /* btContactSolverInfo::m_numIterations (int32_t) */
+#define SJ_BT_SLV_INFO_OFF_SPLIT_IMPULSE   0x02cu /* btContactSolverInfo::m_splitImpulse (int32_t) */
+#define SJ_BT_SLV_INFO_OFF_SOLVER_MODE     0x040u /* btContactSolverInfo::m_solverMode (int32_t; 0x200 = interleave) */
+#define SJ_BT_SLV_IMGR_OFF_ELEMS_SIZE      0x00cu /* btSimulationIslandManager::m_unionFind.m_elements.m_size */
+#define SJ_BT_SLV_IMGR_OFF_ELEMS_DATA      0x018u /* btSimulationIslandManager::m_unionFind.m_elements.m_data */
+#define SJ_BT_SLV_IMGR_OFF_MANS_SIZE       0x02cu /* btSimulationIslandManager::m_islandmanifold.m_size */
+#define SJ_BT_SLV_IMGR_OFF_MANS_DATA       0x038u /* btSimulationIslandManager::m_islandmanifold.m_data */
+#define SJ_BT_SLV_IMGR_OFF_SPLIT_ISLANDS   0x068u /* btSimulationIslandManager::m_splitIslands (uint8_t) */
+#define SJ_BT_SLV_ICB_VSLOT_PROC_ISLAND    (0x10u / sizeof(void *)) /* IslandCallback vtable: processIsland */
+#define SJ_BT_SLV_ICB_OFF_SOLVER_INFO      0x008u /* InplaceSolverIslandCallback::m_solverInfo */
+#define SJ_BT_SLV_ICB_OFF_SOLVER           0x010u /* InplaceSolverIslandCallback::m_solver */
+#define SJ_BT_SLV_ICB_OFF_SORTED_CONSTRS   0x018u /* InplaceSolverIslandCallback::m_sortedConstraints */
+#define SJ_BT_SLV_ICB_OFF_NUM_CONSTRS      0x020u /* InplaceSolverIslandCallback::m_numConstraints (int) */
+#define SJ_BT_SLV_ICB_OFF_DEBUG_DRAWER     0x028u /* InplaceSolverIslandCallback::m_debugDrawer */
+#define SJ_BT_SLV_ICB_OFF_DISPATCHER       0x030u /* InplaceSolverIslandCallback::m_dispatcher */
+#define SJ_BT_SLV_TCON_OFF_RB_A            0x028u /* btTypedConstraint::m_rbA (btRigidBody*) */
+#define SJ_BT_SLV_TCON_OFF_RB_B            0x030u /* btTypedConstraint::m_rbB (btRigidBody*) */
+
 static inline int sj_bt_manifold_island_id(const void *m)
 {
-  const uint8_t *b0 = *(const uint8_t *const *)((const uint8_t *)m + 0x308);
-  int id = *(const int *)(b0 + 0xe4);
+  const uint8_t *b0 = (const uint8_t *)sj_abi_rd_ptr(m, SJ_BT_SLV_MAN_OFF_BODY0);
+  int id = SJ_ABI_RD(int, b0, SJ_BT_BODY_OFF_ISLAND_TAG);
   if (id >= 0) return id;
   {
-    const uint8_t *b1 = *(const uint8_t *const *)((const uint8_t *)m + 0x310);
-    return *(const int *)(b1 + 0xe4);
+    const uint8_t *b1 = (const uint8_t *)sj_abi_rd_ptr(m, SJ_BT_SLV_MAN_OFF_BODY1);
+    return SJ_ABI_RD(int, b1, SJ_BT_BODY_OFF_ISLAND_TAG);
   }
 }
 
@@ -45,9 +97,9 @@ static void sj_bt_island_worker_fn(int tid, int nthreads, void *ctx)
   (void)nthreads;
 
   if (!solver) {
-    if (posix_memalign(&solver, 16, 0x140u) != 0 || !solver)
+    if (posix_memalign(&solver, 16, SJ_BT_SLV_SOLVER_ALLOC_SIZE) != 0 || !solver)
       return;
-    memset(solver, 0, 0x140u);
+    memset(solver, 0, SJ_BT_SLV_SOLVER_ALLOC_SIZE);
     ((solver_ctor_fn)(g_opt_pie + DST_OFF_BT_SOLVER_CTOR))(solver);
     g_bt_worker_solvers[tid] = solver;
   }
@@ -508,17 +560,18 @@ static inline void sj_bt_resolve_one_fric(void *solver, uint8_t *bodies,
                                           int32_t fi,
                                           bt_resolve_row_fn resolve_generic)
 {
-  uint8_t *fc = frics + (size_t)fi * 0xa0u;
-  int32_t ci = *(const int32_t *)(fc + 0x94);
-  float applied = *(const float *)(contacts + (size_t)ci * 0xa0u + 0x64u);
+  uint8_t *fc = frics + (size_t)fi * SJ_BT_SLV_CONSTR_STRIDE;
+  int32_t ci = SJ_ABI_RD(int32_t, fc, SJ_BT_SLV_CONSTR_OFF_FRIC_IDX);
+  float applied = SJ_ABI_RD(float, contacts + (size_t)ci * SJ_BT_SLV_CONSTR_STRIDE,
+                            SJ_BT_SLV_CONSTR_OFF_APPLIED_IMP);
   if (applied > 0.0f) {
-    float lim = applied * (*(const float *)(fc + 0x68));
-    int32_t idA = *(const int32_t *)(fc + 0x98);
-    int32_t idB = *(const int32_t *)(fc + 0x9c);
-    *(float *)(fc + 0x7c) = lim;
-    *(float *)(fc + 0x78) = -lim;
-    resolve_generic(solver, bodies + (size_t)idA * 0xf8u,
-                    bodies + (size_t)idB * 0xf8u, fc);
+    float lim = applied * SJ_ABI_RD(float, fc, SJ_BT_SLV_CONSTR_OFF_FRICTION);
+    int32_t idA = SJ_ABI_RD(int32_t, fc, SJ_BT_SLV_CONSTR_OFF_BODY_ID_A);
+    int32_t idB = SJ_ABI_RD(int32_t, fc, SJ_BT_SLV_CONSTR_OFF_BODY_ID_B);
+    SJ_ABI_WR(float, fc, SJ_BT_SLV_CONSTR_OFF_UPPER_LIM, lim);
+    SJ_ABI_WR(float, fc, SJ_BT_SLV_CONSTR_OFF_LOWER_LIM, -lim);
+    resolve_generic(solver, bodies + (size_t)idA * SJ_BT_SLV_BODY_STRIDE,
+                    bodies + (size_t)idB * SJ_BT_SLV_BODY_STRIDE, fc);
   }
 }
 
@@ -550,11 +603,11 @@ static void sj_bt_giant_solver_body(int tid, int nthreads,
         int32_t e = (int32_t)(((int64_t)cnt * (tid + 1)) / nthreads);
         int32_t k;
         for (k = s; k < e; k++) {
-          uint8_t *c = contacts + (size_t)c_ord[base + k] * 0xa0u;
-          int32_t idA = *(const int32_t *)(c + 0x98);
-          int32_t idB = *(const int32_t *)(c + 0x9c);
-          resolve_split(solver, bodies + (size_t)idA * 0xf8u,
-                        bodies + (size_t)idB * 0xf8u, c);
+          uint8_t *c = contacts + (size_t)c_ord[base + k] * SJ_BT_SLV_CONSTR_STRIDE;
+          int32_t idA = SJ_ABI_RD(int32_t, c, SJ_BT_SLV_CONSTR_OFF_BODY_ID_A);
+          int32_t idB = SJ_ABI_RD(int32_t, c, SJ_BT_SLV_CONSTR_OFF_BODY_ID_B);
+          resolve_split(solver, bodies + (size_t)idA * SJ_BT_SLV_BODY_STRIDE,
+                        bodies + (size_t)idB * SJ_BT_SLV_BODY_STRIDE, c);
         }
         sj_bt_spin_barrier_wait(bar, nthreads, io_sense);
       }
@@ -562,11 +615,11 @@ static void sj_bt_giant_solver_body(int tid, int nthreads,
         if (tid == 0) {
           int32_t k, base = plan->overflow_off, cnt = plan->overflow_cnt;
           for (k = 0; k < cnt; k++) {
-            uint8_t *c = contacts + (size_t)c_ord[base + k] * 0xa0u;
-            int32_t idA = *(const int32_t *)(c + 0x98);
-            int32_t idB = *(const int32_t *)(c + 0x9c);
-            resolve_split(solver, bodies + (size_t)idA * 0xf8u,
-                          bodies + (size_t)idB * 0xf8u, c);
+            uint8_t *c = contacts + (size_t)c_ord[base + k] * SJ_BT_SLV_CONSTR_STRIDE;
+            int32_t idA = SJ_ABI_RD(int32_t, c, SJ_BT_SLV_CONSTR_OFF_BODY_ID_A);
+            int32_t idB = SJ_ABI_RD(int32_t, c, SJ_BT_SLV_CONSTR_OFF_BODY_ID_B);
+            resolve_split(solver, bodies + (size_t)idA * SJ_BT_SLV_BODY_STRIDE,
+                          bodies + (size_t)idB * SJ_BT_SLV_BODY_STRIDE, c);
           }
         }
         sj_bt_spin_barrier_wait(bar, nthreads, io_sense);
@@ -588,11 +641,11 @@ static void sj_bt_giant_solver_body(int tid, int nthreads,
         int32_t k;
         for (k = s; k < e; k++) {
           int32_t ci = c_ord[base + k];
-          uint8_t *c = contacts + (size_t)ci * 0xa0u;
-          int32_t idA = *(const int32_t *)(c + 0x98);
-          int32_t idB = *(const int32_t *)(c + 0x9c);
-          resolve_lower(solver, bodies + (size_t)idA * 0xf8u,
-                        bodies + (size_t)idB * 0xf8u, c);
+          uint8_t *c = contacts + (size_t)ci * SJ_BT_SLV_CONSTR_STRIDE;
+          int32_t idA = SJ_ABI_RD(int32_t, c, SJ_BT_SLV_CONSTR_OFF_BODY_ID_A);
+          int32_t idB = SJ_ABI_RD(int32_t, c, SJ_BT_SLV_CONSTR_OFF_BODY_ID_B);
+          resolve_lower(solver, bodies + (size_t)idA * SJ_BT_SLV_BODY_STRIDE,
+                        bodies + (size_t)idB * SJ_BT_SLV_BODY_STRIDE, c);
           if (interleave) {
             if (c_f0[ci] >= 0)
               sj_bt_resolve_one_fric(solver, bodies, contacts, frics,
@@ -608,11 +661,11 @@ static void sj_bt_giant_solver_body(int tid, int nthreads,
         if (tid == 0) {
           int32_t k, base = plan->overflow_off, cnt = plan->overflow_cnt;
           for (k = 0; k < cnt; k++) {
-            uint8_t *c = contacts + (size_t)c_ord[base + k] * 0xa0u;
-            int32_t idA = *(const int32_t *)(c + 0x98);
-            int32_t idB = *(const int32_t *)(c + 0x9c);
-            resolve_lower(solver, bodies + (size_t)idA * 0xf8u,
-                          bodies + (size_t)idB * 0xf8u, c);
+            uint8_t *c = contacts + (size_t)c_ord[base + k] * SJ_BT_SLV_CONSTR_STRIDE;
+            int32_t idA = SJ_ABI_RD(int32_t, c, SJ_BT_SLV_CONSTR_OFF_BODY_ID_A);
+            int32_t idB = SJ_ABI_RD(int32_t, c, SJ_BT_SLV_CONSTR_OFF_BODY_ID_B);
+            resolve_lower(solver, bodies + (size_t)idA * SJ_BT_SLV_BODY_STRIDE,
+                          bodies + (size_t)idB * SJ_BT_SLV_BODY_STRIDE, c);
           }
         }
         sj_bt_spin_barrier_wait(bar, nthreads, io_sense);
@@ -653,19 +706,20 @@ static void sj_bt_giant_solver_body(int tid, int nthreads,
         if (tid == 0) {
           int32_t k;
           for (k = 0; k < job->n_rolls; k++) {
-            uint8_t *rc = job->rolls_arr + (size_t)k * 0xa0u;
-            int32_t ci = *(const int32_t *)(rc + 0x94);
-            float applied = *(const float *)(contacts + (size_t)ci * 0xa0u + 0x64u);
+            uint8_t *rc = job->rolls_arr + (size_t)k * SJ_BT_SLV_CONSTR_STRIDE;
+            int32_t ci = SJ_ABI_RD(int32_t, rc, SJ_BT_SLV_CONSTR_OFF_FRIC_IDX);
+            float applied = SJ_ABI_RD(float, contacts + (size_t)ci * SJ_BT_SLV_CONSTR_STRIDE,
+                                      SJ_BT_SLV_CONSTR_OFF_APPLIED_IMP);
             if (applied > 0.0f) {
-              float fr = *(const float *)(rc + 0x68);
+              float fr = SJ_ABI_RD(float, rc, SJ_BT_SLV_CONSTR_OFF_FRICTION);
               float lim = applied * fr;
-              int32_t idA = *(const int32_t *)(rc + 0x98);
-              int32_t idB = *(const int32_t *)(rc + 0x9c);
+              int32_t idA = SJ_ABI_RD(int32_t, rc, SJ_BT_SLV_CONSTR_OFF_BODY_ID_A);
+              int32_t idB = SJ_ABI_RD(int32_t, rc, SJ_BT_SLV_CONSTR_OFF_BODY_ID_B);
               if (fr < lim) lim = fr;
-              *(float *)(rc + 0x7c) = lim;
-              *(float *)(rc + 0x78) = -lim;
-              resolve_generic(solver, bodies + (size_t)idA * 0xf8u,
-                              bodies + (size_t)idB * 0xf8u, rc);
+              SJ_ABI_WR(float, rc, SJ_BT_SLV_CONSTR_OFF_UPPER_LIM, lim);
+              SJ_ABI_WR(float, rc, SJ_BT_SLV_CONSTR_OFF_LOWER_LIM, -lim);
+              resolve_generic(solver, bodies + (size_t)idA * SJ_BT_SLV_BODY_STRIDE,
+                              bodies + (size_t)idB * SJ_BT_SLV_BODY_STRIDE, rc);
             }
           }
         }
@@ -714,7 +768,7 @@ static void sj_bt_giant_setup_worker_r29(int tid, int nthreads, void *ctx)
   uint8_t *ws = (uint8_t *)g_bt_r29_setup_solvers[tid];
   int ms = (int)(((size_t)job->numManifolds * (size_t)tid) / (size_t)nthreads);
   int me = (int)(((size_t)job->numManifolds * (size_t)(tid + 1)) / (size_t)nthreads);
-  size_t bbytes = (size_t)job->n_bodies * 0xf8u;
+  size_t bbytes = (size_t)job->n_bodies * SJ_BT_SLV_BODY_STRIDE;
   int32_t orig_sz, orig_cap, orig_fixed, i;
   uint8_t *orig_data;
   uint8_t orig_owns;
@@ -730,15 +784,15 @@ static void sj_bt_giant_setup_worker_r29(int tid, int nthreads, void *ctx)
   job->out_rolls[tid] = NULL;
 
   if (!ws) {
-    if (posix_memalign((void **)&ws, 16, 0x140u) != 0 || !ws)
+    if (posix_memalign((void **)&ws, 16, SJ_BT_SLV_SOLVER_ALLOC_SIZE) != 0 || !ws)
       return;
-    memset(ws, 0, 0x140u);
+    memset(ws, 0, SJ_BT_SLV_SOLVER_ALLOC_SIZE);
     ((solver_ctor_fn)(g_opt_pie + DST_OFF_BT_SOLVER_CTOR))(ws);
     g_bt_r29_setup_solvers[tid] = ws;
   }
   if ((size_t)job->n_bodies > g_bt_r29_wbodies_cap[tid]) {
     size_t ncap = (size_t)job->n_bodies + 128u;
-    uint8_t *nb = (uint8_t *)realloc(g_bt_r29_wbodies[tid], ncap * 0xf8u);
+    uint8_t *nb = (uint8_t *)realloc(g_bt_r29_wbodies[tid], ncap * SJ_BT_SLV_BODY_STRIDE);
     if (!nb) return;
     g_bt_r29_wbodies[tid] = nb;
     g_bt_r29_wbodies_cap[tid] = ncap;
@@ -748,30 +802,30 @@ static void sj_bt_giant_setup_worker_r29(int tid, int nthreads, void *ctx)
      record their own slice's warm-start deltas for exact main-thread summation. */
   memcpy(g_bt_r29_wbodies[tid], job->main_bodies, bbytes);
   for (i = 0; i < job->n_bodies; i++) {
-    uint8_t *b = g_bt_r29_wbodies[tid] + (size_t)i * 0xf8u;
-    memset(b + 0x40, 0, 32u); /* deltaLinearVelocity (+0x40) + deltaAngularVelocity (+0x50) */
-    memset(b + 0x90, 0, 32u); /* pushVelocity (+0x90) + turnVelocity (+0xa0) */
+    uint8_t *b = g_bt_r29_wbodies[tid] + (size_t)i * SJ_BT_SLV_BODY_STRIDE;
+    memset(SJ_ABI_PTR(uint8_t, b, SJ_BT_SLV_BODY_OFF_DELTA_LIN_VEL), 0, 32u);
+    memset(SJ_ABI_PTR(uint8_t, b, SJ_BT_SLV_BODY_OFF_PUSH_VEL), 0, 32u);
   }
 
   /* Temporarily bind private body pool (m_ownsMemory = 0) & reset constraint pools. */
-  orig_sz    = *(const int32_t *)(ws + 0x0c);
-  orig_cap   = *(const int32_t *)(ws + 0x10);
-  orig_data  = *(uint8_t *const *)(ws + 0x18);
-  orig_owns  = ws[0x20];
-  orig_fixed = *(const int32_t *)(ws + 0x12c);
+  orig_sz    = SJ_ABI_RD(int32_t, ws, SJ_BT_SLV_OFF_BODIES_SIZE);
+  orig_cap   = SJ_ABI_RD(int32_t, ws, SJ_BT_SLV_OFF_BODIES_CAP);
+  orig_data  = (uint8_t *)sj_abi_rd_ptr(ws, SJ_BT_SLV_OFF_BODIES_DATA);
+  orig_owns  = SJ_ABI_RD(uint8_t, ws, SJ_BT_SLV_OFF_BODIES_OWNS);
+  orig_fixed = SJ_ABI_RD(int32_t, ws, SJ_BT_SLV_OFF_FIXED_BODY_ID);
 
-  *(int32_t *)(ws + 0x0c) = job->n_bodies;
-  *(int32_t *)(ws + 0x10) = job->n_bodies;
-  *(uint8_t **)(ws + 0x18) = g_bt_r29_wbodies[tid];
-  ws[0x20] = 0u;
+  SJ_ABI_WR(int32_t, ws, SJ_BT_SLV_OFF_BODIES_SIZE, job->n_bodies);
+  SJ_ABI_WR(int32_t, ws, SJ_BT_SLV_OFF_BODIES_CAP, job->n_bodies);
+  sj_abi_wr_ptr(ws, SJ_BT_SLV_OFF_BODIES_DATA, g_bt_r29_wbodies[tid]);
+  SJ_ABI_WR(uint8_t, ws, SJ_BT_SLV_OFF_BODIES_OWNS, 0u);
 
-  *(int32_t *)(ws + 0x2c) = 0; /* contacts size */
-  *(int32_t *)(ws + 0x4c) = 0; /* non-contact size */
-  *(int32_t *)(ws + 0x6c) = 0; /* frictions size */
-  *(int32_t *)(ws + 0x8c) = 0; /* rolls size */
-  *(int32_t *)(ws + 0x128) = 0; /* m_maxOverrideNumSolverIterations */
-  *(int32_t *)(ws + 0x12c) = job->fixed_body_id;
-  *(uint64_t *)(ws + 0x130) = job->seed2;
+  SJ_ABI_WR(int32_t, ws, SJ_BT_SLV_OFF_CONTACTS_SIZE, 0);
+  SJ_ABI_WR(int32_t, ws, SJ_BT_SLV_OFF_NONCONT_SIZE, 0);
+  SJ_ABI_WR(int32_t, ws, SJ_BT_SLV_OFF_FRICS_SIZE, 0);
+  SJ_ABI_WR(int32_t, ws, SJ_BT_SLV_OFF_ROLLS_SIZE, 0);
+  SJ_ABI_WR(int32_t, ws, SJ_BT_SLV_OFF_MAX_OVERRIDE_ITERS, 0);
+  SJ_ABI_WR(int32_t, ws, SJ_BT_SLV_OFF_FIXED_BODY_ID, job->fixed_body_id);
+  SJ_ABI_WR(uint64_t, ws, SJ_BT_SLV_OFF_SEED2, job->seed2);
 
   if (me > ms) {
     ((convert_contacts_fn)(g_opt_pie + DST_OFF_BT_SOLVER_CONVERT_CONT))(
@@ -779,24 +833,24 @@ static void sj_bt_giant_setup_worker_r29(int tid, int nthreads, void *ctx)
   }
 
   /* Verify no unexpected body pool resize occurred (all m_companionId were >= 0). */
-  if (*(uint8_t *const *)(ws + 0x18) == g_bt_r29_wbodies[tid]) {
-    job->out_n_c[tid]     = *(const int32_t *)(ws + 0x2c);
-    job->out_n_f[tid]     = *(const int32_t *)(ws + 0x6c);
-    job->out_n_r[tid]     = *(const int32_t *)(ws + 0x8c);
-    job->out_max_ov[tid]  = *(const int32_t *)(ws + 0x128);
-    job->out_bodies[tid]  = g_bt_r29_wbodies[tid];
-    job->out_contacts[tid] = *(const uint8_t *const *)(ws + 0x38);
-    job->out_frics[tid]   = *(const uint8_t *const *)(ws + 0x78);
-    job->out_rolls[tid]   = *(const uint8_t *const *)(ws + 0x98);
+  if ((uint8_t *)sj_abi_rd_ptr(ws, SJ_BT_SLV_OFF_BODIES_DATA) == g_bt_r29_wbodies[tid]) {
+    job->out_n_c[tid]      = SJ_ABI_RD(int32_t, ws, SJ_BT_SLV_OFF_CONTACTS_SIZE);
+    job->out_n_f[tid]      = SJ_ABI_RD(int32_t, ws, SJ_BT_SLV_OFF_FRICS_SIZE);
+    job->out_n_r[tid]      = SJ_ABI_RD(int32_t, ws, SJ_BT_SLV_OFF_ROLLS_SIZE);
+    job->out_max_ov[tid]   = SJ_ABI_RD(int32_t, ws, SJ_BT_SLV_OFF_MAX_OVERRIDE_ITERS);
+    job->out_bodies[tid]   = g_bt_r29_wbodies[tid];
+    job->out_contacts[tid] = (const uint8_t *)sj_abi_rd_ptr(ws, SJ_BT_SLV_OFF_CONTACTS_DATA);
+    job->out_frics[tid]    = (const uint8_t *)sj_abi_rd_ptr(ws, SJ_BT_SLV_OFF_FRICS_DATA);
+    job->out_rolls[tid]    = (const uint8_t *)sj_abi_rd_ptr(ws, SJ_BT_SLV_OFF_ROLLS_DATA);
     job->ok[tid] = 1;
   }
 
   /* Restore worker solver's original body pool metadata before returning. */
-  *(int32_t *)(ws + 0x0c) = orig_sz;
-  *(int32_t *)(ws + 0x10) = orig_cap;
-  *(uint8_t **)(ws + 0x18) = orig_data;
-  ws[0x20] = orig_owns;
-  *(int32_t *)(ws + 0x12c) = orig_fixed;
+  SJ_ABI_WR(int32_t, ws, SJ_BT_SLV_OFF_BODIES_SIZE, orig_sz);
+  SJ_ABI_WR(int32_t, ws, SJ_BT_SLV_OFF_BODIES_CAP, orig_cap);
+  sj_abi_wr_ptr(ws, SJ_BT_SLV_OFF_BODIES_DATA, orig_data);
+  SJ_ABI_WR(uint8_t, ws, SJ_BT_SLV_OFF_BODIES_OWNS, orig_owns);
+  SJ_ABI_WR(int32_t, ws, SJ_BT_SLV_OFF_FIXED_BODY_ID, orig_fixed);
 }
 
 /* Opt 73D-4: Single-wake fused giant-island worker (convertContacts -> barrier ->
@@ -834,7 +888,7 @@ static void sj_bt_giant_fused_worker_r30(int tid, int nthreads, void *ctx)
     int nw = nthreads;
     int w, all_ok = 1;
     int32_t tot_c = 0, tot_f = 0, tot_r = 0;
-    int32_t max_o = *(const int32_t *)(fj->s + 0x128);
+    int32_t max_o = SJ_ABI_RD(int32_t, fj->s, SJ_BT_SLV_OFF_MAX_OVERRIDE_ITERS);
     if (nw > SJ_BT_POOL_MAX_THREADS) nw = SJ_BT_POOL_MAX_THREADS;
     for (w = 0; w < nw; w++) {
       if (!fj->sjob.ok[w]) { all_ok = 0; break; }
@@ -846,19 +900,19 @@ static void sj_bt_giant_fused_worker_r30(int tid, int nthreads, void *ctx)
     if (all_ok) {
       if ((size_t)tot_c > g_bt_r29_contacts_cap) {
         size_t ncap = (size_t)tot_c + 256u;
-        uint8_t *nc = (uint8_t *)realloc(g_bt_r29_contacts, ncap * 0xa0u);
+        uint8_t *nc = (uint8_t *)realloc(g_bt_r29_contacts, ncap * SJ_BT_SLV_CONSTR_STRIDE);
         if (nc) { g_bt_r29_contacts = nc; g_bt_r29_contacts_cap = ncap; }
         else all_ok = 0;
       }
       if (all_ok && (size_t)tot_f > g_bt_r29_frics_cap) {
         size_t ncap = (size_t)tot_f + 256u;
-        uint8_t *nf = (uint8_t *)realloc(g_bt_r29_frics, ncap * 0xa0u);
+        uint8_t *nf = (uint8_t *)realloc(g_bt_r29_frics, ncap * SJ_BT_SLV_CONSTR_STRIDE);
         if (nf) { g_bt_r29_frics = nf; g_bt_r29_frics_cap = ncap; }
         else all_ok = 0;
       }
       if (all_ok && (size_t)tot_r > g_bt_r29_rolls_cap) {
         size_t ncap = (size_t)tot_r + 64u;
-        uint8_t *nr = (uint8_t *)realloc(g_bt_r29_rolls, ncap * 0xa0u);
+        uint8_t *nr = (uint8_t *)realloc(g_bt_r29_rolls, ncap * SJ_BT_SLV_CONSTR_STRIDE);
         if (nr) { g_bt_r29_rolls = nr; g_bt_r29_rolls_cap = ncap; }
         else all_ok = 0;
       }
@@ -869,19 +923,20 @@ static void sj_bt_giant_fused_worker_r30(int tid, int nthreads, void *ctx)
       sj_bt_merge_worker_deltas_r29(fj->bodies_arr, fj->sjob.out_bodies, nw, fj->n_bodies);
       for (w = 0; w < nw; w++) {
         if (fj->sjob.out_n_c[w] > 0)
-          memcpy(g_bt_r29_contacts + (size_t)c_off * 0xa0u,
-                 fj->sjob.out_contacts[w], (size_t)fj->sjob.out_n_c[w] * 0xa0u);
+          memcpy(g_bt_r29_contacts + (size_t)c_off * SJ_BT_SLV_CONSTR_STRIDE,
+                 fj->sjob.out_contacts[w],
+                 (size_t)fj->sjob.out_n_c[w] * SJ_BT_SLV_CONSTR_STRIDE);
         if (fj->sjob.out_n_f[w] > 0)
-          sj_bt_merge_worker_frics_r29(g_bt_r29_frics + (size_t)f_off * 0xa0u,
+          sj_bt_merge_worker_frics_r29(g_bt_r29_frics + (size_t)f_off * SJ_BT_SLV_CONSTR_STRIDE,
                                        fj->sjob.out_frics[w], fj->sjob.out_n_f[w], c_off);
         if (fj->sjob.out_n_r[w] > 0)
-          sj_bt_merge_worker_frics_r29(g_bt_r29_rolls + (size_t)r_off * 0xa0u,
+          sj_bt_merge_worker_frics_r29(g_bt_r29_rolls + (size_t)r_off * SJ_BT_SLV_CONSTR_STRIDE,
                                        fj->sjob.out_rolls[w], fj->sjob.out_n_r[w], c_off);
         c_off += fj->sjob.out_n_c[w];
         f_off += fj->sjob.out_n_f[w];
         r_off += fj->sjob.out_n_r[w];
       }
-      *(int32_t *)(fj->s + 0x128) = max_o;
+      SJ_ABI_WR(int32_t, fj->s, SJ_BT_SLV_OFF_MAX_OVERRIDE_ITERS, max_o);
       fj->n_c = tot_c; fj->n_f = tot_f; fj->n_r = tot_r;
       fj->contacts_arr = g_bt_r29_contacts;
       fj->frics_arr    = g_bt_r29_frics;
@@ -889,7 +944,7 @@ static void sj_bt_giant_fused_worker_r30(int tid, int nthreads, void *ctx)
       fj->used_par_setup = 1;
       if (fj->prof_active) fj->t_setup_done = sj_prof_now_ns();
 
-      n_iters = *(const int32_t *)(fj->info + 0x14);
+      n_iters = SJ_ABI_RD(int32_t, fj->info, SJ_BT_SLV_INFO_OFF_NUM_ITERS);
       if (max_o > n_iters) n_iters = max_o;
       if (tot_c >= 96 && fj->n_bodies > 1 && n_iters > 0 && fj->contacts_arr) {
         int buf_ok = 1;
@@ -925,20 +980,21 @@ static void sj_bt_giant_fused_worker_r30(int tid, int nthreads, void *ctx)
         }
         if (buf_ok) {
           for (i = 0; i < fj->n_bodies; i++) {
+            const uint8_t *sb = fj->bodies_arr + (size_t)i * SJ_BT_SLV_BODY_STRIDE;
             g_bt_col_dyn[i] =
-                (*(void *const *)(fj->bodies_arr + (size_t)i * 0xf8u + 0xf0u) != NULL) ? 1u : 0u;
+                (sj_abi_rd_ptr(sb, SJ_BT_SLV_BODY_OFF_ORIG_BODY) != NULL) ? 1u : 0u;
           }
           for (i = 0; i < tot_c; i++) {
-            const uint8_t *c = fj->contacts_arr + (size_t)i * 0xa0u;
-            g_bt_col_a[i] = *(const int32_t *)(c + 0x98);
-            g_bt_col_b[i] = *(const int32_t *)(c + 0x9c);
+            const uint8_t *c = fj->contacts_arr + (size_t)i * SJ_BT_SLV_CONSTR_STRIDE;
+            g_bt_col_a[i] = SJ_ABI_RD(int32_t, c, SJ_BT_SLV_CONSTR_OFF_BODY_ID_A);
+            g_bt_col_b[i] = SJ_ABI_RD(int32_t, c, SJ_BT_SLV_CONSTR_OFF_BODY_ID_B);
           }
           for (i = 0; i < tot_f; i++) {
-            const uint8_t *fc = fj->frics_arr + (size_t)i * 0xa0u;
-            int32_t ci = *(const int32_t *)(fc + 0x94);
+            const uint8_t *fc = fj->frics_arr + (size_t)i * SJ_BT_SLV_CONSTR_STRIDE;
+            int32_t ci = SJ_ABI_RD(int32_t, fc, SJ_BT_SLV_CONSTR_OFF_FRIC_IDX);
             if (ci >= 0 && ci < tot_c &&
-                *(const int32_t *)(fc + 0x98) == g_bt_col_a[ci] &&
-                *(const int32_t *)(fc + 0x9c) == g_bt_col_b[ci]) {
+                SJ_ABI_RD(int32_t, fc, SJ_BT_SLV_CONSTR_OFF_BODY_ID_A) == g_bt_col_a[ci] &&
+                SJ_ABI_RD(int32_t, fc, SJ_BT_SLV_CONSTR_OFF_BODY_ID_B) == g_bt_col_b[ci]) {
               g_bt_col_f_ci[i] = ci;
             } else {
               g_bt_col_f_ci[i] = -1;
@@ -956,8 +1012,9 @@ static void sj_bt_giant_fused_worker_r30(int tid, int nthreads, void *ctx)
             fj->solver_job.rolls_arr = (tot_r > 0) ? fj->rolls_arr : NULL;
             fj->solver_job.n_rolls = tot_r;
             fj->solver_job.num_iters = n_iters;
-            fj->solver_job.split_impulse = *(const int32_t *)(fj->info + 0x2c);
-            fj->solver_job.interleave_fric = ((*(const int32_t *)(fj->info + 0x40) & 0x200) != 0) ? 1 : 0;
+            fj->solver_job.split_impulse = SJ_ABI_RD(int32_t, fj->info, SJ_BT_SLV_INFO_OFF_SPLIT_IMPULSE);
+            fj->solver_job.interleave_fric =
+                ((SJ_ABI_RD(int32_t, fj->info, SJ_BT_SLV_INFO_OFF_SOLVER_MODE) & 0x200) != 0) ? 1 : 0;
             fj->solver_job.c_order = g_bt_col_c_ord;
             fj->solver_job.c_fric0 = g_bt_col_c_f0;
             fj->solver_job.c_fric1 = g_bt_col_c_f1;
@@ -1017,20 +1074,20 @@ static int sj_bt_solve_giant_island_mt(void *solver_ptr,
       /* Ensure every manifold body has m_companionId >= 0 before parallel convertContacts! */
       bt_get_or_init_body_fn get_or_init =
           (bt_get_or_init_body_fn)(g_opt_pie + DST_OFF_BT_SOLVER_GET_OR_INIT);
-      float dt_step = *(const float *)(info + 0x0c);
+      float dt_step = SJ_ABI_RD(float, info, SJ_BT_SLV_INFO_OFF_TIME_STEP);
       int mi;
       for (mi = 0; mi < numManifolds; mi++) {
         const uint8_t *m = (const uint8_t *)manifolds[mi];
-        uint8_t *b0 = *(uint8_t *const *)(m + 0x308);
-        uint8_t *b1 = *(uint8_t *const *)(m + 0x310);
-        if (b0 && *(const int32_t *)(b0 + 0xe8) < 0)
+        uint8_t *b0 = (uint8_t *)sj_abi_rd_ptr(m, SJ_BT_SLV_MAN_OFF_BODY0);
+        uint8_t *b1 = (uint8_t *)sj_abi_rd_ptr(m, SJ_BT_SLV_MAN_OFF_BODY1);
+        if (b0 && SJ_ABI_RD(int32_t, b0, SJ_BT_SLV_CO_OFF_COMPANION_ID) < 0)
           (void)get_or_init(solver_ptr, b0, dt_step);
-        if (b1 && *(const int32_t *)(b1 + 0xe8) < 0)
+        if (b1 && SJ_ABI_RD(int32_t, b1, SJ_BT_SLV_CO_OFF_COMPANION_ID) < 0)
           (void)get_or_init(solver_ptr, b1, dt_step);
       }
     }
-    n_bodies   = *(const int32_t *)(s + 0x0c);
-    bodies_arr = *(uint8_t **)(s + 0x18);
+    n_bodies   = SJ_ABI_RD(int32_t, s, SJ_BT_SLV_OFF_BODIES_SIZE);
+    bodies_arr = (uint8_t *)sj_abi_rd_ptr(s, SJ_BT_SLV_OFF_BODIES_DATA);
     if (n_bodies > 0 && bodies_arr && g_opt_bt_barrier_r30 && g_opt_bt_bulk_r28) {
       SjBtGiantFusedJobR30 fjob;
       memset(&fjob, 0, sizeof(fjob));
@@ -1039,8 +1096,8 @@ static int sj_bt_solve_giant_island_mt(void *solver_ptr,
       fjob.sjob.solver_info = solver_info;
       fjob.sjob.main_bodies = bodies_arr;
       fjob.sjob.n_bodies = n_bodies;
-      fjob.sjob.fixed_body_id = *(const int32_t *)(s + 0x12c);
-      fjob.sjob.seed2 = *(const uint64_t *)(s + 0x130);
+      fjob.sjob.fixed_body_id = SJ_ABI_RD(int32_t, s, SJ_BT_SLV_OFF_FIXED_BODY_ID);
+      fjob.sjob.seed2 = SJ_ABI_RD(uint64_t, s, SJ_BT_SLV_OFF_SEED2);
       fjob.solver_ptr = solver_ptr;
       fjob.s = s;
       fjob.info = info;
@@ -1074,14 +1131,15 @@ static int sj_bt_solve_giant_island_mt(void *solver_ptr,
     if (n_bodies > 0 && bodies_arr) {
       SjBtGiantSetupJobR29 sjob;
       int w, all_ok = 1;
-      int32_t tot_c = 0, tot_f = 0, tot_r = 0, max_o = *(const int32_t *)(s + 0x128);
+      int32_t tot_c = 0, tot_f = 0, tot_r = 0;
+      int32_t max_o = SJ_ABI_RD(int32_t, s, SJ_BT_SLV_OFF_MAX_OVERRIDE_ITERS);
       sjob.manifolds = manifolds;
       sjob.numManifolds = numManifolds;
       sjob.solver_info = solver_info;
       sjob.main_bodies = bodies_arr;
       sjob.n_bodies = n_bodies;
-      sjob.fixed_body_id = *(const int32_t *)(s + 0x12c);
-      sjob.seed2 = *(const uint64_t *)(s + 0x130);
+      sjob.fixed_body_id = SJ_ABI_RD(int32_t, s, SJ_BT_SLV_OFF_FIXED_BODY_ID);
+      sjob.seed2 = SJ_ABI_RD(uint64_t, s, SJ_BT_SLV_OFF_SEED2);
       sj_bt_pool_run(g_bt_mt_pool, sj_bt_giant_setup_worker_r29, &sjob);
       for (w = 0; w < nw; w++) {
         if (!sjob.ok[w]) { all_ok = 0; break; }
@@ -1093,19 +1151,19 @@ static int sj_bt_solve_giant_island_mt(void *solver_ptr,
       if (all_ok) {
         if ((size_t)tot_c > g_bt_r29_contacts_cap) {
           size_t ncap = (size_t)tot_c + 256u;
-          uint8_t *nc = (uint8_t *)realloc(g_bt_r29_contacts, ncap * 0xa0u);
+          uint8_t *nc = (uint8_t *)realloc(g_bt_r29_contacts, ncap * SJ_BT_SLV_CONSTR_STRIDE);
           if (nc) { g_bt_r29_contacts = nc; g_bt_r29_contacts_cap = ncap; }
           else all_ok = 0;
         }
         if (all_ok && (size_t)tot_f > g_bt_r29_frics_cap) {
           size_t ncap = (size_t)tot_f + 256u;
-          uint8_t *nf = (uint8_t *)realloc(g_bt_r29_frics, ncap * 0xa0u);
+          uint8_t *nf = (uint8_t *)realloc(g_bt_r29_frics, ncap * SJ_BT_SLV_CONSTR_STRIDE);
           if (nf) { g_bt_r29_frics = nf; g_bt_r29_frics_cap = ncap; }
           else all_ok = 0;
         }
         if (all_ok && (size_t)tot_r > g_bt_r29_rolls_cap) {
           size_t ncap = (size_t)tot_r + 64u;
-          uint8_t *nr = (uint8_t *)realloc(g_bt_r29_rolls, ncap * 0xa0u);
+          uint8_t *nr = (uint8_t *)realloc(g_bt_r29_rolls, ncap * SJ_BT_SLV_CONSTR_STRIDE);
           if (nr) { g_bt_r29_rolls = nr; g_bt_r29_rolls_cap = ncap; }
           else all_ok = 0;
         }
@@ -1115,19 +1173,19 @@ static int sj_bt_solve_giant_island_mt(void *solver_ptr,
         sj_bt_merge_worker_deltas_r29(bodies_arr, sjob.out_bodies, nw, n_bodies);
         for (w = 0; w < nw; w++) {
           if (sjob.out_n_c[w] > 0)
-            memcpy(g_bt_r29_contacts + (size_t)c_off * 0xa0u,
-                   sjob.out_contacts[w], (size_t)sjob.out_n_c[w] * 0xa0u);
+            memcpy(g_bt_r29_contacts + (size_t)c_off * SJ_BT_SLV_CONSTR_STRIDE,
+                   sjob.out_contacts[w], (size_t)sjob.out_n_c[w] * SJ_BT_SLV_CONSTR_STRIDE);
           if (sjob.out_n_f[w] > 0)
-            sj_bt_merge_worker_frics_r29(g_bt_r29_frics + (size_t)f_off * 0xa0u,
+            sj_bt_merge_worker_frics_r29(g_bt_r29_frics + (size_t)f_off * SJ_BT_SLV_CONSTR_STRIDE,
                                          sjob.out_frics[w], sjob.out_n_f[w], c_off);
           if (sjob.out_n_r[w] > 0)
-            sj_bt_merge_worker_frics_r29(g_bt_r29_rolls + (size_t)r_off * 0xa0u,
+            sj_bt_merge_worker_frics_r29(g_bt_r29_rolls + (size_t)r_off * SJ_BT_SLV_CONSTR_STRIDE,
                                          sjob.out_rolls[w], sjob.out_n_r[w], c_off);
           c_off += sjob.out_n_c[w];
           f_off += sjob.out_n_f[w];
           r_off += sjob.out_n_r[w];
         }
-        *(int32_t *)(s + 0x128) = max_o;
+        SJ_ABI_WR(int32_t, s, SJ_BT_SLV_OFF_MAX_OVERRIDE_ITERS, max_o);
         n_c = tot_c; n_nc = 0; n_f = tot_f; n_r = tot_r;
         contacts_arr = g_bt_r29_contacts;
         frics_arr    = g_bt_r29_frics;
@@ -1140,22 +1198,22 @@ static int sj_bt_solve_giant_island_mt(void *solver_ptr,
     ((bt_solver_setup_fn)(g_opt_pie + DST_OFF_BT_SOLVER_SETUP))(
         solver_ptr, bodies, numBodies, manifolds, numManifolds,
         NULL, 0, solver_info, debug_drawer);
-    n_bodies     = *(const int32_t *)(s + 0x0c);
-    n_c          = *(const int32_t *)(s + 0x2c);
-    n_nc         = *(const int32_t *)(s + 0x4c);
-    n_f          = *(const int32_t *)(s + 0x6c);
-    n_r          = *(const int32_t *)(s + 0x8c);
-    bodies_arr   = *(uint8_t **)(s + 0x18);
-    contacts_arr = *(uint8_t **)(s + 0x38);
-    frics_arr    = *(uint8_t **)(s + 0x78);
-    rolls_arr    = *(uint8_t **)(s + 0x98);
+    n_bodies     = SJ_ABI_RD(int32_t, s, SJ_BT_SLV_OFF_BODIES_SIZE);
+    n_c          = SJ_ABI_RD(int32_t, s, SJ_BT_SLV_OFF_CONTACTS_SIZE);
+    n_nc         = SJ_ABI_RD(int32_t, s, SJ_BT_SLV_OFF_NONCONT_SIZE);
+    n_f          = SJ_ABI_RD(int32_t, s, SJ_BT_SLV_OFF_FRICS_SIZE);
+    n_r          = SJ_ABI_RD(int32_t, s, SJ_BT_SLV_OFF_ROLLS_SIZE);
+    bodies_arr   = (uint8_t *)sj_abi_rd_ptr(s, SJ_BT_SLV_OFF_BODIES_DATA);
+    contacts_arr = (uint8_t *)sj_abi_rd_ptr(s, SJ_BT_SLV_OFF_CONTACTS_DATA);
+    frics_arr    = (uint8_t *)sj_abi_rd_ptr(s, SJ_BT_SLV_OFF_FRICS_DATA);
+    rolls_arr    = (uint8_t *)sj_abi_rd_ptr(s, SJ_BT_SLV_OFF_ROLLS_DATA);
   }
   uint64_t gt1 = __builtin_expect(gt0 != 0, 0) ? sj_prof_now_ns() : 0;
   if (__builtin_expect(gt0 != 0, 0))
     g_prof_phys.ns_giant_setup += gt1 - gt0;
 
-  n_iters  = *(const int32_t *)(info + 0x14);
-  max_ov   = *(const int32_t *)(s + 0x128);
+  n_iters  = SJ_ABI_RD(int32_t, info, SJ_BT_SLV_INFO_OFF_NUM_ITERS);
+  max_ov   = SJ_ABI_RD(int32_t, s, SJ_BT_SLV_OFF_MAX_OVERRIDE_ITERS);
   if (max_ov > n_iters) n_iters = max_ov;
 
   if (n_nc > 0 || n_c < 96 || n_bodies <= 1 || n_iters <= 0 ||
@@ -1219,20 +1277,21 @@ static int sj_bt_solve_giant_island_mt(void *solver_ptr,
   }
 
   for (i = 0; i < n_bodies; i++) {
+    const uint8_t *sb = bodies_arr + (size_t)i * SJ_BT_SLV_BODY_STRIDE;
     g_bt_col_dyn[i] =
-        (*(void *const *)(bodies_arr + (size_t)i * 0xf8u + 0xf0u) != NULL) ? 1u : 0u;
+        (sj_abi_rd_ptr(sb, SJ_BT_SLV_BODY_OFF_ORIG_BODY) != NULL) ? 1u : 0u;
   }
   for (i = 0; i < n_c; i++) {
-    const uint8_t *c = contacts_arr + (size_t)i * 0xa0u;
-    g_bt_col_a[i] = *(const int32_t *)(c + 0x98);
-    g_bt_col_b[i] = *(const int32_t *)(c + 0x9c);
+    const uint8_t *c = contacts_arr + (size_t)i * SJ_BT_SLV_CONSTR_STRIDE;
+    g_bt_col_a[i] = SJ_ABI_RD(int32_t, c, SJ_BT_SLV_CONSTR_OFF_BODY_ID_A);
+    g_bt_col_b[i] = SJ_ABI_RD(int32_t, c, SJ_BT_SLV_CONSTR_OFF_BODY_ID_B);
   }
   for (i = 0; i < n_f; i++) {
-    const uint8_t *fc = frics_arr + (size_t)i * 0xa0u;
-    int32_t ci = *(const int32_t *)(fc + 0x94);
+    const uint8_t *fc = frics_arr + (size_t)i * SJ_BT_SLV_CONSTR_STRIDE;
+    int32_t ci = SJ_ABI_RD(int32_t, fc, SJ_BT_SLV_CONSTR_OFF_FRIC_IDX);
     if (ci >= 0 && ci < n_c &&
-        *(const int32_t *)(fc + 0x98) == g_bt_col_a[ci] &&
-        *(const int32_t *)(fc + 0x9c) == g_bt_col_b[ci]) {
+        SJ_ABI_RD(int32_t, fc, SJ_BT_SLV_CONSTR_OFF_BODY_ID_A) == g_bt_col_a[ci] &&
+        SJ_ABI_RD(int32_t, fc, SJ_BT_SLV_CONSTR_OFF_BODY_ID_B) == g_bt_col_b[ci]) {
       g_bt_col_f_ci[i] = ci;
     } else {
       g_bt_col_f_ci[i] = -1; /* force serial friction overflow for 100% safety */
@@ -1281,8 +1340,9 @@ static int sj_bt_solve_giant_island_mt(void *solver_ptr,
     job.rolls_arr = (n_r > 0) ? rolls_arr : NULL;
     job.n_rolls = n_r;
     job.num_iters = n_iters;
-    job.split_impulse = *(const int32_t *)(info + 0x2c);
-    job.interleave_fric = ((*(const int32_t *)(info + 0x40) & 0x200) != 0) ? 1 : 0;
+    job.split_impulse = SJ_ABI_RD(int32_t, info, SJ_BT_SLV_INFO_OFF_SPLIT_IMPULSE);
+    job.interleave_fric =
+        ((SJ_ABI_RD(int32_t, info, SJ_BT_SLV_INFO_OFF_SOLVER_MODE) & 0x200) != 0) ? 1 : 0;
     job.c_order = g_bt_col_c_ord;
     job.c_fric0 = g_bt_col_c_f0;
     job.c_fric1 = g_bt_col_c_f1;
@@ -1344,10 +1404,11 @@ static void sj_bt_build_and_process_islands_hook(void *mgr_ptr, void *dispatcher
   int32_t cons_island_ids[64];
 
   if (!g_bt_mt_island_on || !g_bt_mt_pool || g_bt_mt_pool->num_threads < 2 ||
-      !mgr || !cb || !cw || mgr[0x68] == 0 ||
+      !mgr || !cb || !cw ||
+      SJ_ABI_RD(uint8_t, mgr, SJ_BT_SLV_IMGR_OFF_SPLIT_ISLANDS) == 0 ||
       *(void **)cb != (void *)(g_opt_pie + DST_OFF_BT_INPLACE_ISLAND_VTBL) ||
-      *(void **)(cb + 0x08) == NULL ||
-      *(void **)(cb + 0x10) == NULL) {
+      sj_abi_rd_ptr(cb, SJ_BT_SLV_ICB_OFF_SOLVER_INFO) == NULL ||
+      sj_abi_rd_ptr(cb, SJ_BT_SLV_ICB_OFF_SOLVER) == NULL) {
     g_orig_bt_build_process_islands(mgr_ptr, dispatcher, colWorld_ptr, callback_ptr);
     return;
   }
@@ -1355,10 +1416,10 @@ static void sj_bt_build_and_process_islands_hook(void *mgr_ptr, void *dispatcher
   /* Opt 72A-2: Per-island constraint isolation! Only bail globally when
      n_cons > 64 or Opt 72A is disabled; otherwise solve constraint-free islands
      in full parallel and route only islands owning a btTypedConstraint serially. */
-  n_cons = *(const int *)(cb + 0x20);
+  n_cons = SJ_ABI_RD(int, cb, SJ_BT_SLV_ICB_OFF_NUM_CONSTRS);
   if (n_cons != 0) {
     if (!g_opt_bt_phys_r29 || n_cons < 0 || n_cons > 64 ||
-        *(void *const *)(cb + 0x18) == NULL) {
+        sj_abi_rd_ptr(cb, SJ_BT_SLV_ICB_OFF_SORTED_CONSTRS) == NULL) {
       g_orig_bt_build_process_islands(mgr_ptr, dispatcher, colWorld_ptr, callback_ptr);
       return;
     }
@@ -1374,17 +1435,17 @@ static void sj_bt_build_and_process_islands_hook(void *mgr_ptr, void *dispatcher
     g_prof_phys.ns_bpi_build += bpi_t1 - bpi_t0;
   }
 
-  num_elems = *(const int *)(mgr + 0x0c);
-  num_mans  = *(const int *)(mgr + 0x2c);
+  num_elems = SJ_ABI_RD(int, mgr, SJ_BT_SLV_IMGR_OFF_ELEMS_SIZE);
+  num_mans  = SJ_ABI_RD(int, mgr, SJ_BT_SLV_IMGR_OFF_MANS_SIZE);
   if (num_elems <= 0) {
     if (__builtin_expect(bpi_t0 != 0, 0))
       g_prof_phys.ns_bpi_total += sj_prof_now_ns() - bpi_t0;
     return;
   }
 
-  elems = *(const int32_t *const *)(mgr + 0x18);
-  mans  = *(void ***)(mgr + 0x38);
-  col_objs = *(void ***)(cw + 0x18);
+  elems    = (const int32_t *)sj_abi_rd_ptr(mgr, SJ_BT_SLV_IMGR_OFF_ELEMS_DATA);
+  mans     = (void **)sj_abi_rd_ptr(mgr, SJ_BT_SLV_IMGR_OFF_MANS_DATA);
+  col_objs = (void **)sj_abi_rd_ptr(cw, SJ_BT_WORLD_OFF_COL_OBJS_DATA);
 
   /* 2. Sort manifolds by islandId ascending (matches 0x382bdc..0x382f0c).
      Opt 59C-2: O(M) stable counting sort (200-460us qsort -> ~12us!). */
@@ -1440,7 +1501,7 @@ static void sj_bt_build_and_process_islands_hook(void *mgr_ptr, void *dispatcher
     while (e_idx < num_elems && elems[e_idx * 2] == island_id) {
       int obj_idx = elems[e_idx * 2 + 1];
       uint8_t *co = (uint8_t *)col_objs[obj_idx];
-      int act = *(const int *)(co + 0xec);
+      int act = SJ_ABI_RD(int, co, SJ_BT_BODY_OFF_ACTIVATION_STATE);
       g_bt_isl_bodies[total_bodies++] = co;
       if (act != 2 && act != 5)
         all_sleeping = 0;
@@ -1460,9 +1521,11 @@ static void sj_bt_build_and_process_islands_hook(void *mgr_ptr, void *dispatcher
       int k;
       for (k = 0; k < m_cnt; k++) {
         const uint8_t *mm = (const uint8_t *)mans[m_start + k];
-        const uint8_t *b0 = *(const uint8_t *const *)(mm + 0x308);
-        const uint8_t *b1 = *(const uint8_t *const *)(mm + 0x310);
-        if (((*(const uint32_t *)(b0 + 0xe0) | *(const uint32_t *)(b1 + 0xe0)) & 0x2u) != 0) {
+        const uint8_t *b0 = (const uint8_t *)sj_abi_rd_ptr(mm, SJ_BT_SLV_MAN_OFF_BODY0);
+        const uint8_t *b1 = (const uint8_t *)sj_abi_rd_ptr(mm, SJ_BT_SLV_MAN_OFF_BODY1);
+        uint32_t cfl = SJ_ABI_RD(uint32_t, b0, SJ_BT_BODY_OFF_COLLISION_FLAGS) |
+                       SJ_ABI_RD(uint32_t, b1, SJ_BT_BODY_OFF_COLLISION_FLAGS);
+        if ((cfl & 0x2u) != 0) {
           has_kin = 1;
           break;
         }
@@ -1501,16 +1564,16 @@ static void sj_bt_build_and_process_islands_hook(void *mgr_ptr, void *dispatcher
   /* Opt 72A-2: Extract btTypedConstraint island IDs (matching 0x365819..0x36583a)
      and mark ONLY islands owning a constraint as serial (has_kinematic = 1). */
   if (n_cons > 0 && n_islands > 0u) {
-    void *const *cons = *(void *const *const *)(cb + 0x18);
+    void *const *cons = (void *const *)sj_abi_rd_ptr(cb, SJ_BT_SLV_ICB_OFF_SORTED_CONSTRS);
     int ci;
     size_t ii;
     for (ci = 0; ci < n_cons; ci++) {
       const uint8_t *con = (const uint8_t *)cons[ci];
-      const uint8_t *rbA = *(const uint8_t *const *)(con + 0x28);
-      const uint8_t *rbB = *(const uint8_t *const *)(con + 0x30);
-      int32_t cid = *(const int32_t *)(rbA + 0xe4);
+      const uint8_t *rbA = (const uint8_t *)sj_abi_rd_ptr(con, SJ_BT_SLV_TCON_OFF_RB_A);
+      const uint8_t *rbB = (const uint8_t *)sj_abi_rd_ptr(con, SJ_BT_SLV_TCON_OFF_RB_B);
+      int32_t cid = SJ_ABI_RD(int32_t, rbA, SJ_BT_BODY_OFF_ISLAND_TAG);
       if (cid < 0)
-        cid = *(const int32_t *)(rbB + 0xe4);
+        cid = SJ_ABI_RD(int32_t, rbB, SJ_BT_BODY_OFF_ISLAND_TAG);
       cons_island_ids[ci] = cid;
     }
     for (ii = 0u; ii < n_islands; ii++) {
@@ -1533,10 +1596,10 @@ static void sj_bt_build_and_process_islands_hook(void *mgr_ptr, void *dispatcher
   {
     void *const *cb_vtbl = *(void *const *const *)cb;
     process_island_vfn proc_isl =
-        (process_island_vfn)cb_vtbl[0x10 / sizeof(void *)];
-    void *main_solver = *(void **)(cb + 0x10);
-    const void *solver_info = *(const void *const *)(cb + 0x08);
-    void *debug_drawer = *(void **)(cb + 0x28);
+        (process_island_vfn)cb_vtbl[SJ_BT_SLV_ICB_VSLOT_PROC_ISLAND];
+    void *main_solver = sj_abi_rd_ptr(cb, SJ_BT_SLV_ICB_OFF_SOLVER);
+    const void *solver_info = sj_abi_rd_ptr(cb, SJ_BT_SLV_ICB_OFF_SOLVER_INFO);
+    void *debug_drawer = sj_abi_rd_ptr(cb, SJ_BT_SLV_ICB_OFF_DEBUG_DRAWER);
     int nw = g_bt_mt_pool->num_threads;
     int n_small_par = 0, total_small_mans = 0;
     size_t i;
@@ -1601,7 +1664,7 @@ static void sj_bt_build_and_process_islands_hook(void *mgr_ptr, void *dispatcher
         ijob.n_par = n_small_par;
         ijob.solver_info = solver_info;
         ijob.debug_drawer = debug_drawer;
-        ijob.dispatcher = *(void **)(cb + 0x30);
+        ijob.dispatcher = sj_abi_rd_ptr(cb, SJ_BT_SLV_ICB_OFF_DISPATCHER);
         {
           uint64_t sm0 = __builtin_expect(bpi_t0 != 0, 0) ? sj_prof_now_ns() : 0;
           sj_bt_pool_run(g_bt_mt_pool, sj_bt_island_worker_fn, &ijob);
