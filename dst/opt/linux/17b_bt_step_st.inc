@@ -610,8 +610,8 @@ static void sj_em_update_entity_pos_hook(void *em, void *ent,
   /* Opt 74B-1: Classified-child passthrough for UpdateEntityPosition when root
      has only transformless classified children (e.g. inventoryitem_classified). */
   if (g_opt_bt_sync_slab_r31 && g_orig_sh_update_pos &&
-      sj_abi_vec_begin(e, SJ_ENT_OFF_CHILDREN_BEGIN) != sj_abi_vec_end(e, SJ_ENT_OFF_CHILDREN_BEGIN) &&
-      sj_abi_vec_begin(e, SJ_ENT_OFF_PLATFORM_CHILDREN_BEGIN) == sj_abi_vec_end(e, SJ_ENT_OFF_PLATFORM_CHILDREN_BEGIN) &&
+      sj_abi_vec_begin(e, SJ_ENT_OFF_CHILDREN_BEGIN) != sj_abi_vec_end(e, SJ_ENT_OFF_CHILDREN_END) &&
+      sj_abi_vec_begin(e, SJ_ENT_OFF_PLATFORM_CHILDREN_BEGIN) == sj_abi_vec_end(e, SJ_ENT_OFF_PLATFORM_CHILDREN_END) &&
       !(sj_abi_rd_ptr(e, SJ_ENT_LIN_OFF_AWAKE_SH_NODE) != NULL &&
         SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_SLEEPING) == 0u) &&
 #if SJ_DST_CONTRACT_EM_DEFERRED_POS_SLEEP
@@ -644,7 +644,7 @@ static void sj_em_update_entity_pos_hook(void *em, void *ent,
       if (sh) {
         float xz[2];
         void **cbeg = sj_abi_vec_begin(e, SJ_ENT_OFF_CHILDREN_BEGIN);
-        void **cend = sj_abi_vec_end(e, SJ_ENT_OFF_CHILDREN_BEGIN);
+        void **cend = sj_abi_vec_end(e, SJ_ENT_OFF_CHILDREN_END);
         xz[0] = SJ_ABI_RD(float, e, SJ_ENT_OFF_CACHED_POS_X);
         xz[1] = SJ_ABI_RD(float, e, SJ_ENT_OFF_CACHED_POS_Z);
         sj_sh_update_pos_hook(sh, e, xz);
@@ -812,7 +812,7 @@ static void sj_ent_notify_parent_changed_r26(void *ent_ptr)
   typedef void (*comp_onparent_vfn)(void *comp, void *parent);
   uint8_t *ent = (uint8_t *)ent_ptr;
   void **cbeg = sj_abi_vec_begin(ent, SJ_ENT_OFF_COMPS_BEGIN);
-  void **cend = sj_abi_vec_end(ent, SJ_ENT_OFF_COMPS_BEGIN);
+  void **cend = sj_abi_vec_end(ent, SJ_ENT_OFF_COMPS_END);
   void *noop = (void *)(g_opt_pie + DST_OFF_COMP_ONPARENT_NOOP);
   for (; cbeg < cend; cbeg++) {
     void *c = *cbeg;
