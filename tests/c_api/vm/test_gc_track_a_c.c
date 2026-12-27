@@ -825,20 +825,23 @@ static void test_sentry_deadkey_nonstring_retire_guard(void)
   luaL_openlibs(L);
   g = G(L);
 
-  /* Create map_t and promote to old generation. */
-  lua_createtable(L, 0, 16);
+  /* Create map_t with pre-sized hash part and promote to old generation. */
+  lua_createtable(L, 0, 64);
   lua_pushvalue(L, -1);
   lua_setglobal(L, "old_deadkey_map");
   map_t = tabV(L->top - 1);
   lua_pop(L, 1);
   lua_gc(L, LUA_GCCOLLECT, 0);
 
-  /* Insert and delete non-string collectable keys (GCtab, GCfunc, GCudata). */
+  /* Stop auto-GC while populating & nil-deleting 64B empty-table ({}),
+  ** closure (GCfunc), and userdata (GCudata) keys so tombstones stay live
+  ** in map_t->node until our explicit sj_ccall_depth == 1 collection. */
+  lua_gc(L, LUA_GCSTOP, 0);
   CHECK(luaL_dostring(L,
     "do\n"
     "  local m = old_deadkey_map\n"
     "  for i = 1, 24 do\n"
-    "    local kt = { idx = i }\n"
+    "    local kt = {}\n"
     "    local kf = function() return i end\n"
     "    m[kt] = true\n"
     "    m[kf] = i\n"
@@ -848,7 +851,7 @@ static void test_sentry_deadkey_nonstring_retire_guard(void)
     "end\n") == 0, "populate deleted non-string keys");
   for (int i = 0; i < 8; i++) {
     lua_getglobal(L, "old_deadkey_map");
-    (void)lua_newuserdata(L, 24);
+    (void)lua_newuserdata(L, 16);  /* sizeof(GCudata)+16 == 64B (cls=6) */
     lua_pushboolean(L, 1);
     lua_rawset(L, -3);
     lua_pop(L, 1);
@@ -858,27 +861,45 @@ static void test_sentry_deadkey_nonstring_retire_guard(void)
     "delete udata keys");
 
   /* Simulate active JIT C-call frame on stack (sj_ccall_depth = 1 -> retire == 0)
-  ** across minor and incremental GC steps: every unretired tombstone GCobj MUST
-  ** stay marked and valid (matching ~itype(&n->key) == gcval(&n->key)->gch.gct)! */
+  ** across a full GC cycle via internal lj_gc_fullgc(L) (bypassing lua_gc's API
+  ** deferral): every unretired non-string tombstone GCobj MUST be marked and kept
+  ** alive so 64B slab slots are NOT freed & recycled into 38B GCstr objects! */
   g->sj_ccall_depth = 1;
-  lua_gc(L, LUA_GCSTEP, 200);
+  lj_gc_fullgc(L);
+  g->sj_ccall_depth = 0;
+
+  /* Allocate 64 fresh 38-byte unique strings (sizeof(GCstr)+39 = 63 -> 64B cls=6)
+  ** while auto-GC is still stopped: without the gc_traverse_tab fix, these reuse
+  ** the swept 64B {} / GCudata tombstone slots and overwrite gct with ~LJ_TSTR! */
+  luaL_checkstack(L, 80, "cls6 string reuse probe");
+  for (int i = 0; i < 64; i++) {
+    char sbuf[39];
+    memset(sbuf, 'A' + (i % 26), 38);
+    sbuf[0] = (char)('0' + (i / 10));
+    sbuf[1] = (char)('0' + (i % 10));
+    sbuf[38] = '\0';
+    lua_pushlstring(L, sbuf, 38);
+  }
+  lua_pop(L, 64);
+
   {
     Node *node = noderef(map_t->node);
-    uint32_t i, seen_unretired = 0;
+    uint32_t i, seen_nonstr = 0;
     for (i = 0; i <= map_t->hmask; i++) {
       Node *n = &node[i];
       if (tvisnil(&n->val) && tvisgcv(&n->key)) {
         GCobj *ko = gcval(&n->key);
-        CHECK(~itype(&n->key) == ko->gch.gct,
+        CHECK((uint8_t)~itype(&n->key) == ko->gch.gct,
               "unretired non-string tombstone key was prematurely swept/recycled!");
-        seen_unretired++;
+        if (!tvisstr(&n->key))
+          seen_nonstr++;
       }
     }
-    CHECK(seen_unretired > 0, "expected unretired non-string tombstones while sj_ccall_depth==1");
+    CHECK(seen_nonstr > 0, "expected unretired non-string tombstones after !retire fullgc");
   }
-  g->sj_ccall_depth = 0;
 
-  /* Now at retire == 1 safepoint, full GC must retire all tombstones cleanly. */
+  /* Re-enable GC: at retire == 1 safepoint, full GC must retire all tombstones cleanly. */
+  lua_gc(L, LUA_GCRESTART, 0);
   lua_gc(L, LUA_GCCOLLECT, 0);
   {
     Node *node = noderef(map_t->node);
