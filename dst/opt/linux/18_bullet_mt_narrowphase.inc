@@ -225,63 +225,12 @@ SJ_OPT_API void sj_bt_pool_destroy(SjBtPool *pool)
 }
 
 /* Deterministic LPT (largest manifold count first) island-to-worker assignment. */
-typedef struct SjIslandRank {
-  int man_cnt;
-  int orig_idx;
-} SjIslandRank;
-
-static int sj_island_rank_cmp(const void *pa, const void *pb)
-{
-  const SjIslandRank *a = (const SjIslandRank *)pa;
-  const SjIslandRank *b = (const SjIslandRank *)pb;
-  if (a->man_cnt != b->man_cnt)
-    return (b->man_cnt > a->man_cnt) ? 1 : -1;
-  return (a->orig_idx < b->orig_idx) ? -1 : ((a->orig_idx > b->orig_idx) ? 1 : 0);
-}
-
 SJ_OPT_API void sj_bt_partition_islands_lpt(const int *man_counts, int n_islands,
                                             int n_workers,
                                             int *out_worker_of_island)
 {
-  SjIslandRank stk[256];
-  SjIslandRank *ranks = stk;
-  int loads[SJ_BT_POOL_MAX_THREADS];
-  int i, w;
-
-  if (n_islands <= 0) return;
-  if (n_workers < 1) n_workers = 1;
-  if (n_workers > SJ_BT_POOL_MAX_THREADS) n_workers = SJ_BT_POOL_MAX_THREADS;
-
-  if (n_islands > 256) {
-    ranks = (SjIslandRank *)malloc((size_t)n_islands * sizeof(SjIslandRank));
-    if (!ranks) {
-      for (i = 0; i < n_islands; i++)
-        out_worker_of_island[i] = i % n_workers;
-      return;
-    }
-  }
-  for (i = 0; i < n_islands; i++) {
-    ranks[i].man_cnt = man_counts[i];
-    ranks[i].orig_idx = i;
-  }
-  if (n_islands > 1)
-    qsort(ranks, (size_t)n_islands, sizeof(SjIslandRank), sj_island_rank_cmp);
-
-  for (w = 0; w < n_workers; w++)
-    loads[w] = 0;
-
-  for (i = 0; i < n_islands; i++) {
-    int best_w = 0;
-    for (w = 1; w < n_workers; w++) {
-      if (loads[w] < loads[best_w])
-        best_w = w;
-    }
-    out_worker_of_island[ranks[i].orig_idx] = best_w;
-    loads[best_w] += (ranks[i].man_cnt > 0 ? ranks[i].man_cnt : 1);
-  }
-
-  if (ranks != stk)
-    free(ranks);
+  sj_common_bt_partition_islands_lpt(man_counts, n_islands, n_workers,
+                                     out_worker_of_island);
 }
 
 #ifdef STARVEJIT_OPT_UNIT_TEST

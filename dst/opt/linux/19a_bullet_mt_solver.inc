@@ -119,7 +119,7 @@ static void sj_bt_island_worker_fn(int tid, int nthreads, void *ctx)
 
 SJ_OPT_API int sj_bt_should_parallel_islands(int n_par, int total_par_mans)
 {
-  return (n_par >= 2 && total_par_mans >= 24) ? 1 : 0;
+  return sj_common_bt_should_parallel_islands(n_par, total_par_mans);
 }
 
 /* Opt 55D: Giant-island graph-colored parallel Bullet constraint solver. */
@@ -129,70 +129,23 @@ SJ_OPT_API int sj_bt_should_parallel_giant_island(int man_cnt, int has_kinematic
   return (!has_kinematic && man_cnt >= 96 && num_threads >= 2) ? 1 : 0;
 }
 
-/* Opt 59C-3: Only engage giant-island colored barrier solver when a single
-   island truly dominates >50% of all parallel manifolds (>= 512 manifolds).
-   Otherwise, 4-thread LPT solves ALL islands (including setup + finish!) in
-   parallel with zero barrier overhead! */
+/* Opt 59C-3: Dominant-island-only giant solver gate. */
 SJ_OPT_API int sj_bt_should_parallel_giant_island_v2(int man_cnt,
                                                      int has_kinematic,
                                                      int num_threads,
                                                      int total_par_mans)
 {
-  if (has_kinematic || num_threads < 2)
-    return 0;
-  if (man_cnt < 512)
-    return 0;
-  return (man_cnt * 2 > total_par_mans) ? 1 : 0;
+  return sj_common_bt_should_parallel_giant_island_v2(man_cnt, has_kinematic,
+                                                      num_threads, total_par_mans);
 }
 
-/* Opt 59C-2: O(M + R) stable counting sort of manifolds by islandId ascending
-   (eliminates 200-460us/frame qsort comparator + pointer-chase overhead).
-   Returns 1 on success, 0 if range exceeds counts_cap (caller falls back to qsort). */
+/* Opt 59C-2: O(M + R) stable counting sort of manifolds by islandId ascending. */
 SJ_OPT_API int sj_bt_counting_sort_manifolds(void **mans, int n,
                                              const int32_t *ids,
                                              void **tmp, uint32_t *counts,
                                              size_t counts_cap)
 {
-  int32_t mn, mx;
-  size_t range, r;
-  uint32_t sum;
-  int i;
-
-  if (!mans || !ids || !tmp || !counts || n <= 1)
-    return 1;
-
-  mn = ids[0];
-  mx = ids[0];
-  for (i = 1; i < n; i++) {
-    int32_t v = ids[i];
-    if (v < mn) mn = v;
-    if (v > mx) mx = v;
-  }
-  if (mn == mx)
-    return 1;
-  if (mx < mn)
-    return 0;
-  range = (size_t)((int64_t)mx - (int64_t)mn + 1);
-  if (range > counts_cap)
-    return 0;
-
-  memset(counts, 0, range * sizeof(uint32_t));
-  for (i = 0; i < n; i++)
-    counts[(size_t)((int64_t)ids[i] - (int64_t)mn)]++;
-
-  sum = 0;
-  for (r = 0; r < range; r++) {
-    uint32_t c = counts[r];
-    counts[r] = sum;
-    sum += c;
-  }
-
-  for (i = 0; i < n; i++) {
-    size_t b = (size_t)((int64_t)ids[i] - (int64_t)mn);
-    tmp[counts[b]++] = mans[i];
-  }
-  memcpy(mans, tmp, (size_t)n * sizeof(void *));
-  return 1;
+  return sj_common_bt_counting_sort_manifolds(mans, n, ids, tmp, counts, counts_cap);
 }
 
 SJ_OPT_API int sj_bt_color_constraints(int32_t n_bodies, const uint8_t *body_is_dyn,
@@ -322,11 +275,6 @@ SJ_OPT_API int sj_bt_color_constraints(int32_t n_bodies, const uint8_t *body_is_
 
 /* Opt 71C-2: 128-color giant-island constraint solver colorer using 128-bit
    per-body color masks (eliminating serial overflow on dense Snowball clusters!). */
-typedef struct SjBtColorMask128 {
-  uint64_t lo;
-  uint64_t hi;
-} SjBtColorMask128;
-
 SJ_OPT_API int sj_bt_color_constraints_128_min_r30(int32_t n_bodies,
                                                    const uint8_t *body_is_dyn,
                                                    int32_t n_contacts,
@@ -341,146 +289,10 @@ SJ_OPT_API int sj_bt_color_constraints_128_min_r30(int32_t n_bodies,
                                                    int32_t *out_fric_overflow,
                                                    SjBtColorPlan128 *out_plan)
 {
-  SjBtColorMask128 stack_masks[512];
-  uint8_t          stack_ccol[2048];
-  SjBtColorMask128 *used_masks = stack_masks;
-  uint8_t          *c_color = stack_ccol;
-  int heap_masks = 0, heap_ccol = 0;
-  int32_t c_counts[SJ_BT_SOLVER_MAX_COLORS_128 + 1u];
-  int32_t c_cursor[SJ_BT_SOLVER_MAX_COLORS_128 + 1u];
-  int32_t n_colors = 0;
-  int32_t fric_ovf_cnt = 0;
-  int32_t i, c, off;
-
-  if (!body_is_dyn || !c_body_a || !c_body_b || !out_contact_order || !out_plan ||
-      n_bodies <= 0 || n_contacts <= 0 || n_frics < 0)
-    return 0;
-  if (n_frics > 0 && (!f_contact_idx || !out_c_fric0 || !out_c_fric1 || !out_fric_overflow))
-    return 0;
-
-  if ((size_t)n_bodies > 512u) {
-    used_masks = (SjBtColorMask128 *)calloc((size_t)n_bodies, sizeof(SjBtColorMask128));
-    if (!used_masks) return 0;
-    heap_masks = 1;
-  } else {
-    memset(used_masks, 0, (size_t)n_bodies * sizeof(SjBtColorMask128));
-  }
-
-  if ((size_t)n_contacts > 2048u) {
-    c_color = (uint8_t *)malloc((size_t)n_contacts * sizeof(uint8_t));
-    if (!c_color) {
-      if (heap_masks) free(used_masks);
-      return 0;
-    }
-    heap_ccol = 1;
-  }
-
-  memset(c_counts, 0, sizeof(c_counts));
-  for (i = 0; i < n_contacts; i++) {
-    int32_t a = c_body_a[i];
-    int32_t b = c_body_b[i];
-    int da = (a >= 0 && a < n_bodies && body_is_dyn[a] != 0u);
-    int db = (b >= 0 && b < n_bodies && body_is_dyn[b] != 0u);
-    uint64_t ulo = 0ULL, uhi = 0ULL;
-    uint64_t avail_lo, avail_hi;
-    int32_t col;
-
-    if (da) { ulo |= used_masks[a].lo; uhi |= used_masks[a].hi; }
-    if (db) { ulo |= used_masks[b].lo; uhi |= used_masks[b].hi; }
-    avail_lo = ~ulo;
-    avail_hi = ~uhi;
-
-    if (avail_lo != 0ULL) {
-      col = (int32_t)__builtin_ctzll(avail_lo);
-      {
-        uint64_t bit = 1ULL << (unsigned)col;
-        if (da) used_masks[a].lo |= bit;
-        if (db) used_masks[b].lo |= bit;
-      }
-      if (col + 1 > n_colors) n_colors = col + 1;
-    } else if (avail_hi != 0ULL) {
-      int32_t hbit = (int32_t)__builtin_ctzll(avail_hi);
-      col = 64 + hbit;
-      {
-        uint64_t bit = 1ULL << (unsigned)hbit;
-        if (da) used_masks[a].hi |= bit;
-        if (db) used_masks[b].hi |= bit;
-      }
-      if (col + 1 > n_colors) n_colors = col + 1;
-    } else {
-      col = (int32_t)SJ_BT_SOLVER_MAX_COLORS_128; /* overflow */
-    }
-    c_color[i] = (uint8_t)col;
-    c_counts[col]++;
-    if (out_c_fric0) out_c_fric0[i] = -1;
-    if (out_c_fric1) out_c_fric1[i] = -1;
-  }
-
-  /* Opt 73D-2: Coalesce small tail colors (cnt < min_color_cnt) into overflow
-     so tiny buckets don't burn per-color spin barriers across 4 threads. */
-  if (min_color_cnt > 1 && n_colors > 0) {
-    uint8_t remap[SJ_BT_SOLVER_MAX_COLORS_128 + 1u];
-    int32_t new_counts[SJ_BT_SOLVER_MAX_COLORS_128 + 1u];
-    int32_t kept = 0;
-    int any_demoted = 0;
-    memset(new_counts, 0, sizeof(new_counts));
-    for (c = 0; c < n_colors; c++) {
-      if (c_counts[c] >= min_color_cnt) {
-        remap[c] = (uint8_t)kept;
-        new_counts[kept] = c_counts[c];
-        kept++;
-      } else {
-        remap[c] = (uint8_t)SJ_BT_SOLVER_MAX_COLORS_128;
-        new_counts[SJ_BT_SOLVER_MAX_COLORS_128] += c_counts[c];
-        if (c_counts[c] > 0) any_demoted = 1;
-      }
-    }
-    remap[SJ_BT_SOLVER_MAX_COLORS_128] = (uint8_t)SJ_BT_SOLVER_MAX_COLORS_128;
-    new_counts[SJ_BT_SOLVER_MAX_COLORS_128] += c_counts[SJ_BT_SOLVER_MAX_COLORS_128];
-    if (any_demoted) {
-      for (i = 0; i < n_contacts; i++)
-        c_color[i] = remap[c_color[i]];
-      memcpy(c_counts, new_counts, sizeof(c_counts));
-      n_colors = kept;
-    }
-  }
-
-  for (i = 0; i < n_frics; i++) {
-    int32_t ci = f_contact_idx[i];
-    if (ci >= 0 && ci < n_contacts && c_color[ci] < SJ_BT_SOLVER_MAX_COLORS_128) {
-      if (out_c_fric0[ci] < 0)
-        out_c_fric0[ci] = i;
-      else if (out_c_fric1[ci] < 0)
-        out_c_fric1[ci] = i;
-      else
-        out_fric_overflow[fric_ovf_cnt++] = i;
-    } else {
-      out_fric_overflow[fric_ovf_cnt++] = i;
-    }
-  }
-
-  memset(out_plan, 0, sizeof(*out_plan));
-  out_plan->n_colors = n_colors;
-  off = 0;
-  for (c = 0; c < n_colors; c++) {
-    out_plan->color_off[c] = off;
-    c_cursor[c] = off;
-    off += c_counts[c];
-  }
-  out_plan->color_off[n_colors] = off;
-  out_plan->overflow_off = off;
-  out_plan->overflow_cnt = c_counts[SJ_BT_SOLVER_MAX_COLORS_128];
-  out_plan->fric_overflow_cnt = fric_ovf_cnt;
-  c_cursor[SJ_BT_SOLVER_MAX_COLORS_128] = off;
-
-  for (i = 0; i < n_contacts; i++) {
-    uint8_t col = c_color[i];
-    out_contact_order[c_cursor[col]++] = i;
-  }
-
-  if (heap_masks) free(used_masks);
-  if (heap_ccol) free(c_color);
-  return 1;
+  return sj_common_bt_color_constraints_128_min(
+      n_bodies, body_is_dyn, n_contacts, c_body_a, c_body_b,
+      n_frics, f_contact_idx, min_color_cnt,
+      out_contact_order, out_c_fric0, out_c_fric1, out_fric_overflow, out_plan);
 }
 
 #ifdef STARVEJIT_OPT_UNIT_TEST

@@ -723,13 +723,13 @@ static void sj_ent_post_serialize_hook(void *ent)
     SjEntNetCache *c = sj_ent_cache_get(e, 0);
     if (c)
       memset(c->dirty_mask, 0, sizeof(c->dirty_mask));
-    SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
+    sj_common_rm3_rearm_entity_clean(e);
     return;
   }
 
   uint8_t dirty = SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM);
   if (dirty == 0) {
-    SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
+    sj_common_rm3_rearm_entity_clean(e);
     return;
   }
 
@@ -738,7 +738,7 @@ static void sj_ent_post_serialize_hook(void *ent)
     if (node_count == 0u) {
       uint8_t ever = SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_NV_EVER_DIRTY);
       dirty &= (uint8_t)~SJ_LA_NV_FLAG_WIRE_DIRTY;
-      SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
+      sj_common_rm3_rearm_entity_clean(e);
       SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_EVER_DIRTY,
                 (uint8_t)((ever | (dirty & (uint8_t)~SJ_LA_NV_FLAG_LOCAL_SET)) ^
                           (dirty & SJ_LA_NV_FLAG_LOCAL_SET)));
@@ -750,7 +750,7 @@ static void sj_ent_post_serialize_hook(void *ent)
       g_orig_ent_post_serialize(ent);
       if (c)
         memset(c->dirty_mask, 0, sizeof(c->dirty_mask));
-      SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
+      sj_common_rm3_rearm_entity_clean(e);
       return;
     }
     sj_ent_cache_on_post_serialize_fast(c,
@@ -761,7 +761,7 @@ static void sj_ent_post_serialize_hook(void *ent)
 
   {
     uint8_t ever = SJ_ABI_RD(uint8_t, e, SJ_ENT_OFF_NV_EVER_DIRTY);
-    SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
+    sj_common_rm3_rearm_entity_clean(e);
     SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_EVER_DIRTY,
               (uint8_t)((ever | (dirty & (uint8_t)~SJ_LA_NV_FLAG_LOCAL_SET)) ^
                         (dirty & SJ_LA_NV_FLAG_LOCAL_SET)));
@@ -869,7 +869,7 @@ static void sj_ent_set_pristine_hook(void *ent)
 
     /* 4. Match the pristine word 0x0200 at 0x1ab9ed. */
     SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_EVER_DIRTY, 0x00u);
-    SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
+    sj_common_rm3_rearm_entity_clean(e);
     if (g_opt_nv_spawn_r27) {
       void ***q_beg = (void ***)(g_opt_pie + DST_OFF_DIRTY_NV_VEC_BEGIN);
       void ***q_end = (void ***)(g_opt_pie + DST_OFF_DIRTY_NV_VEC_END);
@@ -883,7 +883,7 @@ static void sj_ent_set_pristine_hook(void *ent)
 
   g_orig_ent_set_pristine(ent);
   if (nm && SJ_ABI_RD(uint8_t, nm, SJ_LA_NM_OFF_IS_SERVER) != 0u) {
-    SJ_ABI_WR(uint8_t, e, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
+    sj_common_rm3_rearm_entity_clean(e);
     SjEntNetCache *c = sj_ent_cache_get(e, 0);
     if (c) sj_ent_cache_on_set_pristine(c);
   }
@@ -936,42 +936,12 @@ static int g_opt_event_wake_skip = 0;
    avoiding per-byte tolower@plt overhead for ASCII (99.99%+ of strings). */
 SJ_OPT_API uint32_t sj_string_hash_fast(const char *s)
 {
-  uint32_t h = 0;
-  const unsigned char *p = (const unsigned char *)s;
-  if (!p) return 0;
-  for (;;) {
-    unsigned char uc = *p++;
-    if (uc == 0) return h;
-    if (__builtin_expect(uc >= 0x80u, 0)) {
-      int c = tolower((int)(signed char)uc);
-      h = (uint32_t)c + h * 65599u;
-    } else {
-      uint32_t c = (uint32_t)uc;
-      c += ((c - (uint32_t)'A') < 26u) ? 32u : 0u;
-      h = c + h * 65599u;
-    }
-  }
+  return sj_common_klei_string_hash(s);
 }
 
 SJ_OPT_API uint32_t sj_string_hash_fast_len(const char *s, size_t len)
 {
-  uint32_t h = 0;
-  const unsigned char *p = (const unsigned char *)s;
-  size_t i;
-  if (!p) return 0;
-  for (i = 0; i < len; i++) {
-    unsigned char uc = p[i];
-    if (uc == 0) break;
-    if (__builtin_expect(uc >= 0x80u, 0)) {
-      int c = tolower((int)(signed char)uc);
-      h = (uint32_t)c + h * 65599u;
-    } else {
-      uint32_t c = (uint32_t)uc;
-      c += ((c - (uint32_t)'A') < 26u) ? 32u : 0u;
-      h = c + h * 65599u;
-    }
-  }
-  return h;
+  return sj_common_klei_string_hash_len(s, len);
 }
 
 /* Opt 53A: 512-slot GC-safe interned-string SDBM hash cache (single 64B cache
@@ -1344,13 +1314,13 @@ static void sj_ent_register_nv_fast(void *ent, uint32_t hash, void *nv)
 SJ_OPT_API int sj_push_event_skip_decide(int stock_ok, int has_any_field,
                                          int has_listener_key)
 {
-  return (stock_ok && has_any_field == 0 && has_listener_key == 0) ? 1 : 0;
+  return sj_common_push_event_skip_decide(stock_ok, has_any_field, has_listener_key);
 }
 
 SJ_OPT_API int sj_push_all_events_skip_decide(int stock_ok, int has_any_field,
                                               int listeners_empty)
 {
-  return (stock_ok && has_any_field == 0 && listeners_empty == 1) ? 1 : 0;
+  return sj_common_push_all_events_skip_decide(stock_ok, has_any_field, listeners_empty);
 }
 
 /* Opt 37: SG/Brain-aware per-event skip decision kernel. */
@@ -1360,13 +1330,11 @@ SJ_OPT_API int sj_push_event_skip_decide_ex(int stock_ok,
                                             int sg_listens,
                                             int brain_listens)
 {
-  return (stock_ok && has_method_override == 0 && has_listener == 0 &&
-          sg_listens == 0 && brain_listens == 0) ? 1 : 0;
+  return sj_common_push_event_skip_decide_ex(stock_ok, has_method_override,
+                                             has_listener, sg_listens, brain_listens);
 }
 
-/* Opt 43: Klei Class(Base, ...) shallow-copy metatable verification decision.
-   Returns 1 IFF the instance method resolves with zero metamethods to the exact
-   verified stock function AND its events table is a plain table without a metatable. */
+/* Opt 43: Klei Class(Base, ...) shallow-copy metatable verification decision. */
 SJ_OPT_API int sj_ev_verify_class_method_decide(int raw_is_nil,
                                                 int raw_matches_stock,
                                                 int mt_is_table,
@@ -1374,13 +1342,10 @@ SJ_OPT_API int sj_ev_verify_class_method_decide(int raw_is_nil,
                                                 int mt_method_matches_stock,
                                                 int events_is_plain_table)
 {
-  if (!events_is_plain_table)
-    return 0;
-  if (raw_matches_stock)
-    return 1;
-  if (!raw_is_nil)
-    return 0;
-  return (mt_is_table && mt_index_is_self && mt_method_matches_stock) ? 1 : 0;
+  return sj_common_ev_verify_class_method_decide(raw_is_nil, raw_matches_stock,
+                                                 mt_is_table, mt_index_is_self,
+                                                 mt_method_matches_stock,
+                                                 events_is_plain_table);
 }
 #endif
 
@@ -2009,9 +1974,7 @@ SJ_OPT_API int sj_emwu_ev_cache_insert(SjEmwuEvCache *cache,
 
 SJ_OPT_API uint64_t sj_fastmod_u32_compute_inv(uint32_t d)
 {
-  if (d == 0)
-    return 0;
-  return (UINT64_MAX / (uint64_t)d) + 1ULL;
+  return sj_common_fastmod_u32_compute_inv(d);
 }
 
 #ifdef STARVEJIT_OPT_UNIT_TEST

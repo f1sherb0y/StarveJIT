@@ -9,9 +9,7 @@ typedef struct SjPtrVec {
 
 static inline size_t sj_ptr_hash_idx(uintptr_t ptr, size_t mask)
 {
-  uint64_t h = (uint64_t)ptr * 11400714819323198485ULL;
-  h ^= h >> 32;
-  return (size_t)h & mask;
+  return sj_common_empu_ptr_hash_idx(ptr, mask);
 }
 
 static void sj_postupdate_build_filter(const SjPtrVec *filter,
@@ -21,63 +19,11 @@ static void sj_postupdate_build_filter(const SjPtrVec *filter,
                                        void ***out_fbegin, void ***out_fend,
                                        size_t *out_cnt)
 {
-  void **fb = filter->begin;
-  void **fe = filter->end;
-  size_t n = (fe > fb) ? (size_t)(fe - fb) : 0;
-  *out_fbegin = fb;
-  *out_fend = fe;
-  *out_cnt = n;
-  *out_has_null = 0;
-
-  if (n <= 4) {
-    if (*out_heap) {
-      free(*out_ht);
-      *out_heap = 0;
-    }
-    *out_ht = NULL;
-    *out_mask = 0;
-    return;
-  }
-
-  size_t cap = 16;
-  while (cap < n * 2) cap <<= 1;
-
-  uintptr_t *ht;
-  if (cap <= stack_cap) {
-    if (*out_heap) {
-      free(*out_ht);
-      *out_heap = 0;
-    }
-    ht = stack_buf;
-    memset(ht, 0, cap * sizeof(uintptr_t));
-  } else {
-    if (*out_heap) free(*out_ht);
-    ht = (uintptr_t *)calloc(cap, sizeof(uintptr_t));
-    if (!ht) {
-      *out_ht = NULL;
-      *out_mask = 0;
-      *out_heap = 0;
-      return;
-    }
-    *out_heap = 1;
-  }
-
-  size_t mask = cap - 1;
-  size_t i;
-  for (i = 0; i < n; i++) {
-    uintptr_t k = (uintptr_t)fb[i];
-    if (k == 0) {
-      *out_has_null = 1;
-      continue;
-    }
-    size_t idx = sj_ptr_hash_idx(k, mask);
-    while (ht[idx] != 0 && ht[idx] != k)
-      idx = (idx + 1) & mask;
-    ht[idx] = k;
-  }
-
-  *out_ht = ht;
-  *out_mask = mask;
+  sj_common_postupdate_build_filter_vec(filter->begin, filter->end,
+                                        stack_buf, stack_cap,
+                                        out_ht, out_mask, out_heap,
+                                        out_has_null, out_fbegin, out_fend,
+                                        out_cnt);
 }
 
 /* Opt 38: Headless PostUpdateComponents O(1) noop-pool skip + empty SoundEmitter fast-path */
@@ -88,16 +34,7 @@ static sound_pu_fn_t g_orig_sound_post_update = NULL;
 SJ_OPT_API int sj_postupdate_pool_is_noop(void *const *begin, void *const *end,
                                           void *noop_fn)
 {
-  if (!begin || begin >= end)
-    return 1;
-  {
-    void *comp0 = *begin;
-    void *const *vtbl0;
-    if (!comp0)
-      return 0;
-    vtbl0 = *(void *const *const *)comp0;
-    return (vtbl0 && vtbl0[SJ_LA_COMP_VTBL_OFF_POST_UPDATE / sizeof(void *)] == noop_fn) ? 1 : 0;
-  }
+  return sj_common_empu_postupdate_pool_is_noop(begin, end, noop_fn);
 }
 
 SJ_OPT_API int sj_sound_emitter_is_empty(const uint8_t *comp)
@@ -223,35 +160,7 @@ static inline int sj_postupdate_filter_match(uintptr_t ent,
                                              size_t ht_mask,
                                              int has_null)
 {
-  if (fcnt <= 4) {
-    size_t k;
-    for (k = 0; k < fcnt; k++) {
-      if ((uintptr_t)fbegin[k] == ent)
-        return 1;
-    }
-    return 0;
-  }
-  if (ht) {
-    if (ent == 0)
-      return has_null;
-    {
-      size_t idx = sj_ptr_hash_idx(ent, ht_mask);
-      while (ht[idx] != 0) {
-        if (ht[idx] == ent)
-          return 1;
-        idx = (idx + 1) & ht_mask;
-      }
-    }
-    return 0;
-  }
-  {
-    void *const *p;
-    for (p = fbegin; p != fend; p++) {
-      if ((uintptr_t)(*p) == ent)
-        return 1;
-    }
-  }
-  return 0;
+  return sj_common_empu_pu_filter_match(ent, fbegin, fend, fcnt, ht, ht_mask, has_null);
 }
 
 static void sj_post_update_components(void *mgr, const SjPtrVec *filter)
@@ -1133,14 +1042,6 @@ static void sj_awake_on_em_destroy(void *mgr);
 static void sj_awake_on_em_clear(void *mgr);
 
 #ifndef STARVEJIT_OPT_UNIT_TEST
-typedef struct SjSpatialCell {
-  int32_t cx;
-  int32_t cz;
-  void **begin;
-  void **end;
-  void **cap;
-} SjSpatialCell;
-
 #define SJ_SH_CELL_MRU_SIZE 4u
 
 typedef struct SjShCellMruSlot {
@@ -1155,22 +1056,6 @@ typedef struct SjShCellMru {
   SjShCellMruSlot slots[SJ_SH_CELL_MRU_SIZE];
   uint32_t        next_evict;
 } SjShCellMru;
-
-#define SJ_SH_CELL_HT64_SIZE 64u
-#define SJ_SH_CELL_HT64_MASK (SJ_SH_CELL_HT64_SIZE - 1u)
-
-typedef struct SjShCellHt64Slot {
-  const void *sh;
-  const SjSpatialCell *beg;
-  const SjSpatialCell *end;
-  const SjSpatialCell *cell;
-  int32_t cx;
-  int32_t cz;
-} SjShCellHt64Slot;
-
-typedef struct SjShCellHt64 {
-  SjShCellHt64Slot slots[SJ_SH_CELL_HT64_SIZE];
-} SjShCellHt64;
 #endif
 
 SJ_OPT_API const SjSpatialCell *sj_spatial_lower_bound(const SjSpatialCell *begin,
@@ -1180,48 +1065,18 @@ SJ_OPT_API void sj_rbtree_insert_and_rebalance(int insert_left, void *x_ptr,
                                                void *p_ptr, void *header_ptr);
 
 static SjShCellMru  g_sh_cell_mru;
-static SjShCellHt64 g_sh_cell_ht64;
+static SjCommonShCellHt64 g_sh_cell_ht64;
 static int g_sh_v5_ok = 0;
 
 /* Opt 72B-1: 64-slot direct-mapped (cx, cz) cell hash cache over sorted
-   SpatialHash cells. Eliminates 4-slot MRU thrashing on ring spawns spanning
-   16-25 cells during FlushPendingEntities. */
-SJ_OPT_API const SjSpatialCell *sj_sh_cell_ht64_find_r29(SjShCellHt64 *ht,
+   SpatialHash cells. */
+SJ_OPT_API const SjSpatialCell *sj_sh_cell_ht64_find_r29(SjCommonShCellHt64 *ht,
                                                          const void *sh,
                                                          const SjSpatialCell *beg,
                                                          const SjSpatialCell *end,
                                                          int32_t cx, int32_t cz)
 {
-  size_t n = (end > beg) ? (size_t)(end - beg) : 0u;
-  const SjSpatialCell *c;
-  uint32_t h;
-  if (n == 0u)
-    return NULL;
-  h = (((uint32_t)cx * 2654435761u) ^ ((uint32_t)cz * 2246822519u));
-  h = (h ^ (h >> 16)) & SJ_SH_CELL_HT64_MASK;
-  if (ht) {
-    const SjShCellHt64Slot *sl = &ht->slots[h];
-    if (sl->sh == sh && sl->beg == beg && sl->end == end &&
-        sl->cx == cx && sl->cz == cz && sl->cell != NULL) {
-      if (sl->cell >= beg && sl->cell < end &&
-          sl->cell->cx == cx && sl->cell->cz == cz)
-        return sl->cell;
-    }
-  }
-  c = sj_spatial_lower_bound(beg, end, cx, cz);
-  if (c < end && c->cx == cx && c->cz == cz) {
-    if (ht) {
-      SjShCellHt64Slot *sl = &ht->slots[h];
-      sl->sh   = sh;
-      sl->beg  = beg;
-      sl->end  = end;
-      sl->cell = c;
-      sl->cx   = cx;
-      sl->cz   = cz;
-    }
-    return c;
-  }
-  return NULL;
+  return sj_common_sh_cell_ht64_find(ht, sh, beg, end, cx, cz);
 }
 
 /* Opt 60C-1: 4-slot MRU (sh, cells_beg, cx, cz) -> cell_idx cache over sorted

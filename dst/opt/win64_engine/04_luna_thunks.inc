@@ -20,15 +20,10 @@ SJ_SRV_API int sj_srv_luna_cached_mt_valid(const void *reg_tab,
                                            const void *node_val_tab,
                                            const void *mt)
 {
-  if (!reg_tab || reg_tab != cached_reg_tab)
-    return 0;
-  if (reg_hmask != cached_reg_hmask)
-    return 0;
-  if (!cached_node || !cn_str || node_key_str != cn_str)
-    return 0;
-  if (!node_val_istab || !mt || node_val_tab != mt)
-    return 0;
-  return 1;
+  return sj_common_luna_cached_mt_valid(reg_tab, cached_reg_tab, reg_hmask,
+                                        cached_reg_hmask, cached_node,
+                                        node_key_str, cn_str, node_val_istab,
+                                        node_val_tab, mt);
 }
 
 typedef struct SjSrvLunaSlot {
@@ -132,13 +127,8 @@ static void sj_srv_purge_lua_caches(void)
 SJ_SRV_API int sj_srv_sim_spawnprefab_args_ok(int nargs, int arg0_is_str,
                                               int tail_all_nil, int sim_state)
 {
-  if (sim_state == 2)
-    return 0; /* Shutting down -> return nil (handled separately). */
-  if (nargs < 1 || nargs > 5 || !arg0_is_str)
-    return 0;
-  if (nargs > 1 && !tail_all_nil)
-    return 0;
-  return 1;
+  return sj_common_sim_spawnprefab_args_ok(nargs, arg0_is_str,
+                                           tail_all_nil, sim_state);
 }
 
 static int sj_srv_sim_rethrow_lua_err(lua_State *L)
@@ -315,22 +305,12 @@ static inline int sj_srv_luna_mt_matches(lua_State *L, SjSrvLunaSlot *slot,
   /* O(1) mutation/rehash-safe cached registry Node check (P0-2 UAF-safe):
      MUST validate reg_tab, reg_node base, hmask, and cached_node_idx BEFORE
      indexing reg_node[idx] or reading cn->key / cn->val! */
-  if (__builtin_expect(slot->cached_g == g && slot->cached_reg_node != NULL, 1)) {
-    uint32_t hmask = reg_tab->hmask;
-    uint32_t idx = slot->cached_node_idx;
-    if (__builtin_expect(slot->cached_reg_tab == reg_tab &&
-                         slot->cached_reg_node == reg_node &&
-                         slot->cached_reg_hmask == hmask &&
-                         idx <= hmask, 1)) {
-      const Node *cn = &reg_node[idx];
-      uint64_t exp_key = ((uint64_t)LJ_TSTR << 47) | (uint64_t)(uintptr_t)slot->cached_cn_str;
-      uint64_t exp_val = ((uint64_t)LJ_TTAB << 47) | (uint64_t)(uintptr_t)mt;
-      if (__builtin_expect(slot->cached_mt == mt &&
-                           slot->cached_cn_str != NULL &&
-                           cn->key.u64 == exp_key &&
-                           cn->val.u64 == exp_val, 1))
-        return 1;
-    }
+  if (__builtin_expect(slot->cached_g == g, 1) &&
+      sj_common_luna_reg_node_hit_u64(reg_tab, reg_node,
+                                      slot->cached_reg_tab, slot->cached_reg_node,
+                                      slot->cached_reg_hmask, slot->cached_node_idx,
+                                      slot->cached_cn_str, slot->cached_mt, mt)) {
+    return 1;
   }
 
   /* Slow path: pin class_name GCstr once per global_State and probe registry. */
@@ -382,20 +362,9 @@ static inline int sj_srv_luna_mt_matches(lua_State *L, SjSrvLunaSlot *slot,
   return 0;
 }
 
-static inline uint8_t sj_srv_clamp_col_u8(float v)
-{
-  float t = v * 255.0f + 0.5f;
-  if (!(255.0f > t)) t = 255.0f;
-  if (!(t > 0.0f)) t = 0.0f;
-  return (uint8_t)(int32_t)t;
-}
-
 SJ_SRV_API uint32_t sj_srv_pack_rgba_f4(float r, float g, float b, float a)
 {
-  return (uint32_t)sj_srv_clamp_col_u8(r) |
-         ((uint32_t)sj_srv_clamp_col_u8(g) << 8) |
-         ((uint32_t)sj_srv_clamp_col_u8(b) << 16) |
-         ((uint32_t)sj_srv_clamp_col_u8(a) << 24);
+  return sj_common_pack_rgba_f32(r, g, b, a);
 }
 
 static int g_srv_anim_col_verified = 0;

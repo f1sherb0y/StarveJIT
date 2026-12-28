@@ -21,32 +21,7 @@
 SJ_OPT_API uint8_t sj_tagset_has_tag_u32(const uint32_t *arr, uint32_t n,
                                          uint32_t target)
 {
-  if (n == 0 || !arr) return 0;
-
-  if (n <= 24u) {
-    __m128i vkey = _mm_set1_epi32((int)target);
-    uint32_t i = 0;
-    for (; i + 4u <= n; i += 4u) {
-      __m128i v = _mm_loadu_si128((const __m128i *)(arr + i));
-      if (_mm_movemask_epi8(_mm_cmpeq_epi32(v, vkey)) != 0)
-        return 1;
-    }
-    for (; i < n; i++) {
-      if (arr[i] == target) return 1;
-    }
-    return 0;
-  }
-
-  /* Branchless CMOV binary search over sorted ascending uint32_t array. */
-  const uint32_t *base = arr;
-  uint32_t len = n;
-  while (len > 1u) {
-    uint32_t half = len >> 1;
-    const uint32_t *mid = base + half;
-    base = (*mid <= target) ? mid : base;
-    len -= half;
-  }
-  return (*base == target) ? 1u : 0u;
+  return sj_common_tagset_has_tag_sse2(arr, n, target);
 }
 
 static uint8_t sj_tagset_has_tag_hook(const void *tagset,
@@ -924,31 +899,32 @@ static inline int sj_luna_mt_matches(lua_State *L, SjLunaThunkSlot *sl,
      hmask, and cached_node_idx BEFORE ever indexing reg_node[idx] or reading
      cn->key / cn->val (prevents UAF on lj_tab_resize even with equal hmask). */
   if (g_opt_luna_thunk_v2 && sl->cached_reg_node != NULL) {
-    uint32_t hmask = reg_tab->hmask;
-    uint32_t idx = sl->cached_node_idx;
-    if (__builtin_expect(sl->cached_reg_tab == reg_tab &&
-                         sl->cached_reg_node == reg_node &&
-                         sl->cached_reg_hmask == hmask &&
-                         idx <= hmask, 1)) {
-      const Node *cn = &reg_node[idx];
-      if (g_opt_opt75d_r34) {
-        uint64_t exp_key = ((uint64_t)LJ_TSTR << 47) | (uint64_t)(uintptr_t)sl->cn_str;
-        uint64_t exp_val = ((uint64_t)LJ_TTAB << 47) | (uint64_t)(uintptr_t)mt;
-        if (__builtin_expect(sl->cached_mt == mt &&
-                             cn->key.u64 == exp_key &&
-                             cn->val.u64 == exp_val, 1))
-          return 1;
-      } else if (__builtin_expect(
-              sj_luna_cached_mt_valid_r27(
-                  reg_tab, sl->cached_reg_tab,
-                  hmask, sl->cached_reg_hmask,
-                  cn,
-                  tvisstr(&cn->key) ? (const void *)strV(&cn->key) : NULL,
-                  sl->cn_str,
-                  tvistab(&cn->val) ? 1 : 0,
-                  tvistab(&cn->val) ? (const void *)tabV(&cn->val) : NULL,
-                  mt), 1)) {
+    if (g_opt_opt75d_r34) {
+      if (sj_common_luna_reg_node_hit_u64(reg_tab, reg_node,
+                                          sl->cached_reg_tab, sl->cached_reg_node,
+                                          sl->cached_reg_hmask, sl->cached_node_idx,
+                                          sl->cn_str, sl->cached_mt, mt))
         return 1;
+    } else {
+      uint32_t hmask = reg_tab->hmask;
+      uint32_t idx = sl->cached_node_idx;
+      if (__builtin_expect(sl->cached_reg_tab == reg_tab &&
+                           sl->cached_reg_node == reg_node &&
+                           sl->cached_reg_hmask == hmask &&
+                           idx <= hmask, 1)) {
+        const Node *cn = &reg_node[idx];
+        if (__builtin_expect(
+                sj_luna_cached_mt_valid_r27(
+                    reg_tab, sl->cached_reg_tab,
+                    hmask, sl->cached_reg_hmask,
+                    cn,
+                    tvisstr(&cn->key) ? (const void *)strV(&cn->key) : NULL,
+                    sl->cn_str,
+                    tvistab(&cn->val) ? 1 : 0,
+                    tvistab(&cn->val) ? (const void *)tabV(&cn->val) : NULL,
+                    mt), 1)) {
+          return 1;
+        }
       }
     }
   }

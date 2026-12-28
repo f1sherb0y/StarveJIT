@@ -33,98 +33,11 @@
 #define SJ_L20A_NETIDMGR_OFF_MIN_ID       0x2010u /* RakNet::NetworkIDManager::startingNetworkID (uint64_t) */
 #define SJ_L20A_NETIDMGR_OFF_MAX_ID       0x2018u /* RakNet::NetworkIDManager::endingNetworkID (uint64_t) */
 
-static inline __m128 sj_m2_mul(__m128 a, __m128 b)
-{
-  return _mm_add_ps(
-      _mm_mul_ps(a, _mm_shuffle_ps(b, b, _MM_SHUFFLE(3, 0, 3, 0))),
-      _mm_mul_ps(_mm_shuffle_ps(a, a, _MM_SHUFFLE(2, 3, 0, 1)),
-                 _mm_shuffle_ps(b, b, _MM_SHUFFLE(1, 2, 1, 2))));
-}
-
-static inline __m128 sj_m2_adj_mul(__m128 a, __m128 b)
-{
-  /* adj(a) * b = [a3*b0 - a1*b2, a3*b1 - a1*b3, a0*b2 - a2*b0, a0*b3 - a2*b1] */
-  return _mm_sub_ps(
-      _mm_mul_ps(_mm_shuffle_ps(a, a, _MM_SHUFFLE(0, 0, 3, 3)), b),
-      _mm_mul_ps(_mm_shuffle_ps(a, a, _MM_SHUFFLE(2, 2, 1, 1)),
-                 _mm_shuffle_ps(b, b, _MM_SHUFFLE(1, 0, 3, 2))));
-}
-
-static inline __m128 sj_m2_mul_adj(__m128 a, __m128 b)
-{
-  /* a * adj(b) = [a0*b3 - a1*b2, a1*b0 - a0*b1, a2*b3 - a3*b2, a3*b0 - a2*b1] */
-  return _mm_sub_ps(
-      _mm_mul_ps(a, _mm_shuffle_ps(b, b, _MM_SHUFFLE(0, 3, 0, 3))),
-      _mm_mul_ps(_mm_shuffle_ps(a, a, _MM_SHUFFLE(2, 3, 0, 1)),
-                 _mm_shuffle_ps(b, b, _MM_SHUFFLE(1, 2, 1, 2))));
-}
-
 /* Aliasing-safe SSE2 2x2-block Cramer's rule inverse for row-major 4x4 matrix.
    Falls back to Identity matrix when det == 0.0f or non-finite. */
 SJ_OPT_API float *sj_mat4_inv(float *out, const float *in)
 {
-  __m128 r0 = _mm_loadu_ps(in + 0);
-  __m128 r1 = _mm_loadu_ps(in + 4);
-  __m128 r2 = _mm_loadu_ps(in + 8);
-  __m128 r3 = _mm_loadu_ps(in + 12);
-
-  __m128 A = _mm_shuffle_ps(r0, r1, _MM_SHUFFLE(1, 0, 1, 0));
-  __m128 B = _mm_shuffle_ps(r0, r1, _MM_SHUFFLE(3, 2, 3, 2));
-  __m128 C = _mm_shuffle_ps(r2, r3, _MM_SHUFFLE(1, 0, 1, 0));
-  __m128 D = _mm_shuffle_ps(r2, r3, _MM_SHUFFLE(3, 2, 3, 2));
-
-  /* detSub = [detA, detB, detC, detD] */
-  __m128 detSub = _mm_sub_ps(
-      _mm_mul_ps(_mm_shuffle_ps(r0, r2, _MM_SHUFFLE(2, 0, 2, 0)),
-                 _mm_shuffle_ps(r1, r3, _MM_SHUFFLE(3, 1, 3, 1))),
-      _mm_mul_ps(_mm_shuffle_ps(r0, r2, _MM_SHUFFLE(3, 1, 3, 1)),
-                 _mm_shuffle_ps(r1, r3, _MM_SHUFFLE(2, 0, 2, 0))));
-  __m128 detA = _mm_shuffle_ps(detSub, detSub, _MM_SHUFFLE(0, 0, 0, 0));
-  __m128 detB = _mm_shuffle_ps(detSub, detSub, _MM_SHUFFLE(1, 1, 1, 1));
-  __m128 detC = _mm_shuffle_ps(detSub, detSub, _MM_SHUFFLE(2, 2, 2, 2));
-  __m128 detD = _mm_shuffle_ps(detSub, detSub, _MM_SHUFFLE(3, 3, 3, 3));
-
-  __m128 D_C = sj_m2_adj_mul(D, C);
-  __m128 A_B = sj_m2_adj_mul(A, B);
-
-  __m128 X_ = _mm_sub_ps(_mm_mul_ps(detD, A), sj_m2_mul(B, D_C));
-  __m128 W_ = _mm_sub_ps(_mm_mul_ps(detA, D), sj_m2_mul(C, A_B));
-
-  /* trace(A_B * D_C) */
-  __m128 tr_prod = _mm_mul_ps(A_B, _mm_shuffle_ps(D_C, D_C, _MM_SHUFFLE(3, 1, 2, 0)));
-  __m128 tr_sum = _mm_add_ps(tr_prod, _mm_shuffle_ps(tr_prod, tr_prod, _MM_SHUFFLE(1, 0, 3, 2)));
-  tr_sum = _mm_add_ss(tr_sum, _mm_shuffle_ps(tr_sum, tr_sum, _MM_SHUFFLE(1, 1, 1, 1)));
-  __m128 detM_v = _mm_sub_ss(_mm_add_ss(_mm_mul_ss(detA, detD), _mm_mul_ss(detB, detC)), tr_sum);
-  float det = _mm_cvtss_f32(detM_v);
-
-  if (det == 0.0f || !(det == det)) {
-    static const float k_ident[16] = {
-      1.0f, 0.0f, 0.0f, 0.0f,
-      0.0f, 1.0f, 0.0f, 0.0f,
-      0.0f, 0.0f, 1.0f, 0.0f,
-      0.0f, 0.0f, 0.0f, 1.0f
-    };
-    memcpy(out, k_ident, sizeof(k_ident));
-    return out;
-  }
-
-  {
-    __m128 Y_ = _mm_sub_ps(_mm_mul_ps(detB, C), sj_m2_mul_adj(D, A_B));
-    __m128 Z_ = _mm_sub_ps(_mm_mul_ps(detC, B), sj_m2_mul_adj(A, D_C));
-    float inv_det = 1.0f / det;
-    __m128 inv_pm = _mm_set_ps(inv_det, -inv_det, -inv_det, inv_det);
-
-    __m128 iA = _mm_mul_ps(_mm_shuffle_ps(X_, X_, _MM_SHUFFLE(0, 2, 1, 3)), inv_pm);
-    __m128 iB = _mm_mul_ps(_mm_shuffle_ps(Y_, Y_, _MM_SHUFFLE(0, 2, 1, 3)), inv_pm);
-    __m128 iC = _mm_mul_ps(_mm_shuffle_ps(Z_, Z_, _MM_SHUFFLE(0, 2, 1, 3)), inv_pm);
-    __m128 iD = _mm_mul_ps(_mm_shuffle_ps(W_, W_, _MM_SHUFFLE(0, 2, 1, 3)), inv_pm);
-
-    _mm_storeu_ps(out + 0,  _mm_shuffle_ps(iA, iB, _MM_SHUFFLE(1, 0, 1, 0)));
-    _mm_storeu_ps(out + 4,  _mm_shuffle_ps(iA, iB, _MM_SHUFFLE(3, 2, 3, 2)));
-    _mm_storeu_ps(out + 8,  _mm_shuffle_ps(iC, iD, _MM_SHUFFLE(1, 0, 1, 0)));
-    _mm_storeu_ps(out + 12, _mm_shuffle_ps(iC, iD, _MM_SHUFFLE(3, 2, 3, 2)));
-  }
-  return out;
+  return sj_common_mat4_inv_sse2(out, in);
 }
 
 /* Preserve DST's float operations for the rotation and inverse. Platform
@@ -135,20 +48,7 @@ SJ_OPT_API void sj_transform_compute_trs_inv(const float pos[3],
                                              float out_local[16],
                                              float out_inv[16])
 {
-  float s, c;
-  float tx = pos[0], ty = pos[1], tz = pos[2];
-  float sx = scale[0], sy = scale[1], sz = scale[2];
-
-  /* UpdateMatrices converts to degrees before constructing the rotation. */
-  float degrees = rot_rad / 0.017453292519943295f;
-  sincosf((degrees * 3.141592653589793f) / 180.0f, &s, &c);
-
-  out_local[0]  = sx * c;   out_local[1]  = 0.0f; out_local[2]  = sx * s;  out_local[3]  = tx;
-  out_local[4]  = 0.0f;     out_local[5]  = sy;   out_local[6]  = 0.0f;    out_local[7]  = ty;
-  out_local[8]  = -sz * s;  out_local[9]  = 0.0f; out_local[10] = sz * c;  out_local[11] = tz;
-  out_local[12] = 0.0f;     out_local[13] = 0.0f; out_local[14] = 0.0f;    out_local[15] = 1.0f;
-
-  sj_mat4_inv(out_inv, out_local);
+  sj_common_transform_compute_trs_inv(pos, scale, rot_rad, out_local, out_inv);
 }
 
 static void sj_transform_update_matrices_hook(void *tr)

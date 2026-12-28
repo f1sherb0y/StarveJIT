@@ -34,59 +34,29 @@ SJ_OPT_API int32_t sj_dir_clamp_final_offset(int32_t v)
 /* Exact match to Light::SetColour (0xff92d..0xffa18). */
 SJ_OPT_API uint8_t sj_dir_light_colour_byte(double v)
 {
-  float f = (float)v * 255.0f + 0.5f;
-  if (!(255.0f > f)) return 0xffu; /* covers f >= 255.0f and NaN */
-  if (f > 0.0f) return (uint8_t)(int)f;
-  return 0u;
+  return sj_common_color_f64_to_u8(v);
 }
 
 /* Opt 35: Exact match to AnimState::SetAddColour / SetMultColour (0xd8c49..0xd8d74). */
 SJ_OPT_API uint32_t sj_anim_pack_rgba(double r, double g, double b, double a)
 {
-  uint32_t rb = (uint32_t)sj_dir_light_colour_byte(r);
-  uint32_t gb = (uint32_t)sj_dir_light_colour_byte(g);
-  uint32_t bb = (uint32_t)sj_dir_light_colour_byte(b);
-  uint32_t ab = (uint32_t)sj_dir_light_colour_byte(a);
-  return rb | (gb << 8) | (bb << 16) | (ab << 24);
+  return sj_common_pack_rgba_f64(r, g, b, a);
 }
 
 /* Opt 40A/B & Opt 41 pure kernels (unit-tested in r9). */
 SJ_OPT_API int sj_tagset_contains_u32(const uint32_t *arr, uint32_t n,
                                       uint32_t target)
 {
-  uint32_t lo = 0, hi = n;
-  if (!arr || n == 0) return 0;
-  while (lo < hi) {
-    uint32_t mid = lo + ((hi - lo) >> 1);
-    if (arr[mid] < target)
-      lo = mid + 1;
-    else
-      hi = mid;
-  }
-  return (lo < n && arr[lo] == target) ? 1 : 0;
+  return sj_common_tagset_bsearch_u32(arr, n, target);
 }
 
 #ifdef STARVEJIT_OPT_UNIT_TEST
 SJ_OPT_API int sj_tagset_try_remove_u32(uint32_t *arr, uint32_t *n_ptr,
                                         uint8_t *dirty_ptr, uint32_t target)
 {
-  uint32_t n, lo = 0, hi, i;
   if (!arr || !n_ptr) return 0;
-  n = *n_ptr;
-  if (n == 0) return 0;
-  hi = n;
-  while (lo < hi) {
-    uint32_t mid = lo + ((hi - lo) >> 1);
-    if (arr[mid] < target)
-      lo = mid + 1;
-    else
-      hi = mid;
-  }
-  if (lo >= n || arr[lo] != target)
+  if (!sj_common_tagset_try_remove_u32(arr, n_ptr, target))
     return 0;
-  for (i = lo; i + 1u < n; i++)
-    arr[i] = arr[i + 1u];
-  *n_ptr = n - 1u;
   if (dirty_ptr) *dirty_ptr = 1u;
   return 1;
 }
@@ -173,76 +143,23 @@ _Static_assert(sizeof(SjHashedStr) == sizeof(SjDstHashedString) &&
 
 /* Opt 49: Pure HashString 2048-slot intern cache & inline 12-tag SBO/heap
    sorted insert kernels (unit-tested in r11). */
-#ifndef STARVEJIT_OPT_UNIT_TEST
-#define SJ_HS_INTERN_CACHE_SIZE 2048u
-#define SJ_HS_INTERN_CACHE_MASK (SJ_HS_INTERN_CACHE_SIZE - 1u)
-
-typedef struct SjHsInternSlot {
-  uint32_t hash;
-  uint32_t pad;
-  const char *interned;
-} SjHsInternSlot;
-#endif
-
 SJ_OPT_API const char *sj_hs_intern_cache_lookup(const SjHsInternSlot *cache,
                                                  uint32_t hash)
 {
-  const SjHsInternSlot *sl;
-  if (!cache || hash == 0u) return NULL;
-  sl = &cache[hash & SJ_HS_INTERN_CACHE_MASK];
-  return (sl->hash == hash) ? sl->interned : NULL;
+  return sj_common_hs_intern_cache_lookup(cache, hash);
 }
 
 SJ_OPT_API void sj_hs_intern_cache_store(SjHsInternSlot *cache, uint32_t hash,
                                          const char *interned)
 {
-  SjHsInternSlot *sl;
-  if (!cache || hash == 0u || !interned) return;
-  sl = &cache[hash & SJ_HS_INTERN_CACHE_MASK];
-  sl->hash = hash;
-  sl->interned = interned;
+  sj_common_hs_intern_cache_store(cache, hash, interned);
 }
 
 /* Pure inline sorted insert into cTagSet (SjDstTagSet, verified against 0x3463f0).
    Returns 1 if handled inline (inserted or already present), 0 if spill/grow needed. */
 SJ_OPT_API int sj_tagset_try_insert_inline_u32(uint8_t *tagset, uint32_t hash)
 {
-  SjDstTagSet *ts = (SjDstTagSet *)tagset;
-  uint32_t *ptr = ts->data;
-  uint32_t *heap = (uint32_t *)ts->heap_buf;
-  uint32_t n = ts->count;
-  uint32_t cap = ts->cap;
-  uint32_t lo = 0, hi = n, i;
-
-  if (!ptr)
-    return 0;
-
-  while (lo < hi) {
-    uint32_t mid = lo + ((hi - lo) >> 1);
-    if (ptr[mid] < hash)
-      lo = mid + 1u;
-    else
-      hi = mid;
-  }
-  if (lo < n && ptr[lo] == hash)
-    return 1; /* already present, dirty untouched */
-
-  if (ptr == ts->inline_tags) {
-    if (n >= (uint32_t)(sizeof(ts->inline_tags) / sizeof(ts->inline_tags[0])))
-      return 0; /* SBO full -> spill via 0x3463f0 */
-  } else if (ptr == heap) {
-    if (n >= cap)
-      return 0; /* heap full -> grow via 0x3463f0 */
-  } else {
-    return 0;
-  }
-
-  for (i = n; i > lo; i--)
-    ptr[i] = ptr[i - 1u];
-  ptr[lo] = hash;
-  ts->count = n + 1u;
-  ts->dirty = 1u;
-  return 1;
+  return sj_common_tagset_add_merged_u32(tagset, hash) ? 1 : 0;
 }
 
 /* Opt 50A/B: Pure DynamicShadow & AnimState:SetRayTestOnBB/Hide/Show leaf kernels
@@ -356,29 +273,9 @@ SJ_OPT_API void sj_anim_show_inline(uint8_t *comp, uint32_t hash)
 
 #if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_DIRECT_CFUNC)
 
-/* ComponentProxy::Resolve() matching Transform/Physics/AnimState/Map (SjComponentProxy).
-   Macro form ensures always-inline across both normal and target("no-sse") leaves.
-   Returns NULL WITHOUT mutating proxy on stale/invalid component so caller
-   returns -1 and deopts cleanly to Klei's original warning + traceback path. */
-#define SJ_RESOLVE_COMP_PROXY(proxy_ptr, comp_out) do { \
-  SjComponentProxy *_p = (SjComponentProxy *)(proxy_ptr); \
-  uint8_t *_comp = (uint8_t *)_p->comp; \
-  if (_comp) { \
-    const uint8_t *_sim = (const uint8_t *)_p->sim; \
-    if (_sim) { \
-      uint32_t _step = SJ_ABI_RD(uint32_t, _sim, SJ_SIM_OFF_SIM_STEP); \
-      if (_step > _p->sim_step) { \
-        const uint8_t *_owner = (*SJ_ABI_PTR(const uint8_t *, _comp, SJ_LA_COMP_OFF_OWNER_ENT)); \
-        if (_owner && SJ_ABI_RD(uint32_t, _owner, SJ_ENT_OFF_GUID) == _p->guid) { \
-          _p->sim_step = _step; \
-        } else { \
-          _comp = NULL; \
-        } \
-      } \
-    } \
-  } \
-  (comp_out) = _comp; \
-} while (0)
+/* ComponentProxy::Resolve() matching Transform/Physics/AnimState/Map (SjComponentProxy). */
+#define SJ_RESOLVE_COMP_PROXY(proxy_ptr, comp_out) \
+  SJ_COMMON_RESOLVE_COMP_PROXY(proxy_ptr, comp_out)
 
 static inline __attribute__((always_inline)) uint8_t *
 sj_resolve_comp_proxy(uint8_t *proxy)
@@ -490,25 +387,9 @@ __attribute__((target("no-sse")))
 static int32_t sj_dir_ent_has_tag(void *proxy, uint32_t hash)
 {
   uint8_t *ent;
-  const SjDstTagSet *ts;
-  uint32_t n, lo, hi;
-  const uint32_t *base;
   SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
   if (!ent) return 0;
-  ts = SJ_ABI_CPTR(SjDstTagSet, ent, SJ_ENT_OFF_TAGSET);
-  n = ts->count;
-  if (n == 0) return 0;
-  base = ts->data;
-  lo = 0;
-  hi = n;
-  while (lo < hi) {
-    uint32_t mid = lo + ((hi - lo) >> 1);
-    if (base[mid] < hash)
-      lo = mid + 1;
-    else
-      hi = mid;
-  }
-  return (lo < n && base[lo] == hash) ? 1 : 0;
+  return (int32_t)sj_common_tagset_has_tag(SJ_ABI_CPTR(SjDstTagSet, ent, SJ_ENT_OFF_TAGSET), hash);
 }
 
 static SjHsInternSlot g_hs_intern_cache[SJ_HS_INTERN_CACHE_SIZE];
@@ -632,30 +513,13 @@ static int32_t sj_dir_ent_remove_tag(void *proxy, uint32_t hash)
 {
   uint8_t *ent;
   SjDstTagSet *ts;
-  uint32_t n, lo, hi, i;
-  uint32_t *base;
   SJ_RESOLVE_ENTITY_PROXY(proxy, ent);
   if (!ent) return 0;
   /* Opt 40B: Pure-GPR O(log N) binary search with early-exit when absent
      (eliminates 95%+ of SGTagsToEntTags RemoveTag calls in ~2ns, zero XMM). */
   ts = SJ_ABI_PTR(SjDstTagSet, ent, SJ_ENT_OFF_TAGSET);
-  n = ts->count;
-  if (n == 0) return 0;
-  base = ts->data;
-  lo = 0;
-  hi = n;
-  while (lo < hi) {
-    uint32_t mid = lo + ((hi - lo) >> 1);
-    if (base[mid] < hash)
-      lo = mid + 1;
-    else
-      hi = mid;
-  }
-  if (lo >= n || base[lo] != hash)
+  if (!sj_common_tagset_try_remove_u32(ts->data, &ts->count, hash))
     return 0;
-  for (i = lo; i + 1u < n; i++)
-    base[i] = base[i + 1u];
-  ts->count = n - 1u;
   ts->dirty = 1u;
   SJ_ABI_WR(uint64_t, ent, SJ_LA_ENT_OFF_REG_TAG_MASK0, UINT64_MAX);
   SJ_ABI_WR(uint64_t, ent, SJ_LA_ENT_OFF_REG_TAG_MASK1, UINT64_MAX);

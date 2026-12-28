@@ -493,103 +493,35 @@ SJ_SRV_API int sj_srv_phys_direct_action_decide(int has_body, int in_world,
                                                 int want_after, int notify_lua,
                                                 int wake_skip_proven)
 {
-  if (!has_body)
-    return 0; /* UpdateActiveState returns immediately at +0x17. */
-  if (want_after) {
-    if (in_world)
-      return 0; /* Already active -> UpdateActiveState returns at +0x5c. */
-    if (!notify_lua)
-      return 0; /* notify_lua == 0 -> no Lua call. */
-    if (wake_skip_proven)
-      return 1; /* OnPhysicsWake proven no-op -> suppress notify_lua! */
-    return -1;  /* Fall back to Lua C-call so OnPhysicsWake runs synchronously. */
-  } else {
-    if (!in_world)
-      return 0; /* Already inactive -> UpdateActiveState returns at +0x89. */
-    if (!notify_lua)
-      return 0; /* notify_lua == 0 -> no Lua call. */
-    return -1;  /* Sleep transition -> fall back to Lua C-call for OnPhysicsSleep. */
-  }
+  return sj_common_phys_direct_action_decide(has_body, in_world, want_after,
+                                             notify_lua, wake_skip_proven);
 }
 
 /* Opt 62A: Bounded read-only __index metatable-chain step decision kernel. */
 SJ_SRV_API int sj_srv_pw_ro_chain_decide_step(int has_key, int has_mt, int idx_kind,
                                               int depth, int max_depth)
 {
-  if (has_key)
-    return 0; /* Key present -> callback may be defined -> fallback! */
-  if (!has_mt)
-    return 1; /* No metatable -> guaranteed nil! */
-  if (idx_kind == 0)
-    return 1; /* Metatable has NO __index (e.g. Class mt = {__call=...}) -> nil! */
-  if (depth + 1 >= max_depth)
-    return 0; /* Cycle or deep chain -> cannot prove -> fallback! */
-  if (idx_kind == 1)
-    return 2; /* Follow table __index. */
-  if (idx_kind == 2)
-    return 3; /* Follow Class(props) __index closure (check "_" + advance to mt). */
-  return 0;   /* Unknown __index function/value -> fallback! */
+  return sj_common_pw_ro_chain_decide_step(has_key, has_mt, idx_kind,
+                                           depth, max_depth);
 }
 
 static inline int sj_srv_pw_ro_tab_has_key(const GCtab *t, const GCstr *key)
 {
-  cTValue *tv = sj_srv_lj_tab_getstr_fast(t, key);
-  return (tv != NULL && !tvisnil(tv)) ? 1 : 0;
+  return sj_common_pw_ro_tab_has_key(t, key);
 }
 
-/* Bounded read-only __index chain walker matching LuaJIT lj_meta_tget +
-   scripts/class.lua:__index (line 28). Returns 1 ONLY when proven that
-   t[key] == nil with ZERO Lua API calls and ZERO mutations to L! */
 static int sj_srv_pw_ro_chain_lacks_key(const GCtab *t, const GCstr *key, int max_depth)
 {
-  const GCtab *cur = t;
-  int depth;
-  if (!cur)
-    return 1;
-  for (depth = 0; depth < max_depth; depth++) {
-    int has_key = sj_srv_pw_ro_tab_has_key(cur, key);
-    const GCtab *mt = tabref(cur->metatable);
-    cTValue *idx_tv = NULL;
-    int idx_kind = 0;
-    int step;
-    if (mt) {
-      if (!g_srv_pw_ro_str_index)
-        return 0;
-      idx_tv = sj_srv_lj_tab_getstr_fast(mt, g_srv_pw_ro_str_index);
-      if (!idx_tv || tvisnil(idx_tv))
-        idx_kind = 0;
-      else if (tvistab(idx_tv))
-        idx_kind = 1;
-      else if (tvisfunc(idx_tv) && g_srv_pw_ro_class_idx != NULL &&
-               (const void *)funcV(idx_tv) == g_srv_pw_ro_class_idx)
-        idx_kind = 2;
-      else
-        idx_kind = 3;
-    }
-    step = sj_srv_pw_ro_chain_decide_step(has_key, mt != NULL, idx_kind, depth, max_depth);
-    if (step == 1)
-      return 1;
-    if (step == 0)
-      return 0;
-    if (step == 2) {
-      cur = tabV(idx_tv);
-    } else { /* step == 3: Class(props) __index closure: check "_" then getmetatable(cur) */
-      cTValue *utv;
-      const GCtab *ut;
-      if (!g_srv_pw_ro_str_under || !g_srv_pw_ro_str_metatable ||
-          sj_srv_pw_ro_tab_has_key(mt, g_srv_pw_ro_str_metatable))
-        return 0;
-      utv = sj_srv_lj_tab_getstr_fast(cur, g_srv_pw_ro_str_under);
-      if (!utv || !tvistab(utv))
-        return 0; /* Missing/non-table "_" would error in __index -> fallback */
-      /* 2A-06: Plain-table check avoids infinite recursion on cyclic rawset(comp, "_", comp). */
-      ut = tabV(utv);
-      if (tabref(ut->metatable) != NULL || sj_srv_pw_ro_tab_has_key(ut, key))
-        return 0;
-      cur = mt;
-    }
-  }
-  return 0;
+  SjCommonPwRoCtx ctx;
+  ctx.L             = g_srv_pw_ro_L;
+  ctx.ents          = g_srv_pw_ro_ents;
+  ctx.str_ents      = g_srv_pw_ro_str_ents;
+  ctx.str_comps     = g_srv_pw_ro_str_comps;
+  ctx.str_index     = g_srv_pw_ro_str_index;
+  ctx.str_under     = g_srv_pw_ro_str_under;
+  ctx.str_metatable = g_srv_pw_ro_str_metatable;
+  ctx.class_idx_fn  = g_srv_pw_ro_class_idx;
+  return sj_common_pw_ro_chain_lacks_key(&ctx, t, key, max_depth);
 }
 
 /* 100% READ-ONLY proof that scripts/mainfunctions.lua:OnPhysicsWake(guid) is a
@@ -762,30 +694,7 @@ static int sj_srv_pw_ent_has_func_index_ro(uint32_t guid)
 /* Exact normalized DST stock script path check (A-05). */
 static int sj_srv_source_is_stock_script(const char *src, const char *rel_path)
 {
-  const char *p = src;
-  const char *q = rel_path;
-  if (!p || !q)
-    return 0;
-  if (*p == '@' || *p == '=')
-    p++;
-  while (p[0] == '.' && (p[1] == '/' || p[1] == '\\'))
-    p += 2;
-  if (p[0] == '.' && p[1] == '.' && (p[2] == '/' || p[2] == '\\') &&
-      p[3] == 'd' && p[4] == 'a' && p[5] == 't' && p[6] == 'a' &&
-      (p[7] == '/' || p[7] == '\\')) {
-    p += 8;
-  } else if (p[0] == 'd' && p[1] == 'a' && p[2] == 't' && p[3] == 'a' &&
-             (p[4] == '/' || p[4] == '\\')) {
-    p += 5;
-  }
-  while (*p && *q) {
-    char cp = (*p == '\\') ? '/' : *p;
-    if (cp != *q)
-      return 0;
-    p++;
-    q++;
-  }
-  return (*p == '\0' && *q == '\0') ? 1 : 0;
+  return sj_common_source_is_stock_script(src, rel_path);
 }
 
 static void sj_srv_pw_discover_class_index(lua_State *L, uint32_t guid)
@@ -1041,22 +950,16 @@ SJ_SRV_API int sj_srv_dir_setpos_is_leaf_safe(int ent_registered, int em_sleep_o
                                               int has_phys, int phys_in_bullet,
                                               int phys_want_active, int phys_body_flag0)
 {
-  if (ent_registered && em_sleep_on) {
-    float dsq;
-    if (has_parent)
-      return 0;
-    dsq = dx * dx + dy * dy + dz * dz;
-    if (!(dsq <= 1.0f))
-      return 0; /* > 1.0f or NaN -> could invoke OnEntityWake/OnEntitySleep */
-  }
-  if (has_phys && phys_in_bullet && !phys_want_active && phys_body_flag0)
-    return 0; /* CheckActive -> OnPhysicsSleep */
-  return 1;
+  float dist_sq = dx * dx + dy * dy + dz * dz;
+  (void)dist_sq;
+  return sj_common_setpos_is_leaf_safe(ent_registered, em_sleep_on, has_parent,
+                                       dx, dy, dz, has_phys, phys_in_bullet,
+                                       phys_want_active, phys_body_flag0);
 }
 
 SJ_SRV_API int sj_srv_phys_vel_is_leaf_safe(int has_waker, int waker_enabled)
 {
-  return (!has_waker || !waker_enabled) ? 1 : 0;
+  return sj_common_phys_vel_is_leaf_safe_decide(has_waker, waker_enabled);
 }
 
 static inline int sj_srv_phys_vel_safe(const uint8_t *phys)
@@ -1163,11 +1066,8 @@ SJ_SRV_API int sj_srv_dir_setrot_is_leaf_safe(int has_platform_children,
                                               int has_phys,
                                               int phys_vel_safe)
 {
-  if (has_platform_children)
-    return 0;
-  if (has_phys && !phys_vel_safe)
-    return 0;
-  return 1;
+  return sj_common_setrot_is_leaf_safe(has_platform_children, has_phys,
+                                       phys_vel_safe);
 }
 
 static inline int sj_srv_setrot_safe(const uint8_t *tr)
@@ -1190,66 +1090,22 @@ static inline int sj_srv_setrot_safe(const uint8_t *tr)
 /* --- Opt 16 shared scalar NetVar apply kernels --- */
 SJ_SRV_API int sj_srv_nv_apply_f32(uint8_t *nv, float v, int is_local)
 {
-  if (is_local) {
-    uint8_t fl = nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS];
-    *(float *)(nv + SJ_NETVAR_WIN_OFF_VAL) = v;
-    if (fl != 0x0bu)
-      nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] = (uint8_t)(fl | 0x0cu);
-    return 0;
-  }
-  if (*(float *)(nv + SJ_NETVAR_WIN_OFF_VAL) != v) {
-    *(float *)(nv + SJ_NETVAR_WIN_OFF_VAL) = v;
-    return 1;
-  }
-  return (nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] & 0x04u) ? 1 : 0;
+  return sj_common_nv_apply_f32_local_mode(nv, v, is_local);
 }
 
 SJ_SRV_API int sj_srv_nv_apply_u8(uint8_t *nv, uint8_t v, int is_local)
 {
-  if (is_local) {
-    uint8_t fl = nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS];
-    nv[SJ_NETVAR_WIN_OFF_VAL] = v;
-    if (fl != 0x0bu)
-      nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] = (uint8_t)(fl | 0x0cu);
-    return 0;
-  }
-  if (nv[SJ_NETVAR_WIN_OFF_VAL] != v) {
-    nv[SJ_NETVAR_WIN_OFF_VAL] = v;
-    return 1;
-  }
-  return (nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] & 0x04u) ? 1 : 0;
+  return sj_common_nv_apply_u8_local_mode(nv, v, is_local);
 }
 
 SJ_SRV_API int sj_srv_nv_apply_u16(uint8_t *nv, uint16_t v, int is_local)
 {
-  if (is_local) {
-    uint8_t fl = nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS];
-    *(uint16_t *)(nv + SJ_NETVAR_WIN_OFF_VAL) = v;
-    if (fl != 0x0bu)
-      nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] = (uint8_t)(fl | 0x0cu);
-    return 0;
-  }
-  if (*(uint16_t *)(nv + SJ_NETVAR_WIN_OFF_VAL) != v) {
-    *(uint16_t *)(nv + SJ_NETVAR_WIN_OFF_VAL) = v;
-    return 1;
-  }
-  return (nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] & 0x04u) ? 1 : 0;
+  return sj_common_nv_apply_u16_local_mode(nv, v, is_local);
 }
 
 SJ_SRV_API int sj_srv_nv_apply_u32(uint8_t *nv, uint32_t v, int is_local)
 {
-  if (is_local) {
-    uint8_t fl = nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS];
-    *(uint32_t *)(nv + SJ_NETVAR_WIN_OFF_VAL) = v;
-    if (fl != 0x0bu)
-      nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] = (uint8_t)(fl | 0x0cu);
-    return 0;
-  }
-  if (*(uint32_t *)(nv + SJ_NETVAR_WIN_OFF_VAL) != v) {
-    *(uint32_t *)(nv + SJ_NETVAR_WIN_OFF_VAL) = v;
-    return 1;
-  }
-  return (nv[SJ_NETVAR_WIN_OFF_DIRTY_FLAGS] & 0x04u) ? 1 : 0;
+  return sj_common_nv_apply_u32_local_mode(nv, v, is_local);
 }
 
 static inline void sj_srv_nv_mark_dirty(void *nv)

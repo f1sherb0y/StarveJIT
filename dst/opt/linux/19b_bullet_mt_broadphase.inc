@@ -891,8 +891,7 @@ static int sj_bt_bulk_flush_defer_r28(uint8_t *dw, void **batch, size_t n,
 SJ_OPT_API int sj_phys_mask_pair_matches_r30(int16_t g0, int16_t m0,
                                              int16_t g1, int16_t m1)
 {
-  return ((((uint16_t)g0 & (uint16_t)m1) != 0u) &&
-          (((uint16_t)g1 & (uint16_t)m0) != 0u)) ? 1 : 0;
+  return sj_common_phys_mask_pair_matches(g0, m0, g1, m1);
 }
 
 SJ_OPT_API int sj_phys_mask_inplace_plan_r30(int16_t old_grp, int16_t old_msk,
@@ -900,13 +899,8 @@ SJ_OPT_API int sj_phys_mask_inplace_plan_r30(int16_t old_grp, int16_t old_msk,
                                              int *out_bits_cleared,
                                              int *out_bits_added)
 {
-  uint16_t og = (uint16_t)old_grp, om = (uint16_t)old_msk;
-  uint16_t ng = (uint16_t)new_grp, nm = (uint16_t)new_msk;
-  int cleared = (((og & (uint16_t)~ng) != 0u) || ((om & (uint16_t)~nm) != 0u)) ? 1 : 0;
-  int added   = (((ng & (uint16_t)~og) != 0u) || ((nm & (uint16_t)~om) != 0u)) ? 1 : 0;
-  if (out_bits_cleared) *out_bits_cleared = cleared;
-  if (out_bits_added)   *out_bits_added = added;
-  return (cleared || added) ? 1 : 0;
+  return sj_common_phys_mask_inplace_plan(old_grp, old_msk, new_grp, new_msk,
+                                          out_bits_cleared, out_bits_added);
 }
 
 static int sj_phys_update_proxy_inplace_r30(uint8_t *comp, uint8_t *body,

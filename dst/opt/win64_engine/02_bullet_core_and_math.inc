@@ -4,13 +4,7 @@
 
 static inline uint32_t sj_srv_uid_hash(int32_t uid)
 {
-  uint32_t x = (uint32_t)uid;
-  x ^= x >> 16;
-  x *= 0x7feb352dU;
-  x ^= x >> 15;
-  x *= 0x846ca68bU;
-  x ^= x >> 16;
-  return x;
+  return sj_common_bt_uid_hash(uid);
 }
 
 SJ_SRV_API void sj_srv_adj_init(SjSrvBtAdj *adj)
@@ -491,15 +485,8 @@ static void sj_srv_bt_rm_contain_hook(void *self, void *proxy, void *disp)
 SJ_SRV_API int sj_srv_bt_clamp_step_params(int max_substeps, float fixed_dt,
                                            int cap_substeps, float *local_time)
 {
-  if (cap_substeps > 0 && max_substeps > cap_substeps) {
-    max_substeps = cap_substeps;
-    if (local_time && fixed_dt > 0.0f) {
-      float max_accum = (float)cap_substeps * fixed_dt;
-      if (*local_time > max_accum)
-        *local_time = max_accum;
-    }
-  }
-  return max_substeps;
+  return sj_common_bt_clamp_step_params(max_substeps, fixed_dt,
+                                        cap_substeps, local_time);
 }
 
 SJ_SRV_API int sj_srv_bt_resolve_step_params(int is_client, int max_substeps,
@@ -582,15 +569,12 @@ static size_t    g_bt_slab_bump[SJ_BT_SLAB_NCLASSES];
 
 SJ_SRV_API int sj_srv_bt_slab_class(size_t size, int alignment)
 {
-  /* Only handle alignments <= 64 (power of two; all slots are >= 64B aligned). */
-  if (size == 0 || size > 512U)
-    return -1;
-  if (alignment <= 0 || alignment > 64 || (alignment & (alignment - 1)) != 0)
-    return -1;
-  if (size <= 64U)  return 0;
-  if (size <= 128U) return 1;
-  if (size <= 256U) return 2;
-  return 3;
+  return sj_common_bt_slab_class_arena4(size, alignment);
+}
+
+static int sj_srv_bt_slab_commit_win32(void *addr, size_t bytes)
+{
+  return VirtualAlloc(addr, bytes, MEM_COMMIT, PAGE_READWRITE) != NULL;
 }
 
 static int sj_srv_bt_slab_ensure_arena(void)
@@ -612,30 +596,12 @@ SJ_SRV_API void *sj_srv_bt_slab_alloc(size_t size, int alignment)
     if (!g_bt_slab_arena)
       sj_srv_bt_slab_ensure_arena();
     if (g_bt_slab_arena) {
-      if (g_bt_slab_free_head[cls]) {
-        ret = g_bt_slab_free_head[cls];
-        g_bt_slab_free_head[cls] = *(void **)ret;
-      } else {
-        size_t slot_sz = g_bt_slab_slot_sz[cls];
-        size_t next_bump = g_bt_slab_bump[cls] + slot_sz;
-        if (next_bump <= SJ_BT_SLAB_CLASS_BYTES) {
-          uint8_t *cls_base = g_bt_slab_arena + ((size_t)cls << SJ_BT_SLAB_CLASS_SHIFT);
-          if (next_bump > g_bt_slab_committed[cls]) {
-            size_t new_comm = g_bt_slab_committed[cls] + SJ_BT_SLAB_COMMIT_STEP;
-            if (new_comm > SJ_BT_SLAB_CLASS_BYTES)
-              new_comm = SJ_BT_SLAB_CLASS_BYTES;
-            if (VirtualAlloc(cls_base + g_bt_slab_committed[cls],
-                             new_comm - g_bt_slab_committed[cls],
-                             MEM_COMMIT, PAGE_READWRITE)) {
-              g_bt_slab_committed[cls] = new_comm;
-            }
-          }
-          if (next_bump <= g_bt_slab_committed[cls]) {
-            ret = cls_base + g_bt_slab_bump[cls];
-            g_bt_slab_bump[cls] = next_bump;
-          }
-        }
-      }
+      uint8_t *cls_base = g_bt_slab_arena + ((size_t)cls << SJ_BT_SLAB_CLASS_SHIFT);
+      ret = sj_common_bt_arena_class_pop_or_bump(
+          cls_base, g_bt_slab_slot_sz[cls], SJ_BT_SLAB_CLASS_BYTES,
+          SJ_BT_SLAB_COMMIT_STEP, &g_bt_slab_free_head[cls],
+          &g_bt_slab_bump[cls], &g_bt_slab_committed[cls],
+          sj_srv_bt_slab_commit_win32);
     }
     ReleaseSRWLockExclusive(&g_bt_slab_lock);
     if (ret)
@@ -798,16 +764,9 @@ SJ_SRV_API int sj_srv_addcomp_precheck_v2(int ents_tab_ok, int ents_has_mt,
                                           int allow_nothrow_rehash, int mt_ref_ok,
                                           int mgr_cache_ok, int *out_need_rehash)
 {
-  if (out_need_rehash) *out_need_rehash = 0;
-  if (!ents_tab_ok || ents_has_mt || !inst_tab_ok || !mt_ref_ok || !mgr_cache_ok)
-    return 0;
-  if (can_norehash)
-    return 1;
-  if (allow_nothrow_rehash) {
-    if (out_need_rehash) *out_need_rehash = 1;
-    return 1;
-  }
-  return 0;
+  return sj_common_addcomp_precheck_v2(ents_tab_ok, ents_has_mt, inst_tab_ok,
+                                       can_norehash, allow_nothrow_rehash,
+                                       mt_ref_ok, mgr_cache_ok, out_need_rehash);
 }
 
 SJ_SRV_API int sj_srv_idle_prefault_should_run(int enabled,
@@ -817,13 +776,9 @@ SJ_SRV_API int sj_srv_idle_prefault_should_run(int enabled,
                                                uint64_t max_frame_ns,
                                                uint32_t cadence_frames)
 {
-  if (!enabled)
-    return 0;
-  if (frame_elapsed_ns >= max_frame_ns)
-    return 0;
-  if (!init_done)
-    return 1;
-  return (frames_since_refill >= cadence_frames) ? 1 : 0;
+  return sj_common_idle_prefault_should_run(enabled, frame_elapsed_ns,
+                                            frames_since_refill, init_done,
+                                            max_frame_ns, cadence_frames);
 }
 
 typedef void (*srv_sim_update_gc_fn)(void *sim);
@@ -899,64 +854,13 @@ static int sj_srv_install_opt2_jit_reset(void)
 
 SJ_SRV_API float *sj_srv_mat4_mul(float *out, const float *a, const float *b)
 {
-  __m128 b0 = _mm_loadu_ps(b + 0);
-  __m128 b1 = _mm_loadu_ps(b + 4);
-  __m128 b2 = _mm_loadu_ps(b + 8);
-  __m128 b3 = _mm_loadu_ps(b + 12);
-
-  __m128 a0 = _mm_loadu_ps(a + 0);
-  __m128 a1 = _mm_loadu_ps(a + 4);
-  __m128 a2 = _mm_loadu_ps(a + 8);
-  __m128 a3 = _mm_loadu_ps(a + 12);
-
-  __m128 r0 = _mm_add_ps(
-      _mm_add_ps(
-          _mm_add_ps(_mm_mul_ps(_mm_shuffle_ps(a0, a0, _MM_SHUFFLE(0,0,0,0)), b0),
-                     _mm_mul_ps(_mm_shuffle_ps(a0, a0, _MM_SHUFFLE(1,1,1,1)), b1)),
-          _mm_mul_ps(_mm_shuffle_ps(a0, a0, _MM_SHUFFLE(2,2,2,2)), b2)),
-      _mm_mul_ps(_mm_shuffle_ps(a0, a0, _MM_SHUFFLE(3,3,3,3)), b3));
-
-  __m128 r1 = _mm_add_ps(
-      _mm_add_ps(
-          _mm_add_ps(_mm_mul_ps(_mm_shuffle_ps(a1, a1, _MM_SHUFFLE(0,0,0,0)), b0),
-                     _mm_mul_ps(_mm_shuffle_ps(a1, a1, _MM_SHUFFLE(1,1,1,1)), b1)),
-          _mm_mul_ps(_mm_shuffle_ps(a1, a1, _MM_SHUFFLE(2,2,2,2)), b2)),
-      _mm_mul_ps(_mm_shuffle_ps(a1, a1, _MM_SHUFFLE(3,3,3,3)), b3));
-
-  __m128 r2 = _mm_add_ps(
-      _mm_add_ps(
-          _mm_add_ps(_mm_mul_ps(_mm_shuffle_ps(a2, a2, _MM_SHUFFLE(0,0,0,0)), b0),
-                     _mm_mul_ps(_mm_shuffle_ps(a2, a2, _MM_SHUFFLE(1,1,1,1)), b1)),
-          _mm_mul_ps(_mm_shuffle_ps(a2, a2, _MM_SHUFFLE(2,2,2,2)), b2)),
-      _mm_mul_ps(_mm_shuffle_ps(a2, a2, _MM_SHUFFLE(3,3,3,3)), b3));
-
-  __m128 r3 = _mm_add_ps(
-      _mm_add_ps(
-          _mm_add_ps(_mm_mul_ps(_mm_shuffle_ps(a3, a3, _MM_SHUFFLE(0,0,0,0)), b0),
-                     _mm_mul_ps(_mm_shuffle_ps(a3, a3, _MM_SHUFFLE(1,1,1,1)), b1)),
-          _mm_mul_ps(_mm_shuffle_ps(a3, a3, _MM_SHUFFLE(2,2,2,2)), b2)),
-      _mm_mul_ps(_mm_shuffle_ps(a3, a3, _MM_SHUFFLE(3,3,3,3)), b3));
-
-  _mm_storeu_ps(out + 0, r0);
-  _mm_storeu_ps(out + 4, r1);
-  _mm_storeu_ps(out + 8, r2);
-  _mm_storeu_ps(out + 12, r3);
+  sj_common_mat4_mul_sse2(out, a, b);
   return out;
 }
 
 SJ_SRV_API float *sj_srv_mat4_transpose(float *out, const float *in)
 {
-  __m128 r0 = _mm_loadu_ps(in + 0);
-  __m128 r1 = _mm_loadu_ps(in + 4);
-  __m128 r2 = _mm_loadu_ps(in + 8);
-  __m128 r3 = _mm_loadu_ps(in + 12);
-
-  _MM_TRANSPOSE4_PS(r0, r1, r2, r3);
-
-  _mm_storeu_ps(out + 0, r0);
-  _mm_storeu_ps(out + 4, r1);
-  _mm_storeu_ps(out + 8, r2);
-  _mm_storeu_ps(out + 12, r3);
+  sj_common_mat4_transpose_sse2(out, in);
   return out;
 }
 
@@ -987,37 +891,12 @@ static int sj_srv_install_opt3_mat4(int *out_mul, int *out_tr)
 
 SJ_SRV_API uint32_t sj_srv_string_hash(const char *s)
 {
-  uint32_t h = 0;
-  if (!s)
-    return 0;
-  for (;;) {
-    int8_t sc = (int8_t)(*s++);
-    if (sc == 0)
-      break;
-    int32_t c = (int32_t)sc;
-    if ((uint32_t)(c - 'A') <= (uint32_t)('Z' - 'A'))
-      c += 32;
-    h = h * 0x1003fU + (uint32_t)c;
-  }
-  return h;
+  return sj_common_klei_string_hash(s);
 }
 
 SJ_SRV_API uint32_t sj_srv_string_hash_len(const char *s, size_t len)
 {
-  uint32_t h = 0;
-  size_t i;
-  if (!s)
-    return 0;
-  for (i = 0; i < len; i++) {
-    int8_t sc = (int8_t)s[i];
-    if (sc == 0)
-      break;
-    int32_t c = (int32_t)sc;
-    if ((uint32_t)(c - 'A') <= (uint32_t)('Z' - 'A'))
-      c += 32;
-    h = h * 0x1003fU + (uint32_t)c;
-  }
-  return h;
+  return sj_common_klei_string_hash_len(s, len);
 }
 
 /* =========================================================================

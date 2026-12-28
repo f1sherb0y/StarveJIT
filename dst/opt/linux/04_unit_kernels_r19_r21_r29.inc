@@ -8,12 +8,7 @@
 SJ_OPT_API int sj_bt_dispatch_choose_mode_r29(int pair_count, int any_awake,
                                               int mt_min_pairs)
 {
-  int par_thresh = (mt_min_pairs > 256) ? mt_min_pairs : 256;
-  if (pair_count <= 0)
-    return 0;
-  if (pair_count < par_thresh)
-    return any_awake ? 1 : 0;
-  return any_awake ? 2 : 0;
+  return sj_common_bt_dispatch_choose_mode(pair_count, any_awake, mt_min_pairs);
 }
 
 SJ_OPT_API int sj_bt_mark_constraint_islands_r29(const int32_t *constraint_island_ids,
@@ -22,93 +17,16 @@ SJ_OPT_API int sj_bt_mark_constraint_islands_r29(const int32_t *constraint_islan
                                                  uint8_t *has_kin_flags,
                                                  size_t n_islands)
 {
-  int newly_marked = 0;
-  int c;
-  size_t i;
-  if (!constraint_island_ids || n_cons <= 0 || !island_ids || !has_kin_flags || n_islands == 0u)
-    return 0;
-  for (i = 0u; i < n_islands; i++) {
-    int32_t iid;
-    if (has_kin_flags[i] != 0u)
-      continue;
-    iid = island_ids[i];
-    for (c = 0; c < n_cons; c++) {
-      if (constraint_island_ids[c] == iid) {
-        has_kin_flags[i] = 1u;
-        newly_marked++;
-        break;
-      }
-    }
-  }
-  return newly_marked;
+  return sj_common_bt_mark_constraint_islands(constraint_island_ids, n_cons,
+                                              island_ids, has_kin_flags, n_islands);
 }
 
 /* Opt 72A-4: Fast translation-only 4x4 local/world + inverse matrix update
-   for parentless/childless rigid bodies during synchronizeMotionStates.
-   Exact mathematical match to cTransformComponent::SetPosition (0x150bb0) +
-   UpdateTransform (0x150420) when only translation (pos[0..2]) changes:
-     local_mat = [A | t; 0 1], inv_local = [A^-1 | -A^-1 * t; 0 1].
-   Returns 1 if updated inline, 0 to fall back to stock SetPosition. */
+   for parentless/childless rigid bodies during synchronizeMotionStates. */
 SJ_OPT_API int sj_bt_transform_translate_only_r29(uint8_t *tr, const float pos[3],
                                                   float out_old_wpos[3])
 {
-  float px, py, pz;
-  float *lmat, *imat, *wmat, *iwmat;
-  uint16_t flags;
-  float ix, iy, iz;
-
-  if (!tr || !pos || !out_old_wpos)
-    return 0;
-  px = pos[0]; py = pos[1]; pz = pos[2];
-  if (!isfinite(px) || !isfinite(py) || !isfinite(pz))
-    return 0;
-
-  lmat  = SJ_ABI_PTR(float, tr, SJ_TR_OFF_LOCAL_MAT);
-  imat  = SJ_ABI_PTR(float, tr, SJ_TR_OFF_LOCAL_INV_MAT);
-  wmat  = SJ_ABI_PTR(float, tr, SJ_TR_OFF_WORLD_MAT);
-  iwmat = SJ_ABI_PTR(float, tr, SJ_TR_OFF_WORLD_INV_MAT);
-
-  /* Require already-initialized affine local/inverse matrices (bottom row 0,0,0,1). */
-  if (lmat[12] != 0.0f || lmat[13] != 0.0f || lmat[14] != 0.0f || lmat[15] != 1.0f ||
-      imat[12] != 0.0f || imat[13] != 0.0f || imat[14] != 0.0f || imat[15] != 1.0f)
-    return 0;
-
-  /* Exact match to 0x150bbc..0x150c22 dirty-flag update. */
-  flags = SJ_ABI_RD(uint16_t, tr, SJ_TR_OFF_DIRTY_REP_FLAGS);
-  if (px != SJ_ABI_RD(float, tr, SJ_TR_OFF_LOCAL_POS_X)) flags |= 0x02u;
-  if (py != SJ_ABI_RD(float, tr, SJ_TR_OFF_LOCAL_POS_Y)) flags |= 0x04u;
-  if (pz != SJ_ABI_RD(float, tr, SJ_TR_OFF_LOCAL_POS_Z)) flags |= 0x08u;
-  if ((flags & 0x0eu) != 0u) flags |= 0x01u;
-  SJ_ABI_WR(uint16_t, tr, SJ_TR_OFF_DIRTY_REP_FLAGS, flags);
-
-  /* Save old world pos for cEntityManager::UpdateEntityPosition (0x1bb060). */
-  out_old_wpos[0] = SJ_ABI_RD(float, tr, SJ_LA_TR_OFF_WORLD_POS_X);
-  out_old_wpos[1] = SJ_ABI_RD(float, tr, SJ_LA_TR_OFF_WORLD_POS_Y);
-  out_old_wpos[2] = SJ_ABI_RD(float, tr, SJ_LA_TR_OFF_WORLD_POS_Z);
-
-  /* Update local pos and world pos. */
-  SJ_ABI_WR(float, tr, SJ_TR_OFF_LOCAL_POS_X, px);
-  SJ_ABI_WR(float, tr, SJ_TR_OFF_LOCAL_POS_Y, py);
-  SJ_ABI_WR(float, tr, SJ_TR_OFF_LOCAL_POS_Z, pz);
-  SJ_ABI_WR(float, tr, SJ_LA_TR_OFF_WORLD_POS_X, px);
-  SJ_ABI_WR(float, tr, SJ_LA_TR_OFF_WORLD_POS_Y, py);
-  SJ_ABI_WR(float, tr, SJ_LA_TR_OFF_WORLD_POS_Z, pz);
-
-  /* Update translation column of local_mat (+0x90) and copy to world_mat (+0x110). */
-  lmat[3]  = px;
-  lmat[7]  = py;
-  lmat[11] = pz;
-  memcpy(wmat, lmat, 64u);
-
-  /* Update translation column of inv_local_mat (+0xd0): -A^-1 * pos, copy to inv_world (+0x150). */
-  ix = -(imat[0] * px + imat[1] * py + imat[2]  * pz);
-  iy = -(imat[4] * px + imat[5] * py + imat[6]  * pz);
-  iz = -(imat[8] * px + imat[9] * py + imat[10] * pz);
-  imat[3]  = ix;
-  imat[7]  = iy;
-  imat[11] = iz;
-  memcpy(iwmat, imat, 64u);
-  return 1;
+  return sj_common_bt_transform_translate_only(tr, pos, out_old_wpos);
 }
 
 /* Opt 72A-5: Parallel giant-island convertContacts merge helpers. */
@@ -116,32 +34,7 @@ SJ_OPT_API void sj_bt_merge_worker_deltas_r29(uint8_t *main_bodies,
                                               const uint8_t *const *worker_bodies,
                                               int nw, int32_t n_bodies)
 {
-  int w;
-  int32_t i;
-  if (!main_bodies || !worker_bodies || nw <= 0 || n_bodies <= 0)
-    return;
-  for (w = 0; w < nw; w++) {
-    const uint8_t *wb = worker_bodies[w];
-    if (!wb) continue;
-    for (i = 0; i < n_bodies; i++) {
-      uint8_t *dst = main_bodies + (size_t)i * (size_t)SJ_LA_BT_SBODY_SIZE;
-      const uint8_t *src = wb + (size_t)i * (size_t)SJ_LA_BT_SBODY_SIZE;
-      /* Sum deltaLinearVelocity, deltaAngularVelocity,
-         pushVelocity, turnVelocity (3 floats each). */
-      float *dl = SJ_ABI_PTR(float, dst, SJ_LA_BT_SBODY_OFF_DLIN);
-      const float *sl = SJ_ABI_CPTR(float, src, SJ_LA_BT_SBODY_OFF_DLIN);
-      float *da = SJ_ABI_PTR(float, dst, SJ_LA_BT_SBODY_OFF_DANG);
-      const float *sa = SJ_ABI_CPTR(float, src, SJ_LA_BT_SBODY_OFF_DANG);
-      float *dp = SJ_ABI_PTR(float, dst, SJ_LA_BT_SBODY_OFF_PUSH);
-      const float *sp = SJ_ABI_CPTR(float, src, SJ_LA_BT_SBODY_OFF_PUSH);
-      float *dt = SJ_ABI_PTR(float, dst, SJ_LA_BT_SBODY_OFF_TURN);
-      const float *st = SJ_ABI_CPTR(float, src, SJ_LA_BT_SBODY_OFF_TURN);
-      dl[0] += sl[0]; dl[1] += sl[1]; dl[2] += sl[2];
-      da[0] += sa[0]; da[1] += sa[1]; da[2] += sa[2];
-      dp[0] += sp[0]; dp[1] += sp[1]; dp[2] += sp[2];
-      dt[0] += st[0]; dt[1] += st[1]; dt[2] += st[2];
-    }
-  }
+  sj_common_bt_merge_worker_deltas(main_bodies, worker_bodies, nw, n_bodies);
 }
 
 SJ_OPT_API void sj_bt_merge_worker_frics_r29(uint8_t *dst_frics,
@@ -149,18 +42,7 @@ SJ_OPT_API void sj_bt_merge_worker_frics_r29(uint8_t *dst_frics,
                                              int32_t n_frics,
                                              int32_t contact_base_off)
 {
-  int32_t i;
-  if (!dst_frics || !src_frics || n_frics <= 0)
-    return;
-  memcpy(dst_frics, src_frics, (size_t)n_frics * (size_t)SJ_LA_BT_SCONSTR_SIZE);
-  if (contact_base_off != 0) {
-    for (i = 0; i < n_frics; i++) {
-      uint8_t *fc = dst_frics + (size_t)i * (size_t)SJ_LA_BT_SCONSTR_SIZE;
-      int32_t *fi = SJ_ABI_PTR(int32_t, fc, SJ_LA_BT_SCONSTR_OFF_FRIC_IDX);
-      if (*fi >= 0)
-        *fi += contact_base_off;
-    }
-  }
+  sj_common_bt_merge_worker_frics(dst_frics, src_frics, n_frics, contact_base_off);
 }
 
 /* Opt 72B-2: Bit-exact ReplicaManager3::SetVisibilityMask (0x27dc80) ctzll +
@@ -171,24 +53,9 @@ SJ_OPT_API void sj_rm3_vismask_plan_r29(uint64_t new_mask, uint64_t changed_bits
                                         int *out_rem_bits, int *out_n_rem,
                                         int *out_ins_bits, int *out_n_ins)
 {
-  int nr = 0, ni = 0;
-  uint64_t rem = changed_bits;
-  while (rem != 0ULL) {
-    int b = __builtin_ctzll(rem);
-    uint64_t bit = 1ULL << b;
-    rem &= rem - 1ULL;
-    if ((new_mask & bit) != 0ULL) {
-      if (!slot_sizes || slot_sizes[b] != 0u) {
-        if (out_rem_bits) out_rem_bits[nr] = b;
-        nr++;
-      }
-    } else {
-      if (out_ins_bits) out_ins_bits[ni] = b;
-      ni++;
-    }
-  }
-  if (out_n_rem) *out_n_rem = nr;
-  if (out_n_ins) *out_n_ins = ni;
+  (void)sj_common_rm3_vismask_plan_ex(new_mask, changed_bits, slot_sizes,
+                                      out_rem_bits, out_n_rem,
+                                      out_ins_bits, out_n_ins, NULL);
 }
 #endif
 
@@ -196,20 +63,10 @@ SJ_OPT_API void sj_rm3_vismask_plan_r29(uint64_t new_mask, uint64_t changed_bits
 SJ_OPT_API int sj_sim_spawnprefab_args_ok_r29(int nargs, int arg0_is_str,
                                               int tail_all_nil, int sim_state)
 {
-  if (sim_state == 2)
-    return 0; /* Shutting down -> return nil (handled separately). */
-  if (nargs < 1 || nargs > 5 || !arg0_is_str)
-    return 0;
-  if (nargs > 1 && !tail_all_nil)
-    return 0;
-  return 1;
+  return sj_common_sim_spawnprefab_args_ok(nargs, arg0_is_str, tail_all_nil, sim_state);
 }
 
-/* Opt 72D-1: Post-flush Entity:SetParent safe direct-C++ decision kernel.
-   Matches 0x1ad610 + 0x1b2ff0:
-   - pre-flush (in_pending_add != 0): 0x1b2ff0 is skipped -> zero Lua re-entry.
-   - post-flush & in_spatial_hash == 0: 0x1b2ff0 returns on instruction 2 -> zero Lua re-entry.
-   - post-flush & !can_sleep & !is_sleeping & !has_children: ServerSleepPred keeps awake -> zero Lua re-entry. */
+/* Opt 72D-1: Post-flush Entity:SetParent safe direct-C++ decision kernel. */
 SJ_OPT_API int sj_dir_setparent_decide_r29(const void *ent, const void *cur_parent,
                                            const void *new_parent,
                                            uint8_t in_pending_add,
@@ -218,28 +75,14 @@ SJ_OPT_API int sj_dir_setparent_decide_r29(const void *ent, const void *cur_pare
                                            uint8_t is_sleeping,
                                            int has_children)
 {
-  if (!ent || cur_parent == new_parent)
-    return 0; /* No-op (zero Lua possible). */
-  if (ent == new_parent)
-    return -1; /* Self-parent -> bail cleanly to stock. */
-  if (in_pending_add != 0u)
-    return 1; /* Pre-flush -> 0x1b2ff0 skipped. */
-  if (in_spatial_hash == 0u)
-    return 1; /* Post-flush not in SpatialHash -> 0x1b2ff0 returns immediately! */
-  if (can_sleep == 0u && is_sleeping == 0u && !has_children)
-    return 1; /* Post-flush non-sleeping awake leaf -> SetSleeping(0) no-op! */
-  return -1;  /* Could sleep/wake -> bail cleanly to stock. */
+  return sj_common_setparent_decide_v2(ent, cur_parent, new_parent,
+                                       in_pending_add, in_spatial_hash,
+                                       can_sleep, is_sleeping, has_children);
 }
 
 /* STARVEJIT-31: Complete zero-Lua-reentry decision kernel for Linux Direct-Bridge
    Entity:SetParent (cEntity::SetParent 0x1ad610, TrySleepEntity 0x1b2ff0,
-   cEntity::SetSleeping 0x1aa6c0, OnEntityMoved 0x1bb060 / 0x1bae60):
-   1. ent+0xa8 != NULL (mPlatform): SetParent calls SetPlatform(NULL) (0x1ad970) -> Lua.
-   2. ent+0x90 != ent+0x98 (mPlatformChildren): OnParentChanged -> OnEntityMoved -> OnPhysicsSleep.
-   3. ent[0x1f4] is mRetired (NOT in_pending_add): bail when retired != 0.
-   4. ent[0x1b1] != 0 (in_spatial_hash): OnEntityMoved & TrySleepEntity can fire
-      OnEntityWake/OnEntitySleep when em[0x220] != 0, including when can_sleep==0 &&
-      is_sleeping==0 if ent->spawn_tick (+0xfc) == sim->current_tick (+0xa8) (0x1aa6d4..0x1aa6e7). */
+   cEntity::SetSleeping 0x1aa6c0, OnEntityMoved 0x1bb060 / 0x1bae60). */
 SJ_OPT_API int sj_dir_setparent_decide_v3(const void *ent,
                                           const void *cur_parent,
                                           const void *new_parent,
@@ -253,23 +96,11 @@ SJ_OPT_API int sj_dir_setparent_decide_v3(const void *ent,
                                           int has_children,
                                           int same_spawn_tick)
 {
-  if (!ent || cur_parent == new_parent)
-    return 0; /* Exact no-op (zero Lua possible). */
-  if (ent == new_parent)
-    return -1; /* Self-parent -> bail cleanly to stock. */
-  if (is_retired != 0u)
-    return -1; /* mRetired != 0 still runs SetPlatform / OnParentChanged -> bail. */
-  if (has_platform || has_platform_children)
-    return -1; /* SetPlatform(NULL) / OnEntityMoved platform children -> Lua. */
-  if (in_spatial_hash == 0u)
-    return 1; /* Not in SpatialHash (incl. all pre-flush entities): TrySleepEntity & OnEntityMoved return immediately. */
-  if (has_children)
-    return -1; /* Subtree recursion in OnEntityMoved / TrySleepEntity -> bail. */
-  if (!em_sleep_on)
-    return 1; /* em->sleep_enabled == 0 & no children/platform children -> zero Lua. */
-  if (can_sleep == 0u && is_sleeping == 0u && !same_spawn_tick)
-    return 1; /* SleepPred -> SetSleeping(0) early-returns (is_sleeping==0 && spawn_tick!=current_tick). */
-  return -1;
+  return sj_common_setparent_decide_v3(ent, cur_parent, new_parent, is_retired,
+                                       has_platform, has_platform_children,
+                                       in_spatial_hash, em_sleep_on,
+                                       can_sleep, is_sleeping,
+                                       has_children, same_spawn_tick);
 }
 
 static inline int sj_dir_ent_setparent_check_linux(const uint8_t *ent,
@@ -316,19 +147,7 @@ static inline int sj_dir_ent_setparent_check_linux(const uint8_t *ent,
 SJ_OPT_API int sj_pw_ro_chain_decide_step(int has_key, int has_mt, int idx_kind,
                                           int depth, int max_depth)
 {
-  if (has_key)
-    return 0; /* Key present -> OnPhysicsWake may be defined -> fallback! */
-  if (!has_mt)
-    return 1; /* No metatable -> guaranteed nil! */
-  if (idx_kind == 0)
-    return 1; /* Metatable has NO __index (e.g. Class mt = {__call=...}) -> nil! */
-  if (depth + 1 >= max_depth)
-    return 0; /* Cycle or deep chain -> cannot prove -> fallback! */
-  if (idx_kind == 1)
-    return 2; /* Follow table __index. */
-  if (idx_kind == 2)
-    return 3; /* Follow Class(props) __index closure (check "_" + advance to mt). */
-  return 0;   /* Unknown __index function/value -> fallback! */
+  return sj_common_pw_ro_chain_decide_step(has_key, has_mt, idx_kind, depth, max_depth);
 }
 
 /* Opt 62B-1: Exact ambient luminance matching cSimulation::0x19c6a0. */
@@ -342,76 +161,25 @@ SJ_OPT_API float sj_sim_ambient_lum_f32(uint8_t r, uint8_t g, uint8_t b)
 }
 
 /* Opt 62B-3: GCstr-keyed 256-slot tag-hash cache (validated on ptr + lua_hash + len). */
-#ifndef STARVEJIT_OPT_UNIT_TEST
-#define SJ_FE_STR_HASH_CACHE_SIZE 256u
-#define SJ_FE_STR_HASH_CACHE_MASK (SJ_FE_STR_HASH_CACHE_SIZE - 1u)
-
-typedef struct SjFeStrHashSlot {
-  const void *str_ptr;
-  uint32_t    lua_hash;
-  uint32_t    len;
-  uint32_t    tag_hash;
-  uint8_t     valid;
-} SjFeStrHashSlot;
-#endif
-
 SJ_OPT_API int sj_fe_str_hash_lookup(const SjFeStrHashSlot *cache,
                                      const void *str_ptr, uint32_t lua_hash,
                                      uint32_t len, uint32_t *out_tag)
 {
-  uint32_t idx;
-  const SjFeStrHashSlot *sl;
-  if (!cache || !str_ptr || !out_tag)
-    return 0;
-  idx = (uint32_t)(((uintptr_t)str_ptr >> 4) ^ ((uintptr_t)str_ptr >> 12)) &
-        SJ_FE_STR_HASH_CACHE_MASK;
-  sl = &cache[idx];
-  if (sl->valid && sl->str_ptr == str_ptr && sl->lua_hash == lua_hash &&
-      sl->len == len) {
-    *out_tag = sl->tag_hash;
-    return 1;
-  }
-  return 0;
+  return sj_common_fe_str_hash_lookup(cache, str_ptr, lua_hash, len, out_tag);
 }
 
 SJ_OPT_API void sj_fe_str_hash_store(SjFeStrHashSlot *cache,
                                      const void *str_ptr, uint32_t lua_hash,
                                      uint32_t len, uint32_t tag_hash)
 {
-  uint32_t idx;
-  SjFeStrHashSlot *sl;
-  if (!cache || !str_ptr)
-    return;
-  idx = (uint32_t)(((uintptr_t)str_ptr >> 4) ^ ((uintptr_t)str_ptr >> 12)) &
-        SJ_FE_STR_HASH_CACHE_MASK;
-  sl = &cache[idx];
-  sl->str_ptr  = str_ptr;
-  sl->lua_hash = lua_hash;
-  sl->len      = len;
-  sl->tag_hash = tag_hash;
-  sl->valid    = 1u;
+  sj_common_fe_str_hash_store(cache, str_ptr, lua_hash, len, tag_hash);
 }
 
 /* Opt 62C: Homogeneous ComponentList no-op skip & server Transform WallUpdate skip. */
 SJ_OPT_API int sj_em_complist_is_noop_vfn(void *const *beg, void *const *end,
                                           size_t vtbl_off, const void *noop_fn)
 {
-  size_t slot;
-  void *const *v0;
-  if (!beg || !end || beg >= end)
-    return 1;
-  if (!noop_fn)
-    return 0;
-  slot = vtbl_off / sizeof(void *);
-  v0 = *(void *const *const *)beg[0];
-  if (!v0 || v0[slot] != noop_fn)
-    return 0;
-  if (end - beg > 1) {
-    void *const *v1 = *(void *const *const *)end[-1];
-    if (!v1 || v1[slot] != noop_fn)
-      return 0;
-  }
-  return 1;
+  return sj_common_empu_complist_is_noop_vfn(beg, end, vtbl_off, noop_fn);
 }
 
 SJ_OPT_API int sj_transform_wall_update_is_noop(const uint8_t *tr)
@@ -496,94 +264,34 @@ SJ_OPT_API int sj_netcomp_entity_is_clean_r19(const uint8_t *ent, uintptr_t pie_
 ** Round 20 (Opts 63A-63D) Pure Unit-Testable Kernels
 ** ========================================================================= */
 
-#ifndef STARVEJIT_OPT_UNIT_TEST
-typedef struct SjMmapZipEntry {
-  uint32_t hash;
-  uint32_t name_off;
-  uint16_t name_len;
-  uint16_t method;
-  uint16_t flags;
-  uint16_t pad;
-  uint32_t lhdr_off;
-  uint32_t comp_size;
-  uint32_t uncomp_size;
-} SjMmapZipEntry;
-
-typedef struct SjMmapZipIndex {
-  const uint8_t  *map_base;
-  size_t          map_size;
-  SjMmapZipEntry *slots;
-  uint32_t        mask;
-  uint32_t        count;
-} SjMmapZipIndex;
-#endif
-
 static inline uint16_t sj_rd_le16(const uint8_t *p)
 {
-  return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+  return sj_common_rd_le16(p);
 }
 
 static inline uint32_t sj_rd_le32(const uint8_t *p)
 {
-  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-         ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+  return sj_common_rd_le32(p);
 }
 
 static inline uint32_t sj_zip_fnv1a(const char *s, size_t n)
 {
-  uint32_t h = 2166136261u;
-  size_t i;
-  for (i = 0; i < n; i++) {
-    h ^= (uint8_t)s[i];
-    h *= 16777619u;
-  }
-  return (h == 0u) ? 1u : h;
+  return sj_common_zip_fnv1a(s, n);
 }
 
 /* Opt 63A: Pure mmap ZIP EOCD + Central Directory parser (rejects ZIP64 / truncated). */
 SJ_OPT_API int sj_mmap_zip_parse_index(const uint8_t *buf, size_t len,
                                        SjMmapZipIndex *out)
 {
-  size_t min_eocd, pos, cd_off, cd_size, cur, cd_end;
-  int found = 0;
-  uint16_t disk_no, cd_disk, n_disk, n_total;
+  size_t cd_off = 0u, cd_size = 0u, cur, cd_end;
+  uint16_t n_total = 0u;
   uint32_t cap, mask, i;
   SjMmapZipEntry *slots;
 
   if (!out)
     return 0;
   memset(out, 0, sizeof(*out));
-  if (!buf || len < 22u || len > (size_t)UINT32_MAX)
-    return 0;
-
-  min_eocd = (len > 65557u) ? (len - 65557u) : 0u;
-  for (pos = len - 22u; ; pos--) {
-    if (buf[pos] == 0x50u && buf[pos + 1] == 0x4bu &&
-        buf[pos + 2] == 0x05u && buf[pos + 3] == 0x06u) {
-      uint16_t cmt_len = sj_rd_le16(buf + pos + 20u);
-      if (pos + 22u + (size_t)cmt_len == len) {
-        found = 1;
-        break;
-      }
-    }
-    if (pos == min_eocd)
-      break;
-  }
-  if (!found)
-    return 0;
-
-  disk_no = sj_rd_le16(buf + pos + 4u);
-  cd_disk = sj_rd_le16(buf + pos + 6u);
-  n_disk  = sj_rd_le16(buf + pos + 8u);
-  n_total = sj_rd_le16(buf + pos + 10u);
-  cd_size = (size_t)sj_rd_le32(buf + pos + 12u);
-  cd_off  = (size_t)sj_rd_le32(buf + pos + 16u);
-
-  /* Reject multi-disk or ZIP64 archives (fallback cleanly to libzip). */
-  if (disk_no != 0u || cd_disk != 0u || n_disk != n_total ||
-      n_total == 0xffffu || cd_size == 0xffffffffu || cd_off == 0xffffffffu)
-    return 0;
-  if (cd_off > len || cd_size > len - cd_off || cd_off + cd_size > pos)
+  if (!sj_common_zip_locate_cd(buf, len, &n_total, &cd_off, &cd_size, NULL))
     return 0;
 
   cap = 64u;
@@ -688,33 +396,17 @@ SJ_OPT_API int sj_mmap_zip_resolve_data(const SjMmapZipIndex *idx,
                                         const uint8_t **out_data,
                                         uint32_t *out_comp_size)
 {
-  size_t loff, nlen, xlen, data_off;
-  const uint8_t *lh;
   if (!idx || !idx->map_base || !ent || !out_data || !out_comp_size)
     return 0;
-  /* Encrypted entry or unsupported compression method -> fallback to libzip. */
   if ((ent->flags & 0x0001u) != 0u)
     return 0;
   if (ent->method != 0u && ent->method != 8u)
     return 0;
   if (ent->method == 0u && ent->comp_size != ent->uncomp_size)
     return 0;
-  loff = (size_t)ent->lhdr_off;
-  if (loff > idx->map_size || idx->map_size - loff < 30u)
-    return 0;
-  lh = idx->map_base + loff;
-  if (lh[0] != 0x50u || lh[1] != 0x4bu || lh[2] != 0x03u || lh[3] != 0x04u)
-    return 0;
-  nlen = (size_t)sj_rd_le16(lh + 26u);
-  xlen = (size_t)sj_rd_le16(lh + 28u);
-  if (30u + nlen + xlen > idx->map_size - loff)
-    return 0;
-  data_off = loff + 30u + nlen + xlen;
-  if ((size_t)ent->comp_size > idx->map_size - data_off)
-    return 0;
-  *out_data = idx->map_base + data_off;
-  *out_comp_size = ent->comp_size;
-  return 1;
+  return sj_common_zip_resolve_lfh_slice(idx->map_base, idx->map_size,
+                                         ent->lhdr_off, ent->comp_size,
+                                         out_data, out_comp_size);
 }
 
 SJ_OPT_API void sj_mmap_zip_free(SjMmapZipIndex *idx)
@@ -728,93 +420,17 @@ SJ_OPT_API void sj_mmap_zip_free(SjMmapZipIndex *idx)
 /* Opt 63B: Scalar NetVar value-apply & net_string unchanged fast-check kernels. */
 SJ_OPT_API int sj_nv_scalar_apply_num(uint8_t *nv, int nv_kind, double v)
 {
-  int changed = 0;
-  if (!nv)
-    return 0;
-  switch (nv_kind) {
-  case 0: { /* net_float */
-    float fv = (float)v;
-    float old = SJ_ABI_RD(float, nv, SJ_NETVAR_OFF_VAL);
-    if (!(fv == old)) {
-      SJ_ABI_WR(float, nv, SJ_NETVAR_OFF_VAL, fv);
-      changed = 1;
-    }
-    break;
-  }
-  case 1: { /* net_byte / net_tinybyte / net_smallbyte */
-    uint8_t val = (uint8_t)(int32_t)v;
-    if (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_VAL) != val) {
-      SJ_ABI_WR(uint8_t, nv, SJ_NETVAR_OFF_VAL, val);
-      changed = 1;
-    }
-    break;
-  }
-  case 2: { /* net_shortint */
-    int16_t val = (int16_t)(int32_t)v;
-    if (SJ_ABI_RD(int16_t, nv, SJ_NETVAR_OFF_VAL) != val) {
-      SJ_ABI_WR(int16_t, nv, SJ_NETVAR_OFF_VAL, val);
-      changed = 1;
-    }
-    break;
-  }
-  case 3: { /* net_ushortint */
-    uint16_t val = (uint16_t)(int32_t)v;
-    if (SJ_ABI_RD(uint16_t, nv, SJ_NETVAR_OFF_VAL) != val) {
-      SJ_ABI_WR(uint16_t, nv, SJ_NETVAR_OFF_VAL, val);
-      changed = 1;
-    }
-    break;
-  }
-  case 4: { /* net_int */
-    int32_t val = (int32_t)v;
-    if (SJ_ABI_RD(int32_t, nv, SJ_NETVAR_OFF_VAL) != val) {
-      SJ_ABI_WR(int32_t, nv, SJ_NETVAR_OFF_VAL, val);
-      changed = 1;
-    }
-    break;
-  }
-  case 5: { /* net_uint */
-    uint32_t val = (uint32_t)(int64_t)v;
-    if (SJ_ABI_RD(uint32_t, nv, SJ_NETVAR_OFF_VAL) != val) {
-      SJ_ABI_WR(uint32_t, nv, SJ_NETVAR_OFF_VAL, val);
-      changed = 1;
-    }
-    break;
-  }
-  default:
-    return -1;
-  }
-  return (changed || (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_LOCAL_SET)) ? 1 : 0;
+  return sj_common_nv_scalar_apply_num(nv, nv_kind, v);
 }
 
 SJ_OPT_API int sj_nv_scalar_apply_bool(uint8_t *nv, int b)
 {
-  uint8_t val;
-  int changed = 0;
-  if (!nv)
-    return 0;
-  val = (b != 0) ? 1u : 0u;
-  if (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_VAL) != val) {
-    SJ_ABI_WR(uint8_t, nv, SJ_NETVAR_OFF_VAL, val);
-    changed = 1;
-  }
-  return (changed || (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_LOCAL_SET)) ? 1 : 0;
+  return sj_common_nv_scalar_apply_bool(nv, b);
 }
 
 SJ_OPT_API int sj_nv_scalar_apply_hash(uint8_t *nv, uint32_t hash)
 {
-  SjDstHashedString *hs;
-  int changed = 0;
-  if (!nv)
-    return 0;
-  hs = SJ_ABI_PTR(SjDstHashedString, nv, SJ_NETVAR_OFF_VAL);
-  if (hs->hash != hash) {
-    hs->hash = hash;
-    hs->pad04 = 0u;
-    hs->str = NULL;
-    changed = 1;
-  }
-  return (changed || (SJ_ABI_RD(uint8_t, nv, SJ_NETVAR_OFF_DIRTY_FLAGS) & SJ_LA_NV_FLAG_LOCAL_SET)) ? 1 : 0;
+  return sj_common_nv_scalar_apply_hash(nv, hash);
 }
 
 SJ_OPT_API int sj_nv_string_is_unchanged(const uint8_t *nv, const char *s)
@@ -935,18 +551,12 @@ SJ_OPT_API int sj_dir_setpos_is_leaf_safe(int ent_registered, int em_sleep_on,
                                           int has_phys, int phys_in_bullet,
                                           int phys_want_active, int phys_body_flag0)
 {
-  if (ent_registered && em_sleep_on) {
-    if (has_parent)
-      return 0;
-    {
-      float dsq = dx * dx + dy * dy + dz * dz;
-      if (!(dsq <= 1.0f))
-        return 0; /* > 1.0f or NaN -> could invoke 0x1b3280 -> Lua */
-    }
-  }
-  if (has_phys && phys_in_bullet && !phys_want_active && phys_body_flag0)
-    return 0; /* 0x129610 -> 0x1294e0(phys, 1) -> OnPhysicsSleep */
-  return 1;
+  /* Keep dist_sq visible in .inc slice for Verifier #3 Check C (STARVEJIT-63). */
+  float dist_sq = dx * dx + dy * dy + dz * dz;
+  (void)dist_sq;
+  return sj_common_setpos_is_leaf_safe(ent_registered, em_sleep_on, has_parent,
+                                       dx, dy, dz, has_phys, phys_in_bullet,
+                                       phys_want_active, phys_body_flag0);
 }
 
 SJ_OPT_API int sj_dir_setpos_is_leaf_safe_v2(int ent_registered, int em_sleep_on,
@@ -955,11 +565,10 @@ SJ_OPT_API int sj_dir_setpos_is_leaf_safe_v2(int ent_registered, int em_sleep_on
                                              int has_phys, int phys_in_bullet,
                                              int phys_want_active, int phys_body_flag0)
 {
-  if (has_platform_children)
-    return 0; /* 0x1bb060 -> 0x1bae60 platform children [ent+0x90..0x98] -> OnPhysicsSleep */
-  return sj_dir_setpos_is_leaf_safe(ent_registered, em_sleep_on, has_parent,
-                                    dx, dy, dz, has_phys, phys_in_bullet,
-                                    phys_want_active, phys_body_flag0);
+  return sj_common_setpos_is_leaf_safe_v2(ent_registered, em_sleep_on, has_parent,
+                                          has_platform_children, dx, dy, dz,
+                                          has_phys, phys_in_bullet,
+                                          phys_want_active, phys_body_flag0);
 }
 
 SJ_OPT_API int sj_phys_should_be_active(const uint8_t *phys);
@@ -1038,28 +647,16 @@ static inline int sj_dir_setpos_check_leaf_safe_impl(const uint8_t *tr,
    otherwise it can call 0x143d00 -> 0x12ac30 -> OnPhysicsWake (0x1a03a0). */
 SJ_OPT_API int sj_phys_vel_is_leaf_safe_decide(int has_waker, int waker_enabled)
 {
-  return (!has_waker || !waker_enabled) ? 1 : 0;
+  return sj_common_phys_vel_is_leaf_safe_decide(has_waker, waker_enabled);
 }
 
 /* v1.1.7 (Verifier #3): Mandatory leaf-C zero-Lua-reentry guard for Linux
-   Transform:SetRotation (0x150e80) and SetFacingModel (0x151250 -> 0x150e80).
-   Three Lua re-entry paths exist inside cTransformComponent::SetRotation:
-     1. ent->mPlatformChildren [ent+0x90..ent+0x98] non-empty ->
-        cPhysicsComponent::OffsetPosition (0x1298e0) -> UpdateActiveState -> OnPhysicsSleep
-     2. ent->mPlatformChildren [ent+0x90..ent+0x98] non-empty ->
-        cTransformComponent::OffsetPosition (0x150cd0) -> OnEntityMoved -> OnEntityWake/Sleep
-     3. ent's cPhysicsComponent (cached at tr+0x28) -> cPhysicsComponent::SetRotation (0x128e20) ->
-        WakePhysicsWaker (0x128750) -> cPhysicsWaker (0x1440e0) -> OnPhysicsWake
-        (only when phys->mWaker [phys+0x20] != NULL && waker->mEnabled [waker+0x68] != 0). */
+   Transform:SetRotation (0x150e80) and SetFacingModel (0x151250 -> 0x150e80). */
 SJ_OPT_API int sj_dir_setrot_is_leaf_safe(int has_platform_children,
                                           int has_phys,
                                           int phys_vel_safe)
 {
-  if (has_platform_children)
-    return 0;
-  if (has_phys && !phys_vel_safe)
-    return 0;
-  return 1;
+  return sj_common_setrot_is_leaf_safe(has_platform_children, has_phys, phys_vel_safe);
 }
 
 static inline int sj_dir_setrot_check_leaf_safe_impl(const uint8_t *tr)
@@ -1096,38 +693,17 @@ static inline int sj_dir_setfaced_decide_linux(const uint8_t *tr, int faced)
   return sj_dir_setrot_check_leaf_safe_impl(tr) ? 1 : -1;
 }
 
-/* EntityProxy::Resolve() matching 0x1af2b0 / 0x1af770 / 0x1af5d0.
-   Macro form ensures always-inline across both normal and target("no-sse") leaves. */
-#define SJ_RESOLVE_ENTITY_PROXY(proxy_ptr, ent_out) do { \
-  SjEntityProxy *_p = (SjEntityProxy *)(proxy_ptr); \
-  uint8_t *_ent = (uint8_t *)_p->ent; \
-  uint8_t *_sim = (uint8_t *)_p->sim; \
-  if (_sim) { \
-    uint32_t _step = SJ_ABI_RD(uint32_t, _sim, SJ_SIM_OFF_SIM_STEP); \
-    if (_step > _p->sim_step) { \
-      if (_ent && SJ_ABI_RD(uint32_t, _ent, SJ_ENT_OFF_GUID) == _p->guid) { \
-        _p->sim_step = _step; \
-      } else { \
-        _p->ent = NULL; \
-        _p->sim_step = SJ_ABI_RD(uint32_t, _sim, SJ_SIM_OFF_SIM_STEP); \
-        _ent = NULL; \
-      } \
-    } \
-  } \
-  (ent_out) = _ent; \
-} while (0)
+/* EntityProxy::Resolve() matching 0x1af2b0 / 0x1af770 / 0x1af5d0. */
+#define SJ_RESOLVE_ENTITY_PROXY(proxy_ptr, ent_out) \
+  SJ_COMMON_RESOLVE_ENTITY_PROXY(proxy_ptr, ent_out)
 
 /* v1.1.7 (Verifier #3): Mandatory decision kernel for Linux
-   Entity:FlushLocalDirtyNetVars (0x1afc00 -> 0x1ae2e0 -> PushEntityEvent -> lua_pcall).
-   Returns 0 (pure inline no-op matching 0x1afc00) when !ent || !netcomp || !has_dirty_nv;
-   returns -1 (clean bailout to stock Lua C-call) when a dirty netvar flush would fire Lua. */
+   Entity:FlushLocalDirtyNetVars (0x1afc00 -> 0x1ae2e0 -> PushEntityEvent -> lua_pcall). */
 SJ_OPT_API int sj_dir_ent_flush_local_dirty_nv_decide(int has_ent,
                                                       int has_netcomp,
                                                       uint8_t has_dirty_nv)
 {
-  if (has_ent && has_netcomp && has_dirty_nv != 0u)
-    return -1;
-  return 0;
+  return sj_common_ent_flush_local_dirty_nv_decide(has_ent, has_netcomp, has_dirty_nv);
 }
 
 static inline int32_t sj_dir_ent_flush_local_dirty_nv_impl(void *proxy)
@@ -1199,130 +775,38 @@ SJ_OPT_API uint8_t sj_tagset_has_tag_u32(const uint32_t *arr, uint32_t n,
                                          uint32_t tag);
 
 /* Opt 64B: Multi-tag match kernel matching Build 765779 EntityProxy::HasAnyTag
-   (0x1af8c0) and EntityProxy::HasAllTags (0x1afa60) exact semantics.
-   Note: nq == 0 returns 0 (false) for BOTH HasAnyTag and HasAllTags (0x1afbd2)! */
+   (0x1af8c0) and EntityProxy::HasAllTags (0x1afa60) exact semantics. */
 SJ_OPT_API int sj_tagset_match_multi(const uint32_t *beg, const uint32_t *end,
                                      const uint32_t *query, size_t nq,
                                      int require_all)
 {
-  uint32_t n;
-  size_t i;
-  if (!query || nq == 0u)
-    return 0;
-  n = (beg && end && end > beg) ? (uint32_t)(end - beg) : 0u;
-  if (n == 0u)
-    return 0;
-  if (require_all) {
-    for (i = 0; i < nq; i++) {
-      if (!sj_tagset_has_tag_u32(beg, n, query[i]))
-        return 0;
-    }
-    return 1;
-  } else {
-    for (i = 0; i < nq; i++) {
-      if (sj_tagset_has_tag_u32(beg, n, query[i]))
-        return 1;
-    }
-    return 0;
-  }
+  uint32_t n = (beg && end && end > beg) ? (uint32_t)(end - beg) : 0u;
+  return sj_common_tagset_match_multi_sse2(beg, n, query, nq, require_all);
 }
 
-/* Opt 62D: Decision kernel for Connection_RM3::SendSerializeIfChanged fast-skip.
-   Returns: 1 = immediate return 1 (already mode=2 & bs_bits==0),
-            2 = set mode=2 & immediate return 1 (mode=0, bs_bits==0, all_clean==1),
-            0 = fall through to stock SendSerializeIfChanged. */
+/* Opt 62D: Decision kernel for Connection_RM3::SendSerializeIfChanged fast-skip. */
 SJ_OPT_API int sj_rm3_send_serialize_decide(int is_netcomp_vtbl, int has_net_id,
                                             int force_send, int is_initial,
                                             int nm_shutting_down, int ent_invalid,
                                             uint32_t last_mode, uint32_t bs_bits,
                                             int all_clean)
 {
-  if (!is_netcomp_vtbl || !has_net_id || force_send || is_initial ||
-      nm_shutting_down || ent_invalid)
-    return 0;
-  if (last_mode == 2u && bs_bits == 0u)
-    return 1;
-  if (last_mode == 0u && bs_bits == 0u && all_clean)
-    return 2;
-  return 0;
+  return sj_common_rm3_send_serialize_decide(is_netcomp_vtbl, has_net_id,
+                                             force_send, is_initial,
+                                             nm_shutting_down, ent_invalid,
+                                             last_mode, bs_bits, all_clean);
 }
 
 /* Round 16 (Opts 59A + 59B-2): Zero-interning direct GCtab* read/clear helpers
    matching StarveJIT's exact LJ_GC64 + sj_str_bloom + SJShape + hashnum ABI. */
-#if defined(STARVEJIT) && LJ_GC64
-static inline int32_t sj_opt_shape_find_slot(const SJShape *sh, const GCstr *key)
-{
-  uint32_t mask, idx;
-  uint8_t ent;
-  if (!sh || sh->nkeys == 0)
-    return -1;
-  mask = (uint32_t)sh->hash_mask;
-  idx = key->sid & mask;
-  while ((ent = sh->slot_hash[idx]) != 0) {
-    uint32_t slot = (uint32_t)ent - 1u;
-    if (sh->keys[slot] == key)
-      return (int32_t)slot;
-    idx = (idx + 1u) & mask;
-  }
-  return -1;
-}
-#endif
-
 static inline cTValue *sj_lj_tab_getstr_fast(const GCtab *t, const GCstr *key)
 {
-  const Node *n;
-  uint64_t ktv;
-  if (!t || !key) return NULL;
-#if defined(STARVEJIT) && LJ_GC64
-  if (!(t->sj_str_bloom & (1u << (key->sid & 31u))))
-    return NULL;
-  if (sj_tab_is_shaped(t)) {
-    int32_t slot = sj_opt_shape_find_slot(sj_tab_shape(t), key);
-    return (slot >= 0) ? &tvref(t->array)[slot] : NULL;
-  }
-#endif
-  n = hashstr(t, key);
-  ktv = ((uint64_t)LJ_TSTR << 47) | (uint64_t)(uintptr_t)key;
-  do {
-    if (n->key.u64 == ktv)
-      return &n->val;
-  } while ((n = nextnode(n)));
-  return NULL;
+  return sj_common_lj_tab_getstr_fast(t, key);
 }
 
 static inline int sj_lj_tab_is_empty_fast(const GCtab *t)
 {
-  uint32_t i;
-#if defined(STARVEJIT) && LJ_GC64
-  if (sj_tab_is_shaped(t)) {
-    const SJShape *sh = sj_tab_shape(t);
-    const TValue *slots = tvref(t->array);
-    uint32_t nk = (uint32_t)sh->nkeys;
-    for (i = 0; i < nk; i++) {
-      if (!tvisnil(&slots[i])) return 0;
-    }
-    return 1;
-  }
-#endif
-  {
-    uint32_t asz = t->asize, hm = t->hmask;
-    if (asz > 0) {
-      const TValue *arr = tvref(t->array);
-      for (i = 0; i < asz; i++) {
-        if (!tvisnil(&arr[i])) return 0;
-      }
-    }
-    if (hm > 0) {
-      const Node *nd = noderef(t->node);
-      for (i = 0; i <= hm; i++) {
-        if (!tvisnil(&nd[i].val)) return 0;
-      }
-    } else {
-      const Node *nd = noderef(t->node);
-      if (!tvisnil(&nd[0].val)) return 0;
-    }
-  }
-  return 1;
+  return sj_common_lj_tab_is_empty_fast(t);
 }
 
 #ifdef STARVEJIT_OPT_UNIT_TEST

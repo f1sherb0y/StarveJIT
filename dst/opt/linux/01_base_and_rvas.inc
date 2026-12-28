@@ -38,34 +38,6 @@
 #include "luajit.h"
 #include "lauxlib.h"
 #include "lj_tab.h"
-static inline const Node *sj_guid_hash(const GCtab *t, const TValue *key,
-                                       uint64_t inv, uint32_t divisor)
-{
-  if (divisor == (t->hmask | 1u)) {
-    uint32_t slot = sj_guid_remainder(key->u32.lo + key->u32.hi, inv, divisor);
-    return &noderef(t->node)[slot];
-  }
-  return hashnum(t, key);
-}
-static inline cTValue *sj_lj_tab_getu32_fastmod(const GCtab *t, uint32_t k,
-                                                uint64_t inv, uint32_t divisor)
-{
-  TValue key;
-  const Node *n;
-  if (!t) return NULL;
-  if (inarray(t, k)) return arrayslot(t, k);
-  key.n = (lua_Number)k;
-  n = sj_guid_hash(t, &key, inv, divisor);
-  do {
-    if (tvisnum(&n->key) && n->key.n == key.n)
-      return &n->val;
-  } while ((n = nextnode(n)));
-  return NULL;
-}
-static inline cTValue *sj_lj_tab_getu32_fast(const GCtab *t, uint32_t k)
-{
-  return sj_lj_tab_getu32_fastmod(t, k, 0, 0);
-}
 #endif
 
 /* Canonical component-MT cache states shared with vm/src/lj_api.c (P0-3). */
@@ -75,34 +47,7 @@ static inline cTValue *sj_lj_tab_getu32_fast(const GCtab *t, uint32_t k)
 #define SJ_COMP_MT_PROP   3u
 #endif
 
-/* Exact normalized DST stock script path check (A-05). */
-static int sj_source_is_stock_script(const char *src, const char *rel_path)
-{
-  const char *p = src;
-  const char *q = rel_path;
-  if (!p || !q)
-    return 0;
-  if (*p == '@' || *p == '=')
-    p++;
-  while (p[0] == '.' && (p[1] == '/' || p[1] == '\\'))
-    p += 2;
-  if (p[0] == '.' && p[1] == '.' && (p[2] == '/' || p[2] == '\\') &&
-      p[3] == 'd' && p[4] == 'a' && p[5] == 't' && p[6] == 'a' &&
-      (p[7] == '/' || p[7] == '\\')) {
-    p += 8;
-  } else if (p[0] == 'd' && p[1] == 'a' && p[2] == 't' && p[3] == 'a' &&
-             (p[4] == '/' || p[4] == '\\')) {
-    p += 5;
-  }
-  while (*p && *q) {
-    char cp = (*p == '\\') ? '/' : *p;
-    if (cp != *q)
-      return 0;
-    p++;
-    q++;
-  }
-  return (*p == '\0' && *q == '\0') ? 1 : 0;
-}
+static int sj_source_is_stock_script(const char *src, const char *rel_path);
 
 #if defined(STARVEJIT_OPT_UNIT_TEST) || defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES)
 static int sj_verify_fn_source(lua_State *L, int fn_idx, const char *rel_script,
@@ -163,6 +108,37 @@ static inline void sj_ro_mt_epoch_bump(uint32_t *epoch, uint32_t *gen, size_t n)
 #include "../../builds/active_meta.inc"
 #include "../../builds/active_linux_rvas.inc"
 #include "../sj_dst_abi.h"
+#include "../common/sj_opt_common_base.h"
+#include "../common/sj_opt_tagset_spatial.h"
+#include "../common/sj_opt_db_guards.h"
+#include "../common/sj_opt_caches_rm3.h"
+#include "../common/sj_opt_bullet_empu.h"
+
+#ifdef STARVEJIT_OPT_UNIT_TEST
+static inline const Node *sj_guid_hash(const GCtab *t, const TValue *key,
+                                       uint64_t inv, uint32_t divisor)
+{
+  if (divisor == (t->hmask | 1u)) {
+    uint32_t slot = sj_guid_remainder(key->u32.lo + key->u32.hi, inv, divisor);
+    return &noderef(t->node)[slot];
+  }
+  return hashnum(t, key);
+}
+static inline cTValue *sj_lj_tab_getu32_fastmod(const GCtab *t, uint32_t k,
+                                                uint64_t inv, uint32_t divisor)
+{
+  return sj_common_lj_tab_getu32_fastmod(t, k, inv, divisor);
+}
+static inline cTValue *sj_lj_tab_getu32_fast(const GCtab *t, uint32_t k)
+{
+  return sj_common_lj_tab_getu32_fast(t, k);
+}
+#endif
+
+static int sj_source_is_stock_script(const char *src, const char *rel_path)
+{
+  return sj_common_source_is_stock_script(src, rel_path);
+}
 
 /* Disassembler-verified Linux x86-64 sub-object, internal sub-field & vtable
 ** byte-offset constants for Part-A slices (01..13_*.inc) not in the 19

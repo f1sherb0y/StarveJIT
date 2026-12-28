@@ -4,9 +4,7 @@
 
 static inline size_t sj_srv_pu_hash_idx(uintptr_t ptr, size_t mask)
 {
-  uint64_t h = (uint64_t)ptr * 11400714819323198485ULL;
-  h ^= h >> 32;
-  return (size_t)h & mask;
+  return sj_common_ptr_hash_idx(ptr, mask);
 }
 
 static void sj_srv_pu_build_filter(const SjMsvcPtrVec *filter,
@@ -16,67 +14,10 @@ static void sj_srv_pu_build_filter(const SjMsvcPtrVec *filter,
                                    void ***out_fbegin, void ***out_fend,
                                    size_t *out_cnt)
 {
-  void **fb = filter->begin;
-  void **fe = filter->end;
-  size_t n = (fe > fb) ? (size_t)(fe - fb) : 0;
-  size_t cap, mask, i;
-  uintptr_t *ht;
-
-  *out_fbegin = fb;
-  *out_fend = fe;
-  *out_cnt = n;
-  *out_has_null = 0;
-
-  if (n <= 4) {
-    if (*out_heap) {
-      free(*out_ht);
-      *out_heap = 0;
-    }
-    *out_ht = NULL;
-    *out_mask = 0;
-    return;
-  }
-
-  cap = 16;
-  while (cap < n * 2)
-    cap <<= 1;
-
-  if (cap <= stack_cap) {
-    if (*out_heap) {
-      free(*out_ht);
-      *out_heap = 0;
-    }
-    ht = stack_buf;
-    memset(ht, 0, cap * sizeof(uintptr_t));
-  } else {
-    if (*out_heap)
-      free(*out_ht);
-    ht = (uintptr_t *)calloc(cap, sizeof(uintptr_t));
-    if (!ht) {
-      *out_ht = NULL;
-      *out_mask = 0;
-      *out_heap = 0;
-      return;
-    }
-    *out_heap = 1;
-  }
-
-  mask = cap - 1;
-  for (i = 0; i < n; i++) {
-    uintptr_t k = (uintptr_t)fb[i];
-    size_t idx;
-    if (k == 0) {
-      *out_has_null = 1;
-      continue;
-    }
-    idx = sj_srv_pu_hash_idx(k, mask);
-    while (ht[idx] != 0 && ht[idx] != k)
-      idx = (idx + 1) & mask;
-    ht[idx] = k;
-  }
-
-  *out_ht = ht;
-  *out_mask = mask;
+  sj_common_postupdate_build_filter_vec(filter->begin, filter->end,
+                                        stack_buf, stack_cap, out_ht, out_mask,
+                                        out_heap, out_has_null,
+                                        out_fbegin, out_fend, out_cnt);
 }
 
 /* Opt 30 (Opt 75B-2): O(K) Entity-Driven Filtered PostUpdateComponents Gate.
@@ -360,23 +301,7 @@ SJ_SRV_API void *sj_srv_search_entity_vec(uint8_t *const *begin,
                                           uint8_t *const *end,
                                           uint32_t guid)
 {
-  size_t lo = 0;
-  size_t hi = (end > begin) ? (size_t)(end - begin) : 0;
-
-  while (lo < hi) {
-    size_t mid = lo + ((hi - lo) >> 1);
-    uint32_t g = SJ_ABI_RD(uint32_t, begin[mid], SJ_ENT_WIN_OFF_GUID);
-    if (g < guid)
-      lo = mid + 1;
-    else
-      hi = mid;
-  }
-  if (lo < (size_t)(end - begin)) {
-    uint8_t *ent = begin[lo];
-    if (SJ_ABI_RD(uint32_t, ent, SJ_ENT_WIN_OFF_GUID) == guid)
-      return ent;
-  }
-  return NULL;
+  return sj_common_search_entity_vec_guid(begin, end, guid);
 }
 
 static void *sj_srv_get_entity_by_guid(const void *mgr, uint32_t guid)
@@ -418,134 +343,23 @@ SJ_SRV_API const SjMsvcSpatialCell *sj_srv_spatial_find_cell(
     const SjMsvcSpatialCell *end,
     int32_t cx, int32_t cz)
 {
-  size_t lo = 0;
-  size_t hi = (end > begin) ? (size_t)(end - begin) : 0;
-
-  while (lo < hi) {
-    size_t mid = lo + ((hi - lo) >> 1);
-    const SjMsvcSpatialCell *c = &begin[mid];
-    if (c->cx < cx || (c->cx == cx && c->cz < cz))
-      lo = mid + 1;
-    else
-      hi = mid;
-  }
-  if (lo < (size_t)(end - begin)) {
-    const SjMsvcSpatialCell *c = &begin[lo];
-    if (c->cx == cx && c->cz == cz)
-      return c;
-  }
-  return NULL;
+  return sj_common_spatial_find_cell(begin, end, cx, cz);
 }
 
 SJ_SRV_API int sj_srv_tagset_has_tag(const uint32_t *tags, uint32_t count,
                                      uint32_t hash)
 {
-  uint32_t lo = 0, hi = count;
-  while (lo < hi) {
-    uint32_t mid = lo + ((hi - lo) >> 1);
-    if (tags[mid] < hash)
-      lo = mid + 1;
-    else
-      hi = mid;
-  }
-  return (lo < count && tags[lo] == hash) ? 1 : 0;
+  return sj_common_tagset_bsearch_u32(tags, count, hash);
 }
 
-/* Opt 8 v4: Single-pass SSE2 register-resident tag matcher for FindEntities.
-   Loads each 4-tag chunk of etags ONCE and compares against all pre-splatted
-   must/cant/oneof tags in XMM registers. */
+/* Opt 8 v4: Single-pass SSE2 register-resident tag matcher for FindEntities. */
 SJ_SRV_API int sj_srv_find_ent_match_tags_sse2(const uint32_t *etags, uint32_t ecnt,
                                                const uint32_t *must, uint32_t n_must,
                                                const uint32_t *cant, uint32_t n_cant,
                                                const uint32_t *oneof, uint32_t n_oneof)
 {
-  uint32_t i, j;
-  uint32_t must_mask, oneof_hit;
-
-  if (n_oneof > 0u && ecnt == 0u)
-    return 0;
-  if (n_must > ecnt)
-    return 0;
-  if (n_must == 0u && n_cant == 0u && n_oneof == 0u)
-    return 1;
-  if (ecnt == 0u)
-    return 1;
-
-  if (n_must <= 4u && n_cant <= 8u && n_oneof <= 4u) {
-    __m128i vm[4], vc[8], vo[4];
-    uint32_t want_must = (n_must > 0u) ? ((1u << n_must) - 1u) : 0u;
-    must_mask = 0u;
-    oneof_hit = (n_oneof == 0u) ? 1u : 0u;
-
-    for (j = 0; j < n_must; j++)  vm[j] = _mm_set1_epi32((int)must[j]);
-    for (j = 0; j < n_cant; j++)  vc[j] = _mm_set1_epi32((int)cant[j]);
-    for (j = 0; j < n_oneof; j++) vo[j] = _mm_set1_epi32((int)oneof[j]);
-
-    i = 0u;
-    for (; i + 4u <= ecnt; i += 4u) {
-      __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(etags + i));
-      if (n_cant > 0u) {
-        __m128i acc = _mm_cmpeq_epi32(v, vc[0]);
-        for (j = 1u; j < n_cant; j++)
-          acc = _mm_or_si128(acc, _mm_cmpeq_epi32(v, vc[j]));
-        if (_mm_movemask_epi8(acc) != 0)
-          return 0;
-      }
-      if (must_mask != want_must) {
-        for (j = 0; j < n_must; j++) {
-          if ((must_mask & (1u << j)) == 0u &&
-              _mm_movemask_epi8(_mm_cmpeq_epi32(v, vm[j])) != 0)
-            must_mask |= (1u << j);
-        }
-      }
-      if (!oneof_hit) {
-        __m128i acc = _mm_cmpeq_epi32(v, vo[0]);
-        for (j = 1u; j < n_oneof; j++)
-          acc = _mm_or_si128(acc, _mm_cmpeq_epi32(v, vo[j]));
-        if (_mm_movemask_epi8(acc) != 0)
-          oneof_hit = 1u;
-      }
-    }
-    for (; i < ecnt; i++) {
-      uint32_t t = etags[i];
-      for (j = 0; j < n_cant; j++) {
-        if (t == cant[j])
-          return 0;
-      }
-      if (must_mask != want_must) {
-        for (j = 0; j < n_must; j++) {
-          if (t == must[j])
-            must_mask |= (1u << j);
-        }
-      }
-      if (!oneof_hit) {
-        for (j = 0; j < n_oneof; j++) {
-          if (t == oneof[j]) {
-            oneof_hit = 1u;
-            break;
-          }
-        }
-      }
-    }
-    return (must_mask == want_must && oneof_hit != 0u) ? 1 : 0;
-  }
-
-  for (j = 0; j < n_cant; j++) {
-    if (sj_srv_tagset_has_tag(etags, ecnt, cant[j]))
-      return 0;
-  }
-  for (j = 0; j < n_must; j++) {
-    if (!sj_srv_tagset_has_tag(etags, ecnt, must[j]))
-      return 0;
-  }
-  if (n_oneof > 0u) {
-    for (j = 0; j < n_oneof; j++) {
-      if (sj_srv_tagset_has_tag(etags, ecnt, oneof[j]))
-        return 1;
-    }
-    return 0;
-  }
-  return 1;
+  return sj_common_tagset_matches_filter_sse2(etags, ecnt, must, n_must,
+                                              cant, n_cant, oneof, n_oneof);
 }
 
 typedef uint8_t (*srv_cell_circle_fn)(void *sh, const float *center2,
@@ -570,40 +384,12 @@ SJ_SRV_API const SjMsvcSpatialCell *sj_srv_sh_cell_ht64_find(SjSrvShCellHt64 *ht
                                                              const SjMsvcSpatialCell *end,
                                                              int32_t cx, int32_t cz)
 {
-  size_t n = (end > beg) ? (size_t)(end - beg) : 0u;
-  const SjMsvcSpatialCell *c;
-  uint32_t h;
-  if (n == 0u)
-    return NULL;
-  h = (((uint32_t)cx * 2654435761u) ^ ((uint32_t)cz * 2246822519u));
-  h = (h ^ (h >> 16)) & (SJ_SRV_SH_CELL_HT64_SIZE - 1u);
-  if (ht) {
-    const SjSrvShCellHt64Slot *sl = &ht->slots[h];
-    if (sl->sh == sh && sl->beg == beg && sl->end == end &&
-        sl->cx == cx && sl->cz == cz && sl->cell != NULL) {
-      if (sl->cell >= beg && sl->cell < end &&
-          sl->cell->cx == cx && sl->cell->cz == cz)
-        return sl->cell;
-    }
-  }
-  c = sj_srv_spatial_find_cell(beg, end, cx, cz);
-  if (c && ht) {
-    SjSrvShCellHt64Slot *sl = &ht->slots[h];
-    sl->sh   = sh;
-    sl->beg  = beg;
-    sl->end  = end;
-    sl->cell = c;
-    sl->cx   = cx;
-    sl->cz   = cz;
-  }
-  return c;
+  return sj_common_sh_cell_ht64_find(ht, sh, beg, end, cx, cz);
 }
-
-#include "../sj_dst_find_order.h"
 
 SJ_SRV_API void sj_srv_find_ent_radix_sort(SjSrvFindEntItem *items, size_t n)
 {
-  sj_fe_order(items, n);
+  sj_common_find_ent_sort_items(items, n, 1);
 }
 
 /* =========================================================================
@@ -637,7 +423,7 @@ static SjSrvFeCellSnapSlot g_srv_fe_cell_snaps[SJ_SRV_FE_CELL_SNAP_SLOTS];
 /* Opt 29 (Opt 75B-1): Monotonic tag-bloom & 256-bucket per-cell position epochs */
 SJ_SRV_API uint32_t sj_srv_fe_pos_bucket(int32_t cx, int32_t cz)
 {
-  return (((uint32_t)cx * 73856093u) ^ ((uint32_t)cz * 19349663u)) & 255u;
+  return sj_common_fe_pos_epoch_idx(cx, cz);
 }
 
 SJ_SRV_API uint64_t sj_srv_fe_get_added_bloom(void)
@@ -672,18 +458,13 @@ SJ_SRV_API void sj_srv_fe_cell_snap_invalidate(void)
 
 SJ_SRV_API uint64_t sj_srv_fe_tag_bloom_hash(uint32_t tag)
 {
-  uint32_t h1 = tag * 0x9e3779b1u;
-  uint32_t h2 = (tag ^ (tag >> 16)) * 0x85ebca6bu;
-  return (1ULL << (h1 >> 26)) | (1ULL << (h2 >> 26));
+  return sj_common_fe_tag_bloom_hash(tag);
 }
 
 SJ_SRV_API void sj_srv_fe_on_add_tag(uint32_t tag_hash)
 {
-  g_srv_fe_added_bloom |= sj_srv_fe_tag_bloom_hash(tag_hash);
-  if (__builtin_popcountll(g_srv_fe_added_bloom) >= 8) {
-    g_srv_fe_cell_epoch++;
-    g_srv_fe_added_bloom = 0ULL;
-  }
+  (void)sj_common_fe_bloom_add_tag(&g_srv_fe_added_bloom, &g_srv_fe_cell_epoch,
+                                   tag_hash);
 }
 
 SJ_SRV_API void sj_srv_fe_on_remove_tag(void)
@@ -715,13 +496,7 @@ SJ_SRV_API void sj_srv_fe_on_pos_change(float old_x, float old_z,
 
 SJ_SRV_API uint64_t sj_srv_fe_tags_bloom_mask(const uint32_t *tags, uint32_t n)
 {
-  uint64_t m = 0ULL;
-  uint32_t i;
-  if (!tags)
-    return 0ULL;
-  for (i = 0u; i < n; i++)
-    m |= sj_srv_fe_tag_bloom_hash(tags[i]);
-  return m;
+  return sj_common_fe_tags_bloom_mask(tags, n);
 }
 
 SJ_SRV_API int sj_srv_fe_bloom_may_match(uint64_t ent_bloom,
@@ -729,32 +504,14 @@ SJ_SRV_API int sj_srv_fe_bloom_may_match(uint64_t ent_bloom,
                                          uint64_t oneof_mask,
                                          uint32_t n_oneof)
 {
-  if ((ent_bloom & must_mask) != must_mask)
-    return 0;
-  if (n_oneof == 1u) {
-    if ((ent_bloom & oneof_mask) != oneof_mask)
-      return 0;
-  } else if (n_oneof > 1u) {
-    if ((ent_bloom & oneof_mask) == 0ULL)
-      return 0;
-  }
-  return 1;
+  return sj_common_fe_bloom_may_match(ent_bloom, must_mask, oneof_mask, n_oneof);
 }
 
 static const SjMsvcSpatialCell *sj_srv_spatial_lower_bound(const SjMsvcSpatialCell *beg,
                                                            const SjMsvcSpatialCell *end,
                                                            int32_t cx, int32_t cz)
 {
-  size_t lo = 0u, hi = (end > beg) ? (size_t)(end - beg) : 0u;
-  while (lo < hi) {
-    size_t mid = lo + ((hi - lo) >> 1);
-    const SjMsvcSpatialCell *c = &beg[mid];
-    if (c->cx < cx || (c->cx == cx && c->cz < cz))
-      lo = mid + 1u;
-    else
-      hi = mid;
-  }
-  return beg + lo;
+  return sj_common_spatial_lower_bound(beg, end, cx, cz);
 }
 
 SJ_SRV_API size_t sj_srv_fe_scan_cells_raw(const SjMsvcSpatialCell *cells_beg,

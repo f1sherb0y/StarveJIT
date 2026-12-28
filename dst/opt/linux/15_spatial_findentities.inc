@@ -2,8 +2,6 @@
 ** Opt 17: Zero-Copy SpatialHash Cell Iteration + Sim::FindEntities rawgeti
 ** ========================================================================= */
 
-#include "../sj_dst_find_order.h"
-
 #define SJ_SIM_PROXY_LIN_OFF_SIM 0x00u /* cSimLuaProxy::mSim (cSimulation*) */
 
 _Static_assert(SJ_ENT_LIN_OFF_TAGSET + offsetof(SjDstTagSet, data) == 0x150u,
@@ -15,10 +13,7 @@ _Static_assert(SJ_ENT_LIN_OFF_TAGSET + offsetof(SjDstTagSet, dirty) == SJ_ENT_LI
 
 SJ_OPT_API void sj_find_ent_sort_items(SjFindEntItem *items, size_t n)
 {
-  if (g_opt_findents_v4_r30)
-    sj_fe_order(items, n);
-  else if (items && n > 1)
-    sj_find_ent_stock_sort(items, n);
+  sj_common_find_ent_sort_items(items, n, g_opt_findents_v4_r30);
 }
 
 /* Exact lower_bound on (cx, cz) matching 0x1b5f80 (used by Opt 17, 44, 60A, 60C). */
@@ -26,16 +21,7 @@ SJ_OPT_API const SjSpatialCell *sj_spatial_lower_bound(const SjSpatialCell *begi
                                                        const SjSpatialCell *end,
                                                        int32_t cx, int32_t cz)
 {
-  size_t lo = 0, hi = (end > begin) ? (size_t)(end - begin) : 0;
-  while (lo < hi) {
-    size_t mid = lo + ((hi - lo) >> 1);
-    const SjSpatialCell *c = &begin[mid];
-    if (c->cx < cx || (c->cx == cx && c->cz < cz))
-      lo = mid + 1;
-    else
-      hi = mid;
-  }
-  return begin + lo;
+  return sj_common_spatial_lower_bound(begin, end, cx, cz);
 }
 
 #ifdef STARVEJIT_OPT_UNIT_TEST
@@ -43,10 +29,7 @@ SJ_OPT_API const SjSpatialCell *sj_spatial_find_cell(const SjSpatialCell *begin,
                                                      const SjSpatialCell *end,
                                                      int32_t cx, int32_t cz)
 {
-  const SjSpatialCell *c = sj_spatial_lower_bound(begin, end, cx, cz);
-  if (c < end && c->cx == cx && c->cz == cz)
-    return c;
-  return NULL;
+  return sj_common_spatial_find_cell(begin, end, cx, cz);
 }
 #endif
 
@@ -611,20 +594,12 @@ static void sj_fe_cell_snap_clear_r31(int free_mem)
 
 SJ_OPT_API uint64_t sj_fe_tag_bloom_hash_r31(uint32_t tag)
 {
-  uint32_t h1 = tag * 0x9e3779b1u;
-  uint32_t h2 = (tag ^ (tag >> 16)) * 0x85ebca6bu;
-  return (1ULL << (h1 >> 26)) | (1ULL << (h2 >> 26));
+  return sj_common_fe_tag_bloom_hash(tag);
 }
 
 SJ_OPT_API uint64_t sj_fe_tags_bloom_mask_r31(const uint32_t *tags, uint32_t n)
 {
-  uint64_t m = 0ULL;
-  uint32_t i;
-  if (!tags)
-    return 0ULL;
-  for (i = 0u; i < n; i++)
-    m |= sj_fe_tag_bloom_hash_r31(tags[i]);
-  return m;
+  return sj_common_fe_tags_bloom_mask(tags, n);
 }
 
 SJ_OPT_API int sj_fe_bloom_may_match_r31(uint64_t ent_bloom,
@@ -632,16 +607,7 @@ SJ_OPT_API int sj_fe_bloom_may_match_r31(uint64_t ent_bloom,
                                          uint64_t oneof_mask,
                                          uint32_t n_oneof)
 {
-  if ((ent_bloom & must_mask) != must_mask)
-    return 0;
-  if (n_oneof == 1u) {
-    if ((ent_bloom & oneof_mask) != oneof_mask)
-      return 0;
-  } else if (n_oneof > 1u) {
-    if ((ent_bloom & oneof_mask) == 0ULL)
-      return 0;
-  }
-  return 1;
+  return sj_common_fe_bloom_may_match(ent_bloom, must_mask, oneof_mask, n_oneof);
 }
 
 #ifdef STARVEJIT_OPT_UNIT_TEST

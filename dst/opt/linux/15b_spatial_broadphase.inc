@@ -28,47 +28,25 @@ static inline int sj_box_intersects_circle_f32(float x0, float x1,
                                                float z0, float z1,
                                                float cx, float cz, float r)
 {
-  float px = cx < x0 ? x0 : (cx > x1 ? x1 : cx);
-  float pz = cz < z0 ? z0 : (cz > z1 ? z1 : cz);
-  float dx = cx - px;
-  float dz = cz - pz;
-  return (dx * dx + dz * dz) <= (r * r);
+  return sj_common_box_intersects_circle_f32(x0, x1, z0, z1, cx, cz, r);
 }
 
 static inline int sj_box_inside_circle_f32(float x0, float x1,
                                            float z0, float z1,
                                            float cx, float cz, float r)
 {
-  float dx0 = fabsf(cx - x0), dx1 = fabsf(cx - x1);
-  float dz0 = fabsf(cz - z0), dz1 = fabsf(cz - z1);
-  float dx = dx0 > dx1 ? dx0 : dx1;
-  float dz = dz0 > dz1 ? dz0 : dz1;
-  return (dx * dx + dz * dz) < (r * r);
+  return sj_common_box_inside_circle_f32(x0, x1, z0, z1, cx, cz, r);
 }
 
-/* Exact cell inclusion predicate matching stock QueryTwoCircles (0x203a60):
-   cell is visited IFF it intersects (c1, r1+pad) OR (c2, r2+pad), AND is NOT
-   strictly inside BOTH (c2, r1-pad) AND (c1, r2-pad). */
+/* Exact cell inclusion predicate matching stock QueryTwoCircles (0x203a60). */
 SJ_OPT_API int sj_spatial_cell_in_two_circles(int32_t cx, int32_t cz,
                                               float cell_size,
                                               float c1x, float c1z,
                                               float c2x, float c2z,
                                               float r1, float r2, float pad)
 {
-  float x0 = (float)cx * cell_size;
-  float x1 = x0 + cell_size;
-  float z0 = (float)cz * cell_size;
-  float z1 = z0 + cell_size;
-  float r1_out = r1 + pad, r2_out = r2 + pad;
-  float r1_in  = r1 - pad, r2_in  = r2 - pad;
-
-  if (!sj_box_intersects_circle_f32(x0, x1, z0, z1, c1x, c1z, r1_out) &&
-      !sj_box_intersects_circle_f32(x0, x1, z0, z1, c2x, c2z, r2_out))
-    return 0;
-  if (sj_box_inside_circle_f32(x0, x1, z0, z1, c2x, c2z, r1_in) &&
-      sj_box_inside_circle_f32(x0, x1, z0, z1, c1x, c1z, r2_in))
-    return 0;
-  return 1;
+  return sj_common_spatial_cell_in_two_circles(cx, cz, cell_size,
+                                               c1x, c1z, c2x, c2z, r1, r2, pad);
 }
 
 /* Opt 44B: Unchanged-state vector push skip decision for single-client ticks. */
@@ -76,11 +54,8 @@ SJ_OPT_API int sj_sleep_unchanged_skip_decide(int num_clients, int prev_state,
                                               int final_state,
                                               int cur_is_sleeping)
 {
-  int want_sleep;
-  if (num_clients != 1 || prev_state != 0)
-    return 0;
-  want_sleep = (final_state == 1 || final_state == 4) ? 1 : 0;
-  return (want_sleep == (cur_is_sleeping ? 1 : 0)) ? 1 : 0;
+  return sj_common_sleep_unchanged_skip_decide(num_clients, prev_state,
+                                               final_state, cur_is_sleeping);
 }
 
 static inline uint8_t sj_should_ent_sleep_inline(uint8_t *ent,
@@ -636,16 +611,8 @@ SJ_OPT_API int sj_phys_direct_action_decide(int has_body, int in_world,
                                             int want_after, int notify_lua,
                                             int wake_skip_proven)
 {
-  if (!has_body)
-    return 0;
-  if (want_after) {
-    if (in_world || !notify_lua)
-      return 0;
-    return wake_skip_proven ? 1 : -1;
-  }
-  if (!in_world || !notify_lua)
-    return 0;
-  return -1;
+  return sj_common_phys_direct_action_decide(has_body, in_world, want_after,
+                                             notify_lua, wake_skip_proven);
 }
 
 #ifndef STARVEJIT_OPT_UNIT_TEST

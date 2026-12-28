@@ -92,25 +92,6 @@ typedef struct SjSrvBtAdj {
   int           valid;
 } SjSrvBtAdj;
 
-/* Opt 17: Bullet Step Pipeline Fast structs */
-#define SJ_SRV_BT_DAMP_CACHE_SIZE 8u
-
-typedef struct SjSrvBtDampCacheSlot {
-  uint32_t damp_bits;
-  uint32_t dt_bits;
-  float    factor;
-  uint32_t valid;
-} SjSrvBtDampCacheSlot;
-
-typedef struct SjSrvBtDampCache {
-  SjSrvBtDampCacheSlot slots[SJ_SRV_BT_DAMP_CACHE_SIZE];
-} SjSrvBtDampCache;
-
-typedef struct SjSrvBtUfElem {
-  int32_t m_id;
-  int32_t m_sz;
-} SjSrvBtUfElem;
-
 typedef struct SjWinZipEntry {
   uint32_t hash;
   uint32_t local_hdr_off;
@@ -131,6 +112,8 @@ typedef struct SjWinZipIndex {
 } SjWinZipIndex;
 
 /* MSVC cAnimManager sorted vector entry layouts (verified @ 0x13f0a0, 0x13f260) */
+#define SJ_WIN_ANIM_BANK_DATA_BYTES 0x40u
+
 typedef struct SjMsvcBuildEntry {
   uint32_t hash;      /* +0x00 */
   uint32_t pad04;     /* +0x04 */
@@ -139,10 +122,10 @@ typedef struct SjMsvcBuildEntry {
 } SjMsvcBuildEntry;
 
 typedef struct SjMsvcAnimEntry {
-  uint32_t hash;                 /* +0x00 */
-  uint32_t pad04;                /* +0x04 */
-  void    *debug_str;            /* +0x08 */
-  uint8_t  bank_anim_data[0x40]; /* +0x10..+0x4f */
+  uint32_t hash;                                      /* +0x00 */
+  uint32_t pad04;                                     /* +0x04 */
+  void    *debug_str;                                 /* +0x08 */
+  uint8_t  bank_anim_data[SJ_WIN_ANIM_BANK_DATA_BYTES]; /* +0x10..+0x4f */
 } SjMsvcAnimEntry;
 
 typedef struct SjMsvcBankEntry {
@@ -155,27 +138,18 @@ typedef struct SjMsvcBankEntry {
   SjMsvcAnimEntry *anim_cap;    /* +0x28 */
 } SjMsvcBankEntry;
 
-/* Opt 7 v2 & Opt 8 v5: SpatialHash 64-slot cell cache & FindEntities radix item */
-#define SJ_SRV_SH_CELL_HT64_SIZE 64u
-
-typedef struct SjSrvShCellHt64Slot {
-  const void              *sh;
-  const SjMsvcSpatialCell *beg;
-  const SjMsvcSpatialCell *end;
-  const SjMsvcSpatialCell *cell;
-  int32_t                  cx;
-  int32_t                  cz;
-} SjSrvShCellHt64Slot;
-
-typedef struct SjSrvShCellHt64 {
-  SjSrvShCellHt64Slot slots[SJ_SRV_SH_CELL_HT64_SIZE];
-} SjSrvShCellHt64;
-
 typedef struct SjSrvFindEntItem {
   float    dist2;
   uint32_t guid;
 } SjSrvFindEntItem;
 #endif /* !STARVEJIT_WIN64_SRV_UNIT_TEST */
+
+/* Shared cross-platform engine optimizer kernels (`dst/opt/common/`) */
+#include "../common/sj_opt_common_base.h"
+#include "../common/sj_opt_tagset_spatial.h"
+#include "../common/sj_opt_db_guards.h"
+#include "../common/sj_opt_caches_rm3.h"
+#include "../common/sj_opt_bullet_empu.h"
 
 /* Consolidated sj_dst_abi.h aliases for Klei HashedString, Luna::RegType & cTagSet */
 typedef SjDstHashedString SjMsvcHashedString;
@@ -739,42 +713,13 @@ static int sj_srv_patch_call_rel32_to_stub(uintptr_t call_rva,
 #if defined(STARVEJIT) && LJ_GC64
 static inline int32_t sj_srv_shape_find_slot(const SJShape *sh, const GCstr *key)
 {
-  uint32_t mask, idx;
-  uint8_t ent;
-  if (!sh || sh->nkeys == 0)
-    return -1;
-  mask = (uint32_t)sh->hash_mask;
-  idx = key->sid & mask;
-  while ((ent = sh->slot_hash[idx]) != 0) {
-    uint32_t slot = (uint32_t)ent - 1u;
-    if (sh->keys[slot] == key)
-      return (int32_t)slot;
-    idx = (idx + 1u) & mask;
-  }
-  return -1;
+  return sj_common_shape_find_slot(sh, key);
 }
 #endif
 
 static inline cTValue *sj_srv_lj_tab_getstr_fast(const GCtab *t, const GCstr *key)
 {
-  const Node *n;
-  uint64_t ktv;
-  if (!t || !key) return NULL;
-#if defined(STARVEJIT) && LJ_GC64
-  if (!(t->sj_str_bloom & (1u << (key->sid & 31u))))
-    return NULL;
-  if (sj_tab_is_shaped(t)) {
-    int32_t slot = sj_srv_shape_find_slot(sj_tab_shape(t), key);
-    return (slot >= 0) ? &tvref(t->array)[slot] : NULL;
-  }
-#endif
-  n = hashstr(t, key);
-  ktv = ((uint64_t)LJ_TSTR << 47) | (uint64_t)(uintptr_t)key;
-  do {
-    if (n->key.u64 == ktv)
-      return &n->val;
-  } while ((n = nextnode(n)));
-  return NULL;
+  return sj_common_lj_tab_getstr_fast(t, key);
 }
 
 static void sj_srv_seal_island(void)

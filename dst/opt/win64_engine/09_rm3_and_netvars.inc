@@ -11,8 +11,8 @@ SJ_SRV_API int sj_srv_rm3_comp_is_clean(const uint8_t *comp, uintptr_t exe_base)
   vtbl = *(void *const *const *)comp;
   if (!vtbl)
     return 0;
-  /* Non-networked component: vtbl[+0x80] != GetNetworkInterface_This (0x22b070) */
-  if (vtbl[0x80 / sizeof(void *)] != (void *)(exe_base + g_srv_rvas->rm3.comp_getnet_this))
+  /* Non-networked component: vtbl[SJ_COMP_VSLOT_GET_NET_IF] != GetNetworkInterface_This */
+  if (vtbl[SJ_COMP_VSLOT_GET_NET_IF] != (void *)(exe_base + g_srv_rvas->rm3.comp_getnet_this))
     return 1;
   if ((uintptr_t)vtbl < exe_base)
     return 0;
@@ -57,19 +57,15 @@ SJ_SRV_API int sj_srv_rm3_send_serialize_decide(int is_netcomp_vtbl, int has_net
                                                 uint32_t last_mode, uint32_t bs_bits,
                                                 int all_clean)
 {
-  if (!is_netcomp_vtbl || !has_net_id || force_send || is_initial ||
-      nm_is_client || ent_invalid)
-    return 0;
-  if (last_mode == 2u && bs_bits == 0u)
-    return 1;
-  if (last_mode == 0u && bs_bits == 0u && all_clean)
-    return 2;
-  return 0;
+  return sj_common_rm3_send_serialize_decide(is_netcomp_vtbl, has_net_id,
+                                             force_send, is_initial,
+                                             nm_is_client, ent_invalid,
+                                             last_mode, bs_bits, all_clean);
 }
 
 /* Opt 14 v3: Zero-virtual-call inlined PostSerialize for 10/11 networked
    component classes (exact Win64 MSVC disassembly match across all builds).
-   Returns 1 if handled inline, 0 to call stock vtbl[0x80]/vtbl[0xa8]. */
+   Returns 1 if handled inline, 0 to call stock GetNetworkInterface/PostSerialize. */
 SJ_SRV_API int sj_srv_rm3_comp_postser_inline(uint8_t *comp, uintptr_t exe_base)
 {
   void *const *vtbl;
@@ -79,7 +75,7 @@ SJ_SRV_API int sj_srv_rm3_comp_postser_inline(uint8_t *comp, uintptr_t exe_base)
   vtbl = *(void *const *const *)comp;
   if (!vtbl)
     return 0;
-  if (vtbl[0x80 / sizeof(void *)] == (void *)(exe_base + g_srv_rvas->rm3.comp_getnet_null))
+  if (vtbl[SJ_COMP_VSLOT_GET_NET_IF] == (void *)(exe_base + g_srv_rvas->rm3.comp_getnet_null))
     return 1;
   if ((uintptr_t)vtbl < exe_base)
     return 0;
@@ -184,7 +180,7 @@ SJ_SRV_API int sj_srv_rm3_comp_uses_u32_size(const uint8_t *comp, uintptr_t exe_
   vtbl = *(void *const *const *)comp;
   if (!vtbl)
     return -1;
-  fn = vtbl[0x90 / sizeof(void *)];
+  fn = vtbl[SJ_NETIF_VSLOT_USES_U32_SIZE];
   if (fn == (void *)(exe_base + g_srv_rvas->rm3.comp_uses32_false))
     return 0;
   if (fn == (void *)(exe_base + g_srv_rvas->rm3.comp_uses32_true))
@@ -192,34 +188,12 @@ SJ_SRV_API int sj_srv_rm3_comp_uses_u32_size(const uint8_t *comp, uintptr_t exe_
   return -1;
 }
 
-/* Opt 14 v3: Write 16-bit or 32-bit length header at byte-aligned bit_ofs
-   matching RakNet BitStream endianness (is_net_order==0 => big-endian). */
+/* Opt 14 v3: Write 16-bit or 32-bit length header at byte-aligned bit_ofs. */
 SJ_SRV_API void sj_srv_rm3_bs_write_len_hdr(uint8_t *buf, uint32_t bit_ofs,
                                             uint32_t len_bits, int is32,
                                             int is_net_order)
 {
-  uint8_t *p = buf + (bit_ofs >> 3);
-  if (is32) {
-    if (is_net_order) {
-      p[0] = (uint8_t)(len_bits & 0xffu);
-      p[1] = (uint8_t)((len_bits >> 8) & 0xffu);
-      p[2] = (uint8_t)((len_bits >> 16) & 0xffu);
-      p[3] = (uint8_t)((len_bits >> 24) & 0xffu);
-    } else {
-      p[0] = (uint8_t)((len_bits >> 24) & 0xffu);
-      p[1] = (uint8_t)((len_bits >> 16) & 0xffu);
-      p[2] = (uint8_t)((len_bits >> 8) & 0xffu);
-      p[3] = (uint8_t)(len_bits & 0xffu);
-    }
-  } else {
-    if (is_net_order) {
-      p[0] = (uint8_t)(len_bits & 0xffu);
-      p[1] = (uint8_t)((len_bits >> 8) & 0xffu);
-    } else {
-      p[0] = (uint8_t)((len_bits >> 8) & 0xffu);
-      p[1] = (uint8_t)(len_bits & 0xffu);
-    }
-  }
+  sj_common_rm3_bs_write_len_hdr(buf, bit_ofs, len_bits, is32, is_net_order);
 }
 
 typedef int (*srv_rm3_sendser_fn)(void *conn, void *lsr, void *sp, uint64_t cur_time,
@@ -233,24 +207,8 @@ static srv_netcomp_postser_fn g_srv_orig_nc_postser   = NULL;
 static inline void sj_srv_bs_write_aligned_zeros(uint8_t *bs, uint32_t nbytes)
 {
   typedef void (*bs_write_bits_fn)(void *bs, const uint8_t *in, uint32_t bits, uint8_t right_align);
-  static const uint8_t k_zeros[4] = { 0u, 0u, 0u, 0u };
-  uint32_t bits = (SJ_ABI_RD(uint32_t, bs, SJ_WIN_BS_OFF_BITS_USED) + 7u) & ~7u;
-  uint32_t alloc = SJ_ABI_RD(uint32_t, bs, SJ_WIN_BS_OFF_BITS_ALLOC);
-  uint8_t *data = *SJ_ABI_PTR(uint8_t *const, bs, SJ_WIN_BS_OFF_DATA);
-  uint32_t nbits = nbytes << 3;
-  SJ_ABI_WR(uint32_t, bs, SJ_WIN_BS_OFF_BITS_USED, bits);
-  if (data && bits + nbits <= alloc) {
-    uint8_t *dst = data + (bits >> 3);
-    dst[0] = 0u;
-    dst[1] = 0u;
-    if (nbytes == 4u) {
-      dst[2] = 0u;
-      dst[3] = 0u;
-    }
-    SJ_ABI_WR(uint32_t, bs, SJ_WIN_BS_OFF_BITS_USED, bits + nbits);
-  } else {
-    ((bs_write_bits_fn)(g_srv_base + g_srv_rvas->rm3.bs_write_bits))(bs, k_zeros, nbits, 1u);
-  }
+  sj_common_bs_write_aligned_zeros(
+      bs, nbytes, (bs_write_bits_fn)(g_srv_base + g_srv_rvas->rm3.bs_write_bits));
 }
 
 /* Opt 14 v4: RM3 Full Pipeline pure kernels */
@@ -265,26 +223,14 @@ SJ_SRV_API int sj_srv_rm3_ent_header_is_clean(uint8_t tag_dirty,
                                               uint8_t ent_flags,
                                               uint64_t nv_count)
 {
-  if (tag_dirty != 0u) return 0;
-  if ((ent_flags & 0xfcu) != 0u) return 0;
-  if ((ent_flags & 0x02u) != 0u && nv_count != 0ULL) return 0;
-  return 1;
+  return sj_common_rm3_ent_header_is_clean(tag_dirty, ent_flags, nv_count);
 }
 
-/* Stock Win64 cEntity::PostSerialize (0x1025f0) reduces strictly to
-   `ent[0x1c1] = 0x02u` (leaving ent[0x1c0] unchanged and skipping the mNetVars
-   RB-tree walk) iff tags are clean, all non-bit-1 flags (0xfd, including bit 0)
-   are 0, and either bit 1 (0x02) is 0 or nv_count == 0.
-   CRITICAL: Any caller skipping stock cEntity::PostSerialize MUST still write
-   `ent[0x1c1] = 0x02u` (matching 0x1027d6) so future NetVar updates replicate! */
 SJ_SRV_API int sj_srv_rm3_ent_postser_rearm_only(uint8_t tag_dirty,
                                                  uint8_t ent_flags,
                                                  uint64_t nv_count)
 {
-  if (tag_dirty != 0u) return 0;
-  if ((ent_flags & 0xfdu) != 0u) return 0;
-  if ((ent_flags & 0x02u) != 0u && nv_count != 0ULL) return 0;
-  return 1;
+  return sj_common_rm3_ent_postser_rearm_only(tag_dirty, ent_flags, nv_count);
 }
 
 SJ_SRV_API int sj_srv_rm3_postser_can_skip_clean(uint32_t last_mode,
@@ -292,53 +238,8 @@ SJ_SRV_API int sj_srv_rm3_postser_can_skip_clean(uint32_t last_mode,
                                                  uint8_t tag_dirty,
                                                  uint8_t nv_ever_dirty)
 {
-  return (last_mode == 2u && bs_bits == 0u &&
-          tag_dirty == 0u && nv_ever_dirty == 0u) ? 1 : 0;
-}
-
-static inline void sj_srv_bs_buf_write_bit(uint8_t *buf, uint32_t *bit_pos, int bit)
-{
-  uint32_t bp = *bit_pos;
-  uint32_t byte_i = bp >> 3;
-  uint32_t bit_mod = bp & 7u;
-  if (bit_mod == 0u)
-    buf[byte_i] = 0u;
-  if (bit)
-    buf[byte_i] |= (uint8_t)(0x80u >> bit_mod);
-  *bit_pos = bp + 1u;
-}
-
-static inline void sj_srv_bs_buf_write_bits_u8_ra(uint8_t *buf, uint32_t *bit_pos,
-                                                  uint8_t val, uint32_t nbits)
-{
-  uint32_t k;
-  for (k = 0u; k < nbits; k++) {
-    uint32_t shift = (nbits - 1u) - k;
-    sj_srv_bs_buf_write_bit(buf, bit_pos, (int)((val >> shift) & 1u));
-  }
-}
-
-static inline void sj_srv_bs_buf_write_u32_wire(uint8_t *buf, uint32_t *bit_pos,
-                                                uint32_t val, int is_net_order)
-{
-  uint32_t w = is_net_order ? val : __builtin_bswap32(val);
-  uint32_t bp = *bit_pos;
-  uint32_t byte_i = bp >> 3;
-  uint32_t bit_mod = bp & 7u;
-  if (bit_mod == 0u) {
-    memcpy(buf + byte_i, &w, 4u);
-    *bit_pos = bp + 32u;
-  } else {
-    const uint8_t *sb = (const uint8_t *)&w;
-    uint32_t rshift = bit_mod;
-    uint32_t lshift = 8u - bit_mod;
-    buf[byte_i + 0u] |= (uint8_t)(sb[0] >> rshift);
-    buf[byte_i + 1u]  = (uint8_t)((sb[0] << lshift) | (sb[1] >> rshift));
-    buf[byte_i + 2u]  = (uint8_t)((sb[1] << lshift) | (sb[2] >> rshift));
-    buf[byte_i + 3u]  = (uint8_t)((sb[2] << lshift) | (sb[3] >> rshift));
-    buf[byte_i + 4u]  = (uint8_t)(sb[3] << lshift);
-    *bit_pos = bp + 32u;
-  }
+  return sj_common_rm3_postser_can_skip_clean(last_mode, bs_bits,
+                                              tag_dirty, nv_ever_dirty);
 }
 
 SJ_SRV_API int sj_srv_ent_serialize_tags_encode(const uint32_t *cur, uint32_t n_cur,
@@ -348,100 +249,11 @@ SJ_SRV_API int sj_srv_ent_serialize_tags_encode(const uint32_t *cur, uint32_t n_
                                                 int is_net_order, uint8_t *out_buf,
                                                 uint32_t out_cap_bits, uint32_t *io_bit_pos)
 {
-  uint32_t bp;
-  if (!out_buf || !io_bit_pos)
-    return -1;
-  bp = *io_bit_pos;
-
-  if ((ever_tags_bit == 0u || full_sync == 0u) && dirty_flag == 0u) {
-    if (bp + 3u > out_cap_bits) return -1;
-    sj_srv_bs_buf_write_bit(out_buf, &bp, 0);
-    sj_srv_bs_buf_write_bit(out_buf, &bp, 0);
-    sj_srv_bs_buf_write_bit(out_buf, &bp, 0);
-    *io_bit_pos = bp;
-    return 0;
-  }
-  if (n_cur > 63u || n_prev > 63u)
-    return -1;
-
-  if (!has_prev_vec || n_prev == 0u) {
-    if (n_cur == 0u) {
-      if (full_sync) {
-        if (bp + 2u > out_cap_bits) return -1;
-        sj_srv_bs_buf_write_bit(out_buf, &bp, 0);
-        sj_srv_bs_buf_write_bit(out_buf, &bp, 1);
-        *io_bit_pos = bp;
-        return 1;
-      } else {
-        if (bp + 3u > out_cap_bits) return -1;
-        sj_srv_bs_buf_write_bit(out_buf, &bp, 0);
-        sj_srv_bs_buf_write_bit(out_buf, &bp, 0);
-        sj_srv_bs_buf_write_bit(out_buf, &bp, 0);
-        *io_bit_pos = bp;
-        return 0;
-      }
-    }
-    {
-      uint32_t i;
-      if (bp + 8u + n_cur * 32u > out_cap_bits) return -1;
-      sj_srv_bs_buf_write_bit(out_buf, &bp, 1);
-      sj_srv_bs_buf_write_bit(out_buf, &bp, 1);
-      sj_srv_bs_buf_write_bits_u8_ra(out_buf, &bp, (uint8_t)n_cur, 6u);
-      for (i = 0u; i < n_cur; i++)
-        sj_srv_bs_buf_write_u32_wire(out_buf, &bp, cur[i], is_net_order);
-      *io_bit_pos = bp;
-      return 1;
-    }
-  }
-
-  if (n_cur == 0u) {
-    if (bp + 2u > out_cap_bits) return -1;
-    sj_srv_bs_buf_write_bit(out_buf, &bp, 0);
-    sj_srv_bs_buf_write_bit(out_buf, &bp, 1);
-    *io_bit_pos = bp;
-    return 1;
-  }
-
-  if (full_sync) {
-    uint32_t i;
-    if (bp + 8u + n_cur * 32u > out_cap_bits) return -1;
-    sj_srv_bs_buf_write_bit(out_buf, &bp, 1);
-    sj_srv_bs_buf_write_bit(out_buf, &bp, 1);
-    sj_srv_bs_buf_write_bits_u8_ra(out_buf, &bp, (uint8_t)n_cur, 6u);
-    for (i = 0u; i < n_cur; i++)
-      sj_srv_bs_buf_write_u32_wire(out_buf, &bp, cur[i], is_net_order);
-    *io_bit_pos = bp;
-    return 1;
-  }
-
-  {
-    uint32_t out_tags[64];
-    uint32_t n_out = 0u, ic = 0u, ip = 0u, k;
-    while (ic < n_cur) {
-      if (ip < n_prev && cur[ic] >= prev[ip]) {
-        if (cur[ic] == prev[ip]) ic++;
-        ip++;
-      } else {
-        out_tags[n_out++] = cur[ic++];
-      }
-    }
-    if (n_out < n_cur) {
-      ic = 0u; ip = 0u;
-      while (ic < n_cur && ip < n_prev) {
-        if (cur[ic] < prev[ip]) ic++;
-        else if (cur[ic] > prev[ip]) ip++;
-        else { out_tags[n_out++] = cur[ic++]; ip++; }
-      }
-    }
-    if (bp + 8u + n_out * 32u > out_cap_bits) return -1;
-    sj_srv_bs_buf_write_bit(out_buf, &bp, 1);
-    sj_srv_bs_buf_write_bit(out_buf, &bp, 1);
-    sj_srv_bs_buf_write_bits_u8_ra(out_buf, &bp, (uint8_t)n_out, 6u);
-    for (k = 0u; k < n_out; k++)
-      sj_srv_bs_buf_write_u32_wire(out_buf, &bp, out_tags[k], is_net_order);
-    *io_bit_pos = bp;
-    return 1;
-  }
+  return sj_common_ent_serialize_tags_encode(cur, n_cur, prev, n_prev,
+                                             has_prev_vec, dirty_flag,
+                                             ever_tags_bit, full_sync,
+                                             is_net_order, out_buf,
+                                             out_cap_bits, io_bit_pos);
 }
 
 SJ_SRV_API int sj_srv_bs_fast_copy_reset(uint8_t *dst_data, uint32_t dst_alloc_bits,
@@ -449,24 +261,9 @@ SJ_SRV_API int sj_srv_bs_fast_copy_reset(uint8_t *dst_data, uint32_t dst_alloc_b
                                          const uint8_t *src_data, uint32_t src_bits_used,
                                          uint32_t *src_read_off)
 {
-  uint32_t nbytes;
-  if (!dst_data || !dst_bits_used || !dst_read_off || !src_read_off)
-    return 0;
-  if (*dst_bits_used != 0u || *src_read_off != 0u)
-    return 0;
-  if (src_bits_used == 0u)
-    return 1;
-  if (!src_data || src_bits_used > dst_alloc_bits)
-    return 0;
-  nbytes = (src_bits_used + 7u) >> 3;
-  memcpy(dst_data, src_data, nbytes);
-  if ((src_bits_used & 7u) != 0u) {
-    uint8_t mask = (uint8_t)(0xffu << (8u - (src_bits_used & 7u)));
-    dst_data[nbytes - 1u] &= mask;
-  }
-  *dst_bits_used = src_bits_used;
-  *src_read_off = src_bits_used;
-  return 1;
+  return sj_common_bs_fast_copy_reset(dst_data, dst_alloc_bits, dst_bits_used,
+                                      dst_read_off, src_data, src_bits_used,
+                                      src_read_off);
 }
 
 typedef uint8_t (*srv_ent_ser_tags_fn)(void *ent, void *bs, uint8_t full_sync);
@@ -625,7 +422,7 @@ static int sj_srv_netcomp_serialize_hook(void *rep_ptr, void *sp_ptr)
   for (; cbeg < cend; cbeg++) {
     uint8_t *comp = (uint8_t *)(*cbeg);
     void *const *vtbl = *(void *const *const *)comp;
-    void *getnet = vtbl[0x80 / sizeof(void *)];
+    void *getnet = vtbl[SJ_COMP_VSLOT_GET_NET_IF];
     if (getnet == (void *)(g_srv_base + g_srv_rvas->rm3.comp_getnet_null))
       continue;
     if (!is_initial && sj_srv_rm3_comp_is_clean(comp, g_srv_base)) {
@@ -655,7 +452,7 @@ static int sj_srv_netcomp_serialize_hook(void *rep_ptr, void *sp_ptr)
       }
       {
         void *const *nvtbl = *(void *const *const *)net_if;
-        void *u32_fn = nvtbl[0x90 / sizeof(void *)];
+        void *u32_fn = nvtbl[SJ_NETIF_VSLOT_USES_U32_SIZE];
         int is32;
         uint32_t hdr_pos, bits_before, bits_after;
         if (u32_fn == (void *)(g_srv_base + g_srv_rvas->rm3.comp_uses32_false))
@@ -667,7 +464,7 @@ static int sj_srv_netcomp_serialize_hook(void *rep_ptr, void *sp_ptr)
         hdr_pos = (SJ_ABI_RD(uint32_t, bs, SJ_WIN_BS_OFF_BITS_USED) + 7u) & ~7u;
         sj_srv_bs_write_aligned_zeros(bs, is32 ? 4u : 2u);
         bits_before = SJ_ABI_RD(uint32_t, bs, SJ_WIN_BS_OFF_BITS_USED);
-        ((comp_ser_fn)nvtbl[0x98 / sizeof(void *)])(net_if, bs, (uint8_t)is_initial);
+        ((comp_ser_fn)nvtbl[SJ_NETIF_VSLOT_SERIALIZE])(net_if, bs, (uint8_t)is_initial);
         bits_after = SJ_ABI_RD(uint32_t, bs, SJ_WIN_BS_OFF_BITS_USED);
         if (bits_after != bits_before) {
           uint32_t delta = bits_after - bits_before;
@@ -729,10 +526,7 @@ static void sj_srv_netcomp_postser_hook(void *rep_ptr)
                                           SJ_ABI_RD(uint32_t, bs, SJ_WIN_BS_OFF_BITS_USED),
                                           ent[SJ_ENT_WIN_OFF_TAGS_DIRTY],
                                           ent_rearm_only ? 0u : 1u)) {
-      ent[SJ_ENT_WIN_OFF_NV_DIRTY_REARM] = SJ_ENT_NV_REARM_CLEAN_VAL; /* Match stock cEntity::PostSerialize re-arm! */
-      SJ_ABI_WR(uint32_t, nc, SJ_NETCOMP_WIN_OFF_LAST_SER_MODE, 0u);
-      SJ_ABI_WR(uint32_t, bs, SJ_WIN_BS_OFF_BITS_USED, 0u);
-      SJ_ABI_WR(uint32_t, bs, SJ_WIN_BS_OFF_READ_OFFSET, 0u);
+      sj_common_rm3_postser_finish_clean(ent, nc, bs);
       return;
     }
     {
@@ -744,10 +538,10 @@ static void sj_srv_netcomp_postser_hook(void *rep_ptr)
           continue;
         {
           void *const *vtbl = *(void *const *const *)comp;
-          void *net_if = ((comp_getnet_fn)vtbl[0x80 / sizeof(void *)])(comp);
+          void *net_if = ((comp_getnet_fn)vtbl[SJ_COMP_VSLOT_GET_NET_IF])(comp);
           if (net_if) {
             void *const *nvtbl = *(void *const *const *)net_if;
-            ((comp_postser_fn)nvtbl[0xa8 / sizeof(void *)])(net_if);
+            ((comp_postser_fn)nvtbl[SJ_NETIF_VSLOT_POST_SERIALIZE])(net_if);
           }
         }
       }
@@ -755,7 +549,7 @@ static void sj_srv_netcomp_postser_hook(void *rep_ptr)
     if (!g_srv_rm3_full_enabled || !ent_rearm_only) {
       ((ent_postser_fn)(g_srv_base + g_srv_rvas->rm3.ent_postser_fn))(ent);
     } else {
-      ent[SJ_ENT_WIN_OFF_NV_DIRTY_REARM] = SJ_ENT_NV_REARM_CLEAN_VAL; /* Match stock cEntity::PostSerialize re-arm! */
+      sj_common_rm3_rearm_entity_clean(ent);
     }
   }
   if (SJ_ABI_RD(uint32_t, nc, SJ_NETCOMP_WIN_OFF_LAST_SER_MODE) != 0u) {

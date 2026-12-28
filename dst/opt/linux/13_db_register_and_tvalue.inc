@@ -11,15 +11,11 @@ static int sj_map_get_tile_coords_hook_r30(void *proxy, lua_State *L)
   typedef float *(*map_tcoords_fn)(float out2[2], void *map, const float pos[3]);
   TValue *base = L->base;
   TValue *top  = L->top;
-  if (g_opt_direct_r30 && (top - base) >= 3 &&
-      tvisnumber(&base[0]) && tvisnumber(&base[1]) && tvisnumber(&base[2])) {
+  float pos[3];
+  if (g_opt_direct_r30 && sj_common_tv_extract_f32_3(base, top, pos)) {
     void *map = ((const SjComponentProxy *)proxy)->comp;
     if (map) {
-      float pos[3], out[2];
-      pos[0] = (float)numberVnum(&base[0]);
-      pos[1] = (float)numberVnum(&base[1]);
-      pos[2] = (float)numberVnum(&base[2]);
-      out[0] = 0.0f; out[1] = 0.0f;
+      float out[2] = { 0.0f, 0.0f };
       ((map_tcoords_fn)(g_opt_pie + DST_OFF_MAP_GETTILECOORDS_FN))(out, map, pos);
       setnumV(&base[0], (double)out[0]);
       setnumV(&base[1], (double)out[1]);
@@ -35,15 +31,11 @@ static int sj_map_get_tile_xy_hook_r30(void *proxy, lua_State *L)
   typedef void (*map_txy_fn)(void *map, const float pos[3], int32_t *out_x, int32_t *out_y);
   TValue *base = L->base;
   TValue *top  = L->top;
-  if (g_opt_direct_r30 && (top - base) >= 3 &&
-      tvisnumber(&base[0]) && tvisnumber(&base[1]) && tvisnumber(&base[2])) {
+  float pos[3];
+  if (g_opt_direct_r30 && sj_common_tv_extract_f32_3(base, top, pos)) {
     void *map = ((const SjComponentProxy *)proxy)->comp;
     if (map) {
-      float pos[3];
       int32_t tx = 0, ty = 0;
-      pos[0] = (float)numberVnum(&base[0]);
-      pos[1] = (float)numberVnum(&base[1]);
-      pos[2] = (float)numberVnum(&base[2]);
       ((map_txy_fn)(g_opt_pie + DST_OFF_MAP_GETTILEXY_FN))(map, pos, &tx, &ty);
       setnumV(&base[0], (double)tx);
       setnumV(&base[1], (double)ty);
@@ -56,33 +48,7 @@ static int sj_map_get_tile_xy_hook_r30(void *proxy, lua_State *L)
 
 static int sj_toarrayornil_hook_r30(lua_State *L)
 {
-  TValue *base = L->base;
-  int n = (int)(L->top - base);
-  while (n > 0 && tvisnil(&base[n - 1]))
-    n--;
-  if (n <= 0)
-    return 0;
-  lua_createtable(L, n, 0);
-  {
-    GCtab *res = tabV(L->top - 1);
-    base = L->base; /* reload after potential stack grow / GC */
-    if (g_opt_direct_r30 && res && res->asize > (uint32_t)n &&
-        !isblack(obj2gco(res))) {
-      TValue *arr = tvref(res->array);
-      int i;
-      for (i = 0; i < n; i++)
-        arr[i + 1].u64 = base[i].u64;
-      return 1;
-    }
-  }
-  {
-    int i;
-    for (i = 1; i <= n; i++) {
-      lua_pushvalue(L, i);
-      lua_rawseti(L, -2, i);
-    }
-    return 1;
-  }
+  return sj_common_toarrayornil_fast(L, g_opt_direct_r30);
 }
 
 static int install_opt_direct_hooks_r30(void)

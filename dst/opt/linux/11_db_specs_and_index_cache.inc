@@ -867,67 +867,23 @@ static uint32_t     g_ps_ro_mt_epoch = 1u;
 
 static inline int sj_pw_ro_tab_has_onpw(const GCtab *t, const GCstr *s_onpw)
 {
-  cTValue *tv = sj_lj_tab_getstr_fast(t, s_onpw);
-  return (tv != NULL && !tvisnil(tv)) ? 1 : 0;
+  return sj_common_pw_ro_tab_has_key(t, s_onpw);
 }
 
 /* Opt 62A: Exact bounded read-only __index chain walker matching LuaJIT's
-   lj_meta_tget + scripts/class.lua:__index. Handles EntityScript (whose Class
-   metatable has {__call=...} and NO __index!), Class(Base) inheritance chains,
-   and Class(props) property-setter components. Returns 1 ONLY when proven
-   that t["OnPhysicsWake"] == nil! */
+   lj_meta_tget + scripts/class.lua:__index. */
 static int sj_pw_ro_chain_lacks_key(const GCtab *t, const GCstr *key, int max_depth)
 {
-  const GCtab *cur = t;
-  int depth;
-  if (!cur)
-    return 1;
-  for (depth = 0; depth < max_depth; depth++) {
-    int has_key = sj_pw_ro_tab_has_onpw(cur, key);
-    const GCtab *mt = tabref(cur->metatable);
-    cTValue *idx_tv = NULL;
-    int idx_kind = 0;
-    int step;
-    if (mt) {
-      if (!g_pw_ro_str_index)
-        return 0;
-      idx_tv = sj_lj_tab_getstr_fast(mt, g_pw_ro_str_index);
-      if (!idx_tv || tvisnil(idx_tv))
-        idx_kind = 0;
-      else if (tvistab(idx_tv))
-        idx_kind = 1;
-      else if (tvisfunc(idx_tv) && g_pw_ro_class_idx != NULL &&
-               (const void *)funcV(idx_tv) == g_pw_ro_class_idx)
-        idx_kind = 2;
-      else
-        idx_kind = 3;
-    }
-    step = sj_pw_ro_chain_decide_step(has_key, mt != NULL, idx_kind, depth, max_depth);
-    if (step == 1)
-      return 1;
-    if (step == 0)
-      return 0;
-    if (step == 2) {
-      cur = tabV(idx_tv);
-    } else { /* step == 3: Class(props) __index closure: check "_" then getmetatable(cur) */
-      if (!g_pw_ro_str_under || !g_pw_ro_str_metatable ||
-          sj_pw_ro_tab_has_onpw(mt, g_pw_ro_str_metatable))
-        return 0;
-      {
-        cTValue *utv = sj_lj_tab_getstr_fast(cur, g_pw_ro_str_under);
-        const GCtab *ut;
-        /* A-16 + 2A-06: Missing/non-table comp._ would error in class.lua __index -> bail;
-           plain-table check avoids infinite recursion on cyclic rawset(comp, "_", comp). */
-        if (!utv || !tvistab(utv))
-          return 0;
-        ut = tabV(utv);
-        if (tabref(ut->metatable) != NULL || sj_pw_ro_tab_has_onpw(ut, key))
-          return 0;
-      }
-      cur = mt;
-    }
-  }
-  return 0;
+  SjCommonPwRoCtx ctx;
+  ctx.L             = g_pw_ro_L;
+  ctx.ents          = g_pw_ro_ents;
+  ctx.str_ents      = g_pw_ro_str_ents;
+  ctx.str_comps     = g_pw_ro_str_comps;
+  ctx.str_index     = g_pw_ro_str_index;
+  ctx.str_under     = g_pw_ro_str_under;
+  ctx.str_metatable = g_pw_ro_str_metatable;
+  ctx.class_idx_fn  = g_pw_ro_class_idx;
+  return sj_common_pw_ro_chain_lacks_key(&ctx, t, key, max_depth);
 }
 
 static int sj_pw_ro_comp_safe_key(const GCtab *ct, const GCstr *key)

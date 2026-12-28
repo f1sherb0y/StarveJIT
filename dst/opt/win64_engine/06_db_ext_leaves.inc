@@ -1315,27 +1315,16 @@ SJ_SRV_API int sj_srv_ent_retire_is_nonreentrant(const void *netcomp,
                                                  const void *fl_beg,
                                                  const void *fl_end)
 {
-  if (netcomp != NULL) return 0;
-  if (ch_beg != ch_end) return 0;
-  if (fl_beg != fl_end) return 0;
-  return 1;
+  return sj_common_ent_retire_is_nonreentrant(netcomp, ch_beg, ch_end,
+                                              fl_beg, fl_end);
 }
 
 SJ_SRV_API int sj_srv_setparent_decide(const void *ent, const void *cur_parent,
                                        const void *new_parent, uint8_t pre_flush_flag)
 {
-  if (!ent || cur_parent == new_parent)
-    return 0; /* No-op (zero Lua possible). */
-  if (pre_flush_flag == 0u || ent == new_parent)
-    return -1; /* May trigger OnEntitySleep/Wake or cycle -> safe bailout. */
-  return 1;
+  return sj_common_setparent_decide_v1(ent, cur_parent, new_parent, pre_flush_flag);
 }
 
-/* Opt 10 v6 (R29B Opt 72D-1): Post-flush Entity:SetParent safe direct-C++ decision kernel.
-   Matches cEntity::SetParent (0x103c60) + cEntityManager::TrySleepEntity (0x10d430):
-   - pre-flush (in_pending_add != 0): TrySleepEntity skipped -> zero Lua re-entry.
-   - post-flush & in_spatial_hash == 0: TrySleepEntity returns on cmp [rdx+0x1c9],0 -> zero Lua.
-   - post-flush & !can_sleep & !is_sleeping & !has_children: stays awake -> zero Lua re-entry. */
 SJ_SRV_API int sj_srv_setparent_decide_v2(const void *ent, const void *cur_parent,
                                           const void *new_parent,
                                           uint8_t in_pending_add,
@@ -1344,17 +1333,9 @@ SJ_SRV_API int sj_srv_setparent_decide_v2(const void *ent, const void *cur_paren
                                           uint8_t is_sleeping,
                                           int has_children)
 {
-  if (!ent || cur_parent == new_parent)
-    return 0;
-  if (ent == new_parent)
-    return -1;
-  if (in_pending_add != 0u)
-    return 1;
-  if (in_spatial_hash == 0u)
-    return 1;
-  if (can_sleep == 0u && is_sleeping == 0u && !has_children)
-    return 1;
-  return -1;
+  return sj_common_setparent_decide_v2(ent, cur_parent, new_parent,
+                                       in_pending_add, in_spatial_hash,
+                                       can_sleep, is_sleeping, has_children);
 }
 
 #define SJ_SRV_COMP_TYPEID_PHYSICS_WAKER 0x248c82c7u
@@ -1400,20 +1381,12 @@ SJ_SRV_API int sj_srv_ent_retire_is_nonreentrant_v2(const void *netcomp,
                                                     const void *fl_end,
                                                     int has_phys_waker)
 {
-  if (has_phys_waker) return 0;
-  return sj_srv_ent_retire_is_nonreentrant(netcomp, ch_beg, ch_end, fl_beg, fl_end);
+  return sj_common_ent_retire_is_nonreentrant_v2(netcomp, ch_beg, ch_end,
+                                                 fl_beg, fl_end, has_phys_waker);
 }
 
 /* Opt 10 v7 (STARVEJIT-31): Complete zero-Lua-reentry decision kernel for
-   Direct-Bridge Entity:SetParent (cEntity::SetParent srv 0x103c60 / cli 0x110a60).
-   Fixes all 4 Lua re-entry misses:
-   1. ent+0xc8 != NULL (mPlatform): SetParent calls SetPlatform(NULL) -> CheckEntitySleep -> Lua.
-   2. ent+0xb0 != ent+0xb8 (mPlatformChildren): OnParentChanged -> UpdateEntityPosition -> OnPhysicsSleep.
-   3. ent[0x20c] is mRetired (NOT in_pending_add): bail when retired != 0.
-   4. ent[0x1c9] != 0 (in_spatial_hash): OnParentChanged -> UpdateEntityPosition & TrySleepEntity
-      can fire OnEntityWake/OnEntitySleep when em[0x268] != 0, including when can_sleep==0 &&
-      is_sleeping==0 if ent->spawn_tick (+0x12c) == sim->current_tick (+0x80) (cEntity::SetSleeping
-      srv 0x100a80 / cli 0x10dcf0). */
+   Direct-Bridge Entity:SetParent (delegated to sj_opt_db_guards.h). */
 SJ_SRV_API int sj_srv_setparent_decide_v3(const void *ent,
                                           const void *cur_parent,
                                           const void *new_parent,
@@ -1427,34 +1400,18 @@ SJ_SRV_API int sj_srv_setparent_decide_v3(const void *ent,
                                           int has_children,
                                           int same_spawn_tick)
 {
-  if (!ent || cur_parent == new_parent)
-    return 0; /* Exact no-op (zero Lua possible). */
-  if (ent == new_parent)
-    return -1; /* Cycle -> bail cleanly to stock. */
-  if (is_retired != 0u)
-    return -1; /* mRetired != 0 still runs SetPlatform / OnParentChanged -> bail. */
-  if (has_platform || has_platform_children)
-    return -1; /* SetPlatform(NULL) / UpdateEntityPosition platform children -> Lua. */
-  if (in_spatial_hash == 0u)
-    return 1; /* Not in SpatialHash (incl. all pre-flush entities): TrySleepEntity & UpdateEntityPosition return immediately. */
-  if (has_children)
-    return -1; /* Subtree recursion in UpdateEntityPosition / TrySleepEntity -> bail. */
-  if (!em_sleep_on)
-    return 1; /* em->sleep_enabled == 0 & no children/platform children -> zero Lua. */
-  if (can_sleep == 0u && is_sleeping == 0u && !same_spawn_tick)
-    return 1; /* SleepPred -> SetSleeping(0) early-returns (is_sleeping==0 && spawn_tick!=current_tick). */
-  return -1;
+  return sj_common_setparent_decide_v3(ent, cur_parent, new_parent, is_retired,
+                                       has_platform, has_platform_children,
+                                       in_spatial_hash, em_sleep_on, can_sleep,
+                                       is_sleeping, has_children, same_spawn_tick);
 }
 
 SJ_SRV_API int sj_srv_createent_precheck(int has_ents_tab, int ents_has_mt,
                                          uint32_t next_guid, int can_setint,
                                          int has_mt_ref, int has_str_entity)
 {
-  if (!has_ents_tab || ents_has_mt || !has_mt_ref || !has_str_entity)
-    return 0;
-  if (next_guid > (uint32_t)INT32_MAX || !can_setint)
-    return 0;
-  return 1;
+  return sj_common_createent_precheck(has_ents_tab, ents_has_mt, next_guid,
+                                      can_setint, has_mt_ref, has_str_entity);
 }
 
 static int32_t sj_srv_dir_snd_set_param_r27(void *proxy, const char *name_str,
@@ -1639,14 +1596,12 @@ static int32_t sj_srv_dir_ent_can_predict_w6(void *proxy)
 /* --- Opt 24 (Opt 74E-1): Wave 7 SJ_DRET_NUM2 Map Direct-Bridge Leaves (+2 -> 245 total) --- */
 SJ_SRV_API void sj_srv_map_tile_coords_pack(float rx, float rz, double out[2])
 {
-  out[0] = (double)rx;
-  out[1] = (double)rz;
+  sj_common_map_tile_coords_pack(rx, rz, out);
 }
 
 SJ_SRV_API void sj_srv_map_tile_xy_pack(int32_t tx, int32_t ty, double out[2])
 {
-  out[0] = (double)tx;
-  out[1] = (double)ty;
+  sj_common_map_tile_xy_pack(tx, ty, out);
 }
 
 #ifdef STARVEJIT_HAS_R32_BRIDGE_HELPERS
@@ -1683,8 +1638,7 @@ static int32_t sj_srv_dir_map_get_tile_xy_w7(void *proxy, double x,
 /* --- Opt 32 (Wave 12): +6 Direct-Bridge Leaves (245 -> 251 total) --- */
 SJ_SRV_API void sj_srv_map_size_pack(int32_t w, int32_t h, double out[2])
 {
-  out[0] = (double)w;
-  out[1] = (double)h;
+  sj_common_map_tile_xy_pack(w, h, out);
 }
 
 static double sj_srv_dir_sim_get_realtime_w8(void *proxy)

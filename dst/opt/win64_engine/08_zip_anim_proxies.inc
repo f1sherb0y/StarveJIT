@@ -4,47 +4,22 @@
 
 static inline uint16_t sj_rd16le(const uint8_t *p)
 {
-  return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+  return sj_common_rd_le16(p);
 }
 
 static inline uint32_t sj_rd32le(const uint8_t *p)
 {
-  return (uint32_t)p[0] |
-         ((uint32_t)p[1] << 8) |
-         ((uint32_t)p[2] << 16) |
-         ((uint32_t)p[3] << 24);
+  return sj_common_rd_le32(p);
 }
 
 static uint32_t sj_zip_path_hash(const char *s, size_t len)
 {
-  uint32_t h = 2166136261U;
-  size_t i;
-  for (i = 0; i < len; i++) {
-    uint8_t c = (uint8_t)s[i];
-    if (c == '\\') c = '/';
-    if (c >= 'A' && c <= 'Z') c = (uint8_t)(c + 32);
-    h ^= c;
-    h *= 16777619U;
-  }
-  return h ? h : 1U;
+  return sj_common_zip_path_hash_norm(s, len);
 }
 
 static int sj_zip_path_eq(const char *a, size_t alen, const char *b, size_t blen)
 {
-  size_t i;
-  if (alen != blen)
-    return 0;
-  for (i = 0; i < alen; i++) {
-    uint8_t ca = (uint8_t)a[i];
-    uint8_t cb = (uint8_t)b[i];
-    if (ca == '\\') ca = '/';
-    if (cb == '\\') cb = '/';
-    if (ca >= 'A' && ca <= 'Z') ca = (uint8_t)(ca + 32);
-    if (cb >= 'A' && cb <= 'Z') cb = (uint8_t)(cb + 32);
-    if (ca != cb)
-      return 0;
-  }
-  return 1;
+  return sj_common_zip_path_eq_norm(a, alen, b, blen);
 }
 
 SJ_SRV_API void sj_srv_zip_free(SjWinZipIndex *idx)
@@ -178,22 +153,11 @@ SJ_SRV_API int sj_srv_zip_get_data_slice(const SjWinZipIndex *idx,
                                          const uint8_t **out_ptr,
                                          uint32_t *out_comp_size)
 {
-  size_t lh, data_off;
-  uint16_t nlen, elen;
-
-  if (!idx || !idx->base || !ent || !out_ptr || !out_comp_size)
+  if (!idx || !ent)
     return 0;
-  lh = ent->local_hdr_off;
-  if (lh + 30 > idx->size || sj_rd32le(idx->base + lh) != 0x04034b50U)
-    return 0;
-  nlen = sj_rd16le(idx->base + lh + 26);
-  elen = sj_rd16le(idx->base + lh + 28);
-  data_off = lh + 30 + nlen + elen;
-  if (data_off + ent->comp_size > idx->size)
-    return 0;
-  *out_ptr = idx->base + data_off;
-  *out_comp_size = ent->comp_size;
-  return 1;
+  return sj_common_zip_resolve_lfh_slice(idx->base, idx->size,
+                                         ent->local_hdr_off, ent->comp_size,
+                                         out_ptr, out_comp_size);
 }
 
 /* Built-in DST zlib 1.2.3 function pointers (verified in Opt 11 init). */
@@ -686,35 +650,13 @@ SJ_SRV_API int sj_srv_tagset_match_multi(const uint32_t *tags, uint32_t count,
                                          const uint32_t *query, size_t nq,
                                          int require_all)
 {
-  size_t i;
-  if (!query || nq == 0 || !tags || count == 0)
-    return 0;
-  if (require_all) {
-    for (i = 0; i < nq; i++) {
-      if (!sj_srv_tagset_has_tag(tags, count, query[i]))
-        return 0;
-    }
-    return 1;
-  }
-  for (i = 0; i < nq; i++) {
-    if (sj_srv_tagset_has_tag(tags, count, query[i]))
-      return 1;
-  }
-  return 0;
+  return sj_common_tagset_match_multi_bsearch(tags, count, query, nq, require_all);
 }
 
 /* Pathfinder::IsClear flag hash table (verified @ 0x06c271..0x06c325) */
 SJ_SRV_API int sj_srv_pf_apply_flag_hash(uint8_t flags[6], uint32_t hash, uint8_t val)
 {
-  switch (hash) {
-    case 0x2583a46fu: flags[0] = val; return 1; /* ignorecreep  -> [rdi+0] */
-    case 0x6080a217u: flags[1] = val; return 1; /* ignorewalls  -> [rdi+1] */
-    case 0xdb2e7e95u: flags[2] = val; return 1; /* allowocean   -> [rdi+2] */
-    case 0x9390a778u: flags[3] = val; return 1; /* flags[3]     -> [rdi+3] */
-    case 0x173fbd9du: flags[4] = val; return 1; /* ignoreland   -> [rdi+4] */
-    case 0x5784f61fu: flags[5] = val; return 1; /* flags[5]     -> [rdi+5] */
-    default: return 0;
-  }
+  return sj_common_pf_apply_flag_hash(flags, hash, val);
 }
 
 typedef int (*srv_proxy_mfn_t)(void *proxy, lua_State *L);
@@ -730,12 +672,7 @@ static srv_proxy_mfn_t g_srv_orig_map_txy        = NULL;
 /* Opt 13 v2 (R30B Opt 73E): Trailing-nil trim length kernel for toarrayornil (0x11cda0). */
 SJ_SRV_API int sj_srv_toarrayornil_trim_len(const uint8_t *is_nil_flags, int top)
 {
-  int n = top;
-  if (!is_nil_flags || n <= 0)
-    return 0;
-  while (n > 0 && is_nil_flags[n - 1] != 0u)
-    n--;
-  return n;
+  return sj_common_toarrayornil_trim_len(is_nil_flags, top);
 }
 
 static int sj_srv_map_get_tcoords_hook(void *proxy, lua_State *L)
@@ -743,16 +680,11 @@ static int sj_srv_map_get_tcoords_hook(void *proxy, lua_State *L)
   /* Win64 MSVC sret ABI: (rcx=map, rdx=out_f2, r8=in_pos3) verified @ 0x06deb8! */
   typedef float *(*map_tcoords_fn)(void *map, float out2[2], const float pos[3]);
   TValue *base = L->base;
-  TValue *top  = L->top;
-  if ((top - base) >= 3 &&
-      tvisnumber(&base[0]) && tvisnumber(&base[1]) && tvisnumber(&base[2])) {
+  float pos[3];
+  if (sj_common_tv_extract_f32_3(base, L->top, pos)) {
     void *map = ((const SjComponentProxy *)proxy)->comp;
     if (map) {
-      float pos[3], out[2];
-      pos[0] = (float)numberVnum(&base[0]);
-      pos[1] = (float)numberVnum(&base[1]);
-      pos[2] = (float)numberVnum(&base[2]);
-      out[0] = 0.0f; out[1] = 0.0f;
+      float out[2] = { 0.0f, 0.0f };
       ((map_tcoords_fn)(g_srv_base + g_srv_rvas->direct.fn_map_get_tcoords))(map, out, pos);
       setnumV(&base[0], (double)out[0]);
       setnumV(&base[1], (double)out[1]);
@@ -767,16 +699,11 @@ static int sj_srv_map_get_txy_hook(void *proxy, lua_State *L)
 {
   typedef void (*map_txy_fn)(void *map, const float pos[3], int32_t *out_x, int32_t *out_y);
   TValue *base = L->base;
-  TValue *top  = L->top;
-  if ((top - base) >= 3 &&
-      tvisnumber(&base[0]) && tvisnumber(&base[1]) && tvisnumber(&base[2])) {
+  float pos[3];
+  if (sj_common_tv_extract_f32_3(base, L->top, pos)) {
     void *map = ((const SjComponentProxy *)proxy)->comp;
     if (map) {
-      float pos[3];
       int32_t tx = 0, ty = 0;
-      pos[0] = (float)numberVnum(&base[0]);
-      pos[1] = (float)numberVnum(&base[1]);
-      pos[2] = (float)numberVnum(&base[2]);
       ((map_txy_fn)(g_srv_base + g_srv_rvas->direct.fn_map_get_txy))(map, pos, &tx, &ty);
       setnumV(&base[0], (double)tx);
       setnumV(&base[1], (double)ty);
@@ -789,32 +716,7 @@ static int sj_srv_map_get_txy_hook(void *proxy, lua_State *L)
 
 static int sj_srv_toarrayornil_hook(lua_State *L)
 {
-  TValue *base = L->base;
-  int n = (int)(L->top - base);
-  while (n > 0 && tvisnil(&base[n - 1]))
-    n--;
-  if (n <= 0)
-    return 0;
-  lua_createtable(L, n, 0);
-  {
-    GCtab *res = tabV(L->top - 1);
-    base = L->base; /* reload after potential stack grow / GC */
-    if (res && res->asize > (uint32_t)n && !isblack(obj2gco(res))) {
-      TValue *arr = tvref(res->array);
-      int i;
-      for (i = 0; i < n; i++)
-        arr[i + 1].u64 = base[i].u64;
-      return 1;
-    }
-  }
-  {
-    int i;
-    for (i = 1; i <= n; i++) {
-      lua_pushvalue(L, i);
-      lua_rawseti(L, -2, i);
-    }
-    return 1;
-  }
+  return sj_common_toarrayornil_fast(L, 1);
 }
 
 static int sj_srv_ent_has_multitag_fast(void *proxy, lua_State *L,

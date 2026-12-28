@@ -260,12 +260,7 @@ static int install_opt_profile_cpp(void)
 /* Opt 73E unit-testable helper: trailing-nil trim length for toarrayornil (0x1c5460). */
 SJ_OPT_API int sj_toarrayornil_trim_len_r30(const uint8_t *is_nil_flags, int top)
 {
-  int n = top;
-  if (!is_nil_flags || n <= 0)
-    return 0;
-  while (n > 0 && is_nil_flags[n - 1] != 0u)
-    n--;
-  return n;
+  return sj_common_toarrayornil_trim_len(is_nil_flags, top);
 }
 #endif
 

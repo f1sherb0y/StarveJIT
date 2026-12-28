@@ -38,8 +38,8 @@ SJ_OPT_API int sj_entity_sleep_skip_decide(int stock_ok, int has_any_field,
                                            int has_sleep_listener,
                                            int comps_no_sleep)
 {
-  return (stock_ok && has_any_field == 0 &&
-          has_sleep_listener == 0 && comps_no_sleep == 1) ? 1 : 0;
+  return sj_common_entity_sleep_skip_decide(stock_ok, has_any_field,
+                                            has_sleep_listener, comps_no_sleep);
 }
 #endif
 
@@ -47,8 +47,8 @@ SJ_OPT_API int sj_wake_skip_clear_pending_decide(int stock_ok, int mt_no_newinde
                                                  int has_any_field, int has_ev,
                                                  int comps_no_wake)
 {
-  return (stock_ok && mt_no_newindex && has_any_field == 0 &&
-          has_ev == 0 && comps_no_wake == 1) ? 1 : 0;
+  return sj_common_wake_skip_clear_pending_decide(stock_ok, mt_no_newindex,
+                                                  has_any_field, has_ev, comps_no_wake);
 }
 
 #if defined(STARVEJIT_OPT_UNIT_TEST) || defined(STARVEJIT_HAS_ENTITY_SKIP_PROBES)
@@ -756,8 +756,8 @@ static int sj_on_entity_sleep_intercept(void *ent)
 SJ_OPT_API int sj_entity_wake_skip_decide(int stock_ok, int has_any_field,
                                           int has_wake_listener, int comps_empty)
 {
-  return (stock_ok && has_any_field == 0 &&
-          has_wake_listener == 0 && comps_empty == 1) ? 1 : 0;
+  return sj_common_entity_wake_skip_decide(stock_ok, has_any_field,
+                                           has_wake_listener, comps_empty);
 }
 #endif
 
@@ -1413,10 +1413,7 @@ static void sj_netcomp_post_serialize_hook(void *rep)
             SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED),
             SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_TAGS_DIRTY),
             sj_ent_pending_flags(ent))) {
-      SJ_ABI_WR(uint8_t, ent, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
-      SJ_ABI_WR(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE, 0u);
-      SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED, 0u);
-      SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_READ_OFF, 0u);
+      sj_common_rm3_postser_finish_clean(ent, net, bs);
       return;
     }
     {
@@ -1443,7 +1440,7 @@ static void sj_netcomp_post_serialize_hook(void *rep)
     if (SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_TAGS_DIRTY) != 0u || sj_ent_pending_flags(ent) != 0u)
       ((ent_postser_fn)(g_opt_pie + DST_OFF_ENT_POST_SERIALIZE))(ent);
     else
-      SJ_ABI_WR(uint8_t, ent, SJ_ENT_OFF_NV_DIRTY_REARM, SJ_ENT_NV_REARM_CLEAN_VAL);
+      sj_common_rm3_rearm_entity_clean(ent);
     if (SJ_ABI_RD(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE) != 0u) {
       SJ_ABI_WR(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE, 0u);
       SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED, 0u);
@@ -1459,24 +1456,8 @@ static netcomp_ser_impl_fn g_orig_netcomp_serialize = NULL;
 static inline void sj_bs_write_aligned_zeros(uint8_t *bs, uint32_t nbytes)
 {
   typedef void (*bs_write_bits_fn)(void *bs, const uint8_t *in, uint32_t bits, uint8_t right_align);
-  static const uint8_t k_zeros[4] = { 0u, 0u, 0u, 0u };
-  uint32_t bits = (SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED) + 7u) & ~7u;
-  uint32_t alloc = SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_ALLOC);
-  uint8_t *data = (uint8_t *)sj_abi_rd_ptr(bs, SJ_RAK_BS_LIN_OFF_DATA);
-  uint32_t nbits = nbytes << 3;
-  SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED, bits);
-  if (data && bits + nbits <= alloc) {
-    uint8_t *dst = data + (bits >> 3);
-    dst[0] = 0u;
-    dst[1] = 0u;
-    if (nbytes == 4u) {
-      dst[2] = 0u;
-      dst[3] = 0u;
-    }
-    SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED, bits + nbits);
-  } else {
-    ((bs_write_bits_fn)(g_opt_pie + DST_OFF_BS_WRITE_BITS))(bs, k_zeros, nbits, 1u);
-  }
+  (void)sj_common_bs_write_aligned_zeros(
+      bs, nbytes, (bs_write_bits_fn)(g_opt_pie + DST_OFF_BS_WRITE_BITS));
 }
 
 static int sj_netcomp_serialize_hook(void *net_ptr, void *sp_ptr)

@@ -5,46 +5,7 @@
 SJ_OPT_API void *sj_search_entity_vec(uint8_t *const *begin,
                                       uint8_t *const *end, uint32_t guid)
 {
-  size_t lo, hi;
-  uint32_t lo_g, hi_g;
-  int interp_steps;
-
-  if (begin >= end) return NULL;
-  lo = 0;
-  hi = (size_t)(end - begin) - 1;
-  lo_g = SJ_ABI_RD(uint32_t, begin[lo], SJ_ENT_OFF_GUID);
-  if (guid <= lo_g) return (guid == lo_g) ? (void *)begin[lo] : NULL;
-  if (lo == hi) return NULL;
-  hi_g = SJ_ABI_RD(uint32_t, begin[hi], SJ_ENT_OFF_GUID);
-  if (guid >= hi_g) return (guid == hi_g) ? (void *)begin[hi] : NULL;
-
-  /* Safeguarded interpolation search: 1-2 probes for dense/monotonic GUIDs,
-     strictly O(log N) worst case via binary midpoint fallback. */
-  interp_steps = 3;
-  while (lo + 1 < hi) {
-    size_t mid;
-    if (interp_steps > 0 && hi_g > lo_g && (hi - lo) > 8) {
-      uint64_t span = (uint64_t)(hi - lo);
-      uint64_t off = ((uint64_t)(guid - lo_g) * span) / (uint64_t)(hi_g - lo_g);
-      mid = lo + (size_t)off;
-      if (mid <= lo) mid = lo + 1;
-      else if (mid >= hi) mid = hi - 1;
-      interp_steps--;
-    } else {
-      mid = lo + ((hi - lo) >> 1);
-    }
-    uint8_t *ent = begin[mid];
-    uint32_t g = SJ_ABI_RD(uint32_t, ent, SJ_ENT_OFF_GUID);
-    if (g == guid) return (void *)ent;
-    if (g < guid) {
-      lo = mid;
-      lo_g = g;
-    } else {
-      hi = mid;
-      hi_g = g;
-    }
-  }
-  return NULL;
+  return sj_common_search_entity_vec_guid(begin, end, guid);
 }
 
 /* Opt 39A: Main-thread lock-free slab allocator + 1-entry GUID MRU cache. */

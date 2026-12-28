@@ -7,72 +7,14 @@
 SJ_SRV_API float sj_srv_bt_damping_factor_cached(SjSrvBtDampCache *c,
                                                  float damp, float dt)
 {
-  uint32_t db = 0u, tb = 0u, idx;
-  float factor;
-  if (damp == 0.0f && isfinite(dt))
-    return 1.0f;
-  memcpy(&db, &damp, sizeof(db));
-  memcpy(&tb, &dt, sizeof(tb));
-  if (c) {
-    idx = (db ^ (tb * 2654435761u)) & (SJ_SRV_BT_DAMP_CACHE_SIZE - 1u);
-    if (c->slots[idx].valid &&
-        c->slots[idx].damp_bits == db &&
-        c->slots[idx].dt_bits == tb) {
-      return c->slots[idx].factor;
-    }
-    factor = powf(1.0f - damp, dt);
-    c->slots[idx].damp_bits = db;
-    c->slots[idx].dt_bits = tb;
-    c->slots[idx].factor = factor;
-    c->slots[idx].valid = 1u;
-    return factor;
-  }
-  return powf(1.0f - damp, dt);
+  return sj_common_bt_damping_factor_cached(c, damp, dt);
 }
 
-/* Opt 17-2: Zero-angular-velocity fast path for btRigidBody::predictIntegratedTransform
-   (MSVC x64 layout: worldTransform @ SJ_BT_BODY_WIN_OFF_WORLD_TRANSFORM,
-    linearVelocity @ SJ_BT_BODY_WIN_OFF_LINEAR_VELOCITY,
-    angularVelocity @ SJ_BT_BODY_WIN_OFF_ANGULAR_VELOCITY). */
+/* Opt 17-2: Zero-angular-velocity fast path for btRigidBody::predictIntegratedTransform */
 SJ_SRV_API int sj_srv_bt_predict_integrated_zero_angvel(const uint8_t *body,
                                                         float dt, uint8_t *out_tr)
 {
-  const float *ang_vel, *lin_vel, *row0, *row1, *row2, *orig;
-  float *orow0, *orow1, *orow2, *oorig;
-  uint32_t ax, ay, az;
-  float b00, b01, b02, b10, b11, b12, b20, b21, b22;
-  float ox, oy, oz, vx, vy, vz;
-  if (!body || !out_tr)
-    return 0;
-  ang_vel = SJ_ABI_CPTR(float, body, SJ_BT_BODY_WIN_OFF_ANGULAR_VELOCITY);
-  memcpy(&ax, &ang_vel[0], 4u);
-  memcpy(&ay, &ang_vel[1], 4u);
-  memcpy(&az, &ang_vel[2], 4u);
-  if (((ax | ay | az) & 0x7fffffffu) != 0u)
-    return 0;
-  /* Copy 3x3 basis rows first (safe even if out_tr aliases body + SJ_BT_BODY_WIN_OFF_WORLD_TRANSFORM). */
-  row0    = SJ_ABI_CPTR(float, body, SJ_BT_BODY_WIN_OFF_WORLD_TRANSFORM);
-  row1    = SJ_ABI_CPTR(float, body, SJ_WIN_BT_BODY_OFF_WORLD_ROW1);
-  row2    = SJ_ABI_CPTR(float, body, SJ_WIN_BT_BODY_OFF_WORLD_ROW2);
-  orig    = SJ_ABI_CPTR(float, body, SJ_WIN_BT_BODY_OFF_WORLD_ORIGIN);
-  lin_vel = SJ_ABI_CPTR(float, body, SJ_BT_BODY_WIN_OFF_LINEAR_VELOCITY);
-  memcpy(&b00, &row0[0], 4u); memcpy(&b01, &row0[1], 4u); memcpy(&b02, &row0[2], 4u);
-  memcpy(&b10, &row1[0], 4u); memcpy(&b11, &row1[1], 4u); memcpy(&b12, &row1[2], 4u);
-  memcpy(&b20, &row2[0], 4u); memcpy(&b21, &row2[1], 4u); memcpy(&b22, &row2[2], 4u);
-  memcpy(&ox,  &orig[0], 4u); memcpy(&oy,  &orig[1], 4u); memcpy(&oz,  &orig[2], 4u);
-  memcpy(&vx,  &lin_vel[0], 4u); memcpy(&vy, &lin_vel[1], 4u); memcpy(&vz, &lin_vel[2], 4u);
-  orow0 = SJ_ABI_PTR(float, out_tr, SJ_WIN_BT_TR_OFF_ROW0);
-  orow1 = SJ_ABI_PTR(float, out_tr, SJ_WIN_BT_TR_OFF_ROW1);
-  orow2 = SJ_ABI_PTR(float, out_tr, SJ_WIN_BT_TR_OFF_ROW2);
-  oorig = SJ_ABI_PTR(float, out_tr, SJ_WIN_BT_TR_OFF_ORIGIN);
-  orow0[0] = b00; orow0[1] = b01; orow0[2] = b02; ((uint32_t *)orow0)[3] = 0u;
-  orow1[0] = b10; orow1[1] = b11; orow1[2] = b12; ((uint32_t *)orow1)[3] = 0u;
-  orow2[0] = b20; orow2[1] = b21; orow2[2] = b22; ((uint32_t *)orow2)[3] = 0u;
-  oorig[0] = ox + vx * dt;
-  oorig[1] = oy + vy * dt;
-  oorig[2] = oz + vz * dt;
-  ((uint32_t *)oorig)[3] = 0u;
-  return 1;
+  return sj_common_bt_predict_integrated_zero_angvel(body, dt, out_tr);
 }
 
 /* Opt 17-4: O(N) path-compression + already-sorted check + counting sort
@@ -81,49 +23,7 @@ SJ_SRV_API int sj_srv_bt_uf_sort_islands_kernel(SjSrvBtUfElem *elems, int n,
                                                 int32_t *counts,
                                                 SjSrvBtUfElem *tmp)
 {
-  int i, sorted = 1, prev = 0;
-  int32_t acc;
-  if (!elems || n <= 0)
-    return 1;
-  for (i = 0; i < n; i++) {
-    int32_t x = i;
-    int32_t p = elems[x].m_id;
-    if (p < 0 || p >= n)
-      return 0;
-    while (p != x) {
-      int32_t gp = elems[p].m_id;
-      if (gp < 0 || gp >= n)
-        return 0;
-      elems[x].m_id = gp;
-      x = gp;
-      p = elems[x].m_id;
-      if (p < 0 || p >= n)
-        return 0;
-    }
-    elems[i].m_id = x;
-    if (i > 0 && x < prev)
-      sorted = 0;
-    prev = x;
-  }
-  if (sorted || n <= 1)
-    return 1;
-  if (!counts || !tmp)
-    return 0;
-  memset(counts, 0, (size_t)n * sizeof(int32_t));
-  for (i = 0; i < n; i++)
-    counts[elems[i].m_id]++;
-  acc = 0;
-  for (i = 0; i < n; i++) {
-    int32_t c = counts[i];
-    counts[i] = acc;
-    acc += c;
-  }
-  for (i = 0; i < n; i++) {
-    int32_t dst = counts[elems[i].m_id]++;
-    tmp[dst] = elems[i];
-  }
-  memcpy(elems, tmp, (size_t)n * sizeof(SjSrvBtUfElem));
-  return 1;
+  return sj_common_bt_uf_sort_islands_kernel(elems, n, counts, tmp);
 }
 
 typedef void (*srv_bt_apply_damp_fn)(void *body, float dt);
@@ -308,146 +208,24 @@ static int sj_srv_install_opt17_bt_step_fast(void)
 SJ_SRV_API int sj_srv_bt_integrate_body_zero_angvel(uint8_t *body, float dt,
                                                     int use_ccd)
 {
-  const float *ang_vel, *lin_vel;
-  float *w_orig, *i_orig;
-  uint32_t wx, wy, wz;
-  float nx, ny, nz;
-
-  /* Require non-static/non-kinematic (m_collisionFlags). */
-  if ((SJ_ABI_RD(uint32_t, body, SJ_BT_BODY_WIN_OFF_COLLISION_FLAGS) & 3u) != 0u)
-    return 0;
-
-  /* Require CCD inactive on this body (m_ccdMotionThreshold). */
-  if (use_ccd) {
-    float ccd = SJ_ABI_RD(float, body, SJ_BT_BODY_WIN_OFF_CCD_MOTION_THRESHOLD);
-    if ((ccd * ccd) != 0.0f)
-      return 0;
-  }
-
-  /* Check m_angularVelocity == (0, 0, 0) (both +0.0f and -0.0f). */
-  ang_vel = SJ_ABI_CPTR(float, body, SJ_BT_BODY_WIN_OFF_ANGULAR_VELOCITY);
-  memcpy(&wx, &ang_vel[0], 4);
-  memcpy(&wy, &ang_vel[1], 4);
-  memcpy(&wz, &ang_vel[2], 4);
-  if (((wx | wy | wz) & 0x7fffffffu) != 0u)
-    return 0;
-
-  /* Predicted origin: m_worldTransform.origin + m_linearVelocity * dt. */
-  w_orig  = SJ_ABI_PTR(float, body, SJ_WIN_BT_BODY_OFF_WORLD_ORIGIN);
-  lin_vel = SJ_ABI_CPTR(float, body, SJ_BT_BODY_WIN_OFF_LINEAR_VELOCITY);
-  nx = w_orig[0] + lin_vel[0] * dt;
-  ny = w_orig[1] + lin_vel[1] * dt;
-  nz = w_orig[2] + lin_vel[2] * dt;
-
-  /* Inlined proceedToTransform (for non-kinematic):
-     1. m_interpolationWorldTransform = newTransform
-     2. m_interpolationLinearVelocity = m_linearVelocity
-     3. m_interpolationAngularVelocity = m_angularVelocity
-     4. m_worldTransform.origin = newOrigin (basis unchanged -> skip updateInertiaTensor!) */
-  memcpy(SJ_ABI_PTR(uint8_t, body, SJ_BT_BODY_WIN_OFF_INTERP_WORLD_TRANSFORM),
-         SJ_ABI_CPTR(uint8_t, body, SJ_BT_BODY_WIN_OFF_WORLD_TRANSFORM), 48u);
-  i_orig = SJ_ABI_PTR(float, body, SJ_WIN_BT_BODY_OFF_INTERP_ORIGIN);
-  i_orig[0] = nx;
-  i_orig[1] = ny;
-  i_orig[2] = nz;
-  ((uint32_t *)i_orig)[3] = 0u;
-  memcpy(SJ_ABI_PTR(uint8_t, body, SJ_BT_BODY_WIN_OFF_INTERP_LIN_VEL), lin_vel, 16u);
-  memcpy(SJ_ABI_PTR(uint8_t, body, SJ_BT_BODY_WIN_OFF_INTERP_ANG_VEL), ang_vel, 16u);
-  w_orig[0] = nx;
-  w_orig[1] = ny;
-  w_orig[2] = nz;
-  ((uint32_t *)w_orig)[3] = 0u;
-  return 1;
+  return sj_common_bt_integrate_body_zero_angvel(body, dt, use_ccd);
 }
 
 SJ_SRV_API int sj_srv_bt_update_inertia_tensor_fast(uint8_t *body)
 {
-  const float *row0, *row1, *row2, *inv_loc;
-  float *itw;
-  uint32_t b00, b01, b02, b10, b11, b12, b20, b21, b22;
-  float ix, iy, iz;
-
-  row0 = SJ_ABI_CPTR(float, body, SJ_BT_BODY_WIN_OFF_WORLD_TRANSFORM);
-  row1 = SJ_ABI_CPTR(float, body, SJ_WIN_BT_BODY_OFF_WORLD_ROW1);
-  row2 = SJ_ABI_CPTR(float, body, SJ_WIN_BT_BODY_OFF_WORLD_ROW2);
-  memcpy(&b00, &row0[0], 4); memcpy(&b01, &row0[1], 4); memcpy(&b02, &row0[2], 4);
-  memcpy(&b10, &row1[0], 4); memcpy(&b11, &row1[1], 4); memcpy(&b12, &row1[2], 4);
-  memcpy(&b20, &row2[0], 4); memcpy(&b21, &row2[1], 4); memcpy(&b22, &row2[2], 4);
-
-  if (b00 != 0x3f800000u || b11 != 0x3f800000u || b22 != 0x3f800000u)
-    return 0;
-  if (((b01 | b02 | b10 | b12 | b20 | b21) & 0x7fffffffu) != 0u)
-    return 0;
-
-  inv_loc = SJ_ABI_CPTR(float, body, SJ_WIN_BT_BODY_OFF_INV_INERTIA_LOCAL);
-  ix = inv_loc[0];
-  iy = inv_loc[1];
-  iz = inv_loc[2];
-  if (!(fabsf(ix) <= FLT_MAX && fabsf(iy) <= FLT_MAX && fabsf(iz) <= FLT_MAX))
-    return 0;
-
-  /* m_invInertiaTensorWorld 3x4 row-major matrix (diagonal at [0], [5], [10]). */
-  itw = SJ_ABI_PTR(float, body, SJ_WIN_BT_BODY_OFF_INV_INERTIA_WORLD);
-  memset(itw, 0, 48u);
-  itw[0]  = ix;
-  itw[5]  = iy;
-  itw[10] = iz;
-  return 1;
+  return sj_common_bt_update_inertia_tensor_fast(body);
 }
 
 static inline void sj_srv_bt_set_act_state_inline(uint8_t *body, int32_t new_state)
 {
-  int32_t cur = SJ_ABI_RD(int32_t, body, SJ_BT_BODY_WIN_OFF_ACTIVATION_STATE);
-  if ((uint32_t)(cur - 4) > 1u)
-    SJ_ABI_WR(int32_t, body, SJ_BT_BODY_WIN_OFF_ACTIVATION_STATE, new_state);
+  sj_common_bt_set_act_state_inline(body, new_state);
 }
 
 SJ_SRV_API void sj_srv_bt_update_activation_body(uint8_t *body, float dt,
                                                  uint8_t disable_deact,
                                                  float deact_time)
 {
-  int32_t state = SJ_ABI_RD(int32_t, body, SJ_BT_BODY_WIN_OFF_ACTIVATION_STATE);
-
-  if (((uint32_t)(state - 2) & ~2u) != 0u) {
-    const float *lv = SJ_ABI_CPTR(float, body, SJ_BT_BODY_WIN_OFF_LINEAR_VELOCITY);
-    float lt = SJ_ABI_RD(float, body, SJ_BT_BODY_WIN_OFF_LIN_SLEEP_THRESH);
-    float lv2 = lv[0] * lv[0] + lv[1] * lv[1] + lv[2] * lv[2];
-    if (lt * lt > lv2) {
-      const float *av = SJ_ABI_CPTR(float, body, SJ_BT_BODY_WIN_OFF_ANGULAR_VELOCITY);
-      float at = SJ_ABI_RD(float, body, SJ_BT_BODY_WIN_OFF_ANG_SLEEP_THRESH);
-      float av2 = av[0] * av[0] + av[1] * av[1] + av[2] * av[2];
-      if (at * at > av2) {
-        *SJ_ABI_PTR(float, body, SJ_BT_BODY_WIN_OFF_DEACTIVATION_TIME) += dt;
-      } else {
-        SJ_ABI_WR(float, body, SJ_BT_BODY_WIN_OFF_DEACTIVATION_TIME, 0.0f);
-        sj_srv_bt_set_act_state_inline(body, 0);
-        state = SJ_ABI_RD(int32_t, body, SJ_BT_BODY_WIN_OFF_ACTIVATION_STATE);
-      }
-    } else {
-      SJ_ABI_WR(float, body, SJ_BT_BODY_WIN_OFF_DEACTIVATION_TIME, 0.0f);
-      sj_srv_bt_set_act_state_inline(body, 0);
-      state = SJ_ABI_RD(int32_t, body, SJ_BT_BODY_WIN_OFF_ACTIVATION_STATE);
-    }
-  }
-
-  if (state == 4)
-    return;
-
-  if (!disable_deact && !(deact_time == 0.0f)) {
-    if ((uint32_t)(state - 2) <= 1u ||
-        SJ_ABI_RD(float, body, SJ_BT_BODY_WIN_OFF_DEACTIVATION_TIME) > deact_time) {
-      if ((SJ_ABI_RD(uint32_t, body, SJ_BT_BODY_WIN_OFF_COLLISION_FLAGS) & 3u) != 0u) {
-        sj_srv_bt_set_act_state_inline(body, 2);
-      } else if (state == 1) {
-        sj_srv_bt_set_act_state_inline(body, 3);
-      } else if (SJ_ABI_RD(int32_t, body, SJ_BT_BODY_WIN_OFF_ACTIVATION_STATE) == 2) {
-        *SJ_ABI_PTR(int32_t, body, SJ_WIN_BT_BODY_OFF_COMPANION_ID) += 2;
-        memset(SJ_ABI_PTR(uint8_t, body, SJ_BT_BODY_WIN_OFF_LINEAR_VELOCITY), 0, 32u);
-      }
-      return;
-    }
-  }
-  sj_srv_bt_set_act_state_inline(body, 1);
+  sj_common_bt_update_activation_body(body, dt, disable_deact, deact_time);
 }
 
 typedef void (*srv_bt_integ_tr_fn)(void *world, float dt);
@@ -589,10 +367,7 @@ static int sj_srv_install_opt18_bt_integ_fast(void)
 #ifdef STARVEJIT_WIN64_SRV_UNIT_TEST
 SJ_SRV_API uint32_t sj_srv_phys_setshape_fix_flags(uint32_t cur_flags, float mass)
 {
-  uint32_t flags = cur_flags & ~1u;
-  if (mass == 0.0f)
-    flags |= 1u;
-  return flags;
+  return sj_common_phys_setshape_fix_flags(cur_flags, mass);
 }
 #endif
 
@@ -601,30 +376,8 @@ SJ_SRV_API void sj_srv_bt_compound_calc_inertia(const float local_aabb_min[3],
                                                 float margin, float mass,
                                                 float out_inertia[3])
 {
-  float hx = (local_aabb_max[0] - local_aabb_min[0]) * 0.5f + margin;
-  float hy = (local_aabb_max[1] - local_aabb_min[1]) * 0.5f + margin;
-  float hz = (local_aabb_max[2] - local_aabb_min[2]) * 0.5f + margin;
-  float cx = (local_aabb_max[0] + local_aabb_min[0]) * 0.5f;
-  float cy = (local_aabb_max[1] + local_aabb_min[1]) * 0.5f;
-  float cz = (local_aabb_max[2] + local_aabb_min[2]) * 0.5f;
-  float ax_min = cx - hx, ax_max = cx + hx;
-  float ay_min = cy - hy, ay_max = cy + hy;
-  float az_min = cz - hz, az_max = cz + hz;
-  float lx = (ax_max - ax_min) * 0.5f;
-  float ly = (ay_max - ay_min) * 0.5f;
-  float lz = (az_max - az_min) * 0.5f;
-  float m12 = mass / 12.0f;
-  float lx2, ly2, lz2;
-
-  lx = lx + lx;
-  ly = ly + ly;
-  lz = lz + lz;
-  lx2 = lx * lx;
-  ly2 = ly * ly;
-  lz2 = lz * lz;
-  out_inertia[0] = m12 * (ly2 + lz2);
-  out_inertia[1] = m12 * (lx2 + lz2);
-  out_inertia[2] = m12 * (lx2 + ly2);
+  sj_common_bt_compound_calc_inertia(local_aabb_min, local_aabb_max,
+                                     margin, mass, out_inertia);
 }
 
 typedef void (*srv_bt_comp_calc_iner_fn)(const void *shape, float mass, float *out_inertia);
@@ -766,35 +519,7 @@ static int sj_srv_install_opt19_phys_setshape_fast(void)
 SJ_SRV_API int sj_srv_bt_predict_unconstrained_body(uint8_t *body, float dt,
                                                     SjSrvBtDampCache *dc)
 {
-  const float *av;
-  float lin_damp, ang_damp;
-
-  if (!body || !dc)
-    return 0;
-  /* MSVC m_additionalDamping -> delegate to stock applyDamping. */
-  if (body[SJ_BT_BODY_WIN_OFF_ADDITIONAL_DAMPING] != 0u)
-    return 0;
-  if (!(dt >= 0.0f && dt < 1e30f))
-    return 0;
-  av = SJ_ABI_CPTR(float, body, SJ_BT_BODY_WIN_OFF_ANGULAR_VELOCITY);
-  if (av[0] != 0.0f || av[1] != 0.0f || av[2] != 0.0f)
-    return 0;
-
-  lin_damp = SJ_ABI_RD(float, body, SJ_BT_BODY_WIN_OFF_LINEAR_DAMPING);
-  ang_damp = SJ_ABI_RD(float, body, SJ_BT_BODY_WIN_OFF_ANGULAR_DAMPING);
-  if (!(lin_damp >= 0.0f && lin_damp <= 1.0f) ||
-      !(ang_damp >= 0.0f && ang_damp <= 1.0f))
-    return 0;
-
-  if (lin_damp != 0.0f) {
-    float f = sj_srv_bt_damping_factor_cached(dc, lin_damp, dt);
-    float *lv = SJ_ABI_PTR(float, body, SJ_BT_BODY_WIN_OFF_LINEAR_VELOCITY);
-    lv[0] *= f;
-    lv[1] *= f;
-    lv[2] *= f;
-  }
-  return sj_srv_bt_predict_integrated_zero_angvel(
-      body, dt, SJ_ABI_PTR(uint8_t, body, SJ_BT_BODY_WIN_OFF_INTERP_WORLD_TRANSFORM));
+  return sj_common_bt_predict_unconstrained_body(body, dt, dc);
 }
 
 /* Opt 25 (Opt 74B-1): Check whether every child in cEntity::mChildren is a
@@ -803,73 +528,14 @@ SJ_SRV_API int sj_srv_bt_predict_unconstrained_body(uint8_t *body, float dt,
    grandchildren, platform children, light/scene node, and platform_walk tag. */
 SJ_SRV_API int sj_srv_ent_children_all_classified(const uint8_t *ent)
 {
-  void *const *cbeg;
-  void *const *cend;
-  void *const *it;
-  if (!ent) return 0;
-  cbeg = *SJ_ABI_PTR(void *const *const, ent, SJ_ENT_WIN_OFF_CHILDREN_BEGIN);
-  cend = *SJ_ABI_PTR(void *const *const, ent, SJ_ENT_WIN_OFF_CHILDREN_END);
-  if (cbeg == cend) return 1;
-  if (!cbeg || cend < cbeg) return 0;
-  for (it = cbeg; it < cend; it++) {
-    const uint8_t *ch = (const uint8_t *)(*it);
-    const SjMsvcTagSet *ts;
-    if (!ch || ch[SJ_ENT_WIN_OFF_RETIRED] != 0u)
-      return 0;
-    if (SJ_ABI_RD(const void *, ch, SJ_ENT_WIN_OFF_TRANSFORM_COMP) != NULL)
-      return 0;
-    if (SJ_ABI_RD(const void *, ch, SJ_ENT_WIN_OFF_CHILDREN_BEGIN) !=
-        SJ_ABI_RD(const void *, ch, SJ_ENT_WIN_OFF_CHILDREN_END))
-      return 0;
-    if (SJ_ABI_RD(const void *, ch, SJ_ENT_WIN_OFF_PLATFORM_CHILDREN_BEGIN) !=
-        SJ_ABI_RD(const void *, ch, SJ_ENT_WIN_OFF_PLATFORM_CHILDREN_END))
-      return 0;
-    if (SJ_ABI_RD(const void *, ch, SJ_WIN_ENT_OFF_LIGHT_OR_MAP_NODE) != NULL)
-      return 0;
-    ts = SJ_ABI_CPTR(SjMsvcTagSet, ch, SJ_ENT_WIN_OFF_TAGSET);
-    if (ts->count > 0u) {
-      if (!ts->data || sj_srv_tagset_has_tag(ts->data, ts->count, SRV_TAG_HASH_PLATFORM_WALK))
-        return 0;
-    }
-  }
-  return 1;
+  return sj_common_ent_children_all_classified(ent);
 }
 
 SJ_SRV_API int sj_srv_em_update_pos_can_fast(const uint8_t *ent,
                                              uint8_t em_wake_enabled,
                                              float dx, float dy, float dz)
 {
-  const SjMsvcTagSet *ts;
-  if (!ent)
-    return 0;
-  if (SJ_ABI_RD(const void *, ent, SJ_ENT_WIN_OFF_PLATFORM_CHILDREN_BEGIN) !=
-      SJ_ABI_RD(const void *, ent, SJ_ENT_WIN_OFF_PLATFORM_CHILDREN_END))
-    return 0;
-  if (SJ_ABI_RD(const void *, ent, SJ_ENT_WIN_OFF_CHILDREN_BEGIN) !=
-      SJ_ABI_RD(const void *, ent, SJ_ENT_WIN_OFF_CHILDREN_END) &&
-      !sj_srv_ent_children_all_classified(ent))
-    return 0;
-  if (SJ_ABI_RD(const void *, ent, SJ_WIN_ENT_OFF_LIGHT_OR_MAP_NODE) != NULL &&
-      ent[SJ_ENT_WIN_OFF_SLEEPING] == 0u)
-    return 0;
-  if (em_wake_enabled != 0u) {
-    float dist_sq = dx * dx + dy * dy + dz * dz;
-    if (!(dist_sq <= 1.0f))
-      return 0;
-  }
-#if SJ_DST_CONTRACT_EM_DEFERRED_POS_SLEEP
-  else {
-    float dist_sq = dx * dx + dy * dy + dz * dz;
-    if (!(dist_sq <= 16000000000.0f))
-      return 0;
-  }
-#endif
-  ts = SJ_ABI_CPTR(SjMsvcTagSet, ent, SJ_ENT_WIN_OFF_TAGSET);
-  if (ts->count > 0u) {
-    if (!ts->data || sj_srv_tagset_has_tag(ts->data, ts->count, SRV_TAG_HASH_PLATFORM_WALK))
-      return 0;
-  }
-  return 1;
+  return sj_common_em_update_pos_can_fast(ent, em_wake_enabled, dx, dy, dz, 1);
 }
 
 SJ_SRV_API int sj_srv_bt_dbvt_aabb_overlap_sse2(const float a_min[4],
@@ -877,21 +543,12 @@ SJ_SRV_API int sj_srv_bt_dbvt_aabb_overlap_sse2(const float a_min[4],
                                                 const float b_min[4],
                                                 const float b_max[4])
 {
-  __m128 amin = _mm_loadu_ps(a_min);
-  __m128 amax = _mm_loadu_ps(a_max);
-  __m128 bmin = _mm_loadu_ps(b_min);
-  __m128 bmax = _mm_loadu_ps(b_max);
-  __m128 sep = _mm_or_ps(_mm_cmpnge_ps(amax, bmin),
-                         _mm_cmpnge_ps(bmax, amin));
-  return (_mm_movemask_ps(sep) & 0x7) == 0 ? 1 : 0;
+  return sj_common_bt_dbvt_aabb_overlap_sse2(a_min, a_max, b_min, b_max);
 }
 
 SJ_SRV_API int32_t sj_srv_bt_dbvt_next_idx(int32_t idx, int32_t cnt)
 {
-  if (cnt <= 0)
-    return 0;
-  idx++;
-  return (idx >= cnt) ? 0 : idx;
+  return sj_common_bt_dbvt_next_idx(idx, cnt);
 }
 
 typedef void (*srv_bt_pred_uncon_fn)(void *world, float dt);
@@ -1213,8 +870,7 @@ static int sj_srv_install_opt20_bt_phys_w5(void)
 SJ_SRV_API int sj_srv_phys_mask_pair_matches(int16_t g0, int16_t m0,
                                              int16_t g1, int16_t m1)
 {
-  return ((((uint16_t)g0 & (uint16_t)m1) != 0u) &&
-          (((uint16_t)g1 & (uint16_t)m0) != 0u)) ? 1 : 0;
+  return sj_common_phys_mask_pair_matches(g0, m0, g1, m1);
 }
 
 SJ_SRV_API int sj_srv_phys_mask_inplace_plan(int16_t old_grp, int16_t old_msk,
@@ -1222,17 +878,11 @@ SJ_SRV_API int sj_srv_phys_mask_inplace_plan(int16_t old_grp, int16_t old_msk,
                                              int *out_bits_cleared,
                                              int *out_bits_added)
 {
-  uint16_t og = (uint16_t)old_grp, om = (uint16_t)old_msk;
-  uint16_t ng = (uint16_t)new_grp, nm = (uint16_t)new_msk;
-  int cleared = (((og & (uint16_t)~ng) != 0u) || ((om & (uint16_t)~nm) != 0u)) ? 1 : 0;
-  int added   = (((ng & (uint16_t)~og) != 0u) || ((nm & (uint16_t)~om) != 0u)) ? 1 : 0;
-  if (out_bits_cleared) *out_bits_cleared = cleared;
-  if (out_bits_added)   *out_bits_added = added;
-  return (cleared || added) ? 1 : 0;
+  return sj_common_phys_mask_inplace_plan(old_grp, old_msk, new_grp, new_msk,
+                                          out_bits_cleared, out_bits_added);
 }
 
-/* Stack-based SSE2 btDbvt::collideTV matching 0x3905d0..0x390839 (btDbvtNode:
-   +0x00=min[4], +0x10=max[4], +0x28=childs[0]/data, +0x30=childs[1]). */
+/* Stack-based SSE2 btDbvt::collideTV matching 0x3905d0..0x390839. */
 SJ_SRV_API int sj_srv_bt_dbvt_collide_tv_sse2(const uint8_t *root,
                                               const uint8_t *self_proxy,
                                               const uint8_t *self_leaf,
@@ -1243,58 +893,10 @@ SJ_SRV_API int sj_srv_bt_dbvt_collide_tv_sse2(const uint8_t *root,
                                               void **out_other_proxies,
                                               int max_out)
 {
-  const uint8_t *stack[256];
-  int sp = 0;
-  int cnt = 0;
-  uint16_t s_grp, s_msk;
-  int32_t self_uid;
-  __m128 qmin, qmax;
-
-  if (!root || !self_proxy || !q_min || !q_max)
-    return 0;
-
-  s_grp = SJ_ABI_RD(uint16_t, self_proxy, SJ_BT_PROXY_WIN_OFF_COLLISION_FILTER_GROUP);
-  s_msk = SJ_ABI_RD(uint16_t, self_proxy, SJ_BT_PROXY_WIN_OFF_COLLISION_FILTER_MASK);
-  self_uid = SJ_ABI_RD(int32_t, self_proxy, SJ_WIN_BT_PROXY_OFF_UID);
-  qmin = _mm_loadu_ps(q_min);
-  qmax = _mm_loadu_ps(q_max);
-
-  stack[sp++] = root;
-  while (sp > 0) {
-    const uint8_t *nd = stack[--sp];
-    __m128 nmin = _mm_loadu_ps(SJ_ABI_CPTR(float, nd, SJ_WIN_BT_DBVT_NODE_OFF_VOLUME_MIN));
-    __m128 nmax = _mm_loadu_ps(SJ_ABI_CPTR(float, nd, SJ_WIN_BT_DBVT_NODE_OFF_VOLUME_MAX));
-    __m128 sep = _mm_or_ps(_mm_cmpnge_ps(qmax, nmin),
-                           _mm_cmpnge_ps(nmax, qmin));
-    if ((_mm_movemask_ps(sep) & 0x7) != 0)
-      continue;
-
-    if (SJ_ABI_RD(const void *, nd, SJ_WIN_BT_DBVT_NODE_OFF_CHILD1) != NULL) {
-      if (sp + 2 > 256)
-        return -1;
-      stack[sp++] = SJ_ABI_RD(const uint8_t *, nd, SJ_WIN_BT_DBVT_NODE_OFF_CHILD0);
-      stack[sp++] = SJ_ABI_RD(const uint8_t *, nd, SJ_WIN_BT_DBVT_NODE_OFF_CHILD1);
-    } else if (nd != self_leaf) {
-      uint8_t *other = *SJ_ABI_PTR(uint8_t *const, nd, SJ_WIN_BT_DBVT_NODE_OFF_CHILD0);
-      if (!other || other == self_proxy)
-        continue;
-      {
-        int32_t other_uid = SJ_ABI_RD(int32_t, other, SJ_WIN_BT_PROXY_OFF_UID);
-        if (other_uid > prev_gid && self_uid <= other_uid)
-          continue;
-      }
-      if (check_filter) {
-        uint16_t o_grp = SJ_ABI_RD(uint16_t, other, SJ_BT_PROXY_WIN_OFF_COLLISION_FILTER_GROUP);
-        uint16_t o_msk = SJ_ABI_RD(uint16_t, other, SJ_BT_PROXY_WIN_OFF_COLLISION_FILTER_MASK);
-        if ((s_grp & o_msk) == 0u || (o_grp & s_msk) == 0u)
-          continue;
-      }
-      if (cnt >= max_out)
-        return -1;
-      out_other_proxies[cnt++] = other;
-    }
-  }
-  return cnt;
+  return sj_common_bt_dbvt_collide_tv_sse2(root, self_proxy, self_leaf,
+                                           q_min, q_max, prev_gid,
+                                           check_filter, out_other_proxies,
+                                           max_out);
 }
 
 typedef void *(*sj_srv_add_pair_fn)(void *pc, void *p0, void *p1);
@@ -1486,7 +1088,7 @@ static int sj_srv_phys_update_proxy_inplace(uint8_t *comp, uint8_t *body,
       int t;
       /* MSVC vtable slot 1 (+0x08) = btHashedOverlappingPairCache::addOverlappingPair */
       sj_srv_add_pair_fn add_fn =
-          (sj_srv_add_pair_fn)(*(void *const *const *)pc)[0x08 / sizeof(void *)];
+          (sj_srv_add_pair_fn)(*(void *const *const *)pc)[SJ_BT_PCACHE_VSLOT_ADD_PAIR];
       roots[0] = SJ_ABI_RD(const uint8_t *, bp, SJ_WIN_BT_DBVT_BP_OFF_SET0_ROOT);
       roots[1] = SJ_ABI_RD(const uint8_t *, bp, SJ_WIN_BT_DBVT_BP_OFF_SET1_ROOT);
       for (t = t_start; t < 2; t++) {
@@ -1655,60 +1257,7 @@ SJ_SRV_API int sj_srv_bt_sync_motion_can_skip_pos(float px, float py, float pz,
 SJ_SRV_API int sj_srv_bt_transform_translate_only(uint8_t *tr, const float pos[3],
                                                   float out_old_wpos[3])
 {
-  float px, py, pz;
-  float *lmat, *imat, *wmat, *iwmat;
-  uint16_t flags;
-  float ix, iy, iz;
-
-  if (!tr || !pos || !out_old_wpos)
-    return 0;
-  px = pos[0]; py = pos[1]; pz = pos[2];
-  if (!isfinite(px) || !isfinite(py) || !isfinite(pz))
-    return 0;
-
-  lmat  = SJ_ABI_PTR(float, tr, SJ_TR_WIN_OFF_LOCAL_MAT);
-  imat  = SJ_ABI_PTR(float, tr, SJ_TR_WIN_OFF_LOCAL_INV_MAT);
-  wmat  = SJ_ABI_PTR(float, tr, SJ_TR_WIN_OFF_WORLD_MAT);
-  iwmat = SJ_ABI_PTR(float, tr, SJ_TR_WIN_OFF_WORLD_INV_MAT);
-
-  if (lmat[12] != 0.0f || lmat[13] != 0.0f || lmat[14] != 0.0f || lmat[15] != 1.0f ||
-      imat[12] != 0.0f || imat[13] != 0.0f || imat[14] != 0.0f || imat[15] != 1.0f)
-    return 0;
-
-  /* Exact match to cTransformComponent::SetPosition_inner. */
-  flags = SJ_ABI_RD(uint16_t, tr, SJ_TR_WIN_OFF_DIRTY_REP_FLAGS);
-  if (px != SJ_ABI_RD(float, tr, SJ_TR_WIN_OFF_LOCAL_POS_X)) flags |= 0x02u;
-  if (py != SJ_ABI_RD(float, tr, SJ_TR_WIN_OFF_LOCAL_POS_Y)) flags |= 0x04u;
-  if (pz != SJ_ABI_RD(float, tr, SJ_TR_WIN_OFF_LOCAL_POS_Z)) flags |= 0x08u;
-  if ((flags & 0x0eu) != 0u) flags |= 0x01u;
-  SJ_ABI_WR(uint16_t, tr, SJ_TR_WIN_OFF_DIRTY_REP_FLAGS, flags);
-
-  out_old_wpos[0] = SJ_ABI_RD(float, tr, SJ_WIN_TR_OFF_WORLD_POS_X);
-  out_old_wpos[1] = SJ_ABI_RD(float, tr, SJ_WIN_TR_OFF_WORLD_POS_Y);
-  out_old_wpos[2] = SJ_ABI_RD(float, tr, SJ_WIN_TR_OFF_WORLD_POS_Z);
-
-  SJ_ABI_WR(float, tr, SJ_TR_WIN_OFF_LOCAL_POS_X, px);
-  SJ_ABI_WR(float, tr, SJ_TR_WIN_OFF_LOCAL_POS_Y, py);
-  SJ_ABI_WR(float, tr, SJ_TR_WIN_OFF_LOCAL_POS_Z, pz);
-  SJ_ABI_WR(float, tr, SJ_WIN_TR_OFF_WORLD_POS_X, px);
-  SJ_ABI_WR(float, tr, SJ_WIN_TR_OFF_WORLD_POS_Y, py);
-  SJ_ABI_WR(float, tr, SJ_WIN_TR_OFF_WORLD_POS_Z, pz);
-
-  /* Row-major M_local: translation stored at [3, 7, 11]. */
-  lmat[3]  = px;
-  lmat[7]  = py;
-  lmat[11] = pz;
-  memcpy(wmat, lmat, 64u);
-
-  /* M_inv_local: -A^-1 * pos stored at [3, 7, 11], copied to M_inv_world. */
-  ix = -(imat[0] * px + imat[1] * py + imat[2]  * pz);
-  iy = -(imat[4] * px + imat[5] * py + imat[6]  * pz);
-  iz = -(imat[8] * px + imat[9] * py + imat[10] * pz);
-  imat[3]  = ix;
-  imat[7]  = iy;
-  imat[11] = iz;
-  memcpy(iwmat, imat, 64u);
-  return 1;
+  return sj_common_bt_transform_translate_only(tr, pos, out_old_wpos);
 }
 
 static inline void sj_srv_bt_sync_setpos_fast(uint8_t *tr, uint8_t *ent,
@@ -1887,25 +1436,10 @@ SJ_SRV_API int sj_srv_rm3_vismask_plan(uint64_t new_mask, uint64_t changed_bits,
                                        int *out_removes, int *out_inserts,
                                        int *out_skipped_empty)
 {
-  uint64_t rem = changed_bits;
-  int removes = 0, inserts = 0, skipped = 0;
-  while (rem != 0ULL) {
-    int b = __builtin_ctzll(rem);
-    uint64_t bit = 1ULL << b;
-    rem &= rem - 1ULL;
-    if ((new_mask & bit) != 0ULL) {
-      if (slot_sizes && slot_sizes[b] == 0u)
-        skipped++;
-      else
-        removes++;
-    } else {
-      inserts++;
-    }
-  }
-  if (out_removes)       *out_removes = removes;
-  if (out_inserts)       *out_inserts = inserts;
-  if (out_skipped_empty) *out_skipped_empty = skipped;
-  return removes + inserts;
+  return sj_common_rm3_vismask_plan_ex(new_mask, changed_bits, slot_sizes,
+                                       NULL, out_removes,
+                                       NULL, out_inserts,
+                                       out_skipped_empty);
 }
 
 typedef void (*srv_rm3_set_vismask_fn)(void *rm_ptr, void *replica,

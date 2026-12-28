@@ -921,7 +921,8 @@ SJ_OPT_API int sj_empu_should_defer_add_awake_r30(int in_flush_phase_a,
                                                   int phase_b_batch_ok,
                                                   uint8_t ent_flushed_1aa)
 {
-  return (in_flush_phase_a != 0 && phase_b_batch_ok != 0 && ent_flushed_1aa == 0u) ? 1 : 0;
+  return sj_common_empu_should_defer_add_awake(in_flush_phase_a, phase_b_batch_ok,
+                                               ent_flushed_1aa);
 }
 
 static void sj_comp_add_to_awake_hook(void *mgr, void *comp_ptr)
@@ -1005,127 +1006,8 @@ SJ_OPT_API size_t sj_phase_d_compact_sorted_ptrs(
     const void *(*get_ent)(const void *elem),
     void **out_removed, size_t *io_rem_cnt)
 {
-  uint32_t first_guid;
-  size_t lo, hi, r, w, j;
-
-  if (n == 0 || k == 0)
-    return n;
-
-  first_guid = SJ_ABI_RD(uint32_t, rem_sorted[0], SJ_ENT_OFF_GUID);
-  lo = 0;
-  hi = n;
-  while (lo < hi) {
-    size_t mid = lo + ((hi - lo) >> 1);
-    const void *e = get_ent(arr[mid]);
-    if (SJ_ABI_RD(uint32_t, e, SJ_ENT_OFF_GUID) < first_guid)
-      lo = mid + 1u;
-    else
-      hi = mid;
-  }
-  if (lo >= n)
-    return n;
-
-  if (k * 32u < (n - lo)) {
-    w = lo;
-    r = lo;
-    j = 0;
-    while (j < k && r < n) {
-      uint32_t tg = SJ_ABI_RD(uint32_t, rem_sorted[j], SJ_ENT_OFF_GUID);
-      size_t s_lo = r, s_hi = n;
-      while (s_lo < s_hi) {
-        size_t mid = s_lo + ((s_hi - s_lo) >> 1);
-        const void *e = get_ent(arr[mid]);
-        if (SJ_ABI_RD(uint32_t, e, SJ_ENT_OFF_GUID) < tg)
-          s_lo = mid + 1u;
-        else
-          s_hi = mid;
-      }
-      if (s_lo > r) {
-        size_t keep = s_lo - r;
-        if (w != r)
-          memmove(arr + w, arr + r, keep * sizeof(void *));
-        w += keep;
-        r = s_lo;
-      }
-      if (r >= n)
-        break;
-      {
-        size_t j_end = j + 1u;
-        while (j_end < k &&
-               SJ_ABI_RD(uint32_t, rem_sorted[j_end], SJ_ENT_OFF_GUID) == tg)
-          j_end++;
-        while (r < n) {
-          const void *e = get_ent(arr[r]);
-          uint32_t g = SJ_ABI_RD(uint32_t, e, SJ_ENT_OFF_GUID);
-          size_t jj;
-          int matched = 0;
-          if (g != tg)
-            break;
-          for (jj = j; jj < j_end; jj++) {
-            if (rem_sorted[jj] == e) {
-              matched = 1;
-              break;
-            }
-          }
-          if (matched) {
-            if (out_removed && io_rem_cnt)
-              out_removed[(*io_rem_cnt)++] = arr[r];
-          } else {
-            if (w != r)
-              arr[w] = arr[r];
-            w++;
-          }
-          r++;
-        }
-        j = j_end;
-      }
-    }
-    if (r < n) {
-      size_t tail = n - r;
-      if (w != r)
-        memmove(arr + w, arr + r, tail * sizeof(void *));
-      w += tail;
-    }
-    return w;
-  }
-
-  w = lo;
-  j = 0;
-  for (r = lo; r < n; r++) {
-    const void *e = get_ent(arr[r]);
-    uint32_t g = SJ_ABI_RD(uint32_t, e, SJ_ENT_OFF_GUID);
-    while (j < k && SJ_ABI_RD(uint32_t, rem_sorted[j], SJ_ENT_OFF_GUID) < g)
-      j++;
-    if (j >= k) {
-      size_t tail = n - r;
-      if (w != r)
-        memmove(arr + w, arr + r, tail * sizeof(void *));
-      return w + tail;
-    }
-    if (rem_sorted[j] == e) {
-      if (out_removed && io_rem_cnt)
-        out_removed[(*io_rem_cnt)++] = arr[r];
-    } else {
-      size_t jj = j + 1u;
-      int matched = 0;
-      while (jj < k && SJ_ABI_RD(uint32_t, rem_sorted[jj], SJ_ENT_OFF_GUID) == g) {
-        if (rem_sorted[jj] == e) {
-          matched = 1;
-          break;
-        }
-        jj++;
-      }
-      if (matched) {
-        if (out_removed && io_rem_cnt)
-          out_removed[(*io_rem_cnt)++] = arr[r];
-      } else {
-        if (w != r)
-          arr[w] = arr[r];
-        w++;
-      }
-    }
-  }
-  return w;
+  return sj_common_phase_d_compact_sorted_ptrs(arr, n, rem_sorted, k, get_ent,
+                                               out_removed, io_rem_cnt);
 }
 
 static const void *sj_pd_get_ent_self(const void *elem) { return elem; }
