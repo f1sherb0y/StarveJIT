@@ -56,10 +56,15 @@ SJ_HIDDEN extern void __sj_hole_u64_2(void);
 SJ_HIDDEN extern void __sj_hole_u64_3(void);
 
 #if defined(__x86_64__)
+/* `movl $imm32, %r32` implicitly zero-extends into the full 64-bit register: tell Clang
+** (`__builtin_assume`) so slot offsets feed `(%r15,%reg)` addressing directly without a
+** redundant `mov %eXX, %eXX` zero-extension on every hot load/store dependency chain. */
 #define SJ_HOLE_U32(idx) \
-  ({ uint32_t _v; __asm__("movl $" "__sj_hole_u32_" #idx ", %0" : "=r"(_v)); _v; })
+  ({ uint64_t _v; __asm__("movl $" "__sj_hole_u32_" #idx ", %k0" : "=r"(_v)); \
+     __builtin_assume((_v >> 32) == 0); (uint32_t)_v; })
 #define SJ_HOLE_U32_V(idx) \
-  ({ uint32_t _v; __asm__ volatile("movl $" "__sj_hole_u32_" #idx ", %0" : "=r"(_v)); _v; })
+  ({ uint64_t _v; __asm__ volatile("movl $" "__sj_hole_u32_" #idx ", %k0" : "=r"(_v)); \
+     __builtin_assume((_v >> 32) == 0); (uint32_t)_v; })
 #define SJ_HOLE_U64(idx) \
   ({ uint64_t _v; __asm__("movabsq $" "__sj_hole_u64_" #idx ", %0" : "=r"(_v)); _v; })
 #define SJ_HOLE_U64_V(idx) \

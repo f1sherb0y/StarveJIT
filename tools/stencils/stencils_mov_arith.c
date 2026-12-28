@@ -148,6 +148,31 @@ SJ_CC uint64_t stencil_BC_LEN_cold(
 
 /* -- Binary Arithmetic (`ADD*`, `SUB*`, `MUL*`, `DIV*`, `MOD*`, `POW`) --- */
 
+/* Exact `floor(x)` from integer bit tests + `cvttsd2si`/`cvtsi2sd` only (no libm call,
+** no `.rodata` FP constants, `-0.0` / +-Inf / NaN pass through unchanged). */
+static LJ_AINLINE double sj_num_floor(double x)
+{
+  uint64_t u = sj_num_to_u64(x);
+  int64_t i;
+  double t;
+  if (((u >> 52) & 0x7ffu) >= 0x3ffu + 52u)
+    return x;  /* |x| >= 2^52 (already integral), Inf or NaN. */
+  i = (int64_t)x;
+  t = (double)i;
+  if (t == x)
+    return x;  /* Integral input keeps its sign (`floor(-0.0) == -0.0`). */
+  if (t > x)
+    t = (double)(i - 1);
+  return t;
+}
+
+/* Lua 5.1 `a % b == a - floor(a / b) * b`, operation-for-operation identical to
+** `lj_vm_foldarith(IR_MOD)` (no FMA on `-march=x86-64`), incl. NaN/Inf/zero divisors. */
+static LJ_AINLINE double sj_num_mod(double a, double b)
+{
+  return a - sj_num_floor(a / b) * b;
+}
+
 #define DEF_ARITH_VN(NAME, OP) \
 SJ_CC uint64_t stencil_BC_##NAME( \
     lua_State *L, const TValue *kbase, void *dispatch, TValue *base, uint64_t acc) \
@@ -160,7 +185,7 @@ SJ_CC uint64_t stencil_BC_##NAME( \
   (void)acc; \
   if (__builtin_expect(!sj_tv_isnum(vb), 0)) \
     SJ_MT return __sj_cont_cold(L, kbase, dispatch, base, vb); \
-  res = sj_num_to_u64(sj_u64_to_num(vb) OP sj_kslot(kbase, rc_ofs)->n); \
+  res = sj_num_to_u64(OP(sj_u64_to_num(vb), sj_kslot(kbase, rc_ofs)->n)); \
   sj_slot(base, ra_ofs)->u64 = res; \
   SJ_MT return __sj_cont_next(L, kbase, dispatch, base, res); \
 }
@@ -177,7 +202,7 @@ SJ_CC uint64_t stencil_BC_##NAME( \
   (void)acc; \
   if (__builtin_expect(!sj_tv_isnum(vb), 0)) \
     SJ_MT return __sj_cont_cold(L, kbase, dispatch, base, vb); \
-  res = sj_num_to_u64(sj_kslot(kbase, rc_ofs)->n OP sj_u64_to_num(vb)); \
+  res = sj_num_to_u64(OP(sj_kslot(kbase, rc_ofs)->n, sj_u64_to_num(vb))); \
   sj_slot(base, ra_ofs)->u64 = res; \
   SJ_MT return __sj_cont_next(L, kbase, dispatch, base, res); \
 }
@@ -195,25 +220,34 @@ SJ_CC uint64_t stencil_BC_##NAME( \
   (void)acc; \
   if (__builtin_expect(!sj_tv_isnum(vb) || !sj_tv_isnum(vc), 0)) \
     SJ_MT return __sj_cont_cold(L, kbase, dispatch, base, 0); \
-  res = sj_num_to_u64(sj_u64_to_num(vb) OP sj_u64_to_num(vc)); \
+  res = sj_num_to_u64(OP(sj_u64_to_num(vb), sj_u64_to_num(vc))); \
   sj_slot(base, ra_ofs)->u64 = res; \
   SJ_MT return __sj_cont_next(L, kbase, dispatch, base, res); \
 }
 
-DEF_ARITH_VN(ADDVN, +)
-DEF_ARITH_VN(SUBVN, -)
-DEF_ARITH_VN(MULVN, *)
-DEF_ARITH_VN(DIVVN, /)
+#define SJ_ADD(x, y) ((x) + (y))
+#define SJ_SUB(x, y) ((x) - (y))
+#define SJ_MUL(x, y) ((x) * (y))
+#define SJ_DIV(x, y) ((x) / (y))
+#define SJ_MOD(x, y) sj_num_mod((x), (y))
 
-DEF_ARITH_NV(ADDNV, +)
-DEF_ARITH_NV(SUBNV, -)
-DEF_ARITH_NV(MULNV, *)
-DEF_ARITH_NV(DIVNV, /)
+DEF_ARITH_VN(ADDVN, SJ_ADD)
+DEF_ARITH_VN(SUBVN, SJ_SUB)
+DEF_ARITH_VN(MULVN, SJ_MUL)
+DEF_ARITH_VN(DIVVN, SJ_DIV)
+DEF_ARITH_VN(MODVN, SJ_MOD)
 
-DEF_ARITH_VV(ADDVV, +)
-DEF_ARITH_VV(SUBVV, -)
-DEF_ARITH_VV(MULVV, *)
-DEF_ARITH_VV(DIVVV, /)
+DEF_ARITH_NV(ADDNV, SJ_ADD)
+DEF_ARITH_NV(SUBNV, SJ_SUB)
+DEF_ARITH_NV(MULNV, SJ_MUL)
+DEF_ARITH_NV(DIVNV, SJ_DIV)
+DEF_ARITH_NV(MODNV, SJ_MOD)
+
+DEF_ARITH_VV(ADDVV, SJ_ADD)
+DEF_ARITH_VV(SUBVV, SJ_SUB)
+DEF_ARITH_VV(MULVV, SJ_MUL)
+DEF_ARITH_VV(DIVVV, SJ_DIV)
+DEF_ARITH_VV(MODVV, SJ_MOD)
 
 /* Shared cold/direct arithmetic C helper stencil (`UNM`, `ADD..DIV`, `MOD*`, `POW`). */
 SJ_CC uint64_t stencil_BC_ARITH_cold(

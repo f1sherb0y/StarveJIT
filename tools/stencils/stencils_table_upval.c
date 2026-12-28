@@ -218,31 +218,68 @@ SJ_CC uint64_t stencil_BC_GSET(
   SJ_MT return __sj_cont_next(L, kbase, dispatch, nbase, 0);
 }
 
-SJ_CC uint64_t stencil_BC_TGETS_IC(
-    lua_State *L, const TValue *kbase, void *dispatch, TValue *base, uint64_t acc)
+/* Monomorphic `BC_TGETS` IC probe shared by every `stencil_BC_TGETS_IC*` super-stencil.
+** Returns the non-nil hit value, or nil (`-1`) for any miss (-> cold `mjit_h_tgets_ic`):
+**  1. Own-field node hit (`ic->hmask`/`ic->node_ofs`, `inst.components`).
+**  2. Inline 1-hop self-indexing OOP method hit (`obj:Method()`), bit-identical to the
+**     `mjit_h_tgets_ic` step-3 IC: own bloom proves `key` absent from `t`, live
+**     `t->metatable == ic->mt` (compared, never dereferenced through `ic`), live
+**     `SJ_TAB_SELFIDX_BIT` (`mt.__index == mt`), live `mt->hmask == ic->mt_hmask`
+**     (bounds `mt_node_ofs`), live node key == `key` and live value != nil. */
+static LJ_AINLINE uint64_t sj_tgets_ic_probe(GCtab *t, const SJMjitIC *ic,
+                                             uint64_t tagged_ks, uint32_t bloom_bit)
 {
-  uint32_t ra_ofs = SJ_HOLE_U32(0);
-  uint32_t rb_ofs = SJ_HOLE_U32(1);
-  SJMjitIC *ic = (SJMjitIC *)(uintptr_t)SJ_HOLE_U64(0);
-  uint64_t tagged_ks = SJ_HOLE_U64(1);
-  uint64_t tv = sj_slot(base, rb_ofs)->u64;
-  (void)acc;
-  if (__builtin_expect(sj_tv_itype(tv) == LJ_TTAB, 1)) {
-    GCtab *t = (GCtab *)sj_tv_gcptr(tv);
-    uint32_t hm = ic->hmask;
-    if (__builtin_expect(hm != 0u && hm == t->hmask, 1)) {
-      Node *n = (Node *)((char *)noderef(t->node) + ic->node_ofs);
-      if (__builtin_expect(n->key.u64 == tagged_ks, 1)) {
-        uint64_t v = n->val.u64;
-        if (__builtin_expect(v != (uint64_t)-1, 1)) {
-          sj_slot(base, ra_ofs)->u64 = v;
-          SJ_MT return __sj_cont_next(L, kbase, dispatch, base, v);
-        }
-      }
+  uint32_t hm = ic->hmask;
+  GCtab *mt;
+  if (__builtin_expect(hm != 0u && hm == t->hmask, 1)) {
+    Node *n = (Node *)((char *)noderef(t->node) + ic->node_ofs);
+    if (__builtin_expect(n->key.u64 == tagged_ks, 1))
+      return n->val.u64;
+  }
+  mt = tabref(t->metatable);
+  if (mt == NULL || mt != ic->mt) return (uint64_t)-1;
+  if (!(mt->nomm & SJ_TAB_SELFIDX_BIT)) return (uint64_t)-1;
+  if (t->sj_str_bloom & bloom_bit) return (uint64_t)-1;
+  {
+    uint32_t mofs = ic->mt_node_ofs;
+    uint32_t mhm = ic->mt_hmask;
+    if ((mofs & 1u) || mhm == 0u) return (uint64_t)-1;
+    if (mhm != mt->hmask) return (uint64_t)-1;
+    {
+      Node *n = (Node *)((char *)noderef(mt->node) + mofs);
+      if (n->key.u64 == tagged_ks)
+        return n->val.u64;
     }
   }
-  SJ_MT return __sj_cont_cold(L, kbase, dispatch, base, 0);
+  return (uint64_t)-1;
 }
+
+/* `BC_TGETS` IC super-stencils: `_IC` loads `base[rb]`; `_IC_acc` consumes the table
+** still live in the `acc` register from the previous instruction (`TGETS -> TGETS`
+** chains, `GGET/UGET -> TGETS`, and the `MOV func+2, obj; TGETS func, obj, k`
+** method-call pair), skipping the store->load->tag-check stall. */
+#define DEF_TGETS_IC(NAME, TV_EXPR) \
+SJ_CC uint64_t stencil_##NAME( \
+    lua_State *L, const TValue *kbase, void *dispatch, TValue *base, uint64_t acc) \
+{ \
+  uint32_t ra_ofs = SJ_HOLE_U32(0); \
+  SJMjitIC *ic = (SJMjitIC *)(uintptr_t)SJ_HOLE_U64(0); \
+  uint64_t tagged_ks = SJ_HOLE_U64(1); \
+  uint64_t tv = (TV_EXPR); \
+  (void)acc; \
+  if (__builtin_expect(sj_tv_itype(tv) == LJ_TTAB, 1)) { \
+    uint64_t v = sj_tgets_ic_probe((GCtab *)sj_tv_gcptr(tv), ic, tagged_ks, \
+                                   SJ_HOLE_U32(2)); \
+    if (__builtin_expect(v != (uint64_t)-1, 1)) { \
+      sj_slot(base, ra_ofs)->u64 = v; \
+      SJ_MT return __sj_cont_next(L, kbase, dispatch, base, v); \
+    } \
+  } \
+  SJ_MT return __sj_cont_cold(L, kbase, dispatch, base, 0); \
+}
+
+DEF_TGETS_IC(BC_TGETS_IC, sj_slot(base, SJ_HOLE_U32(1))->u64)
+DEF_TGETS_IC(BC_TGETS_IC_acc, acc)
 
 SJ_CC uint64_t stencil_BC_TGETS_cold(
     lua_State *L, const TValue *kbase, void *dispatch, TValue *base, uint64_t acc)
@@ -410,7 +447,8 @@ SJ_CC uint64_t stencil_BC_TSETB(
   SJ_MT return __sj_cont_cold(L, kbase, dispatch, base, 0);
 }
 
-/* Inline `BC_TGETV` integer array fast path + `mjit_h_tgetv_fast` fallback. */
+/* Inline `BC_TGETV` integer array fast path + non-shaped string-key hash probe
+** (`self.tags[tag]`, `inst.components[name]`) + `mjit_h_tgetv_fast` fallback. */
 SJ_CC uint64_t stencil_BC_TGETV(
     lua_State *L, const TValue *kbase, void *dispatch, TValue *base, uint64_t acc)
 {
@@ -419,9 +457,12 @@ SJ_CC uint64_t stencil_BC_TGETV(
   uint32_t rc_ofs = SJ_HOLE_U32(2);
   uint64_t tv = sj_slot(base, rb_ofs)->u64;
   uint64_t kv = sj_slot(base, rc_ofs)->u64;
+  GCtab *t;
   (void)acc;
-  if (__builtin_expect(sj_tv_itype(tv) == LJ_TTAB && sj_tv_isnum(kv), 1)) {
-    GCtab *t = (GCtab *)sj_tv_gcptr(tv);
+  if (__builtin_expect(sj_tv_itype(tv) != LJ_TTAB, 0))
+    SJ_MT return __sj_cont_cold(L, kbase, dispatch, base, 0);
+  t = (GCtab *)sj_tv_gcptr(tv);
+  if (__builtin_expect(sj_tv_isnum(kv), 1)) {
     double dk = sj_u64_to_num(kv);
     int32_t ik = (int32_t)dk;
     if (__builtin_expect((double)ik == dk && ik > 0 && (uint32_t)ik < t->asize &&
@@ -432,6 +473,25 @@ SJ_CC uint64_t stencil_BC_TGETV(
         SJ_MT return __sj_cont_next(L, kbase, dispatch, base, v);
       }
     }
+  } else if (sj_tv_itype(kv) == LJ_TSTR && !sj_tab_is_shaped(t)) {
+    /* Bit-identical to `mjit_h_tgetv_fast`'s non-shaped string branch. */
+    const GCstr *key = (const GCstr *)sj_tv_gcptr(kv);
+    uint64_t v = (uint64_t)-1;
+    GCtab *mt;
+    if (t->sj_str_bloom & (1u << (key->sid & 31u))) {
+      Node *n = &noderef(t->node)[key->sid & t->hmask];
+      do {
+        if (n->key.u64 == kv) { v = n->val.u64; break; }
+        n = nextnode(n);
+      } while (n != NULL);
+    }
+    if (v == (uint64_t)-1) {
+      mt = tabref(t->metatable);
+      if (__builtin_expect(mt != NULL && !(mt->nomm & (1u << MM_index)), 0))
+        SJ_MT return __sj_cont_cold(L, kbase, dispatch, base, 0);
+    }
+    sj_slot(base, ra_ofs)->u64 = v;
+    SJ_MT return __sj_cont_next(L, kbase, dispatch, base, v);
   }
   SJ_MT return __sj_cont_cold(L, kbase, dispatch, base, 0);
 }

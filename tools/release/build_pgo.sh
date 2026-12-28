@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# StarveJIT Multi-Scene GCC LTO + PGO Build Pipeline (Round 32B)
+# StarveJIT Hybrid Clang-CVM + GCC 3-Tier LTO + PGO Build Pipeline (Phase 3B)
 #
 # Builds optimized Linux x86-64 StarveJIT binaries:
 #   - libstarvejit.so   (StarveJIT VM shared library, trained via dynamic runner + DST)
@@ -7,12 +7,24 @@
 #   - bin/starvejit     (Standalone CLI binary)
 #   - libstarvejit_dst.so (DST Dedicated Server LD_PRELOAD injector + C++ engine opts)
 #
-# Uses GCC LTO + hot/cold basic-block partitioning + multi-scene atomic PGO:
-#   Stage 1: Instrumented LTO build (-fprofile-generate + -fprofile-update=atomic)
-#   Stage 2: Multi-scene training across standalone Lua benchmarks/conformance AND
-#            headless DST Dedicated Server 1,060-entity Spawn/Snowball/FindEntities/Cleanup
-#            (trains BOTH *_dyn.gcda for libstarvejit.so AND *.gcda for libstarvejit.a)
-#   Stage 3: Final PGO + LTO + -freorder-blocks-and-partition + -fno-semantic-interposition
+# Hybrid toolchain (mirrors vm/src/Makefile): the Tier-0 CVM interpreter
+# (`vm/src/cvm/sj_cvm*.c` -> `sj_cvm.o`, `sj_cvm_enter.o`) is ALWAYS compiled by
+# Clang (`CVM_CLANG`, `musttail`/`preserve_none`) at `-O3` with only -D/-U/-I/-g
+# forwarded from TARGET_CFLAGS, so GCC-only flags (-flto, -fprofile-*) never
+# reach it. Everything else (Tier-1.5 stencil MJIT runtime, Tier-2 trace JIT,
+# GC, stdlib, DST injector) is GCC LTO + PGO:
+#   Stage 1: Instrumented build: GCC LTO -fprofile-generate -fprofile-update=atomic
+#            + Clang IR-PGO -fprofile-generate for sj_cvm*.o (libclang_rt.profile)
+#   Stage 2: Multi-scene training of ALL THREE tiers per workload: default 3-tier,
+#            STARVEJIT_TRACE=0 (Tier-0 CVM + Tier-1.5 MJIT only), STARVEJIT_MJIT=0
+#            (Tier-0 + Tier-2 traces) and -joff (pure Tier-0 CVM), across standalone
+#            Lua benchmarks/conformance AND headless DST Dedicated Server 1,060-entity
+#            Spawn/Snowball/FindEntities/Cleanup (trains *_dyn.gcda for libstarvejit.so,
+#            *.gcda for libstarvejit.a and cvm/*.profraw for the Clang CVM objects)
+#   Stage 3: Final GCC PGO + LTO + -freorder-blocks-and-partition +
+#            -fno-semantic-interposition, Clang -fprofile-use for sj_cvm*.o, then
+#            verifies the CVM objects are Clang/-O3 (no GCC LTO IR, no gcov/llvm
+#            profile counters) and every shipped ELF requires <= GLIBC_2.29.
 #
 # Usage:
 #   tools/release/build_pgo.sh [options]
@@ -27,6 +39,7 @@
 #     --cpus LIST      CPU affinity for training (default: 0-3)
 #     --skip-dst       Skip headless DST training (Lua-only PGO training)
 #     --skip-tests     Skip post-build python3 tests/run_tests.py verification
+#     --no-cvm-pgo     Build the Clang Tier-0 CVM without Clang IR-PGO (still -O3)
 #     --keep-work      Keep scratch profile directory after completion
 set -euo pipefail
 
@@ -44,6 +57,8 @@ CPU_LIST="0-3"
 SKIP_DST=0
 SKIP_TESTS=0
 KEEP_WORK=0
+CVM_PGO=1
+GLIBC_MAX="2.29"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -64,9 +79,10 @@ while [[ $# -gt 0 ]]; do
     --cpus)       CPU_LIST="$2"; shift 2 ;;
     --skip-dst)   SKIP_DST=1; shift ;;
     --skip-tests) SKIP_TESTS=1; shift ;;
+    --no-cvm-pgo) CVM_PGO=0; shift ;;
     --keep-work)  KEEP_WORK=1; shift ;;
     -h|--help)
-      sed -n '2,30p' "$0"
+      sed -n '2,46p' "$0"
       exit 0
       ;;
     *)
@@ -156,12 +172,48 @@ PROF_DIR="$WORK_DIR/prof"
 VM_XCFLAGS="-DSTARVEJIT=1"
 AR_BIN="$(command -v gcc-ar || command -v ar)"
 
+# Clang used for the Tier-0 CVM objects: same probe order as vm/src/Makefile.
+CVM_CLANG_BIN=""
+for c in clang-22 clang-21 clang-20 clang-19 clang; do
+  if command -v "$c" >/dev/null 2>&1; then CVM_CLANG_BIN="$c"; break; fi
+done
+if [[ -z "$CVM_CLANG_BIN" ]]; then
+  echo "[build_pgo] ERROR: no clang found for the Tier-0 CVM (sj_cvm*.o)" >&2
+  exit 2
+fi
+CVM_PROFDATA=""
+CVM_PROF_RT=""
+if [[ "$MODE" == pgo && "$CVM_PGO" -eq 1 ]]; then
+  # llvm-profdata MUST match the CVM clang's raw-profile format version.
+  CVM_CLANG_REAL="$(readlink -f "$(command -v "$CVM_CLANG_BIN")")"
+  CVM_CLANG_MAJOR="$("$CVM_CLANG_BIN" -dumpversion | cut -d. -f1)"
+  for cand in "$(dirname "$CVM_CLANG_REAL")/llvm-profdata" "llvm-profdata-$CVM_CLANG_MAJOR" llvm-profdata; do
+    if command -v "$cand" >/dev/null 2>&1 &&
+       "$cand" --version 2>/dev/null | grep -c "version $CVM_CLANG_MAJOR\." >/dev/null; then
+      CVM_PROFDATA="$(command -v "$cand")"; break
+    fi
+  done
+  CVM_PROF_RT="$("$CVM_CLANG_BIN" --print-file-name=libclang_rt.profile-x86_64.a)"
+  if [[ ! -f "$CVM_PROF_RT" ]]; then
+    CVM_PROF_RT="$("$CVM_CLANG_BIN" --print-runtime-dir)/libclang_rt.profile.a"
+  fi
+  if [[ -z "$CVM_PROFDATA" || ! -f "$CVM_PROF_RT" ]]; then
+    echo "[build_pgo] WARNING: llvm-profdata/libclang_rt.profile for $CVM_CLANG_BIN not found; CVM stays -O3 without Clang PGO" >&2
+    CVM_PGO=0
+  fi
+else
+  CVM_PGO=0
+fi
+echo "[build_pgo] Tier-0 CVM: $CVM_CLANG_BIN -O3 (Clang IR-PGO: $([[ $CVM_PGO -eq 1 ]] && echo on || echo off))"
+
 build_all() {
   local vm_cflags="$1"
   local vm_ldflags="$2"
   local dst_cflags="$3"
   local dst_ldflags="$4"
   local vm_exe_flags="${5:-}"
+  local cvm_clang="${6:-$CVM_CLANG_BIN}"
+  local cvm_libs="${7:-}"
 
   rm -rf "$VM_BUILD_DIR"
   make -C "$VM_DIR" clean >/dev/null
@@ -171,10 +223,12 @@ build_all() {
     BUILD_DIR="$VM_BUILD_DIR" STAGE_LUAJIT_H=1 \
     BUILDMODE=mixed TARGET_SONAME=libstarvejit.so \
     XCFLAGS="$VM_XCFLAGS" \
+    CVM_CLANG="$cvm_clang" \
     TARGET_AR="$AR_BIN rcus" \
     TARGET_CFLAGS="$vm_cflags" \
     TARGET_LDFLAGS="$vm_ldflags $vm_exe_flags" \
-    TARGET_SHLDFLAGS="$vm_ldflags"
+    TARGET_SHLDFLAGS="$vm_ldflags" \
+    TARGET_LIBS="$cvm_libs"
 
   mkdir -p "$SRC_WORK/bin" "$SRC_WORK/lib"
   cp -f "$VM_BUILD_DIR/luajit" "$SRC_WORK/bin/starvejit"
@@ -191,6 +245,51 @@ build_all() {
   cp -f "$SRC_WORK/build/dst/linux/libstarvejit_dst_bindings.a" "$SRC_WORK/lib/libstarvejit_dst_bindings.a"
 }
 
+# The Clang Tier-0 CVM objects must stay native Clang -O3 code: no GCC LTO IR /
+# gcov counters leaking in from TARGET_CFLAGS, and LLVM profile counters only in
+# the Stage 1 instrumented build ($1 = "instrumented" | "final").
+verify_cvm_objects() {
+  local stage="$1" obj
+  for obj in "$VM_BUILD_DIR/sj_cvm.o" "$VM_BUILD_DIR/sj_cvm_enter.o"; do
+    if [[ ! -f "$obj" ]]; then
+      echo "[build_pgo] ERROR: missing Clang CVM object $obj" >&2; exit 1
+    fi
+    if ! readelf -p .comment "$obj" 2>/dev/null | grep -ci clang >/dev/null; then
+      echo "[build_pgo] ERROR: $obj was not compiled by Clang" >&2; exit 1
+    fi
+    if readelf -S -W "$obj" | grep -c '\.gnu\.lto_' >/dev/null ||
+       nm "$obj" | grep -c '__gcov' >/dev/null; then
+      echo "[build_pgo] ERROR: GCC LTO/gcov flags leaked into Clang CVM object $obj" >&2; exit 1
+    fi
+    if [[ "$stage" == final ]] &&
+       readelf -S -W "$obj" | grep -c '__llvm_prf_cnts' >/dev/null; then
+      echo "[build_pgo] ERROR: final $obj still carries LLVM profile counters" >&2; exit 1
+    fi
+  done
+  if [[ "$stage" == instrumented && "$CVM_PGO" -eq 1 ]] &&
+     ! readelf -S -W "$VM_BUILD_DIR/sj_cvm.o" | grep -c '__llvm_prf_cnts' >/dev/null; then
+    echo "[build_pgo] ERROR: Stage 1 sj_cvm.o is missing Clang IR-PGO instrumentation" >&2; exit 1
+  fi
+  # The CVM rule must keep its fixed `-O3` (CVM_CFLAGS) in this vm/src/Makefile.
+  if ! grep -q 'CVM_CFLAGS=.*-O3' "$VM_DIR/Makefile"; then
+    echo "[build_pgo] ERROR: vm/src/Makefile CVM_CFLAGS no longer pins -O3" >&2; exit 1
+  fi
+}
+
+# Shipped ELFs must load on glibc <= $GLIBC_MAX (Steam Runtime / older distros).
+verify_glibc_max() {
+  local f need
+  for f in "$@"; do
+    need="$(objdump -T "$f" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)"
+    if [[ -n "$need" && "$(printf '%s\n%s\n' "$need" "$GLIBC_MAX" | sort -V | tail -1)" != "$GLIBC_MAX" ]]; then
+      echo "[build_pgo] ERROR: $(basename "$f") requires GLIBC_$need (> GLIBC_$GLIBC_MAX):" >&2
+      objdump -T "$f" | grep -E "GLIBC_($need)" >&2 || true
+      exit 1
+    fi
+    echo "[build_pgo] $(basename "$f"): max GLIBC_${need:-none} <= GLIBC_$GLIBC_MAX"
+  done
+}
+
 COMMON_OPT="-O3 -fno-strict-aliasing -flto=$JOBS -fno-semantic-interposition"
 COMMON_LD="-O3 -flto=$JOBS -fno-semantic-interposition"
 PART_FLAG="-freorder-blocks-and-partition"
@@ -202,10 +301,26 @@ if [[ "$MODE" == "lto" ]]; then
     "$COMMON_LD $PART_FLAG" \
     "$COMMON_OPT $PART_FLAG -Wall -Wextra -fPIC -DSTARVEJIT=1 -I$VM_BUILD_DIR -I$VM_DIR -I$DST_DIR" \
     "-shared $COMMON_LD $PART_FLAG -L$SRC_WORK/lib -lstarvejit -ldl -Wl,-rpath,'\$\$ORIGIN'"
+  verify_cvm_objects final
 else
   mkdir -p "$PROF_DIR"
   PGO_GEN="-fprofile-generate=$PROF_DIR -fprofile-update=atomic"
   PGO_USE="-fprofile-use=$PROF_DIR -fprofile-correction"
+  CVM_PROFRAW_DIR="$PROF_DIR/cvm"
+  CVM_PROFDATA_FILE="$PROF_DIR/cvm.profdata"
+  if [[ "$CVM_PGO" -eq 1 ]]; then
+    mkdir -p "$CVM_PROFRAW_DIR"
+    # `%4m` merges raw counters online across every Stage 2A/2B process instead of
+    # overwriting a single `default.profraw`.
+    export LLVM_PROFILE_FILE="$CVM_PROFRAW_DIR/cvm-%4m.profraw"
+    CVM_GEN_CLANG="$CVM_CLANG_BIN -fprofile-generate=$CVM_PROFRAW_DIR"
+    # GCC drives the final link, so force ld to pull in libclang_rt.profile's
+    # `.init_array` atexit writer (`__llvm_profile_runtime`).
+    CVM_GEN_LD="-Wl,-u,__llvm_profile_runtime $CVM_PROF_RT"
+  else
+    CVM_GEN_CLANG="$CVM_CLANG_BIN"
+    CVM_GEN_LD=""
+  fi
   if [[ "$SKIP_DST" -eq 0 ]]; then
     DST_PGO_GEN="$PGO_GEN"
     DST_PGO_USE="$PGO_USE"
@@ -223,7 +338,9 @@ else
     "$COMMON_LD $PGO_GEN" \
     "$COMMON_OPT $DST_PGO_GEN -Wall -Wextra -fPIC -DSTARVEJIT=1 -I$VM_BUILD_DIR -I$VM_DIR -I$DST_DIR" \
     "-shared $COMMON_LD $DST_PGO_GEN -L$SRC_WORK/lib -lstarvejit -ldl -Wl,-rpath,'\$\$ORIGIN'" \
-    "-Wl,--whole-archive,$VM_BUILD_DIR/libluajit.a,--no-whole-archive"
+    "-Wl,--whole-archive,$VM_BUILD_DIR/libluajit.a,--no-whole-archive" \
+    "$CVM_GEN_CLANG" "$CVM_GEN_LD"
+  verify_cvm_objects instrumented
 
   # Link a dynamic CLI driver against libstarvejit.so so standalone Lua training
   # populates *_dyn.gcda (shared library) in addition to *.gcda (static library).
@@ -232,12 +349,25 @@ else
     -L"$SRC_WORK/lib" -lstarvejit -lm -ldl -Wl,-rpath,"$SRC_WORK/lib" \
     $COMMON_LD $PGO_GEN
 
-  echo "[build_pgo] Stage 2A/3: Multi-scene standalone Lua training..."
+  echo "[build_pgo] Stage 2A/3: Multi-scene x 3-tier standalone Lua training..."
   LUA_WORKLOADS=(
     "$SRC_WORK/benchmarks/bench_r25_spawn_snow.lua"
     "$SRC_WORK/benchmarks/bench_ecs_polymorphic.lua"
     "$SRC_WORK/benchmarks/bench_gc_generational.lua"
+    "$SRC_WORK/benchmarks/bench_mjit.lua"
     "$SRC_WORK/tests/conformance/core/test_lua51_core.lua"
+    "$SRC_WORK/tests/conformance/mjit/test_mjit_superstencils.lua"
+    "$SRC_WORK/tests/conformance/mjit/test_mjit_tables_ic.lua"
+  )
+  # Tier matrix: "label|env|cli-flag". Every workload trains the Clang Tier-0 CVM
+  # alone (-joff), CVM + Tier-1.5 stencil MJIT (STARVEJIT_TRACE=0, every function
+  # MJIT-compiled on first call), CVM + Tier-2 traces (STARVEJIT_MJIT=0) and the
+  # shipped default 3-tier CVM -> MJIT -> trace pipeline.
+  TIER_MODES=(
+    "3tier||"
+    "tier15|STARVEJIT_TRACE=0 STARVEJIT_MJIT_HOTFUNC=1|"
+    "tier2|STARVEJIT_MJIT=0|"
+    "tier0||-joff"
   )
   if [[ -n "${STARVEJIT_PGO_EXTRA_LUA:-}" && -f "${STARVEJIT_PGO_EXTRA_LUA}" ]]; then
     LUA_WORKLOADS+=("${STARVEJIT_PGO_EXTRA_LUA}")
@@ -245,10 +375,14 @@ else
 
   for runner in "$DYN_RUNNER" "$SRC_WORK/bin/starvejit"; do
     for wl in "${LUA_WORKLOADS[@]}"; do
-      if [[ -f "$wl" ]]; then
-        echo "  -> $(basename "$runner") $(basename "$wl")"
-        taskset -c "$CPU_LIST" "$runner" "$wl" >/dev/null
-      fi
+      [[ -f "$wl" ]] || continue
+      for tm in "${TIER_MODES[@]}"; do
+        IFS='|' read -r tier_label tier_env tier_flag <<< "$tm"
+        echo "  -> $(basename "$runner") [$tier_label] $(basename "$wl")"
+        # shellcheck disable=SC2086
+        (cd "$SRC_WORK" && env STARVEJIT_REPORTS=0 $tier_env \
+           taskset -c "$CPU_LIST" "$runner" $tier_flag "$wl" >/dev/null)
+      done
     done
   done
 
@@ -468,15 +602,32 @@ if not done:
 PYEOF
   done
 
-  echo "[build_pgo] Collected profiles: total=$(find "$PROF_DIR" -name '*.gcda' | wc -l) dyn=$(find "$PROF_DIR" -name '*_dyn.gcda' | wc -l) dst=$(find "$PROF_DIR" -name '*sj_dst_*.gcda' | wc -l)"
+  echo "[build_pgo] Collected profiles: total=$(find "$PROF_DIR" -name '*.gcda' | wc -l) dyn=$(find "$PROF_DIR" -name '*_dyn.gcda' | wc -l) dst=$(find "$PROF_DIR" -name '*sj_dst_*.gcda' | wc -l) cvm_raw=$(find "$PROF_DIR" -name '*.profraw' | wc -l)"
+  CVM_USE_CLANG="$CVM_CLANG_BIN"
+  if [[ "$CVM_PGO" -eq 1 ]]; then
+    if ! compgen -G "$CVM_PROFRAW_DIR/*.profraw" >/dev/null; then
+      echo "[build_pgo] ERROR: Clang CVM training produced no .profraw files" >&2
+      exit 1
+    fi
+    "$CVM_PROFDATA" merge -o "$CVM_PROFDATA_FILE" "$CVM_PROFRAW_DIR"/*.profraw
+    CVM_USE_CLANG="$CVM_CLANG_BIN -fprofile-use=$CVM_PROFDATA_FILE -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
+  fi
 
   echo "[build_pgo] Stage 3/3: Building final PGO + LTO + partitioned binaries ($JOBS jobs)..."
   build_all \
     "$COMMON_OPT $PART_FLAG $PGO_USE" \
     "$COMMON_LD $PART_FLAG $PGO_USE" \
     "$COMMON_OPT $PART_FLAG $DST_PGO_USE -Wall -Wextra -fPIC -DSTARVEJIT=1 -I$VM_BUILD_DIR -I$VM_DIR -I$DST_DIR" \
-    "-shared $COMMON_LD $PART_FLAG $DST_PGO_USE -L$SRC_WORK/lib -lstarvejit -ldl -Wl,-rpath,'\$\$ORIGIN'"
+    "-shared $COMMON_LD $PART_FLAG $DST_PGO_USE -L$SRC_WORK/lib -lstarvejit -ldl -Wl,-rpath,'\$\$ORIGIN'" \
+    "" "$CVM_USE_CLANG" ""
+  verify_cvm_objects final
 fi
+
+verify_glibc_max \
+  "$SRC_WORK/bin/starvejit" \
+  "$SRC_WORK/lib/libstarvejit.so" \
+  "$SRC_WORK/lib/libstarvejit_dst.so" \
+  "$SRC_WORK/lib/StarveJIT/starvejit-reporter"
 
 UNDEF_SJ="$(nm -u "$SRC_WORK/lib/libstarvejit_dst.so" | grep -E ' U sj_' || true)"
 if [[ -n "$UNDEF_SJ" ]]; then

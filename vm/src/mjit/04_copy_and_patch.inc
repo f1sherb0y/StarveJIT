@@ -393,7 +393,8 @@ typedef struct MjitCtx {
   int oom;
   int32_t *bc_off;
   uint8_t *is_target;
-  int acc_slot;
+  int acc_slot;		/* Bytecode slot whose value is live in the `acc` register. */
+  int acc_alias;	/* Second slot holding the same value (`BC_MOV ra, rd`). */
   SJMjitGGetIC *gget_ics;
   uint32_t gget_ic_next;
   uint32_t ngget_ics;
@@ -565,7 +566,9 @@ static void mjit_emit_loop_t2(MjitCtx *c, uint32_t pc_idx, BCOp orig_op, BCOp in
   memset(&pa, 0, sizeof(pa));
   memset(&cpa, 0, sizeof(cpa));
 
-  if (c->pt->sj_mjit_flags & SJ_MJIT_F_BRIDGE_ME) {
+  if (c->pt->sj_mjit_flags & SJ_MJIT_F_BRIDGE_ME || sj_mjit_no_t2) {
+    /* Bridged protos and `STARVEJIT_TRACE=0` (Tier-1.5-only) loops keep only the
+    ** `sj_mjit_active` hook/deopt guard, with no Tier-2 hotcount promotion. */
     pa.cold_ofs = c->cold.len;
     (void)mjit_emit_stencil(c, 0, SJ_STENCIL_stencil_loop_bridge_guard, &pa);
     mjit_emit_osr_imm(c, 1, pc_idx);
@@ -600,6 +603,12 @@ static void mjit_finish_fused_jmp(MjitCtx *c, uint32_t *pc_io)
       (void)mjit_emit_stencil(c, 0, SJ_STENCIL_stencil_BC_JMP, &jpa);
     }
   }
+}
+
+/* Is `slot`'s current value guaranteed live in the `acc` register on entry? */
+static LJ_AINLINE int mjit_acc_has(const MjitCtx *c, uint32_t slot)
+{
+  return c->acc_slot == (int)slot || c->acc_alias == (int)slot;
 }
 
 static int mjit_compile_proto(MjitCtx *c)
@@ -683,23 +692,24 @@ static int mjit_compile_proto(MjitCtx *c)
 
   /* ---- 3. Main Single-Pass Copy-and-Patch Bytecode Loop ---- */
   c->acc_slot = -1;
+  c->acc_alias = -1;
   for (pc = 1; pc < sizebc; pc++) {
     BCIns ins = bc[pc];
     BCOp op = bc_op(ins);
     uint32_t ra, rb, rc, rd;
-    int next_acc = -1;
+    int next_acc = -1, next_alias = -1;
     MjitPatchArgs pa, cpa;
 
     if (c->oom) return 0;
     c->bc_off[pc] = (int32_t)c->hot.len;
-    if (c->is_target[pc]) c->acc_slot = -1;
+    if (c->is_target[pc]) c->acc_slot = c->acc_alias = -1;
 
     if (LJ_UNLIKELY(op == BC_JLOOP)) {
       ins = mjit_orig_loop_ins(g, ins);
       op = bc_op(ins);
       if (LJ_UNLIKELY(op == BC_JLOOP)) {
         mjit_emit_osr_imm(c, 0, pc);
-        c->acc_slot = -1;
+        c->acc_slot = c->acc_alias = -1;
         continue;
       }
     }
@@ -715,13 +725,14 @@ static int mjit_compile_proto(MjitCtx *c)
     /* -- Moves & Constants ---------------------------------------------- */
     case BC_MOV:
       pa.u32[0] = ra * 8u;
-      if (c->acc_slot == (int)rd) {
+      if (mjit_acc_has(c, rd)) {
         (void)mjit_emit_stencil(c, 0, SJ_STENCIL_stencil_BC_MOV_acc, &pa);
       } else {
         pa.u32[1] = rd * 8u;
         (void)mjit_emit_stencil(c, 0, SJ_STENCIL_stencil_BC_MOV, &pa);
       }
       next_acc = (int)ra;
+      next_alias = (int)rd;  /* `acc == base[ra] == base[rd]` (method `MOV func+2, obj`). */
       break;
 
     case BC_KSHORT: {
@@ -797,7 +808,7 @@ static int mjit_compile_proto(MjitCtx *c)
     /* -- Unary, Arithmetic, Concat & Bitwise ---------------------------- */
     case BC_NOT:
       pa.u32[0] = ra * 8u;
-      if (c->acc_slot == (int)rd) {
+      if (mjit_acc_has(c, rd)) {
         (void)mjit_emit_stencil(c, 0, SJ_STENCIL_stencil_BC_NOT_acc, &pa);
       } else {
         pa.u32[1] = rd * 8u;
@@ -829,10 +840,11 @@ static int mjit_compile_proto(MjitCtx *c)
       (void)mjit_emit_stencil(c, 1, SJ_STENCIL_stencil_BC_LEN_cold, &cpa);
       break;
 
-    case BC_ADDVN: case BC_SUBVN: case BC_MULVN: case BC_DIVVN: {
-      static const SJMJitStencilId vn_ids[4] = {
+    case BC_ADDVN: case BC_SUBVN: case BC_MULVN: case BC_DIVVN: case BC_MODVN: {
+      static const SJMJitStencilId vn_ids[5] = {
         SJ_STENCIL_stencil_BC_ADDVN, SJ_STENCIL_stencil_BC_SUBVN,
-        SJ_STENCIL_stencil_BC_MULVN, SJ_STENCIL_stencil_BC_DIVVN
+        SJ_STENCIL_stencil_BC_MULVN, SJ_STENCIL_stencil_BC_DIVVN,
+        SJ_STENCIL_stencil_BC_MODVN
       };
       pa.u32[0] = ra * 8u;
       pa.u32[1] = rb * 8u;
@@ -846,10 +858,11 @@ static int mjit_compile_proto(MjitCtx *c)
       break;
     }
 
-    case BC_ADDNV: case BC_SUBNV: case BC_MULNV: case BC_DIVNV: {
-      static const SJMJitStencilId nv_ids[4] = {
+    case BC_ADDNV: case BC_SUBNV: case BC_MULNV: case BC_DIVNV: case BC_MODNV: {
+      static const SJMJitStencilId nv_ids[5] = {
         SJ_STENCIL_stencil_BC_ADDNV, SJ_STENCIL_stencil_BC_SUBNV,
-        SJ_STENCIL_stencil_BC_MULNV, SJ_STENCIL_stencil_BC_DIVNV
+        SJ_STENCIL_stencil_BC_MULNV, SJ_STENCIL_stencil_BC_DIVNV,
+        SJ_STENCIL_stencil_BC_MODNV
       };
       pa.u32[0] = ra * 8u;
       pa.u32[1] = rb * 8u;
@@ -863,10 +876,11 @@ static int mjit_compile_proto(MjitCtx *c)
       break;
     }
 
-    case BC_ADDVV: case BC_SUBVV: case BC_MULVV: case BC_DIVVV: {
-      static const SJMJitStencilId vv_ids[4] = {
+    case BC_ADDVV: case BC_SUBVV: case BC_MULVV: case BC_DIVVV: case BC_MODVV: {
+      static const SJMJitStencilId vv_ids[5] = {
         SJ_STENCIL_stencil_BC_ADDVV, SJ_STENCIL_stencil_BC_SUBVV,
-        SJ_STENCIL_stencil_BC_MULVV, SJ_STENCIL_stencil_BC_DIVVV
+        SJ_STENCIL_stencil_BC_MULVV, SJ_STENCIL_stencil_BC_DIVVV,
+        SJ_STENCIL_stencil_BC_MODVV
       };
       pa.u32[0] = ra * 8u;
       pa.u32[1] = rb * 8u;
@@ -880,7 +894,7 @@ static int mjit_compile_proto(MjitCtx *c)
       break;
     }
 
-    case BC_MODVN: case BC_MODNV: case BC_MODVV: case BC_POW:
+    case BC_POW:
       pa.u32[0] = (uint32_t)ins;
       pa.u64[0] = (uint64_t)(uintptr_t)(bc + pc + 1u);
       (void)mjit_emit_stencil(c, 0, SJ_STENCIL_stencil_BC_ARITH_cold, &pa);
@@ -902,10 +916,13 @@ static int mjit_compile_proto(MjitCtx *c)
     /* -- Comparisons & Branches (fused with following `BC_JMP`) --------- */
     case BC_IST: case BC_ISF: {
       uint32_t target = (uint32_t)((int32_t)(pc + 2u) + (int32_t)bc_j(bc[pc + 1u]));
+      int use_acc = mjit_acc_has(c, rd);
       pa.u32[0] = rd * 8u;
       pa.target_bc = target;
-      (void)mjit_emit_stencil(c, 0, (op == BC_IST) ? SJ_STENCIL_stencil_BC_IST
-                                                   : SJ_STENCIL_stencil_BC_ISF, &pa);
+      (void)mjit_emit_stencil(c, 0, (op == BC_IST)
+                              ? (use_acc ? SJ_STENCIL_stencil_BC_IST_acc : SJ_STENCIL_stencil_BC_IST)
+                              : (use_acc ? SJ_STENCIL_stencil_BC_ISF_acc : SJ_STENCIL_stencil_BC_ISF),
+                              &pa);
       next_acc = (int)rd;
       mjit_finish_fused_jmp(c, &pc);
       break;
@@ -927,14 +944,17 @@ static int mjit_compile_proto(MjitCtx *c)
     case BC_ISEQS: case BC_ISNES: {
       uint32_t target = (uint32_t)((int32_t)(pc + 2u) + (int32_t)bc_j(bc[pc + 1u]));
       int is_ne = (op == BC_ISNEP || op == BC_ISNES);
+      int use_acc = mjit_acc_has(c, ra);
       pa.u32[0] = ra * 8u;
       pa.u64[0] = (op == BC_ISEQP || op == BC_ISNEP)
                   ? ((rd == 0u) ? (uint64_t)-1 : m_pri_bits(rd))
                   : m_tag_gc(proto_kgc(pt, ~(ptrdiff_t)rd), LJ_TSTR);
       pa.target_bc = target;
       pa.cold_ofs = c->cold.len;
-      (void)mjit_emit_stencil(c, 0, is_ne ? SJ_STENCIL_stencil_BC_ISNE_K64
-                                          : SJ_STENCIL_stencil_BC_ISEQ_K64, &pa);
+      (void)mjit_emit_stencil(c, 0, is_ne
+                              ? (use_acc ? SJ_STENCIL_stencil_BC_ISNE_K64_acc : SJ_STENCIL_stencil_BC_ISNE_K64)
+                              : (use_acc ? SJ_STENCIL_stencil_BC_ISEQ_K64_acc : SJ_STENCIL_stencil_BC_ISEQ_K64),
+                              &pa);
 #if LJ_HASFFI
       cpa.u32[0] = (uint32_t)ins;
       cpa.u64[0] = (uint64_t)(uintptr_t)(bc + pc + 1u);
@@ -949,12 +969,15 @@ static int mjit_compile_proto(MjitCtx *c)
 
     case BC_ISEQN: case BC_ISNEN: {
       uint32_t target = (uint32_t)((int32_t)(pc + 2u) + (int32_t)bc_j(bc[pc + 1u]));
+      int use_acc = mjit_acc_has(c, ra);
       pa.u32[0] = ra * 8u;
       pa.u32[1] = rd * 8u;
       pa.target_bc = target;
       pa.cold_ofs = c->cold.len;
-      (void)mjit_emit_stencil(c, 0, (op == BC_ISNEN) ? SJ_STENCIL_stencil_BC_ISNEN
-                                                     : SJ_STENCIL_stencil_BC_ISEQN, &pa);
+      (void)mjit_emit_stencil(c, 0, (op == BC_ISNEN)
+                              ? (use_acc ? SJ_STENCIL_stencil_BC_ISNEN_acc : SJ_STENCIL_stencil_BC_ISNEN)
+                              : (use_acc ? SJ_STENCIL_stencil_BC_ISEQN_acc : SJ_STENCIL_stencil_BC_ISEQN),
+                              &pa);
 #if LJ_HASFFI
       cpa.u32[0] = (uint32_t)ins;
       cpa.u64[0] = (uint64_t)(uintptr_t)(bc + pc + 1u);
@@ -1004,16 +1027,19 @@ static int mjit_compile_proto(MjitCtx *c)
     }
 
     case BC_ISLT: case BC_ISGE: case BC_ISLE: case BC_ISGT: {
-      static const SJMJitStencilId cmp_ids[4] = {
-        SJ_STENCIL_stencil_BC_ISLT, SJ_STENCIL_stencil_BC_ISGE,
-        SJ_STENCIL_stencil_BC_ISLE, SJ_STENCIL_stencil_BC_ISGT
+      static const SJMJitStencilId cmp_ids[4][3] = {
+        { SJ_STENCIL_stencil_BC_ISLT, SJ_STENCIL_stencil_BC_ISLT_acca, SJ_STENCIL_stencil_BC_ISLT_accd },
+        { SJ_STENCIL_stencil_BC_ISGE, SJ_STENCIL_stencil_BC_ISGE_acca, SJ_STENCIL_stencil_BC_ISGE_accd },
+        { SJ_STENCIL_stencil_BC_ISLE, SJ_STENCIL_stencil_BC_ISLE_acca, SJ_STENCIL_stencil_BC_ISLE_accd },
+        { SJ_STENCIL_stencil_BC_ISGT, SJ_STENCIL_stencil_BC_ISGT_acca, SJ_STENCIL_stencil_BC_ISGT_accd }
       };
       uint32_t target = (uint32_t)((int32_t)(pc + 2u) + (int32_t)bc_j(bc[pc + 1u]));
+      uint32_t acc_v = mjit_acc_has(c, ra) ? 1u : (mjit_acc_has(c, rd) ? 2u : 0u);
       pa.u32[0] = ra * 8u;
       pa.u32[1] = rd * 8u;
       pa.target_bc = target;
       pa.cold_ofs = c->cold.len;
-      (void)mjit_emit_stencil(c, 0, cmp_ids[op - BC_ISLT], &pa);
+      (void)mjit_emit_stencil(c, 0, cmp_ids[op - BC_ISLT][acc_v], &pa);
 
       cpa.u32[0] = ra;
       cpa.u32[1] = rd;
@@ -1170,10 +1196,12 @@ static int mjit_compile_proto(MjitCtx *c)
       if (ic != NULL) {
         pa.u32[0] = ra * 8u;
         pa.u32[1] = rb * 8u;
+        pa.u32[2] = 1u << (ks->sid & 31u);  /* Own-table bloom bit (1-hop OOP IC). */
         pa.u64[0] = (uint64_t)(uintptr_t)ic;
         pa.u64[1] = m_tag_gc(ks, LJ_TSTR);
         pa.cold_ofs = c->cold.len;
-        (void)mjit_emit_stencil(c, 0, SJ_STENCIL_stencil_BC_TGETS_IC, &pa);
+        (void)mjit_emit_stencil(c, 0, mjit_acc_has(c, rb) ? SJ_STENCIL_stencil_BC_TGETS_IC_acc
+                                                          : SJ_STENCIL_stencil_BC_TGETS_IC, &pa);
 
         cpa.u32[0] = ra | (rb << 8);
         cpa.u64[0] = (uint64_t)(uintptr_t)ks;
@@ -1493,6 +1521,7 @@ static int mjit_compile_proto(MjitCtx *c)
       break;
     }
     c->acc_slot = next_acc;
+    c->acc_alias = next_alias;
   }
 
   return !c->oom;
@@ -1557,6 +1586,28 @@ static int mjit_link_into_arena(MjitCtx *c, SJMjitArena *arena, uint8_t *entry)
   return 1;
 }
 
+/* Return borrowed compiler scratch to `ms` for the next compile (or free on races). */
+static void mjit_scratch_put(SJMjitState *ms, MjitCtx *c)
+{
+  if (ms->scr_bc_off == NULL && ms->scr_is_target == NULL && c->bc_off && c->is_target) {
+    ms->scr_bc_off = c->bc_off;
+    ms->scr_is_target = c->is_target;
+  } else {
+    if (c->bc_off != ms->scr_bc_off) free(c->bc_off);
+    if (c->is_target != ms->scr_is_target) free(c->is_target);
+    if (!ms->scr_bc_off || !ms->scr_is_target) ms->scr_bc_cap = 0u;
+  }
+  if (ms->scr_hot == NULL) { ms->scr_hot = c->hot.data; ms->scr_hot_cap = c->hot.cap; }
+  else free(c->hot.data);
+  if (ms->scr_cold == NULL) { ms->scr_cold = c->cold.data; ms->scr_cold_cap = c->cold.cap; }
+  else free(c->cold.data);
+  if (ms->scr_fixups == NULL) { ms->scr_fixups = c->fixups; ms->scr_fixups_cap = c->capfixups; }
+  else free(c->fixups);
+  c->bc_off = NULL; c->is_target = NULL;
+  c->hot.data = c->cold.data = NULL;
+  c->fixups = NULL;
+}
+
 static void *mjit_compile_impl(lua_State *L, GCproto *pt)
 {
   global_State *g = G(L);
@@ -1594,16 +1645,35 @@ static void *mjit_compile_impl(lua_State *L, GCproto *pt)
   ctx.pt = pt;
   ctx.bc = proto_bc(pt);
   ctx.sizebc = pt->sizebc;
-  ctx.bc_off = (int32_t *)malloc(pt->sizebc * sizeof(int32_t));
-  ctx.is_target = (uint8_t *)calloc(pt->sizebc, 1);
+  /* Borrow the per-state reusable compiler scratch (returned in `mjit_scratch_put`). */
+  if (ms->scr_bc_cap < pt->sizebc || !ms->scr_bc_off || !ms->scr_is_target) {
+    free(ms->scr_bc_off);
+    free(ms->scr_is_target);
+    ms->scr_bc_off = (int32_t *)malloc(4096u * sizeof(int32_t));
+    ms->scr_is_target = (uint8_t *)malloc(4096u);
+    ms->scr_bc_cap = (ms->scr_bc_off && ms->scr_is_target) ? 4096u : 0u;
+  }
+  ctx.bc_off = ms->scr_bc_off;
+  ctx.is_target = ms->scr_is_target;
+  ms->scr_bc_off = NULL;
+  ms->scr_is_target = NULL;
+  ctx.hot.data = ms->scr_hot;
+  ctx.hot.cap = ms->scr_hot_cap;
+  ctx.cold.data = ms->scr_cold;
+  ctx.cold.cap = ms->scr_cold_cap;
+  ctx.fixups = (MjitRelFixup *)ms->scr_fixups;
+  ctx.capfixups = ms->scr_fixups_cap;
+  ms->scr_hot = ms->scr_cold = NULL;
+  ms->scr_fixups = NULL;
+  ms->scr_hot_cap = ms->scr_cold_cap = ms->scr_fixups_cap = 0u;
   if (!ctx.bc_off || !ctx.is_target) {
-    free(ctx.bc_off);
-    free(ctx.is_target);
+    mjit_scratch_put(ms, &ctx);
     pt->sj_mjit_flags |= (uint16_t)SJ_MJIT_F_FAILED;
     ms->stats.failed_funcs++;
     return NULL;
   }
   memset(ctx.bc_off, -1, pt->sizebc * sizeof(int32_t));
+  memset(ctx.is_target, 0, pt->sizebc);
 
   {
     SJMjitMeta *existing = (SJMjitMeta *)pt->sj_mjit_meta;
@@ -1750,11 +1820,7 @@ finish_compile:
   if (ctx.tab_ics &&
       (!pt->sj_mjit_meta || ((SJMjitMeta *)pt->sj_mjit_meta)->tab_ics != ctx.tab_ics))
     free(ctx.tab_ics);
-  free(ctx.fixups);
-  free(ctx.hot.data);
-  free(ctx.cold.data);
-  free(ctx.bc_off);
-  free(ctx.is_target);
+  mjit_scratch_put(ms, &ctx);
   return entry;
 }
 
@@ -1762,6 +1828,11 @@ void * LJ_FASTCALL lj_mjit_compile(lua_State *L, GCproto *pt)
 {
 #if LJ_HASJIT
   jit_State *J = L2J(L);
+  if (LJ_UNLIKELY(sj_mjit_no_t2 && J->param[JIT_P_maxrecord] != 0)) {
+    J->param[JIT_P_maxrecord] = 0;
+    J->param[JIT_P_hotloop] = 32767;
+    lj_dispatch_init_hotcount(J2G(J));
+  }
   if (J->sj_frame_start_ns && J->sj_frame_budget_ns && pt && !pt->sj_mjit_entry) {
     if (J->sj_frame_compile_ns >= J->sj_frame_budget_ns) {
       pt->sj_mjit_calls = 0;

@@ -107,6 +107,70 @@ class TestMjitStencils(unittest.TestCase):
                 f"{fname} exceeded 2,500-line slice budget",
             )
 
+    def test_superstencils_present_inline_and_emitted(self) -> None:
+        """Fused `acc` super-stencils + inline OOP/MOD/TGETV ICs are generated for both
+        targets, stay helper-call-free on the hot path, and are emitted by the compiler."""
+        import re
+
+        superstencils = [
+            "stencil_BC_TGETS_IC_acc",
+            "stencil_BC_IST_acc",
+            "stencil_BC_ISF_acc",
+            "stencil_BC_ISEQ_K64_acc",
+            "stencil_BC_ISNE_K64_acc",
+            "stencil_BC_ISEQN_acc",
+            "stencil_BC_ISNEN_acc",
+            "stencil_BC_MODVN",
+            "stencil_BC_MODNV",
+            "stencil_BC_MODVV",
+        ] + [
+            f"stencil_BC_{op}{suffix}"
+            for op in ("ISLT", "ISGE", "ISLE", "ISGT")
+            for suffix in ("_acca", "_accd")
+        ]
+        common = (MJIT_STENCILS_DIR / "stencils_common.inc").read_text(encoding="utf-8")
+        compiler = (MJIT_DIR / "04_copy_and_patch.inc").read_text(encoding="utf-8")
+        for name in superstencils:
+            self.assertIn(f"SJ_STENCIL_{name},", common, f"{name} missing from stencil enum")
+        # Every new stencil id must be selectable by the bytecode compiler.
+        for name in superstencils:
+            if name.endswith(("_acca", "_accd")) or name.startswith("stencil_BC_MOD"):
+                continue  # Emitted through `cmp_ids[][]` / `vn_ids[]`-style tables below.
+            self.assertIn(f"SJ_STENCIL_{name}", compiler, f"{name} never emitted")
+        for op in ("ISLT", "ISGE", "ISLE", "ISGT"):
+            self.assertIn(f"SJ_STENCIL_stencil_BC_{op}_acca", compiler)
+            self.assertIn(f"SJ_STENCIL_stencil_BC_{op}_accd", compiler)
+        for op in ("MODVN", "MODNV", "MODVV"):
+            self.assertIn(f"SJ_STENCIL_stencil_BC_{op}", compiler)
+        self.assertIn("mjit_acc_has(c, rb)", compiler, "TGETS must consume the live acc")
+        self.assertIn("next_alias = (int)rd", compiler, "BC_MOV must alias acc for methods")
+
+        rel_re = re.compile(
+            r"static const SJMJitReloc sj_rel_(?:linux|win64)_x64_(\w+)\[\d+\] = \{(.*?)\};",
+            re.S,
+        )
+        for prefix in ("linux_x64", "win64_x64"):
+            text = "".join(
+                (MJIT_STENCILS_DIR / f"stencils_{prefix}_{i}.inc").read_text(encoding="utf-8")
+                for i in (1, 2)
+            )
+            relocs = {m.group(1): m.group(2) for m in rel_re.finditer(text)}
+            for name in superstencils + ["stencil_BC_TGETS_IC", "stencil_BC_TGETV"]:
+                self.assertIn(name, relocs, f"{prefix}: no relocation table for {name}")
+                # Hot super-stencils never call C helpers / libm (`floor`) inline.
+                self.assertNotIn(
+                    "SJ_SYM_EXT_", relocs[name], f"{prefix}: {name} calls an external helper"
+                )
+            # Inline 1-hop OOP IC patches the constant key's own-table bloom bit.
+            for name in ("stencil_BC_TGETS_IC", "stencil_BC_TGETS_IC_acc"):
+                self.assertIn("SJ_SYM_HOLE_U32_2", relocs[name], f"{prefix}: {name} bloom hole")
+            # `_acc` variants consume the register-carried value instead of loading `rb`.
+            self.assertNotIn("SJ_SYM_HOLE_U32_1", relocs["stencil_BC_TGETS_IC_acc"])
+            self.assertNotIn("SJ_SYM_HOLE_U32_0", relocs["stencil_BC_ISF_acc"])
+
+        header = (TOOLS_STENCILS_DIR / "mjit_stencils.h").read_text(encoding="utf-8")
+        self.assertIn("__builtin_assume((_v >> 32) == 0)", header)
+
     def test_zero_hex_emitters_and_modularity_budgets(self) -> None:
         # Modularity budgets: <= 18 direct files per directory, <= 3,000 lines per file.
         for d in (TOOLS_STENCILS_DIR, MJIT_DIR, MJIT_STENCILS_DIR):

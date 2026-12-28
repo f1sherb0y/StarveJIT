@@ -94,6 +94,16 @@ typedef struct SJMjitState {
   int boot_thp_done;
 #endif
   SJMjitDirectCache dcache[MJIT_DCACHE_SIZE];
+  /* Reusable Copy-and-Patch compiler scratch (hot/cold buffers, fixups, per-PC
+  ** maps), kept across `mjit_compile_impl` calls to avoid ~7 malloc/realloc/free
+  ** round-trips per compiled function. Owned by `04_copy_and_patch.inc`. */
+  uint8_t *scr_hot, *scr_cold;
+  uint32_t scr_hot_cap, scr_cold_cap;
+  void *scr_fixups;
+  uint32_t scr_fixups_cap;
+  uint32_t scr_bc_cap;
+  int32_t *scr_bc_off;
+  uint8_t *scr_is_target;
 } SJMjitState;
 
 /* Unified internal compiled MJIT method calling convention (`sysv_abi` on BOTH
@@ -335,11 +345,17 @@ static void *mjit_arena_alloc(SJMjitState *ms, size_t code_sz, SJMjitArena **out
   }
 }
 
+/* `STARVEJIT_TRACE=0`: Tier-1.5-only diagnostics/benchmark mode. MJIT methods
+** never emit Tier-2 loop hotcount/promotion stencils and never count towards
+** `BC_JFUNCF` promotion (process-wide, like every other `STARVEJIT_*` knob). */
+static int sj_mjit_no_t2 = 0;
+
 void lj_mjit_initstate(global_State *g)
 {
   const char *env = getenv("STARVEJIT_MJIT");
   const char *henv = getenv("STARVEJIT_MJIT_HOTFUNC");
   const char *t2env = getenv("STARVEJIT_MJIT_T2_HOTFUNC");
+  const char *trenv = getenv("STARVEJIT_TRACE");
   g->sj_mjit_enabled = 1;
   g->sj_mjit_active = 0;
   g->sj_mjit_hotfunc = 4;
@@ -365,6 +381,12 @@ void lj_mjit_initstate(global_State *g)
       g->sj_mjit_t2_hotfunc = (uint16_t)v;
     }
   }
+  sj_mjit_no_t2 = (trenv && trenv[0] == '0' && trenv[1] == '\0');
+  if (sj_mjit_no_t2) {
+    g->sj_mjit_t2_hotfunc = 0;
+    if (!henv || henv[0] == '\0')
+      g->sj_mjit_hotfunc = 1;
+  }
 }
 
 void lj_mjit_freestate(global_State *g)
@@ -387,6 +409,11 @@ void lj_mjit_freestate(global_State *g)
         (unsigned long long)ms->stats.arenas_alloc);
     }
   }
+  free(ms->scr_hot);
+  free(ms->scr_cold);
+  free(ms->scr_fixups);
+  free(ms->scr_bc_off);
+  free(ms->scr_is_target);
   while (ms->metas) {
     SJMjitMeta *m = ms->metas;
     ms->metas = m->next;
