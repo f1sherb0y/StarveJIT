@@ -43,8 +43,6 @@ static LJ_AINLINE SJ_CVM_CC int sj_cvm_enter_func(
 {
   global_State *g = sj_disp2g(dispatch);
   GCfunc *fn = funcV(callee_base - 2);
-  const BCIns *fpc;
-  const TValue *new_kbase;
   setframe_pc(callee_base - 1, link_pc);
   if (LJ_UNLIKELY(g->sj_deep_active != 0 && (L->stacksize & ~32767u) != 0)) {
     if (--L->sj_call_budget < 0) {
@@ -52,15 +50,11 @@ static LJ_AINLINE SJ_CVM_CC int sj_cvm_enter_func(
 	L, caller_kbase, dispatch, link_pc, callee_base, nargs1);
     }
   }
-  if (isluafunc(fn)) {
-    GCproto *pt = funcproto(fn);
-    fpc = proto_bc(pt);
-    new_kbase = mref(pt->k, const TValue);
-  } else {
-    fpc = mref(fn->c.pc, const BCIns);
-    new_kbase = caller_kbase;
-  }
-  SJ_DISPATCH_FUNC(L, new_kbase, dispatch, fpc, callee_base, nargs1);
+  /* GCfuncHeader::pc sits at the same offset in GCfuncL (&pt->bc[0]) and
+  ** GCfuncC (&bcff[ffid] / &bc_cfunc_*). Passing caller_kbase untouched keeps
+  ** %r13 ready for fast-function return while Lua FUNCF/FUNCV loads pt->k. */
+  SJ_DISPATCH_FUNC(L, caller_kbase, dispatch, mref(fn->c.pc, const BCIns),
+		   callee_base, nargs1);
 }
 
 /* Re-enter callee_base[-2] on an already-linked frame (e.g. after stack grow or tailcall).
@@ -70,18 +64,9 @@ static LJ_AINLINE SJ_CVM_CC int sj_cvm_reenter_func(
   const BCIns *unused_pc, TValue *callee_base, uint32_t nargs1)
 {
   GCfunc *fn = funcV(callee_base - 2);
-  const BCIns *fpc;
-  const TValue *new_kbase;
   UNUSED(unused_pc);
-  if (isluafunc(fn)) {
-    GCproto *pt = funcproto(fn);
-    fpc = proto_bc(pt);
-    new_kbase = mref(pt->k, const TValue);
-  } else {
-    fpc = mref(fn->c.pc, const BCIns);
-    new_kbase = caller_kbase;
-  }
-  SJ_DISPATCH_FUNC(L, new_kbase, dispatch, fpc, callee_base, nargs1);
+  SJ_DISPATCH_FUNC(L, caller_kbase, dispatch, mref(fn->c.pc, const BCIns),
+		   callee_base, nargs1);
 }
 
 /* -- __call metamethod resolution (incl. fast LJ_TTAB.__call probe) ------ */
@@ -480,7 +465,7 @@ SJ_HIDDEN SJ_CVM_CC int sj_cvm_dispatch_return(
       for (; n + 1u < want1; n++)
 	setnilV(&dst[n]);
       caller_base = base - (2 + SJ_RA(call_ins));
-      SJ_DISPATCH_NEXT(L, sj_base_kbase(caller_base), dispatch, ret_pc, caller_base);
+      SJ_DISPATCH_NEXT(L, sj_lua_base_kbase(caller_base), dispatch, ret_pc, caller_base);
     }
 
     if (((ft - FRAME_VARG) & FRAME_TYPEP) == 0) {
@@ -615,8 +600,11 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_FR2(
 {
   TValue *p = &base[SJ_RA(ins)];
   uint32_t n = SJ_RD(ins) + cframe_multres(cframe_raw(L->cframe));
-  while (--n > 0)
-    p[n] = p[n - 1];
+#pragma clang loop vectorize(disable) unroll(disable)
+  while (--n > 0) {
+    p[n].u64 = p[n - 1].u64;
+    __asm__("" : "+r"(n));
+  }
   SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
 }
 
@@ -717,6 +705,31 @@ static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_cvm_hotloop(
   SJ_DISPATCH_STATIC(L, kbase, dispatch, pc, base, pc[-1]);
 }
 
+static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_cvm_itern_shaped(
+  lua_State *L, const TValue *kbase, ASMFunction *dispatch,
+  const BCIns *pc, TValue *base, uint32_t ins)
+{
+  uint32_t ra = SJ_RA(ins);
+  GCtab *t = tabV(&base[ra - 2]);
+  uint32_t asize = t->asize;
+  uint32_t idx = base[ra - 1].u32.lo - asize;
+  TValue *arr = tvref(t->array);
+  uint32_t iterl_ins = *pc++;
+  SJShape *sh = (SJShape *)mref(t->node, void);
+  uint32_t span = sh->span;
+  for (; idx < span; idx++) {
+    uint32_t slot = sh->order[idx];
+    if (slot != 0xffu && !tvisnil(&arr[slot])) {
+      base[ra + 1] = arr[slot];
+      base[ra].u64 = (uint64_t)(uintptr_t)sh->keys[slot] | ((uint64_t)LJ_TSTR << 47);
+      base[ra - 1].u32.lo = idx + asize + 1u;
+      pc += SJ_SD(iterl_ins);
+      SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
+    }
+  }
+  SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
+}
+
 static LJ_AINLINE SJ_CVM_CC int sj_cvm_itern_body(
   lua_State *L, const TValue *kbase, ASMFunction *dispatch,
   const BCIns *pc, TValue *base, uint32_t ins)
@@ -725,49 +738,48 @@ static LJ_AINLINE SJ_CVM_CC int sj_cvm_itern_body(
   GCtab *t = tabV(&base[ra - 2]);
   uint32_t idx = base[ra - 1].u32.lo;
   uint32_t asize = t->asize;
-  TValue *arr = tvref(t->array);
-  uint32_t iterl_ins = *pc++;
 
-  for (; idx < asize; idx++) {
-    if (!tvisnil(&arr[idx])) {
-      setnumV(&base[ra], (lua_Number)idx);
-      base[ra + 1] = arr[idx];
-      base[ra - 1].u32.lo = idx + 1u;
-      pc += SJ_SD(iterl_ins);
-      SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
-    }
-  }
-
-  idx -= asize;
-  if (sj_tab_is_shaped(t)) {
-    SJShape *sh = (SJShape *)mref(t->node, void);
-    uint32_t span = sh->span;
-    for (; idx < span; idx++) {
-      uint32_t slot = sh->order[idx];
-      if (slot != 0xffu && !tvisnil(&arr[slot])) {
-	base[ra + 1] = arr[slot];
-	base[ra].u64 = (uint64_t)(uintptr_t)sh->keys[slot] | ((uint64_t)LJ_TSTR << 47);
-	base[ra - 1].u32.lo = idx + asize + 1u;
+  if (idx < asize) {
+    TValue *arr = tvref(t->array);
+    do {
+      if (!tvisnil(&arr[idx])) {
+	TValue v = arr[idx];
+	uint32_t iterl_ins = *pc++;
 	pc += SJ_SD(iterl_ins);
+	setnumV(&base[ra], (lua_Number)idx);
+	base[ra + 1] = v;
+	base[ra - 1].u32.lo = idx + 1u;
 	SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
       }
-    }
-    SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
+    } while (++idx < asize);
+  }
+
+  if (sj_tab_is_shaped(t)) {
+    base[ra - 1].u32.lo = idx;
+    SJ_MUSTTAIL return sj_cvm_itern_shaped(L, kbase, dispatch, pc, base, ins);
   }
 
   {
+    uint32_t hidx = idx - asize;
     uint32_t hmask = t->hmask;
-    Node *node = noderef(t->node);
-    for (; idx <= hmask; idx++) {
-      if (!tvisnil(&node[idx].val)) {
-	base[ra] = node[idx].key;
-	base[ra + 1] = node[idx].val;
-	base[ra - 1].u32.lo = idx + asize + 1u;
-	pc += SJ_SD(iterl_ins);
-	SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
-      }
+    if (hidx <= hmask) {
+      Node *n = &noderef(t->node)[hidx];
+      Node *nend = &noderef(t->node)[hmask];
+      do {
+	if (!tvisnil(&n->val)) {
+	  TValue k = n->key, v = n->val;
+	  uint32_t next_idx = (uint32_t)(n - noderef(t->node)) + t->asize + 1u;
+	  uint32_t iterl_ins = *pc++;
+	  pc += SJ_SD(iterl_ins);
+	  base[ra] = k;
+	  base[ra + 1] = v;
+	  base[ra - 1].u32.lo = next_idx;
+	  SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
+	}
+      } while (++n <= nend);
     }
   }
+  pc++;
   SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
 }
 
@@ -952,13 +964,16 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_RET(
     uint32_t call_ins = ret_pc[-1];
     uint32_t want1 = SJ_RB(call_ins);
     TValue *caller_base;
-    cframe_multres(cframe_raw(L->cframe)) = nres1;
+    if (LJ_UNLIKELY(want1 == 0))
+      cframe_multres(cframe_raw(L->cframe)) = nres1;
+#pragma clang loop vectorize(disable) unroll(disable)
     for (i = 0; i < n; i++)
       dst[i] = src[i];
+#pragma clang loop vectorize(disable) unroll(disable)
     for (; n + 1u < want1; n++)
       setnilV(&dst[n]);
     caller_base = base - (2 + SJ_RA(call_ins));
-    SJ_DISPATCH_NEXT(L, sj_base_kbase(caller_base), dispatch, ret_pc, caller_base);
+    SJ_DISPATCH_NEXT(L, sj_lua_base_kbase(caller_base), dispatch, ret_pc, caller_base);
   }
   SJ_MUSTTAIL return sj_cvm_dispatch_return(
     L, (const TValue *)((intptr_t)ra * (intptr_t)sizeof(TValue)),
@@ -974,14 +989,17 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_RET0(
   if (LJ_LIKELY(L->sj_tc_len == 0 && ((intptr_t)ret_pc & FRAME_TYPE) == FRAME_LUA)) {
     uint32_t call_ins = ret_pc[-1];
     uint32_t want1 = SJ_RB(call_ins);
+    TValue *caller_base = base - (2 + SJ_RA(call_ins));
+    const TValue *caller_kb = sj_lua_base_kbase(caller_base);
     TValue *dst = base - 2;
     uint32_t n;
-    TValue *caller_base;
-    cframe_multres(cframe_raw(L->cframe)) = 1u;
+    SJ_DISPATCH_HOIST_BEGIN(dispatch, ret_pc, next_ins, next_fn);
+    if (LJ_UNLIKELY(want1 == 0))
+      cframe_multres(cframe_raw(L->cframe)) = 1u;
+#pragma clang loop vectorize(disable) unroll(disable)
     for (n = 0; n + 1u < want1; n++)
       setnilV(&dst[n]);
-    caller_base = base - (2 + SJ_RA(call_ins));
-    SJ_DISPATCH_NEXT(L, sj_base_kbase(caller_base), dispatch, ret_pc, caller_base);
+    SJ_DISPATCH_HOIST_END(L, caller_kb, dispatch, ret_pc, caller_base, next_ins, next_fn);
   }
   SJ_MUSTTAIL return sj_cvm_dispatch_return(
     L, (const TValue *)0, dispatch, ret_pc, base, 1u);
@@ -997,15 +1015,19 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_RET1(
   if (LJ_LIKELY(L->sj_tc_len == 0 && ((intptr_t)ret_pc & FRAME_TYPE) == FRAME_LUA)) {
     uint32_t call_ins = ret_pc[-1];
     uint32_t want1 = SJ_RB(call_ins);
+    TValue res = base[ra];
+    TValue *caller_base = base - (2 + SJ_RA(call_ins));
+    const TValue *caller_kb = sj_lua_base_kbase(caller_base);
     TValue *dst = base - 2;
     uint32_t n;
-    TValue *caller_base;
-    cframe_multres(cframe_raw(L->cframe)) = 2u;
-    dst[0] = base[ra];
+    SJ_DISPATCH_HOIST_BEGIN(dispatch, ret_pc, next_ins, next_fn);
+    if (LJ_UNLIKELY(want1 == 0))
+      cframe_multres(cframe_raw(L->cframe)) = 2u;
+    dst[0] = res;
+#pragma clang loop vectorize(disable) unroll(disable)
     for (n = 1; n + 1u < want1; n++)
       setnilV(&dst[n]);
-    caller_base = base - (2 + SJ_RA(call_ins));
-    SJ_DISPATCH_NEXT(L, sj_base_kbase(caller_base), dispatch, ret_pc, caller_base);
+    SJ_DISPATCH_HOIST_END(L, caller_kb, dispatch, ret_pc, caller_base, next_ins, next_fn);
   }
   SJ_MUSTTAIL return sj_cvm_dispatch_return(
     L, (const TValue *)((intptr_t)ra * (intptr_t)sizeof(TValue)),
@@ -1034,8 +1056,7 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_FORI(
     double stop = numV(&ra[1]);
     int asc = ((int64_t)ra[2].u64 > 0);
     setnumV(&ra[3], idx);
-    if (!(asc ? (idx <= stop) : (idx >= stop)))
-      pc += SJ_SD(ins);
+    SJ_PC_JUMP_IF(!(asc ? (idx <= stop) : (idx >= stop)), pc, ins);
     SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
   }
   SJ_MUSTTAIL return sj_cvm_for_coerce_slow(L, kbase, dispatch, pc, base, ins);
@@ -1070,13 +1091,26 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_IFORL(
   const BCIns *pc, TValue *base, uint32_t ins)
 {
   TValue *ra = &base[SJ_RA(ins)];
-  double idx = numV(&ra[0]) + numV(&ra[2]);
-  double stop = numV(&ra[1]);
-  int asc = ((int64_t)ra[2].u64 > 0);
+  const BCIns *taken_pc = pc + SJ_SD(ins);
+  uint32_t taken_ins = *taken_pc;
+  sj_cvm_fn taken_fn = (sj_cvm_fn)(uintptr_t)dispatch[SJ_OP(taken_ins)];
+  uint64_t step_u = ra[2].u64;
+  union { uint64_t u; double d; } step_v;
+  double idx, stop;
+  step_v.u = step_u;
+  idx = numV(&ra[0]) + step_v.d;
+  stop = numV(&ra[1]);
   setnumV(&ra[0], idx);
   setnumV(&ra[3], idx);
-  if (asc ? (idx <= stop) : (idx >= stop))
-    pc += SJ_SD(ins);
+  if (LJ_LIKELY((int64_t)step_u > 0)) {
+    if (LJ_LIKELY(idx <= stop)) {
+      SJ_MUSTTAIL return taken_fn(L, kbase, dispatch, taken_pc + 1, base, taken_ins);
+    }
+  } else {
+    if (LJ_LIKELY(idx >= stop)) {
+      SJ_MUSTTAIL return taken_fn(L, kbase, dispatch, taken_pc + 1, base, taken_ins);
+    }
+  }
   SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
 }
 
@@ -1122,6 +1156,7 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_IITERL(
   if (!tvisnil(&v)) {
     ra[-1] = v;
     pc += SJ_SD(ins);
+    SJ_PC_NOSELECT(pc);
   }
   SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
 }
@@ -1290,6 +1325,7 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_IFUNCF(
   }
   kbase = mref(pt->k, const TValue);
   numparams = pt->numparams;
+#pragma clang loop vectorize(disable) unroll(disable)
   while (nargs1 <= numparams) {
     setnilV(&base[nargs1 - 1u]);
     nargs1++;
@@ -1351,6 +1387,7 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_JFUNCF(
   }
   kbase = mref(pt->k, const TValue);
   numparams = pt->numparams;
+#pragma clang loop vectorize(disable) unroll(disable)
   while (nargs1 <= numparams) {
     setnilV(&base[nargs1 - 1u]);
     nargs1++;

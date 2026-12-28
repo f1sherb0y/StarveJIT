@@ -131,6 +131,27 @@ static LJ_AINLINE jit_State *sj_disp2J(ASMFunction *dispatch)
 #define SJ_RB(ins)	((ins) >> 24)
 #define SJ_SD(ins)	((int32_t)(uint32_t)SJ_RD(ins) - BCBIAS_J)
 
+/* Branch-not-select barrier for conditional bytecode jumps.
+**
+** Without it Clang if-converts `if (cond) pc += SJ_SD(jmp_ins);` into a
+** CMOV (seen on BC_ISEQV/ISNEV/ISEQS/ISNES/ISEQP/ISNEP at -O3). A CMOV turns
+** the *predictable* Lua branch into a true data dependency: the next BCIns
+** fetch, the dispatch[op] load and the indirect jump then wait for the
+** compared TValue load (often the result of the previous TGETV/TGETS store)
+** and the whole compare chain, serializing every iteration (2.5x slowdown
+** measured on `if tbl[i % 6 + 1] == "combat" then` loops). An empty
+** non-volatile asm that "modifies" pc on the taken edge cannot be speculated,
+** so Clang must keep a real (branch-predicted) conditional jump. It emits no
+** instructions. */
+#define SJ_PC_NOSELECT(pc)	__asm__("" : "+r"(pc))
+#define SJ_PC_JUMP_IF(cond, pc, jmp_ins) \
+  do { \
+    if (cond) { \
+      (pc) += SJ_SD(jmp_ins); \
+      SJ_PC_NOSELECT(pc); \
+    } \
+  } while (0)
+
 #define SJ_DISPATCH_INS(L, kbase, dispatch, pc, base, next_ins) \
   do { \
     sj_cvm_fn _next = (sj_cvm_fn)(uintptr_t)(dispatch)[SJ_OP(next_ins)]; \
@@ -142,6 +163,18 @@ static LJ_AINLINE jit_State *sj_disp2J(ASMFunction *dispatch)
     uint32_t _ni = *(pc)++; \
     SJ_DISPATCH_INS((L), (kbase), (dispatch), (pc), (base), _ni); \
   } while (0)
+
+/* Hoisted next-BCIns + dispatch[next_op] fetch.
+** CVM compiles with -fno-strict-aliasing, so Clang cannot hoist `*pc` or
+** `dispatch[op]` loads above stores to `base[ra]`. Fetching both BEFORE the
+** handler's FP arithmetic and `base[ra]` store lets OoO overlap the next-PC
+** and dispatch-table loads with `addsd`/`mulsd`/`divsd` and store retirement. */
+#define SJ_DISPATCH_HOIST_BEGIN(dispatch, pc, next_ins, next_fn) \
+  uint32_t next_ins = *(pc)++; \
+  sj_cvm_fn next_fn = (sj_cvm_fn)(uintptr_t)(dispatch)[SJ_OP(next_ins)]
+
+#define SJ_DISPATCH_HOIST_END(L, kbase, dispatch, pc, base, next_ins, next_fn) \
+  SJ_MUSTTAIL return (next_fn)((L), (kbase), (dispatch), (pc), (base), (next_ins))
 
 /* Dispatch to static dispatch table (bypasses dynamic hook/record slot). */
 #define SJ_DISPATCH_STATIC(L, kbase, dispatch, pc, base, ins) \
@@ -175,6 +208,13 @@ static LJ_AINLINE const TValue *sj_base_kbase(TValue *base)
 {
   GCfunc *fn = frame_func(base - 1);
   return isluafunc(fn) ? mref(funcproto(fn)->k, const TValue) : NULL;
+}
+
+/* Fast kbase recovery when caller frame type is known to be FRAME_LUA
+** (caller_base[-2] is guaranteed to be a Lua GCfuncL, matching vm_x64.dasc). */
+static LJ_AINLINE const TValue *sj_lua_base_kbase(TValue *base)
+{
+  return mref(funcproto(frame_func(base - 1))->k, const TValue);
 }
 
 /* -- StarveJIT Lua 5.1 Tail-Call Stack & LUAI_MAXCALLS Parity ------------ */

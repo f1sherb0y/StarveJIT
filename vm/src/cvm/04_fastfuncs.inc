@@ -18,21 +18,26 @@ LJ_FUNCA void LJ_FASTCALL lj_ffh_coroutine_wrap_err(lua_State *L, lua_State *co)
 ** using ret_pc captured BEFORE any write to base[-1]!
 ** Signature matches sj_cvm_fn 100%! */
 static LJ_AINLINE SJ_CVM_CC int sj_fff_res_fn(
-  lua_State *L, const TValue *unused_kb, ASMFunction *dispatch,
+  lua_State *L, const TValue *saved_kb, ASMFunction *dispatch,
   const BCIns *ret_pc, TValue *base, uint32_t nres1)
 {
-  UNUSED(unused_kb);
   if (LJ_LIKELY(L->sj_tc_len == 0 && ((intptr_t)ret_pc & FRAME_TYPE) == FRAME_LUA)) {
     uint32_t call_ins = ret_pc[-1];
     uint32_t want1 = SJ_RB(call_ins);
+    TValue *caller_base = base - (2 + SJ_RA(call_ins));
+    const TValue *caller_kb = LJ_LIKELY(saved_kb != NULL)
+			      ? saved_kb : sj_lua_base_kbase(caller_base);
     TValue *dst = base - 2;
     uint32_t n;
-    TValue *caller_base;
-    cframe_multres(cframe_raw(L->cframe)) = nres1;
+    SJ_DISPATCH_HOIST_BEGIN(dispatch, ret_pc, next_ins, next_fn);
+    lj_assertL(caller_kb == sj_lua_base_kbase(caller_base),
+	       "fast-function caller_kb invariant violated");
+    if (LJ_UNLIKELY(want1 == 0))
+      cframe_multres(cframe_raw(L->cframe)) = nres1;
+#pragma clang loop vectorize(disable) unroll(disable)
     for (n = nres1 - 1u; n + 1u < want1; n++)
       setnilV(&dst[n]);
-    caller_base = base - (2 + SJ_RA(call_ins));
-    SJ_DISPATCH_NEXT(L, sj_base_kbase(caller_base), dispatch, ret_pc, caller_base);
+    SJ_DISPATCH_HOIST_END(L, caller_kb, dispatch, ret_pc, caller_base, next_ins, next_fn);
   }
   SJ_MUSTTAIL return sj_cvm_dispatch_return(
     L, (const TValue *)(intptr_t)(-2 * (intptr_t)sizeof(TValue)),
@@ -45,10 +50,14 @@ static LJ_AINLINE SJ_CVM_CC int sj_fff_res_fn(
   } while (0)
 
 #define SJ_FFF_RES0(L, dispatch, base) \
-  SJ_FFF_RES_PC((L), (dispatch), frame_pc((base) - 1), (base), 1u)
+  do { \
+    SJ_MUSTTAIL return sj_fff_res_fn((L), kbase, (dispatch), frame_pc((base) - 1), (base), 1u); \
+  } while (0)
 
 #define SJ_FFF_RES1(L, dispatch, base) \
-  SJ_FFF_RES_PC((L), (dispatch), frame_pc((base) - 1), (base), 2u)
+  do { \
+    SJ_MUSTTAIL return sj_fff_res_fn((L), kbase, (dispatch), frame_pc((base) - 1), (base), 2u); \
+  } while (0)
 
 #define SJ_FFF_RESNUM(L, dispatch, base, val) \
   do { \
@@ -87,7 +96,7 @@ static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_fff_fallback(
 
   nargs1 = (uint32_t)(L->top - base) + 1u;
   if (rc == 0) {
-    SJ_MUSTTAIL return sj_cvm_reenter_func(L, kbase, dispatch, NULL, base, nargs1);
+    SJ_MUSTTAIL return sj_cvm_reenter_func(L, NULL, dispatch, NULL, base, nargs1);
   }
 
   /* FFH_TAILCALL (-1): tail-call new callable at base[-2]. */
@@ -116,8 +125,11 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_ff_assert(
   if (LJ_LIKELY(nargs1 >= 2u && tvistruecond(&base[0]))) {
     const BCIns *ret_pc = frame_pc(base - 1);
     uint32_t i, n = nargs1 - 1u;
-    for (i = 0; i < n; i++)
-      base[(int)i - 2] = base[i];
+#pragma clang loop vectorize(disable) unroll(disable)
+    for (i = 0; i < n; i++) {
+      base[(int)i - 2].u64 = base[i].u64;
+      __asm__("" : "+r"(i));
+    }
     SJ_FFF_RES_PC(L, dispatch, ret_pc, base, nargs1);
   }
   SJ_MUSTTAIL return sj_fff_fallback(L, kbase, dispatch, pc, base, nargs1);
@@ -174,7 +186,7 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_ff_getmetatable(
     } else if (sj_tab_is_shaped(mt)) {
       GCstr *mm_s = gco2str(gcref(g->gcroot[GCROOT_MMNAME + MM_metatable]));
       TValue out;
-      if (sj_cvm_probe_tgets_tab(g, mt, mm_s, &out) && !tvisnil(&out))
+      if (sj_cvm_probe_tgets_tab(g, mt, mm_s, NULL, &out) && !tvisnil(&out))
 	base[-2] = out;
     }
     SJ_FFF_RES1(L, dispatch, base);

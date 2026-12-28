@@ -272,8 +272,11 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_##NAME( \
   if (LJ_LIKELY(tvisnum(va) && tvisnum(vd))) { \
     double a = numV(va), d = numV(vd); \
     uint32_t jmp_ins = *pc++; \
-    if (COND_EXPR) \
-      pc += SJ_SD(jmp_ins); \
+    if (COND_EXPR) { \
+      const BCIns *tpc = pc + SJ_SD(jmp_ins); \
+      SJ_PC_NOSELECT(tpc); \
+      SJ_DISPATCH_NEXT(L, kbase, dispatch, tpc, base); \
+    } \
     SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base); \
   } \
   SJ_MUSTTAIL return sj_cvm_comp_slow(L, kbase, dispatch, pc, base, ins); \
@@ -320,8 +323,11 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_##NAME( \
       eq = 0; \
     } \
   } \
-  if (eq == (IS_EQ)) \
-    pc += SJ_SD(jmp_ins); \
+  if (eq == (IS_EQ)) { \
+    const BCIns *tpc = pc + SJ_SD(jmp_ins); \
+    SJ_PC_NOSELECT(tpc); \
+    SJ_DISPATCH_NEXT(L, kbase, dispatch, tpc, base); \
+  } \
   SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base); \
 }
 
@@ -343,8 +349,11 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_##NAME( \
   } \
   kstr_tv = kbase[~(intptr_t)SJ_RD(ins)].u64 | ((uint64_t)LJ_TSTR << 47); \
   eq = (va->u64 == kstr_tv); \
-  if (eq == (IS_EQ)) \
-    pc += SJ_SD(jmp_ins); \
+  if (eq == (IS_EQ)) { \
+    const BCIns *tpc = pc + SJ_SD(jmp_ins); \
+    SJ_PC_NOSELECT(tpc); \
+    SJ_DISPATCH_NEXT(L, kbase, dispatch, tpc, base); \
+  } \
   SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base); \
 }
 
@@ -368,8 +377,11 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_##NAME( \
     } \
     eq = 0; \
   } \
-  if (eq == (IS_EQ)) \
-    pc += SJ_SD(jmp_ins); \
+  if (eq == (IS_EQ)) { \
+    const BCIns *tpc = pc + SJ_SD(jmp_ins); \
+    SJ_PC_NOSELECT(tpc); \
+    SJ_DISPATCH_NEXT(L, kbase, dispatch, tpc, base); \
+  } \
   SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base); \
 }
 
@@ -389,8 +401,11 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_##NAME( \
   if (LJ_HASFFI && LJ_UNLIKELY(ta == LJ_TCDATA)) { \
     SJ_MUSTTAIL return sj_cvm_equal_cd_slow(L, kbase, dispatch, pc, base, ins); \
   } \
-  if ((ta == tp) == (IS_EQ)) \
-    pc += SJ_SD(jmp_ins); \
+  if ((ta == tp) == (IS_EQ)) { \
+    const BCIns *tpc = pc + SJ_SD(jmp_ins); \
+    SJ_PC_NOSELECT(tpc); \
+    SJ_DISPATCH_NEXT(L, kbase, dispatch, tpc, base); \
+  } \
   SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base); \
 }
 
@@ -409,6 +424,7 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_ISTC(
   if (tvistruecond(&v)) {
     base[SJ_RA(ins)] = v;
     pc += SJ_SD(jmp_ins);
+    SJ_PC_NOSELECT(pc);
   }
   SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
 }
@@ -422,6 +438,7 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_ISFC(
   if (!tvistruecond(&v)) {
     base[SJ_RA(ins)] = v;
     pc += SJ_SD(jmp_ins);
+    SJ_PC_NOSELECT(pc);
   }
   SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
 }
@@ -431,8 +448,7 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_IST(
   const BCIns *pc, TValue *base, uint32_t ins)
 {
   uint32_t jmp_ins = *pc++;
-  if (tvistruecond(&base[SJ_RD(ins)]))
-    pc += SJ_SD(jmp_ins);
+  SJ_PC_JUMP_IF(tvistruecond(&base[SJ_RD(ins)]), pc, jmp_ins);
   SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
 }
 
@@ -441,8 +457,7 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_ISF(
   const BCIns *pc, TValue *base, uint32_t ins)
 {
   uint32_t jmp_ins = *pc++;
-  if (!tvistruecond(&base[SJ_RD(ins)]))
-    pc += SJ_SD(jmp_ins);
+  SJ_PC_JUMP_IF(!tvistruecond(&base[SJ_RD(ins)]), pc, jmp_ins);
   SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
 }
 
@@ -473,16 +488,22 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_MOV(
   lua_State *L, const TValue *kbase, ASMFunction *dispatch,
   const BCIns *pc, TValue *base, uint32_t ins)
 {
-  base[SJ_RA(ins)].u64 = base[SJ_RD(ins)].u64;
-  SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
+  uint64_t v = base[SJ_RD(ins)].u64;
+  uint32_t ra = SJ_RA(ins);
+  SJ_DISPATCH_HOIST_BEGIN(dispatch, pc, next_ins, next_fn);
+  base[ra].u64 = v;
+  SJ_DISPATCH_HOIST_END(L, kbase, dispatch, pc, base, next_ins, next_fn);
 }
 
 static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_NOT(
   lua_State *L, const TValue *kbase, ASMFunction *dispatch,
   const BCIns *pc, TValue *base, uint32_t ins)
 {
-  setboolV(&base[SJ_RA(ins)], !tvistruecond(&base[SJ_RD(ins)]));
-  SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
+  int b = !tvistruecond(&base[SJ_RD(ins)]);
+  uint32_t ra = SJ_RA(ins);
+  SJ_DISPATCH_HOIST_BEGIN(dispatch, pc, next_ins, next_fn);
+  setboolV(&base[ra], b);
+  SJ_DISPATCH_HOIST_END(L, kbase, dispatch, pc, base, next_ins, next_fn);
 }
 
 static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_UNM(
@@ -491,8 +512,11 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_UNM(
 {
   cTValue *vd = &base[SJ_RD(ins)];
   if (LJ_LIKELY(tvisnum(vd))) {
-    base[SJ_RA(ins)].u64 = vd->u64 ^ U64x(80000000, 00000000);
-    SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
+    uint64_t neg = vd->u64 ^ U64x(80000000, 00000000);
+    uint32_t ra = SJ_RA(ins);
+    SJ_DISPATCH_HOIST_BEGIN(dispatch, pc, next_ins, next_fn);
+    base[ra].u64 = neg;
+    SJ_DISPATCH_HOIST_END(L, kbase, dispatch, pc, base, next_ins, next_fn);
   }
   SJ_MUSTTAIL return sj_cvm_arith_slow(L, kbase, dispatch, pc, base, ins);
 }
@@ -503,8 +527,11 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_LEN(
 {
   cTValue *vd = &base[SJ_RD(ins)];
   if (tvisstr(vd)) {
-    setnumV(&base[SJ_RA(ins)], (lua_Number)strV(vd)->len);
-    SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
+    uint32_t len = strV(vd)->len;
+    uint32_t ra = SJ_RA(ins);
+    SJ_DISPATCH_HOIST_BEGIN(dispatch, pc, next_ins, next_fn);
+    setnumV(&base[ra], (lua_Number)len);
+    SJ_DISPATCH_HOIST_END(L, kbase, dispatch, pc, base, next_ins, next_fn);
   }
   SJ_MUSTTAIL return sj_cvm_len_tab_or_meta(L, kbase, dispatch, pc, base, ins);
 }
@@ -519,8 +546,10 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_##NAME( \
   cTValue *vb = &base[SJ_RB(ins)]; \
   if (LJ_LIKELY(tvisnum(vb))) { \
     double a = numV(vb), b = numV(&kbase[SJ_RC(ins)]); \
-    setnumV(&base[SJ_RA(ins)], (EXPR)); \
-    SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base); \
+    uint32_t ra = SJ_RA(ins); \
+    SJ_DISPATCH_HOIST_BEGIN(dispatch, pc, next_ins, next_fn); \
+    setnumV(&base[ra], (EXPR)); \
+    SJ_DISPATCH_HOIST_END(L, kbase, dispatch, pc, base, next_ins, next_fn); \
   } \
   SJ_MUSTTAIL return sj_cvm_arith_slow(L, kbase, dispatch, pc, base, ins); \
 }
@@ -533,8 +562,10 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_##NAME( \
   cTValue *vb = &base[SJ_RB(ins)]; \
   if (LJ_LIKELY(tvisnum(vb))) { \
     double a = numV(&kbase[SJ_RC(ins)]), b = numV(vb); \
-    setnumV(&base[SJ_RA(ins)], (EXPR)); \
-    SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base); \
+    uint32_t ra = SJ_RA(ins); \
+    SJ_DISPATCH_HOIST_BEGIN(dispatch, pc, next_ins, next_fn); \
+    setnumV(&base[ra], (EXPR)); \
+    SJ_DISPATCH_HOIST_END(L, kbase, dispatch, pc, base, next_ins, next_fn); \
   } \
   SJ_MUSTTAIL return sj_cvm_arith_slow(L, kbase, dispatch, pc, base, ins); \
 }
@@ -548,8 +579,10 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_##NAME( \
   cTValue *vc = &base[SJ_RC(ins)]; \
   if (LJ_LIKELY(tvisnum(vb) && tvisnum(vc))) { \
     double a = numV(vb), b = numV(vc); \
-    setnumV(&base[SJ_RA(ins)], (EXPR)); \
-    SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base); \
+    uint32_t ra = SJ_RA(ins); \
+    SJ_DISPATCH_HOIST_BEGIN(dispatch, pc, next_ins, next_fn); \
+    setnumV(&base[ra], (EXPR)); \
+    SJ_DISPATCH_HOIST_END(L, kbase, dispatch, pc, base, next_ins, next_fn); \
   } \
   SJ_MUSTTAIL return sj_cvm_arith_slow(L, kbase, dispatch, pc, base, ins); \
 }
@@ -602,8 +635,10 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_BNOT(
   cTValue *vd = &base[SJ_RD(ins)];
   if (LJ_LIKELY(tvisnum(vd))) {
     int32_t x = ~sj_cvm_tobit_f64(numV(vd));
-    setnumV(&base[SJ_RA(ins)], (lua_Number)x);
-    SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
+    uint32_t ra = SJ_RA(ins);
+    SJ_DISPATCH_HOIST_BEGIN(dispatch, pc, next_ins, next_fn);
+    setnumV(&base[ra], (lua_Number)x);
+    SJ_DISPATCH_HOIST_END(L, kbase, dispatch, pc, base, next_ins, next_fn);
   }
   SJ_MUSTTAIL return sj_cvm_bitop_slow(L, kbase, dispatch, pc, base, ins);
 }
@@ -619,8 +654,10 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_##NAME( \
     int32_t b = sj_cvm_tobit_f64(numV(vb)); \
     int32_t c = sj_cvm_tobit_f64(numV(vc)); \
     int32_t r = (int32_t)(EXPR); \
-    setnumV(&base[SJ_RA(ins)], (lua_Number)r); \
-    SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base); \
+    uint32_t ra = SJ_RA(ins); \
+    SJ_DISPATCH_HOIST_BEGIN(dispatch, pc, next_ins, next_fn); \
+    setnumV(&base[ra], (lua_Number)r); \
+    SJ_DISPATCH_HOIST_END(L, kbase, dispatch, pc, base, next_ins, next_fn); \
   } \
   SJ_MUSTTAIL return sj_cvm_bitop_slow(L, kbase, dispatch, pc, base, ins); \
 }
@@ -639,9 +676,11 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_KSTR(
   lua_State *L, const TValue *kbase, ASMFunction *dispatch,
   const BCIns *pc, TValue *base, uint32_t ins)
 {
-  base[SJ_RA(ins)].u64 =
-    kbase[~(intptr_t)SJ_RD(ins)].u64 | ((uint64_t)LJ_TSTR << 47);
-  SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
+  uint64_t v = kbase[~(intptr_t)SJ_RD(ins)].u64 | ((uint64_t)LJ_TSTR << 47);
+  uint32_t ra = SJ_RA(ins);
+  SJ_DISPATCH_HOIST_BEGIN(dispatch, pc, next_ins, next_fn);
+  base[ra].u64 = v;
+  SJ_DISPATCH_HOIST_END(L, kbase, dispatch, pc, base, next_ins, next_fn);
 }
 
 static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_KCDATA(
@@ -649,34 +688,47 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_KCDATA(
   const BCIns *pc, TValue *base, uint32_t ins)
 {
 #if LJ_HASFFI
-  base[SJ_RA(ins)].u64 =
-    kbase[~(intptr_t)SJ_RD(ins)].u64 | ((uint64_t)LJ_TCDATA << 47);
-#endif
+  uint64_t v = kbase[~(intptr_t)SJ_RD(ins)].u64 | ((uint64_t)LJ_TCDATA << 47);
+  uint32_t ra = SJ_RA(ins);
+  SJ_DISPATCH_HOIST_BEGIN(dispatch, pc, next_ins, next_fn);
+  base[ra].u64 = v;
+  SJ_DISPATCH_HOIST_END(L, kbase, dispatch, pc, base, next_ins, next_fn);
+#else
   SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
+#endif
 }
 
 static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_KSHORT(
   lua_State *L, const TValue *kbase, ASMFunction *dispatch,
   const BCIns *pc, TValue *base, uint32_t ins)
 {
-  setnumV(&base[SJ_RA(ins)], (lua_Number)(int16_t)SJ_RD(ins));
-  SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
+  int16_t k = (int16_t)SJ_RD(ins);
+  uint32_t ra = SJ_RA(ins);
+  SJ_DISPATCH_HOIST_BEGIN(dispatch, pc, next_ins, next_fn);
+  setnumV(&base[ra], (lua_Number)k);
+  SJ_DISPATCH_HOIST_END(L, kbase, dispatch, pc, base, next_ins, next_fn);
 }
 
 static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_KNUM(
   lua_State *L, const TValue *kbase, ASMFunction *dispatch,
   const BCIns *pc, TValue *base, uint32_t ins)
 {
-  base[SJ_RA(ins)].u64 = kbase[SJ_RD(ins)].u64;
-  SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
+  uint64_t v = kbase[SJ_RD(ins)].u64;
+  uint32_t ra = SJ_RA(ins);
+  SJ_DISPATCH_HOIST_BEGIN(dispatch, pc, next_ins, next_fn);
+  base[ra].u64 = v;
+  SJ_DISPATCH_HOIST_END(L, kbase, dispatch, pc, base, next_ins, next_fn);
 }
 
 static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_KPRI(
   lua_State *L, const TValue *kbase, ASMFunction *dispatch,
   const BCIns *pc, TValue *base, uint32_t ins)
 {
-  base[SJ_RA(ins)].u64 = ~((uint64_t)SJ_RD(ins) << 47);
-  SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
+  uint64_t v = ~((uint64_t)SJ_RD(ins) << 47);
+  uint32_t ra = SJ_RA(ins);
+  SJ_DISPATCH_HOIST_BEGIN(dispatch, pc, next_ins, next_fn);
+  base[ra].u64 = v;
+  SJ_DISPATCH_HOIST_END(L, kbase, dispatch, pc, base, next_ins, next_fn);
 }
 
 static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_KNIL(
@@ -710,8 +762,11 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_UGET(
 {
   GCfuncL *fn = &frame_func(base - 1)->l;
   GCupval *uv = gco2uv(gcref(fn->uvptr[SJ_RD(ins)]));
-  base[SJ_RA(ins)].u64 = uvval(uv)->u64;
-  SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
+  uint64_t v = uvval(uv)->u64;
+  uint32_t ra = SJ_RA(ins);
+  SJ_DISPATCH_HOIST_BEGIN(dispatch, pc, next_ins, next_fn);
+  base[ra].u64 = v;
+  SJ_DISPATCH_HOIST_END(L, kbase, dispatch, pc, base, next_ins, next_fn);
 }
 
 static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_USETV(
