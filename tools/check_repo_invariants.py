@@ -63,7 +63,6 @@ MODULARITY_UPSTREAM_DIRS = {
     "vm/src/jit",
     "vm/src/host",
     "vm/doc",
-    "vm/dynasm",
 }
 
 
@@ -254,7 +253,7 @@ def _list_repo_files():
 
 
 def _is_upstream_code_file(rel):
-    if rel.startswith(("tests/upstream/", "vm/dynasm/", "vm/doc/")):
+    if rel.startswith(("tests/upstream/", "vm/doc/")):
         return True
     if rel.startswith("vm/src/"):
         sub = rel[len("vm/src/") :]

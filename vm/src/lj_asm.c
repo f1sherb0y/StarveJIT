@@ -238,16 +238,8 @@ static Reg rset_pickrandom(ASMState *as, RegSet rs)
 
 #if LJ_TARGET_X86ORX64
 #include "lj_emit_x86.h"
-#elif LJ_TARGET_ARM
-#include "lj_emit_arm.h"
-#elif LJ_TARGET_ARM64
-#include "lj_emit_arm64.h"
-#elif LJ_TARGET_PPC
-#include "lj_emit_ppc.h"
-#elif LJ_TARGET_MIPS
-#include "lj_emit_mips.h"
 #else
-#error "Missing instruction emitter for target CPU"
+#error "StarveJIT supports x86-64 only"
 #endif
 
 /* Generic load/store of register from/to stack slot. */
@@ -1851,16 +1843,8 @@ static void asm_loop(ASMState *as)
 
 #if LJ_TARGET_X86ORX64
 #include "lj_asm_x86.h"
-#elif LJ_TARGET_ARM
-#include "lj_asm_arm.h"
-#elif LJ_TARGET_ARM64
-#include "lj_asm_arm64.h"
-#elif LJ_TARGET_PPC
-#include "lj_asm_ppc.h"
-#elif LJ_TARGET_MIPS
-#include "lj_asm_mips.h"
 #else
-#error "Missing assembler for target CPU"
+#error "StarveJIT supports x86-64 only"
 #endif
 
 /* -- Common instruction helpers ------------------------------------------ */

@@ -135,16 +135,8 @@ typedef uint32_t RegCost;
 
 #if LJ_TARGET_X86ORX64
 #include "lj_target_x86.h"
-#elif LJ_TARGET_ARM
-#include "lj_target_arm.h"
-#elif LJ_TARGET_ARM64
-#include "lj_target_arm64.h"
-#elif LJ_TARGET_PPC
-#include "lj_target_ppc.h"
-#elif LJ_TARGET_MIPS
-#include "lj_target_mips.h"
 #else
-#error "Missing include for target CPU"
+#error "StarveJIT supports x86-64 only"
 #endif
 
 #ifdef EXITSTUBS_PER_GROUP
