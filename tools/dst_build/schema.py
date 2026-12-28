@@ -9,6 +9,7 @@ import pathlib
 from typing import Dict, List, Optional, Tuple, Union
 
 from .pe_elf import ELF64Image, PE64Image, open_binary_image
+from .store import expand_bindings, expand_meta, load_shared
 
 BUILD_ROLES = ("linux_server", "windows_server", "windows_client")
 DEFAULT_REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -104,7 +105,8 @@ def load_build(
     meta_path = bdir / "build.json"
     if not meta_path.is_file():
         raise FileNotFoundError(f"Unknown DST build {build_id!r}: missing {meta_path}")
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    luna, common = load_shared(builds_root(repo))
+    meta = expand_meta(json.loads(meta_path.read_text(encoding="utf-8")), common, str(meta_path))
     if str(meta.get("build")) != str(build_id):
         raise ValueError(f"{meta_path}: build field {meta.get('build')!r} != directory {build_id!r}")
     for role in BUILD_ROLES:
@@ -112,7 +114,9 @@ def load_build(
             raise ValueError(f"{meta_path}: missing role {role!r}")
     bind_path = bdir / "bindings.json"
     if bind_path.is_file():
-        bindings = json.loads(bind_path.read_text(encoding="utf-8"))
+        bindings = expand_bindings(
+            json.loads(bind_path.read_text(encoding="utf-8")), luna, common, str(bind_path)
+        )
         if str(bindings.get("build")) != str(build_id):
             raise ValueError(f"{bind_path}: build does not match directory {build_id!r}")
     elif require_bindings:

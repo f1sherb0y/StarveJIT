@@ -19,7 +19,9 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tools.dst_build.cli import main as cli_main  # noqa: E402
 from tools.dst_build.codegen import (  # noqa: E402
+    build_slices,
     check_active_build_drift,
     generate_profiles,
     render_meta_inc,
@@ -41,6 +43,7 @@ from tools.dst_build.prologues import (  # noqa: E402
     verify_stolen_window,
 )
 from tools.dst_build.schema import (  # noqa: E402
+    builds_root,
     discover_binary_triple,
     find_supported_build,
     get_supported_build_ids,
@@ -48,6 +51,7 @@ from tools.dst_build.schema import (  # noqa: E402
     load_active_build,
     load_build,
 )
+from tools.dst_build.store import COMMON_FILE, COMMON_REF, LUNA_SCHEMA_FILE, WIDTH, save_build  # noqa: E402
 from tools.dst_build.verify_all import (  # noqa: E402
     _waker_loads,
     extract_c_int_defines,
@@ -686,6 +690,113 @@ int main(void)
                      f"-I{inc_dir}", str(src_file), "-o", str(out_exe)],
                     check=True,
                 )
+
+    def test_shared_luna_schema_and_common_compaction_is_canonical_and_byte_identical(self) -> None:
+        self.assertEqual(cli_main(["--repo", str(ROOT), "compact", "--check"]), 0)
+        root = builds_root(ROOT)
+        self.assertTrue((root / LUNA_SCHEMA_FILE).is_file())
+        self.assertTrue((root / COMMON_FILE).is_file())
+        for p in sorted(root.rglob("*.json")):
+            if p.name == "active_build.json":
+                continue
+            for line in p.read_text(encoding="utf-8").splitlines():
+                if len(line) > WIDTH:
+                    # Only a single indivisible `"key": "long_scalar"` token may exceed WIDTH.
+                    parsed = json.loads("{" + line.strip().rstrip(",") + "}")
+                    self.assertEqual(len(parsed), 1, f"{p}: packed line exceeds {WIDTH} cols: {line}")
+                    self.assertNotIsInstance(next(iter(parsed.values())), (dict, list))
+
+        for bid in list_known_builds(ROOT):
+            raw_bind = json.loads((root / bid / "bindings.json").read_text(encoding="utf-8"))
+            self.assertNotIn("luna_class_order", raw_bind)
+            self.assertIsInstance(raw_bind["linux_engine_rvas"], dict)
+            self.assertEqual(raw_bind["win64_engine_schema"], COMMON_REF)
+            for role_tbl in raw_bind["luna_tables"].values():
+                for cls_spec in role_tbl.values():
+                    self.assertNotIn("methods", cls_spec)
+
+            bundle = load_build(bid, repo=ROOT)
+            self.assertEqual(len(bundle.bindings["luna_class_order"]), 33)
+            self.assertIsInstance(bundle.bindings["linux_engine_rvas"], list)
+            for slice_name, rendered in build_slices(bundle).items():
+                checked_in = (bundle.build_dir / slice_name).read_text(encoding="utf-8")
+                self.assertEqual(rendered, checked_in, f"{bid}/{slice_name} diverged")
+
+    def test_legacy_expanded_manifests_and_per_build_luna_overrides_round_trip(self) -> None:
+        src = load_build("768999", repo=ROOT)
+        expected_slices = build_slices(src)
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            # 1. Backward compatibility: legacy uncompacted build.json + bindings.json load with
+            #    neither luna_schema.json nor common.json present and emit byte-identical .inc slices.
+            legacy_dir = repo / "dst/builds/768999"
+            legacy_dir.mkdir(parents=True)
+            (repo / "dst/builds/active_build.json").write_text(
+                json.dumps({"active_build": "768999", "compatibility_builds": []}) + "\n",
+                encoding="utf-8",
+            )
+            (legacy_dir / "build.json").write_text(json.dumps(src.meta, indent=2) + "\n", encoding="utf-8")
+            (legacy_dir / "bindings.json").write_text(json.dumps(src.bindings, indent=2) + "\n", encoding="utf-8")
+            legacy_loaded = load_build("768999", repo=repo)
+            self.assertEqual(json.dumps(legacy_loaded.meta), json.dumps(src.meta))
+            self.assertEqual(json.dumps(legacy_loaded.bindings), json.dumps(src.bindings))
+            self.assertEqual(build_slices(legacy_loaded), expected_slices)
+
+            # 2. Per-build Luna method override & @common section override in a compacted tree:
+            shutil.rmtree(repo / "dst/builds")
+            shutil.copytree(ROOT / "dst/builds", repo / "dst/builds")
+            for rel in (
+                "workshop/modmain.lua",
+                "workshop/modinfo.lua",
+                "workshop/modinfo_chs.lua",
+                "workshop/modinfo_cht.lua",
+                "workshop/README.txt",
+                "workshop/description_en.txt",
+                "workshop/description_zh.txt",
+                "workshop/description_zht.txt",
+                "workshop/description_ko.txt",
+                "dst/scripts/starvejit-dst-win64-diagnose.bat",
+                "tools/release/package_release.sh",
+            ):
+                dst_p = repo / rel
+                dst_p.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / rel, dst_p)
+
+            self.assertEqual(cli_main(["--repo", str(repo), "codegen"]), 0)
+            for bid in list_known_builds(repo):
+                for sname in expected_slices:
+                    self.assertEqual(
+                        (repo / "dst/builds" / bid / sname).read_bytes(),
+                        (ROOT / "dst/builds" / bid / sname).read_bytes(),
+                    )
+
+            # Synthetic future build 770000 adding a Luna method on Transform and changing an @common hook
+            fut_meta = copy.deepcopy(src.meta)
+            fut_meta["build"] = "770000"
+            fut_bind = copy.deepcopy(src.bindings)
+            fut_bind["build"] = "770000"
+            fut_bind["luna_tables"]["linux_server"]["Transform"]["methods"].append(["FutureMethod", "member"])
+            fut_bind["linux_inject_hooks"] = fut_bind["linux_inject_hooks"][:-1]
+
+            fut_dir = repo / "dst/builds/770000"
+            save_build(fut_dir, fut_meta, fut_bind, repo / "dst/builds", use_shared=True)
+            raw_fut = json.loads((fut_dir / "bindings.json").read_text(encoding="utf-8"))
+            self.assertIn("methods", raw_fut["luna_tables"]["linux_server"]["Transform"])
+            self.assertNotIn("methods", raw_fut["luna_tables"]["linux_server"]["Entity"])
+            self.assertNotEqual(raw_fut["linux_inject_hooks"], COMMON_REF)
+
+            fut_loaded = load_build("770000", repo=repo)
+            self.assertEqual(json.dumps(fut_loaded.bindings), json.dumps(fut_bind))
+            diff = compare_build_bundles(load_build("768999", repo=repo), fut_loaded)
+            self.assertEqual(len(diff["luna_method_table_diffs"]), 1)
+            self.assertEqual(diff["luna_method_table_diffs"][0]["added_methods"], ["FutureMethod"])
+
+            # Re-compacting the whole tree preserves every build 100% losslessly
+            self.assertEqual(cli_main(["--repo", str(repo), "compact"]), 0)
+            self.assertEqual(cli_main(["--repo", str(repo), "compact", "--check"]), 0)
+            self.assertEqual(json.dumps(load_build("770000", repo=repo).bindings), json.dumps(fut_bind))
+            self.assertEqual(json.dumps(load_build("768999", repo=repo).bindings), json.dumps(src.bindings))
 
 
 if __name__ == "__main__":

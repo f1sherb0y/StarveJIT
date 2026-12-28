@@ -17,9 +17,10 @@ Obtain the three official 64-bit executables from the **exact same DST build** (
 
 ## Step 2: Auto-Port & Audit Candidate Profile (`cli.py port`)
 
-All per-build binary identities, 19-class disassembler-verified C++ ABI struct layouts (`cEntity`, `cTransformComponent`, `cPhysicsComponent`, `cAnimStateComponent`, `cDrawableAnim`, `cNetworkComponent`, `cNetVar`, `cSoundEmitterComponent`, `cLightComponent`, `cFollowerComponent`, `cMiniMapEntityComponent`, `cUITransformComponent`, `cEntityManager`, `SpatialHash`, `cSimulation`, Bullet `btRigidBody`/`btDiscreteDynamicsWorld`/`btBroadphaseProxy`, and `cWin64Client` — consumed via `meta.inc` and unified cross-platform `dst/opt/sj_dst_abi.h`), calling/callback contracts (`SJ_DST_CONTRACT_*`), disassembler-verified hook prologues & `callorig`/`detour` stolen lengths (`SJ_LIN_SIG_*`, `SJ_LIN_STOLEN_*`, `SJ_WIN_SIG_*`, `SJ_WIN_STOLEN_*`), Lua 5.1 C-API / oracle hook tables, 33 `Luna<T>` registration tables, Linux PIE RVAs, Dual-Profile Win64 RVAs, and Win64 Client-exclusive RVAs are centralized in:
-- `dst/builds/<build>/build.json`
-- `dst/builds/<build>/bindings.json`
+All per-build binary identities, 19-class disassembler-verified C++ ABI struct layouts (`cEntity`, `cTransformComponent`, `cPhysicsComponent`, `cAnimStateComponent`, `cDrawableAnim`, `cNetworkComponent`, `cNetVar`, `cSoundEmitterComponent`, `cLightComponent`, `cFollowerComponent`, `cMiniMapEntityComponent`, `cUITransformComponent`, `cEntityManager`, `SpatialHash`, `cSimulation`, Bullet `btRigidBody`/`btDiscreteDynamicsWorld`/`btBroadphaseProxy`, and `cWin64Client` — consumed via `meta.inc` and unified cross-platform `dst/opt/sj_dst_abi.h`), calling/callback contracts (`SJ_DST_CONTRACT_*`), disassembler-verified hook prologues & `callorig`/`detour` stolen lengths (`SJ_LIN_SIG_*`, `SJ_LIN_STOLEN_*`, `SJ_WIN_SIG_*`, `SJ_WIN_STOLEN_*`), Lua 5.1 C-API / oracle hook tables, 33 `Luna<T>` registration tables, Linux PIE RVAs, Dual-Profile Win64 RVAs, and Win64 Client-exclusive RVAs are centralized under `dst/builds/` using a lossless shared-schema + per-build delta layout (`tools/dst_build/store.py`):
+- `dst/builds/luna_schema.json` — shared `luna_class_order` and ordered `Luna<T>` method tables once (`"*"` default list per class plus role-specific overrides such as `windows_client` `Sim`; `"Name"` denotes `member` and `"Name:virtual_member"` denotes `virtual_member`).
+- `dst/builds/common.json` — containers identical across every checked-in build (C-API hook tables, `win64_engine_schema`, client IAT/vtable/render checks, invariant struct layouts), referenced from per-build manifests via `"@common"`.
+- `dst/builds/<build>/build.json` & `dst/builds/<build>/bindings.json` — compact (`<= 120` cols) per-build identities, contracts, RVAs, prologues, and layout deltas. In `luna_tables`, `"0x000000"` `thunk_rva`/`vtbl_rva` defaults and schema-matching `methods` are omitted on disk; `linux_engine_rvas` is stored as an ordered `{macro: rva}` map (`MACRO#2` preserves duplicate `#define` positions). Whenever a future DST build adds, removes, or reorders a `Luna<T>` method (or diverges from any `@common` table), `save_build()` automatically writes that class's `methods` array (or table) inline as a per-build override, and `load_build()` expands every build back to the full in-memory dictionary (`load_build()` also reads legacy uncompacted manifests unchanged).
 
 1. Place the previous release triple under `$BINARIES/<OLD>/` and the new release triple under `$BINARIES/$NEW/`, then run the multi-anchor 3-role porter (`tools/dst_build/port.py` via `cli.py port`):
 
@@ -49,7 +50,7 @@ All per-build binary identities, 19-class disassembler-verified C++ ABI struct l
    python3 tools/dst_build/cli.py verify --build "$NEW" --dst-dir "$BINARIES/$NEW" --check-sha256
    ```
 
-3. After review, promote the candidate with `python3 tools/dst_build/cli.py generate --build "$NEW" --set-active` (or pass `--set-active` directly to `cli.py port` when 0 unresolved/verification/unacknowledged-semantic issues remain). This keeps the previously enabled builds. To retire a version, remove it from `compatibility_builds` and run `python3 tools/dst_build/cli.py generate --all`.
+3. After review, promote the candidate with `python3 tools/dst_build/cli.py generate --build "$NEW" --set-active` (or pass `--set-active` directly to `cli.py port` / `cli.py upgrade` when 0 unresolved/verification/unacknowledged-semantic issues remain). This keeps the previously enabled builds. When adding or retiring a build under `dst/builds/`, run `python3 tools/dst_build/cli.py compact` (`--check` verifies canonical formatting) to refresh `luna_schema.json` and `common.json`, followed by `python3 tools/dst_build/cli.py codegen` (or `generate --all`) to regenerate all `.inc` slices.
 
 ## Step 3. Check the release matrix
 
@@ -57,8 +58,10 @@ Put each matching triple under `$BINARIES/<build>/` or `$BINARIES/<build>/bin64/
 
 ```bash
 export STARVEJIT_REPORTS=0
-python3 tools/dst_build/cli.py generate --all
+python3 tools/dst_build/cli.py compact --check
+python3 tools/dst_build/cli.py codegen
 make dst && make dst-win64
+python3 tools/dst_build/cli.py verify-all --dst-dir "$BINARIES"
 python3 tools/dst_build/cli.py matrix --dst-dir "$BINARIES" --json /tmp/dst-matrix.json
 ```
 

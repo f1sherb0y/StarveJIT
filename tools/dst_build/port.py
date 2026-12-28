@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import copy
-import json
 import pathlib
 import re
 import struct
 from typing import Dict, List, Optional, Tuple
 
 from .codegen import build_slices, generate_profiles, write_generated
+from .store import save_build
 from .compare_builds import compare_build_bundles
 from .extract import (
     audit_semantic_changes,
@@ -444,11 +444,12 @@ def port_dst_build(
     )
     bind["prologues"] = prologues
 
-    # 4. Write candidate profile & generated .inc slices
+    # 4. Write candidate profile & generated .inc slices. Builds under dst/builds/ are stored
+    # compactly against luna_schema.json + common.json; --out-dir candidates stay self-contained.
     target_dir = (out_dir.resolve() if out_dir else (builds_root(repo) / str(new_build_id)))
     target_dir.mkdir(parents=True, exist_ok=True)
-    write_generated(target_dir / "build.json", json.dumps(meta, indent=2) + "\n")
-    write_generated(target_dir / "bindings.json", json.dumps(bind, indent=2) + "\n")
+    in_tree = target_dir.parent.resolve() == builds_root(repo).resolve()
+    save_build(target_dir, meta, bind, builds_root(repo), use_shared=in_tree)
 
     new_bundle = BuildBundle(build_id=str(new_build_id), build_dir=target_dir, meta=meta, bindings=bind)
     for fnm, content in build_slices(new_bundle).items():

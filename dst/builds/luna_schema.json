@@ -1,0 +1,376 @@
+{
+  "luna_class_order": [
+    "Entity", "Transform", "Physics", "AnimState", "Network", "Map", "Sim", "SoundEmitter", "Light", "LightWatcher",
+    "DynamicShadow", "MiniMapEntity", "Follower", "NetworkProxy", "Pathfinder", "GroundCreep", "GroundCreepEntity",
+    "RoadManager", "net_float", "net_byte", "net_shortint", "net_ushortint", "net_int", "net_uint", "net_bool",
+    "net_hash", "net_string", "net_entity", "net_bytearray", "net_tinybyte", "net_smallbyte", "net_smallbytearray",
+    "net_ushortarray"
+  ],
+  "methods": {
+    "Entity": {
+      "*": [
+        "GetGUID", "Retire", "SetName", "GetName", "SetAABB", "SetPrefabName", "GetPrefabName", "IsValid", "AddTag",
+        "RemoveTag", "IsAwake", "HasTag", "HasAnyTag", "HasAllTags", "WorldToLocalSpace", "LocalToWorldSpace",
+        "LocalToWorldSpaceIncParent", "SetParent", "GetParent", "SetPlatform", "GetPlatform", "Show", "Hide",
+        "IsVisible", "SetInLimbo", "FrustumCheck", "FrustumCheckWithAABB", "SetCanSleep",
+        "CallPrefabConstructionComplete", "SetClickable", "SetSelected", "GetDebugString", "MoveToFront", "MoveToBack",
+        "FlushLocalDirtyNetVars", "SetPristine", "EnableMovementPrediction", "CanPredictMovement",
+        "SetIsPredictingMovement", "FlattenMovementPrediction", "ClearMovementPrediction", "GetHistoryData",
+        "GetAnimStateData"
+      ]
+    },
+    "Transform": {
+      "*": [
+        "SetPosition", "OffsetPosition", "GetWorldPosition", "GetLocalPosition", "GetPredictionPosition",
+        "UpdateTransform", "GetRotation", "SetRotation", "LoadRotation", "GetScale", "SetScale", "GetFacing",
+        "GetFacingRotation", "SetNoFaced", "SetTwoFaced", "SetFourFaced", "SetSixFaced", "SetEightFaced",
+        "SetPredictedNoFaced", "SetPredictedTwoFaced", "SetPredictedFourFaced", "SetPredictedSixFaced",
+        "SetPredictedEightFaced", "ClearPredictedFacingModel", "ClearTransformationHistory", "SetFromProxy",
+        "SetIsOnPlatform", "SetInterpolateRotation", "GetHistoryData"
+      ]
+    },
+    "Physics": {
+      "*": [
+        "SetMotorVel", "GetMotorVel", "SetMotorVelOverride", "ClearMotorVelOverride", "SetMotorVelExternal",
+        "GetMotorSpeed", "SetVel", "Stop", "GetVelocity", "SetSphere", "SetCapsule", "SetCylinder", "GetRadius",
+        "GetHeight", "GetMass", "SetMass", "SetTempMass0", "SetCollides", "GeoProbe", "Teleport",
+        "TeleportRespectingInterpolation", "TeleportOffset", "SetActive", "IsActive", "SetDontRemoveOnSleep",
+        "IsPassable", "CheckGridOffset", "GetCollisionMask", "SetCollisionMask", "SetLocalCollisionMask",
+        "ClearLocalCollisionMask", "GetCollisionGroup", "SetCollisionGroup", "CollidesWith", "ClearCollidesWith",
+        "ClearCollisionMask", "SetFriction", "SetRestitution", "SetDamping", "SetCollisionCallback", "SetTriangleMesh",
+        "ClearTransformationHistory", "ConstrainTo", "P2PConstrainTo", "SetP2PConstrainPivots",
+        "TEMPHACK_DisableSleepDeactivation"
+      ]
+    },
+    "AnimState": {
+      "*": [
+        "PlayAnimation", "SetBuild", "SetSkin", "BuildHasSymbol", "SetBank", "SetBankAndPlayAnimation", "SetLayer",
+        "GetLayer", "SetScale", "SetDepthTestEnabled", "SetDepthWriteEnabled", "SetDepthBias", "AnimDone",
+        "PushAnimation", "Hide", "Show", "HideSymbol", "ShowSymbol", "Pause", "Resume", "SetPercent", "SetAddColour",
+        "SetMultColour", "SetHue", "SetSaturation", "SetBrightness", "SetHighlightColour", "SetTime", "SetFrame",
+        "SetDeltaTimeMultiplier", "SetRayTestOnBB", "GetSymbolOverride", "OverrideSymbol", "OverrideSkinSymbol",
+        "IsSkinBuild", "OverrideItemSkinSymbol", "AssignItemSkins", "ClearAllOverrideSymbols", "ClearOverrideSymbol",
+        "AddOverrideBuild", "ClearOverrideBuild", "GetSymbolPosition", "SetFinalOffset", "SetSortOrder", "GetSortOrder",
+        "SetSortWorldOffset", "SetInheritsSortKey", "GetInheritsSortKey", "SetOrientation", "SetManualBB",
+        "GetVisualBB", "GetMultColour", "GetAddColour", "GetHue", "GetSaturation", "GetBrightness",
+        "OverrideMultColour", "OverrideHue", "OverrideSaturation", "OverrideBrightness", "OverrideShade",
+        "SetSymbolAddColour", "SetSymbolMultColour", "SetSymbolHue", "SetSymbolSaturation", "SetSymbolBrightness",
+        "GetSymbolAddColour", "GetSymbolMultColour", "GetSymbolHSB", "SetSymbolLightOverride", "SetSymbolBloom",
+        "ClearSymbolBloom", "ClearBloomEffectHandle", "SetBloomEffectHandle", "ClearDefaultEffectHandle",
+        "SetDefaultEffectHandle", "SetHaunted", "SetLightOverride", "IsCurrentAnimation", "GetCurrentAnimationHash",
+        "GetCurrentAnimationLength", "GetCurrentAnimationTime", "GetCurrentAnimationNumFrames",
+        "GetCurrentAnimationFrame", "GetCurrentBankName", "GetBankHash", "GetSkinBuild", "GetBuild", "SetErosionParams",
+        "SetErosionParallax", "SetFloatParams", "SetOceanBlendParams", "GetCurrentFacing", "FastForward",
+        "SetClientSideBuildOverrideFlag", "SetClientsideBuildOverride", "SetSymbolExchange", "SetMultiSymbolExchange",
+        "ClearSymbolExchanges", "UseHeadHatExchange", "SetHatOffset", "CompareSymbolBuilds", "IsSymbolOverridden",
+        "UsePointFiltering", "SetForceSinglePass", "UseColourCube", "SetWorldSpaceAmbientLightPos", "SetUILightParams",
+        "AnimateWhilePaused", "GetHistoryData", "MakeFacingDirty"
+      ]
+    },
+    "Network": {
+      "*": [
+        "GetClientName", "GetUserID", "SetClassifiedTarget", "SetPlayerAge", "GetPlayerAge", "GetPlayerColour",
+        "AddUserFlag", "RemoveUserFlag", "GetUserFlags", "SetPlayerEquip", "SetPlayerSkin", "SetPlayerSkillSelection",
+        "IsServerAdmin", "IsConsecutiveMatch", "SetConsecutiveMatch", "IsPlayingWithFriends", "IsBorrowed",
+        "GetNetworkID"
+      ]
+    },
+    "Map": {
+      "*": [
+        "SetSize", "SetTile", "SetInstantPhysicsRebuild", "GetInstantPhysicsRebuild", "GetTile", "GetTileAtPoint",
+        "GetTileCoordsAtPoint", "Fill", "Replace", "RebuildLayer", "VisitTile", "ResetVisited", "TileVisited",
+        "Finalize", "AddRenderLayer", "AddFalloffTexture", "AddTileCollisionSet", "SetUndergroundRenderLayer",
+        "SetImpassableType", "GetSize", "GetWorldSize", "GetStringEncode", "GetDataStringEncode", "SetFromString",
+        "SetFromStringLegacy", "SetMapDataFromString", "DoDynamicTileConversion", "SetOverlayTexture", "SetOverlayLerp",
+        "SetOverlayColor0", "SetOverlayColor1", "SetOverlayColor2", "GetTileXYAtPoint", "GetTileCenterPoint",
+        "SetPhysicsWallDistance", "GetNodeIdTileMapStringEncode", "SetNodeIdTileMapFromString", "GetNodeIdAtPoint",
+        "SetTileNodeId", "GetTileNodeId", "SetNavSize", "GetNavStringEncode", "SetNavFromString", "GetIslandAtPoint",
+        "GetRandomPointsForSite", "RepopulateNodeIdTileMap", "GetEntitiesOnTileAtPoint", "SetClearColor",
+        "SetUndergroundFadeHeight", "CalcPercentOceanTilesAtPoint", "CalcPercentLandTilesAtPoint",
+        "CalcTotalSeeableTiles", "IsVisualGroundAtPoint", "IsVisualGroundAtPointDebug", "IsNotValidGroundAtPoint",
+        "SetTransparentOcean", "DoOceanRender", "AlwaysDrawWaves", "SetOceanEnabled", "SetOceanTextureBlendAmount",
+        "SetOceanNoiseParameters0", "SetOceanNoiseParameters1", "SetOceanNoiseParameters2",
+        "SetWaterfallNoiseParameters0", "SetWaterfallNoiseParameters1", "SetWaterfallFadeParameters",
+        "GenerateBlendedMap", "RetrofitNavGrid", "SetMinimapOceanEdgeColor0", "SetMinimapOceanEdgeParams0",
+        "SetMinimapOceanEdgeColor1", "SetMinimapOceanEdgeParams1", "SetMinimapOceanEdgeShadowColor",
+        "SetMinimapOceanEdgeShadowParams", "SetMinimapOceanEdgeFadeParams", "SetMinimapOceanEdgeNoiseParams",
+        "SetOceanTextureBlurParameters", "SetMinimapOceanTextureBlurParameters", "SetMinimapOceanMaskBlurParameters",
+        "DeclareVirtualRoomSet", "DeleteVirtualRoomSet", "GetVirtualRoomSetHashes", "SetVirtualRoomSetOriginInTiles",
+        "GetVirtualRoomSetOriginInTiles", "SetVirtualRoomSetBoundingBox", "GetVirtualRoomSetBoundingBox",
+        "SetVirtualRoomSetBoundingBoxMask", "SetVirtualRoomSetIsInLobby", "IsVirtualRoomSetInLobby",
+        "SetVirtualRoomSetTeleportingInLobbyProhibited", "IsVirtualRoomSetTeleportingInLobbyProhibited",
+        "SetVirtualRoomSetTeleportingOutProhibited", "IsVirtualRoomSetTeleportingOutProhibited",
+        "GetVirtualRoomSetHashAtPoint", "IsPointInVirtualRoomSet", "IsTileInVirtualRoomSet"
+      ]
+    },
+    "Sim": {
+      "*": [
+        "HasWindowFocus", "DebugPause", "GetNumberOfEntities", "CreateEntity", "GetRealTime", "GetTick",
+        "GetStaticTick", "GetStep", "GetTickTime", "LuaPrint", "LuaPrintRemote", "LoadPrefabs", "UnloadPrefabs",
+        "UnregisterPrefabs", "UnregisterAllPrefabs", "UnloadAllPrefabs", "RegisterPrefab", "RegisterFindTags",
+        "FindEntities_Registered", "FindEntities", "CountEntities", "GetDebugRenderEnabled", "SetDebugRenderEnabled",
+        "IsKeyDown", "ToggleDebugPause", "Reset", "Step", "LogBulkMetric", "GetWindowSize", "SetTimeScale",
+        "GetTimeScale", "ForceAbort", "SendProfileStats", "GetNumLaunches", "SendHardwareStats", "QueryServer",
+        "SendCrashReportTo", "ReportAction", "GetSteamIDNumber", "GetUsersName", "StopAllSounds", "SetMOTDTarget",
+        "GetMOTDQueryURL", "HasMOTDImage", "DownloadMOTDImage", "LoadMOTDImage", "DownloadMOTDImages",
+        "FindFirstEntityWithTag", "HandleAllSnowSymbols", "ShowAnimOnEntitiesWithTag", "HideAnimOnEntitiesWithTag",
+        "SetAmbientColour", "GetAmbientColour", "SetVisualAmbientColour", "SpawnPrefab", "ReskinEntity", "ValidateHeap",
+        "IsPlaying", "GetGroundViewDirection", "SendUITrigger", "SendJSMessage", "DebugPushJsonMessage", "SetUIRoot",
+        "DebugStringScreen", "DecodeKleiData", "ZipAndEncodeString", "DecodeAndUnzipString", "GetPersistentString",
+        "GetPersistentStringInClusterSlot", "SetPersistentString", "SetPersistentStringInClusterSlot",
+        "ErasePersistentString", "CheckPersistentStringExists", "CanWriteConfigurationDirectory",
+        "CanReadConfigurationDirectory", "HasEnoughFreeDiskSpace", "HasValidLogFile", "GenerateNewWorld",
+        "WorldPointInPoly", "SetSoundVolume", "GetSoundVolume", "SetReverbPreset", "TurnOffReverb", "SetCameraPos",
+        "SetCameraDir", "SetCameraFOV", "SetCameraUp", "SetListener", "GetEntityAtScreenPoint", "GetMouseButtonState",
+        "GetAnalogControl", "GetDigitalControl", "GetPosition", "ProjectScreenPos", "GetScreenPos",
+        "GetEntitiesAtScreenPoint", "SetDebugCameraTarget", "SetDebugCameraRotation", "SetInstanceParameters",
+        "IsDebugPaused", "LoadFont", "UnloadFont", "SetupFontFallbacks", "AdjustFontAdvance",
+        "SetDebugPhysicsRenderEnabled", "GetDebugPhysicsRenderEnabled", "GetBuildDate", "SendGameStat",
+        "SetRenderPassDefaultEffect", "Quit", "ToggleFrameProfiler", "Profile", "ToggleDataProfiler",
+        "ToggleDebugTexture", "UpdateDebugTexture", "GetModDirectoryNames", "GetUserPresetFiles", "UserChooseDirectory",
+        "LoadUserFile", "SetSetting", "GetSetting", "GetLocalSetting", "SetDataCollectionSetting",
+        "GetCrashReportsEnabled", "SetCrashReportsEnabled", "GetDataCollectionSetting", "IsDataCollectionDisabled",
+        "ToggleDebugCamera", "RequestPlayerID", "SetErosionTexture", "SetHoloTexture", "SetLowPassFilter",
+        "SetHighPassFilter", "RemapSoundEvent", "ClearDSP", "ClearAllDSP", "ClearInput", "GetScreenSize",
+        "SetActiveAreaCenterpoint", "ProfilerPush", "ProfilerPop", "MemTrackerPush", "MemTrackerPop",
+        "PrintTextureInfo", "PrintLoadedTextureInfo", "ShouldWarnModsLoaded", "StartWorkshopQuery",
+        "GetWorkshopVersion", "GetWorkshopVersionCompatible", "UpdateWorkshopMod", "GetClientModsDownloading",
+        "GetServerModsDownloading", "TryLockModDir", "LockModDir", "UnlockModDir", "IsNetbookMode", "SetNetbookMode",
+        "Hook", "OnAssetPathResolve", "ClearFileSystemAliases", "VerifyFileExistsAsync", "AddBatchVerifyFileExists",
+        "StartFileExistsAsync", "AbortFileExistsAsync", "PauseFileExistsAsync", "DumpMemoryStats", "SetMemoryTracking",
+        "GetFileModificationTime", "Reload", "ShouldInitDebugger", "ShouldPlayIntroMovie", "IsDLCEnabled",
+        "SetDLCEnabled", "IsDLCInstalled", "UpdateDeviceCaps", "QueueDownloadTempMod", "StartDownloadTempMods",
+        "SubscribeToMod", "CleanAllMods", "VerifyModVersions", "RenderOneFrame", "PreloadFile",
+        "GetUserHasLicenseForApp", "GetGameID", "GetSteamAppID", "GetSteamBetaBranchName", "IsBorrowed",
+        "IsSteamChinaClient", "IsLoggedOn", "TogglePerfGraph", "GetFPS", "Crash", "GetStashedPlayInstance",
+        "StashPlayInstance", "GetClipboardData", "SetMemInfoTrackingInterval", "DumpMemInfo", "ApplyLocalWordFilter",
+        "HasPlayerSkeletons", "OpenDocumentsFolder", "OpenSaveFolder", "LoadKlumpFile", "LoadKlumpString",
+        "AtlasContains", "GetLightAtPoint", "InitSaveString", "AppendSaveString", "RemoveLastCommaSaveString",
+        "GetSaveString", "FinalizeSaveString", "UpdateRenderExtents", "AddTextureToStreamingGroup",
+        "SetFastAnimsEnabled", "ResetError", "CreateFeedback", "CancelFeedback", "RequestScreenshot", "FeedbackEnabled",
+        "ValidateLineNumber"
+      ],
+      "windows_client": [
+        "HasWindowFocus", "DebugPause", "GetNumberOfEntities", "CreateEntity", "GetRealTime", "GetTick",
+        "GetStaticTick", "GetStep", "GetTickTime", "LuaPrint", "LoadPrefabs", "UnloadPrefabs", "UnregisterPrefabs",
+        "UnregisterAllPrefabs", "UnloadAllPrefabs", "RegisterPrefab", "RegisterFindTags", "FindEntities_Registered",
+        "FindEntities", "CountEntities", "GetDebugRenderEnabled", "SetDebugRenderEnabled", "IsKeyDown",
+        "ToggleDebugPause", "Reset", "Step", "LogBulkMetric", "GetWindowSize", "SetTimeScale", "GetTimeScale",
+        "ForceAbort", "SendProfileStats", "GetNumLaunches", "SendHardwareStats", "QueryServer", "SendCrashReportTo",
+        "ReportAction", "GetSteamIDNumber", "GetUsersName", "StopAllSounds", "SetMOTDTarget", "GetMOTDQueryURL",
+        "HasMOTDImage", "DownloadMOTDImage", "LoadMOTDImage", "DownloadMOTDImages", "FindFirstEntityWithTag",
+        "HandleAllSnowSymbols", "ShowAnimOnEntitiesWithTag", "HideAnimOnEntitiesWithTag", "SetAmbientColour",
+        "GetAmbientColour", "SetVisualAmbientColour", "SpawnPrefab", "ReskinEntity", "ValidateHeap", "IsPlaying",
+        "GetGroundViewDirection", "SendUITrigger", "SendJSMessage", "DebugPushJsonMessage", "SetUIRoot",
+        "DebugStringScreen", "DecodeKleiData", "ZipAndEncodeString", "DecodeAndUnzipString", "GetPersistentString",
+        "GetPersistentStringInClusterSlot", "SetPersistentString", "SetPersistentStringInClusterSlot",
+        "ErasePersistentString", "CheckPersistentStringExists", "CanWriteConfigurationDirectory",
+        "CanReadConfigurationDirectory", "HasEnoughFreeDiskSpace", "HasValidLogFile", "GenerateNewWorld",
+        "WorldPointInPoly", "SetSoundVolume", "GetSoundVolume", "SetReverbPreset", "TurnOffReverb", "SetCameraPos",
+        "SetCameraDir", "SetCameraFOV", "SetCameraUp", "SetListener", "GetEntityAtScreenPoint", "GetMouseButtonState",
+        "GetAnalogControl", "GetDigitalControl", "GetPosition", "ProjectScreenPos", "GetScreenPos",
+        "GetEntitiesAtScreenPoint", "SetDebugCameraTarget", "SetDebugCameraRotation", "SetInstanceParameters",
+        "IsDebugPaused", "LoadFont", "UnloadFont", "SetupFontFallbacks", "AdjustFontAdvance",
+        "SetDebugPhysicsRenderEnabled", "GetDebugPhysicsRenderEnabled", "GetBuildDate", "SendGameStat",
+        "SetRenderPassDefaultEffect", "Quit", "ToggleFrameProfiler", "Profile", "ToggleDataProfiler",
+        "ToggleDebugTexture", "UpdateDebugTexture", "GetModDirectoryNames", "GetSaveFiles", "GetNextCloudSaveSlot",
+        "GetFolderForCloudSaveSlot", "ConvertSlotToCloudOrLocal", "DuplicateSlot", "EnsureShardIndexPathExists",
+        "CopyLegacySessionToSlot", "GetUserPresetFiles", "UserChooseDirectory", "LoadUserFile", "SetSetting",
+        "GetSetting", "GetLocalSetting", "SetDataCollectionSetting", "GetCrashReportsEnabled", "SetCrashReportsEnabled",
+        "GetDataCollectionSetting", "IsDataCollectionDisabled", "ToggleDebugCamera", "RequestPlayerID",
+        "SetErosionTexture", "SetHoloTexture", "SetLowPassFilter", "SetHighPassFilter", "RemapSoundEvent", "ClearDSP",
+        "ClearAllDSP", "ClearInput", "GetScreenSize", "SetActiveAreaCenterpoint", "ProfilerPush", "ProfilerPop",
+        "MemTrackerPush", "MemTrackerPop", "PrintTextureInfo", "PrintLoadedTextureInfo", "ShouldWarnModsLoaded",
+        "StartWorkshopQuery", "GetWorkshopVersion", "GetWorkshopVersionCompatible", "UpdateWorkshopMod",
+        "GetClientModsDownloading", "GetServerModsDownloading", "TryLockModDir", "LockModDir", "UnlockModDir",
+        "IsNetbookMode", "SetNetbookMode", "Hook", "OnAssetPathResolve", "ClearFileSystemAliases",
+        "VerifyFileExistsAsync", "AddBatchVerifyFileExists", "StartFileExistsAsync", "AbortFileExistsAsync",
+        "PauseFileExistsAsync", "DumpMemoryStats", "SetMemoryTracking", "GetFileModificationTime", "Reload",
+        "ShouldInitDebugger", "ShouldPlayIntroMovie", "IsDLCEnabled", "SetDLCEnabled", "IsDLCInstalled",
+        "UpdateDeviceCaps", "QueueDownloadTempMod", "StartDownloadTempMods", "SubscribeToMod", "CleanAllMods",
+        "VerifyModVersions", "RenderOneFrame", "PreloadFile", "GetUserHasLicenseForApp", "GetGameID", "GetSteamAppID",
+        "GetSteamBetaBranchName", "IsBorrowed", "IsSteamChinaClient", "IsLoggedOn", "TogglePerfGraph", "GetFPS",
+        "Crash", "GetStashedPlayInstance", "StashPlayInstance", "GetClipboardData", "SetMemInfoTrackingInterval",
+        "DumpMemInfo", "QueryTopMods", "QueryWorkshopModName", "ApplyLocalWordFilter", "HasPlayerSkeletons",
+        "OpenDocumentsFolder", "OpenSaveFolder", "LoadKlumpFile", "LoadKlumpString", "AtlasContains", "GetLightAtPoint",
+        "InitSaveString", "AppendSaveString", "RemoveLastCommaSaveString", "GetSaveString", "FinalizeSaveString",
+        "UpdateRenderExtents", "AddTextureToStreamingGroup", "SetFastAnimsEnabled", "ResetError", "CreateFeedback",
+        "CancelFeedback", "RequestScreenshot", "FeedbackEnabled", "ValidateLineNumber"
+      ]
+    },
+    "SoundEmitter": {
+      "*": [
+        "KillSound", "KillAllSounds", "PlaySound", "PlaySoundWithParams", "SetParameter", "SetVolume",
+        "OverrideVolumeMultiplier", "PlayingSound", "SetMute", "GetEntity"
+      ]
+    },
+    "Light": {
+      "*": [
+        "Enable", "IsEnabled", "SetRadius", "GetRadius", "GetCalculatedRadius", "SetFalloff", "GetFalloff",
+        "SetIntensity", "GetIntensity", "SetColour", "GetColour", "SetDisableOnSceneRemoval",
+        "GetDisableOnSceneRemoval", "EnableClientModulation"
+      ]
+    },
+    "LightWatcher": {
+      "*": [
+        "IsInLight", "GetTimeInLight", "GetTimeInDark", "SetLightThresh", "SetDarkThresh", "GetLightAngle",
+        "GetLightValue", "SetMinLightThresh"
+      ]
+    },
+    "DynamicShadow": {"*": ["SetSize", "Enable"]},
+    "MiniMapEntity": {
+      "*": [
+        "SetDrawOverFogOfWar", "SetAlwaysOutsideVRS", "GetAlwaysOutsideVRS", "SetIcon", "CopyIcon", "SetPriority",
+        "SetEnabled", "SetCanUseCache", "SetRestriction", "EntityHasRestriction", "SetIsProxy", "SetIsFogRevealer"
+      ]
+    },
+    "Follower": {"*": ["FollowSymbol", "SetOffset", "StopFollowing", "IsFollowing"]},
+    "NetworkProxy": {
+      "*": [
+        "GetIsServer", "GetIsHosting", "GetIsClient", "GetIsServerOwner", "GetIsMasterSimulation", "GetNetUpdates",
+        "CallRPC", "SendRPCToServer", "SendModRPCToServer", "CallClientRPC", "SendRPCToClient", "SendModRPCToClient",
+        "CallShardRPC", "SendRPCToShard", "SendModRPCToShard", "SendSlashCmdToServer", "SendSpawnRequestToServer",
+        "SendResumeRequestToServer", "SendWorldResetRequestToServer", "SendWorldRollbackRequestToServer",
+        "SendWorldSaveRequestToMaster", "SendLobbyCharacterRequestToServer", "SpawnSeamlessPlayerReplacement",
+        "SetLobbyCharacter", "UpdatePlayingWithFriends", "StartServer", "StartClient", "StartCloudServerRequestProcess",
+        "GetCloudServerRequestState", "CancelCloudServerRequest", "JoinServerResponse", "HasPendingConnection",
+        "PrintNetwork", "Say", "Talker", "SystemMessage", "Announce", "AnnounceDeath", "AnnounceResurrect", "DiceRoll",
+        "ReportListing", "GetPing", "GetAveragePing", "Kick", "Ban", "BanForTime", "GetBlacklist", "SetBlacklist",
+        "SetPlayerMuted", "IsVoiceActive", "StartVote", "StopVote", "Vote", "AnnounceVoteResult", "Disconnect",
+        "SearchServers", "SearchLANServers", "GetServerListings", "GetServerListingReadDirty",
+        "GetServerListingFromActualIndex", "GetServerGameMode", "GetServerIntention", "GetServerPlaystyle",
+        "GetServerMaxPlayers", "GetServerClanID", "GetServerClanOnly", "GetServerFriendsOnly", "GetServerPVP",
+        "GetServerLANOnly", "StopSearchingServers", "IsSearchingServers", "DownloadServerDetails", "AutoJoinLanServer",
+        "GetAutosaverEnabled", "SetCheckVersionOnQuery", "DoneLoadingMap", "BeginSession", "DeleteSession",
+        "DeleteCluster", "IsDedicated", "IsDedicatedOfflineCluster", "GetDefaultServerIntention",
+        "SetDefaultServerIntention", "SetServerPlaystyle", "GetDefaultServerName", "SetDefaultServerName",
+        "GetDefaultGameMode", "SetDefaultGameMode", "GetDefaultServerDescription", "SetDefaultServerDescription",
+        "GetDefaultServerLanguage", "SetDefaultServerLanguage", "GetDefaultServerPassword", "SetDefaultServerPassword",
+        "SetServerPassword", "GetDefaultMaxPlayers", "SetDefaultMaxPlayers", "GetDefaultPvpSetting",
+        "SetDefaultPvpSetting", "GetDefaultEncodeUserPath", "TryDefaultEncodeUserPath", "GetDefaultClanID",
+        "GetDefaultClanOnly", "GetDefaultClanAdmins", "SetDefaultClanInfo", "IsClanIDValid",
+        "SetCloudServerInitiatorUserId", "GetDefaultFriendsOnlyServer", "SetDefaultFriendsOnlyServer",
+        "GetDefaultLANOnlyServer", "SetDefaultLANOnlyServer", "GetDefaultVoteEnabled", "SetServerTags",
+        "GetSessionIdentifier", "GetAllowIncomingConnections", "SetAllowIncomingConnections",
+        "GetAllowNewPlayersToConnect", "SetAllowNewPlayersToConnect", "SetGameData", "SetWorldGenData", "SetSeason",
+        "GetWorldSessionFile", "GetWorldSessionFileInClusterSlot", "GetLocalClientUserSessionFile",
+        "GetUserSessionFile", "GetUserSessionFileInClusterSlot", "GetPlayerSaveLocationInClusterSlot", "StartWorldSave",
+        "SerializeWorldSession", "SerializeUserSession", "EndWorldSave", "DeserializeUserSession",
+        "DeserializeUserSessionInClusterSlot", "DeleteUserSession", "GetCurrentSnapshot", "SetCurrentSnapshot",
+        "IncrementSnapshot", "TruncateSnapshots", "TruncateSnapshotsInClusterSlot", "ListSnapshots",
+        "ListSnapshotsInClusterSlot", "DeserializeAllLocalUserSessions", "CleanupSessionCache", "EncodeUserPath",
+        "SetClientCacheSessionIdentifier", "GetClientTableForUser", "GetClientTable", "GetClientMetricsForUser",
+        "GetNetIdForUser", "GetUserID", "GetPVPEnabled", "GetServerName", "GetServerDescription",
+        "GetServerHasPassword", "GetServerModsDescription", "GetServerModsEnabled", "GetServerModNames",
+        "GetServerIsDedicated", "GetServerIsClientHosted", "GetServerListing", "IsNetOverlayEnabled", "ViewNetProfile",
+        "ViewNetFriends", "GenerateClusterToken", "ServerModsDownloadCompleted", "SendRemoteExecute",
+        "NotifyLoadingState", "HasCachedUserID", "IsOnlineMode", "GetIsServerAdmin", "GetServerHasPresentAdmin",
+        "NotifyAuthenticationFailure", "StopBroadcastingServer", "SetDeferredServerShutdownRequested",
+        "GetDeferredServerShutdownRequested", "GetPlayerCount", "GetCountryCode", "GetLanguageCode", "GetFriendsList",
+        "GetPartyTable", "InviteToParty", "JoinParty", "LeaveParty", "SetPartyServer", "PartyChat",
+        "GetPartyChatHistory", "OnPlayerHistoryUpdated", "IsNetIDPlatformValid", "BeginServerModSetup",
+        "ServerModSetup", "ServerModCollectionSetup", "DownloadServerMods", "AddToWhiteList", "IsWhiteListed",
+        "RemoveFromWhiteList", "LoadPermissionLists", "GetNetworkStatistics", "GetLocalUserName", "SetIsClientInWorld",
+        "SetIsWorldResetting", "SetIsWorldSaving", "SetIsMatchStarting", "GetChildProcessStatus",
+        "GetChildProcessError", "AllowConnections", "GetCloudServerId", "IsConsecutiveMatchForPlayer", "GetItemsBranch",
+        "SetServerPaused", "SetAutopaused", "IsServerPaused", "AdvanceFrame", "SetQuietBackendErrorsReason",
+        "ToggleLANDebugging"
+      ]
+    },
+    "Pathfinder": {
+      "*": [
+        "IsClear", "AddWall", "RemoveWall", "HasWall", "AddStaticHoppablePlatform", "RemoveStaticHoppablePlatform",
+        "HasStaticHoppablePlatform", "SubmitSearch", "GetSearchStatus", "GetSearchResult", "KillSearch",
+        "GetPathTileIndexFromPoint"
+      ]
+    },
+    "GroundCreep": {
+      "*": [
+        "OnCreep", "SetUpdateInterval", "TriggerCreepSpawners", "GetTriggeredCreepSpawners", "AddRenderLayer",
+        "GetAsString", "SetFromString", "FastForward", "SetMaxRadius"
+      ]
+    },
+    "GroundCreepEntity": {"*": ["SetRadius"]},
+    "RoadManager": {
+      "*": [
+        "IsOnRoad", "AddControlPoint", "AddSmoothedControlPoint", "BeginRoad", "SetStripEffect", "SetStripWrapMode",
+        "SetStripTextures", "SetStripUVAnimStep", "GenerateVB", "GenerateQuadTree"
+      ]
+    },
+    "net_float": {
+      "*": ["set_local:virtual_member", "set:virtual_member", "value:virtual_member"],
+      "windows_server": ["set_local", "set", "value"],
+      "windows_client": ["set_local", "set", "value"]
+    },
+    "net_byte": {
+      "*": ["set_local:virtual_member", "set:virtual_member", "value:virtual_member"],
+      "windows_server": ["set_local", "set", "value"],
+      "windows_client": ["set_local", "set", "value"]
+    },
+    "net_shortint": {
+      "*": ["set_local:virtual_member", "set:virtual_member", "value:virtual_member"],
+      "windows_server": ["set_local", "set", "value"],
+      "windows_client": ["set_local", "set", "value"]
+    },
+    "net_ushortint": {
+      "*": ["set_local:virtual_member", "set:virtual_member", "value:virtual_member"],
+      "windows_server": ["set_local", "set", "value"],
+      "windows_client": ["set_local", "set", "value"]
+    },
+    "net_int": {
+      "*": ["set_local:virtual_member", "set:virtual_member", "value:virtual_member"],
+      "windows_server": ["set_local", "set", "value"],
+      "windows_client": ["set_local", "set", "value"]
+    },
+    "net_uint": {
+      "*": ["set_local:virtual_member", "set:virtual_member", "value:virtual_member"],
+      "windows_server": ["set_local", "set", "value"],
+      "windows_client": ["set_local", "set", "value"]
+    },
+    "net_bool": {
+      "*": ["set_local:virtual_member", "set:virtual_member", "value:virtual_member"],
+      "windows_server": ["set_local", "set", "value"],
+      "windows_client": ["set_local", "set", "value"]
+    },
+    "net_hash": {
+      "*": ["set_local:virtual_member", "set:virtual_member", "value:virtual_member"],
+      "windows_server": ["set_local", "set", "value"],
+      "windows_client": ["set_local", "set", "value"]
+    },
+    "net_string": {
+      "*": ["set_local:virtual_member", "set:virtual_member", "value:virtual_member"],
+      "windows_server": ["set_local", "set", "value"],
+      "windows_client": ["set_local", "set", "value"]
+    },
+    "net_entity": {
+      "*": ["set_local:virtual_member", "set:virtual_member", "value:virtual_member"],
+      "windows_server": ["set_local", "set", "value"],
+      "windows_client": ["set_local", "set", "value"]
+    },
+    "net_bytearray": {
+      "*": ["set_local:virtual_member", "set:virtual_member", "value:virtual_member"],
+      "windows_server": ["set_local", "set", "value"],
+      "windows_client": ["set_local", "set", "value"]
+    },
+    "net_tinybyte": {
+      "*": ["set_local:virtual_member", "set:virtual_member", "value:virtual_member"],
+      "windows_server": ["set_local", "set", "value"],
+      "windows_client": ["set_local", "set", "value"]
+    },
+    "net_smallbyte": {
+      "*": ["set_local:virtual_member", "set:virtual_member", "value:virtual_member"],
+      "windows_server": ["set_local", "set", "value"],
+      "windows_client": ["set_local", "set", "value"]
+    },
+    "net_smallbytearray": {
+      "*": ["set_local:virtual_member", "set:virtual_member", "value:virtual_member"],
+      "windows_server": ["set_local", "set", "value"],
+      "windows_client": ["set_local", "set", "value"]
+    },
+    "net_ushortarray": {
+      "*": ["set_local:virtual_member", "set:virtual_member", "value:virtual_member"],
+      "windows_server": ["set_local", "set", "value"],
+      "windows_client": ["set_local", "set", "value"]
+    }
+  }
+}

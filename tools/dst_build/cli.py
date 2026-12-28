@@ -21,13 +21,58 @@ from tools.dst_build.compare_builds import compare_build_bundles
 from tools.dst_build.port import _find_scripts_zips, port_dst_build
 from tools.dst_build.schema import (
     DEFAULT_REPO,
+    builds_root,
     discover_binary_triple,
     get_active_build_id,
     get_supported_build_ids,
+    list_known_builds,
     load_active_build,
     load_build,
 )
+from tools.dst_build.store import render_compacted_tree, write_text_atomic
 from tools.dst_build.verify_all import run_full_build_verification, verify_runtime_profiles
+
+
+def compact_builds(repo: pathlib.Path, *, check: bool = False) -> int:
+    """Re-derive shared luna_schema.json + common.json and compact every build."""
+    active = load_active_build(repo)
+    known = [(bid, *(lambda b: (b.meta, b.bindings))(load_build(bid, repo))) for bid in list_known_builds(repo)]
+    root = builds_root(repo)
+    rendered = render_compacted_tree(known, active.bindings)
+    if check:
+        drifted = [rel for rel, txt in rendered.items() if not (root / rel).is_file() or (root / rel).read_text("utf-8") != txt]
+        if drifted:
+            for rel in drifted:
+                print(f"[FAIL] Non-canonical build manifest: dst/builds/{rel}", file=sys.stderr)
+            return 1
+        print(f"[OK] {len(rendered)} dst/builds JSON files are canonically compacted.")
+        return 0
+    for rel, txt in rendered.items():
+        write_text_atomic(root / rel, txt)
+    print(f"[OK] Compacted {len(known)} builds ({len(rendered)} JSON files under dst/builds/).")
+    return 0
+
+
+def verify_all_builds(repo: pathlib.Path, args: argparse.Namespace) -> int:
+    """Run static 3-role verification across every supported DST build."""
+    results = {}
+    for bid in get_supported_build_ids(repo):
+        root = args.dst_dir.resolve() / bid
+        ok, report, errors = run_full_build_verification(
+            load_build(bid, repo),
+            discover_binary_triple(dst_dir=root),
+            repo=repo,
+            check_sha256=not args.no_sha256,
+        )
+        results[bid] = {"checks": report["checks"], "errors": errors}
+        status = "PASS" if ok else f"FAIL ({len(errors)} errors)"
+        print(f"  DST {bid}: {status} {report['checks']}")
+        for error in errors[:20]:
+            print(f"    [FAIL] {bid}: {error}", file=sys.stderr)
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        write_generated(args.json, json.dumps(results, indent=2) + "\n")
+    return int(any(r["errors"] for r in results.values()))
 
 
 def verify_matrix(repo: pathlib.Path, args: argparse.Namespace) -> int:
@@ -71,15 +116,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", type=pathlib.Path, default=DEFAULT_REPO)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_gen = sub.add_parser("generate", help="Generate C .inc slices for a DST build")
-    selection = p_gen.add_mutually_exclusive_group()
-    selection.add_argument("--build", default=None, help="Build ID (default: active build)")
-    selection.add_argument("--all", action="store_true", help="Regenerate every supported build")
-    p_gen.add_argument(
-        "--set-active",
-        action="store_true",
-        help="Also update dst/builds/active_build.json and active_*.inc redirectors",
-    )
+    for cmd_name, cmd_help in (
+        ("generate", "Generate C .inc slices for a DST build"),
+        ("codegen", "Regenerate C .inc slices across all supported DST builds (or --build)"),
+    ):
+        p_gen = sub.add_parser(cmd_name, help=cmd_help)
+        selection = p_gen.add_mutually_exclusive_group()
+        selection.add_argument("--build", default=None, help="Build ID (default: active build)")
+        selection.add_argument("--all", action="store_true", help="Regenerate every supported build")
+        p_gen.add_argument(
+            "--set-active",
+            action="store_true",
+            help="Also update dst/builds/active_build.json and active_*.inc redirectors",
+        )
+
+    p_compact = sub.add_parser("compact", help="Compact dst/builds JSON manifests against luna_schema.json & common.json")
+    p_compact.add_argument("--check", action="store_true", help="Verify canonical compaction without writing files")
 
     sub.add_parser("check-drift", help="Verify zero drift between active build.json and repo files")
 
@@ -90,6 +142,11 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument("--bin-srv", default=None, help="Path to Win64 dedicated server EXE")
     p_ver.add_argument("--bin-cli", default=None, help="Path to Win64 client EXE")
     p_ver.add_argument("--check-sha256", action="store_true", help="Require exact SHA-256 match")
+
+    p_vall = sub.add_parser("verify-all", help="Verify all supported DST build profiles against <dst-dir>/<build>")
+    p_vall.add_argument("--dst-dir", type=pathlib.Path, required=True, help="Directory containing a folder per build ID")
+    p_vall.add_argument("--no-sha256", action="store_true", help="Skip SHA-256 check")
+    p_vall.add_argument("--json", type=pathlib.Path, default=None, help="Write per-build verification summary")
 
     libs = argparse.ArgumentParser(add_help=False)
     libs.add_argument("--so", type=pathlib.Path, help="Linux engine library (default: lib/libstarvejit_dst.so)")
@@ -106,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_port = sub.add_parser(
         "port",
+        aliases=["upgrade"],
         help="Auto-solve 3-role RVAs, layouts, contracts & prologues for a new DST build (fail-closed)",
     )
     p_port.add_argument("--from", dest="from_build", default=None, help="Reference DST build ID (default: active build)")
@@ -165,14 +223,21 @@ def main(argv: list[str] | None = None) -> int:
         print("[OK] Runtime profiles for all roles:", ", ".join(get_supported_build_ids(repo)))
         return 0
 
-    if args.cmd == "generate":
+    if args.cmd in ("generate", "codegen"):
         if args.all and args.set_active:
             ap.error("--all cannot be combined with --set-active")
         bid = args.build or get_active_build_id(repo)
-        written = generate_profiles(repo, bid, set_active=args.set_active, all_builds=args.all)
-        label = ", ".join(get_supported_build_ids(repo)) if args.all or args.set_active else bid
+        all_builds = args.all or (args.cmd == "codegen" and not args.build and not args.set_active)
+        written = generate_profiles(repo, bid, set_active=args.set_active, all_builds=all_builds)
+        label = ", ".join(get_supported_build_ids(repo)) if all_builds or args.set_active else bid
         print(f"[OK] Generated {len(written)} profile files for DST {label}.")
         return 0
+
+    if args.cmd == "compact":
+        return compact_builds(repo, check=args.check)
+
+    if args.cmd == "verify-all":
+        return verify_all_builds(repo, args)
 
     if args.cmd == "check-drift":
         bundle = load_active_build(repo=repo)
@@ -249,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
             write_generated(args.json, json.dumps(diff, indent=2) + "\n")
         return 0
 
-    if args.cmd == "port":
+    if args.cmd in ("port", "upgrade"):
         from_bid = args.from_build or get_active_build_id(repo)
         from_dir = args.from_dst_dir
         if from_dir is None and args.dst_dir is not None:

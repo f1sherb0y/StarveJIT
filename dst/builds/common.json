@@ -1,0 +1,651 @@
+{
+  "bindings": {
+    "linux_inject_hooks": [
+      {"name": "dst_set_io_sandboxed", "target": "sj_dst_set_io_sandboxed"},
+      {"name": "dst_register_debug_getsize", "target": "sj_dst_register_debug_getsize"},
+      {"name": "dst_profiler_push", "target": "sj_dst_prof_push"},
+      {"name": "dst_profiler_scoped_push", "target": "sj_dst_prof_push"},
+      {"name": "dst_profiler_pop", "target": "sj_dst_prof_pop"},
+      {"name": "lua_checkstack", "target": "lua_checkstack"},
+      {"name": "lua_xmove", "target": "lua_xmove"},
+      {"name": "lua_atpanic", "target": "sj_dst_atpanic_hook"},
+      {"name": "lua_newthread", "target": "lua_newthread"},
+      {"name": "lua_gettop", "target": "lua_gettop"},
+      {"name": "lua_settop", "target": "lua_settop"},
+      {"name": "lua_remove", "target": "lua_remove"},
+      {"name": "lua_insert", "target": "lua_insert"},
+      {"name": "lua_replace", "target": "lua_replace"},
+      {"name": "lua_pushvalue", "target": "lua_pushvalue"},
+      {"name": "lua_type", "target": "lua_type"},
+      {"name": "lua_typename", "target": "lua_typename"},
+      {"name": "lua_iscfunction", "target": "lua_iscfunction"},
+      {"name": "lua_isnumber", "target": "lua_isnumber"},
+      {"name": "lua_isstring", "target": "lua_isstring"},
+      {"name": "lua_rawequal", "target": "lua_rawequal"},
+      {"name": "lua_equal", "target": "lua_equal"},
+      {"name": "lua_lessthan", "target": "lua_lessthan"},
+      {"name": "lua_tonumber", "target": "lua_tonumber"},
+      {"name": "lua_tointeger", "target": "lua_tointeger"},
+      {"name": "lua_toboolean", "target": "lua_toboolean"},
+      {"name": "lua_tolstring", "target": "lua_tolstring"},
+      {"name": "lua_objlen", "target": "lua_objlen"},
+      {"name": "lua_tocfunction", "target": "lua_tocfunction"},
+      {"name": "lua_touserdata", "target": "lua_touserdata"},
+      {"name": "lua_tothread", "target": "lua_tothread"},
+      {"name": "lua_topointer", "target": "lua_topointer"},
+      {"name": "lua_pushnil", "target": "lua_pushnil"},
+      {"name": "lua_pushnumber", "target": "lua_pushnumber"},
+      {"name": "lua_pushinteger", "target": "lua_pushinteger"},
+      {"name": "lua_pushlstring", "target": "lua_pushlstring"},
+      {"name": "lua_pushstring", "target": "lua_pushstring"},
+      {"name": "lua_pushvfstring", "target": "lua_pushvfstring"},
+      {"name": "lua_pushfstring", "target": "lua_pushfstring"},
+      {"name": "lua_pushcclosure", "target": "lua_pushcclosure"},
+      {"name": "lua_pushboolean", "target": "lua_pushboolean"},
+      {"name": "lua_pushlightuserdata", "target": "lua_pushlightuserdata"},
+      {"name": "lua_pushthread", "target": "lua_pushthread"},
+      {"name": "lua_gettable", "target": "lua_gettable"},
+      {"name": "lua_getfield", "target": "lua_getfield", "trace_target": "sj_trace_lua_getfield"},
+      {"name": "lua_rawget", "target": "lua_rawget"},
+      {"name": "lua_rawgeti", "target": "lua_rawgeti"},
+      {"name": "lua_createtable", "target": "lua_createtable"},
+      {"name": "lua_getmetatable", "target": "lua_getmetatable", "trace_target": "sj_trace_lua_getmetatable"},
+      {"name": "lua_getfenv", "target": "lua_getfenv", "trace_target": "sj_trace_lua_getfenv"},
+      {"name": "lua_settable", "target": "lua_settable"},
+      {"name": "lua_setfield", "target": "lua_setfield", "trace_target": "sj_trace_lua_setfield"},
+      {"name": "lua_rawset", "target": "lua_rawset"},
+      {"name": "lua_rawseti", "target": "lua_rawseti"},
+      {"name": "lua_setmetatable", "target": "lua_setmetatable", "trace_target": "sj_trace_lua_setmetatable"},
+      {"name": "lua_setfenv", "target": "lua_setfenv", "trace_target": "sj_trace_lua_setfenv"},
+      {"name": "lua_call", "target": "lua_call", "trace_target": "sj_trace_lua_call"},
+      {"name": "lua_pcall", "target": "sj_dst_pcall_hook"},
+      {"name": "lua_load", "target": "sj_dst_load_hook"},
+      {"name": "lua_dump", "target": "lua_dump", "trace_target": "sj_trace_lua_dump"},
+      {"name": "lua_status", "target": "lua_status"},
+      {"name": "lua_gc", "target": "sj_dst_gc"},
+      {"name": "lua_error", "target": "lua_error", "trace_target": "sj_trace_lua_error"},
+      {"name": "lua_next", "target": "lua_next"},
+      {"name": "lua_concat", "target": "lua_concat"},
+      {"name": "lua_newuserdata", "target": "lua_newuserdata"},
+      {"name": "lua_getupvalue", "target": "lua_getupvalue"},
+      {"name": "lua_setupvalue", "target": "lua_setupvalue"},
+      {"name": "lua_setfuncsource", "target": "starvejit_setfuncsource"},
+      {"name": "lua_getfuncsource", "target": "starvejit_getfuncsource"},
+      {"name": "lua_set_gc_time_budget", "target": "sj_dst_set_gc_time_budget"},
+      {"name": "lua_sethook", "target": "lua_sethook"},
+      {"name": "lua_gethook", "target": "lua_gethook"},
+      {"name": "lua_gethookmask", "target": "lua_gethookmask"},
+      {"name": "lua_gethookcount", "target": "lua_gethookcount"},
+      {"name": "lua_getstack", "target": "lua_getstack"},
+      {"name": "lua_getlocal", "target": "lua_getlocal"},
+      {"name": "lua_setlocal", "target": "lua_setlocal"},
+      {"name": "lua_getinfo", "target": "lua_getinfo"},
+      {"name": "lua_newstate", "target": "sj_dst_newstate"},
+      {"name": "lua_close", "target": "sj_dst_lua_close"},
+      {"name": "lua_is_io_sandboxed", "target": "sj_dst_is_io_sandboxed"},
+      {"name": "luaL_where", "target": "luaL_where"},
+      {"name": "luaL_error", "target": "luaL_error", "trace_target": "sj_trace_lual_error"},
+      {"name": "lua_resume", "target": "sj_trace_lua_resume", "trace_only": true},
+      {"name": "luaL_argerror", "target": "luaL_argerror"},
+      {"name": "luaL_typerror", "target": "luaL_typerror"},
+      {"name": "luaL_newmetatable", "target": "luaL_newmetatable"},
+      {"name": "luaL_checkudata", "target": "luaL_checkudata"},
+      {"name": "luaL_checkstack", "target": "luaL_checkstack"},
+      {"name": "luaL_checktype", "target": "luaL_checktype"},
+      {"name": "luaL_checkany", "target": "luaL_checkany"},
+      {"name": "luaL_checklstring", "target": "luaL_checklstring"},
+      {"name": "luaL_optlstring", "target": "luaL_optlstring"},
+      {"name": "luaL_checkoption", "target": "luaL_checkoption"},
+      {"name": "luaL_checknumber", "target": "luaL_checknumber"},
+      {"name": "luaL_optnumber", "target": "luaL_optnumber"},
+      {"name": "luaL_checkinteger", "target": "luaL_checkinteger"},
+      {"name": "luaL_checkboolean", "target": "starvejit_dst_checkboolean"},
+      {"name": "luaL_optboolean", "target": "starvejit_dst_optboolean"},
+      {"name": "luaL_optinteger", "target": "luaL_optinteger"},
+      {"name": "luaL_getmetafield", "target": "luaL_getmetafield"},
+      {"name": "luaL_callmeta", "target": "luaL_callmeta"},
+      {"name": "luaL_findtable", "target": "luaL_findtable"},
+      {"name": "luaL_openlib", "target": "luaL_openlib"},
+      {"name": "luaL_register", "target": "luaL_register"},
+      {"name": "luaL_prepbuffer", "target": "luaL_prepbuffer"},
+      {"name": "luaL_addlstring", "target": "luaL_addlstring"},
+      {"name": "luaL_pushresult", "target": "luaL_pushresult"},
+      {"name": "luaL_gsub", "target": "luaL_gsub"},
+      {"name": "luaL_addvalue", "target": "luaL_addvalue"},
+      {"name": "luaL_buffinit", "target": "luaL_buffinit"},
+      {"name": "luaL_ref", "target": "luaL_ref"},
+      {"name": "luaL_unref", "target": "luaL_unref"},
+      {"name": "luaL_loadbuffer", "target": "sj_dst_loadbuffer_hook", "trace_target": "sj_trace_lual_loadbuffer"},
+      {"name": "luaL_loadstring", "target": "sj_dst_loadstring_hook", "trace_target": "sj_trace_lual_loadstring"},
+      {"name": "luaL_openlibs", "target": "sj_dst_openlibs"}
+    ],
+    "win64_inject_hooks": [
+      {"name": "dst_set_io_sandboxed", "sig": "8891c100", "target": "sj_dst_set_io_sandboxed"},
+      {"name": "dst_register_debug_getsize", "sig": "40534883", "target": "sj_dst_register_debug_getsize"},
+      {"name": "dst_profiler_push", "sig": "40555641", "target": "sj_dst_prof_push"},
+      {"name": "dst_profiler_pop", "sig": "40574883", "target": "sj_dst_prof_pop"},
+      {"name": "lua_checkstack", "sig": "48895c24", "target": "lua_checkstack"},
+      {"name": "lua_xmove", "sig": "4c8bda4c", "target": "lua_xmove"},
+      {"name": "lua_atpanic", "sig": "4c8b4120", "target": "sj_dst_atpanic_hook"},
+      {"name": "lua_newthread", "sig": "40534883", "target": "lua_newthread"},
+      {"name": "lua_gettop", "sig": "488b4110", "target": "lua_gettop"},
+      {"name": "lua_settop", "sig": "4c8bc185", "target": "lua_settop"},
+      {"name": "lua_remove", "sig": "4883ec28", "target": "lua_remove"},
+      {"name": "lua_insert", "sig": "4883ec28", "target": "lua_insert"},
+      {"name": "lua_replace", "sig": "48895c24", "target": "lua_replace"},
+      {"name": "lua_pushvalue", "sig": "4883ec28", "target": "lua_pushvalue"},
+      {"name": "lua_type", "sig": "4883ec28", "target": "lua_type"},
+      {"name": "lua_typename", "sig": "83faff75", "target": "lua_typename"},
+      {"name": "lua_iscfunction", "sig": "4883ec28", "target": "lua_iscfunction"},
+      {"name": "lua_isnumber", "sig": "4883ec38", "target": "lua_isnumber"},
+      {"name": "lua_isstring", "sig": "4883ec28", "target": "lua_isstring"},
+      {"name": "lua_rawequal", "sig": "40534883", "target": "lua_rawequal"},
+      {"name": "lua_equal", "sig": "40534883", "target": "lua_equal"},
+      {"name": "lua_lessthan", "sig": "40534883", "target": "lua_lessthan"},
+      {"name": "lua_tonumber", "sig": "4883ec38", "target": "lua_tonumber"},
+      {"name": "lua_tointeger", "sig": "4883ec38", "target": "lua_tointeger"},
+      {"name": "lua_toboolean", "sig": "4883ec28", "target": "lua_toboolean"},
+      {"name": "lua_tolstring", "sig": "48895c24", "target": "lua_tolstring"},
+      {"name": "lua_objlen", "sig": "40534883", "target": "lua_objlen"},
+      {"name": "lua_tocfunction", "sig": "4883ec28", "target": "lua_tocfunction"},
+      {"name": "lua_touserdata", "sig": "4883ec28", "target": "lua_touserdata"},
+      {"name": "lua_tothread", "sig": "4883ec28", "target": "lua_tothread"},
+      {"name": "lua_topointer", "sig": "4883ec28", "target": "lua_topointer"},
+      {"name": "lua_pushnil", "sig": "488b4110", "target": "lua_pushnil"},
+      {"name": "lua_pushnumber", "sig": "488b4110", "target": "lua_pushnumber"},
+      {"name": "lua_pushinteger", "sig": "488b4110", "target": "lua_pushinteger"},
+      {"name": "lua_pushlstring", "sig": "48895c24", "target": "lua_pushlstring"},
+      {"name": "lua_pushstring", "sig": "4883ec28", "target": "lua_pushstring"},
+      {"name": "lua_pushvfstring", "sig": "48895c24", "target": "lua_pushvfstring"},
+      {"name": "lua_pushfstring", "sig": "48895424", "target": "lua_pushfstring"},
+      {"name": "lua_pushcclosure", "sig": "48895c24", "target": "lua_pushcclosure"},
+      {"name": "lua_pushboolean", "sig": "4c8b4110", "target": "lua_pushboolean"},
+      {"name": "lua_pushlightuserdata", "sig": "488b4110", "target": "lua_pushlightuserdata"},
+      {"name": "lua_pushthread", "sig": "488b4110", "target": "lua_pushthread"},
+      {"name": "lua_gettable", "sig": "4883ec28", "target": "lua_gettable"},
+      {"name": "lua_getfield", "sig": "48895c24", "target": "lua_getfield", "trace_target": "sj_trace_lua_getfield"},
+      {"name": "lua_rawget", "sig": "40534883", "target": "lua_rawget"},
+      {"name": "lua_rawgeti", "sig": "40534883", "target": "lua_rawgeti"},
+      {"name": "lua_createtable", "sig": "48895c24", "target": "lua_createtable"},
+      {
+        "name": "lua_getmetatable", "sig": "4883ec28", "target": "lua_getmetatable",
+        "trace_target": "sj_trace_lua_getmetatable"
+      },
+      {"name": "lua_getfenv", "sig": "4883ec28", "target": "lua_getfenv", "trace_target": "sj_trace_lua_getfenv"},
+      {"name": "lua_settable", "sig": "40534883", "target": "lua_settable"},
+      {"name": "lua_setfield", "sig": "48895c24", "target": "lua_setfield", "trace_target": "sj_trace_lua_setfield"},
+      {"name": "lua_rawset", "sig": "48895c24", "target": "lua_rawset"},
+      {"name": "lua_rawseti", "sig": "48895c24", "target": "lua_rawseti"},
+      {
+        "name": "lua_setmetatable", "sig": "40534883", "target": "lua_setmetatable",
+        "trace_target": "sj_trace_lua_setmetatable"
+      },
+      {"name": "lua_setfenv", "sig": "48895c24", "target": "lua_setfenv", "trace_target": "sj_trace_lua_setfenv"},
+      {"name": "lua_call", "sig": "48895c24", "target": "lua_call", "trace_target": "sj_trace_lua_call"},
+      {"name": "lua_pcall", "sig": "48895c24", "target": "sj_dst_pcall_hook"},
+      {"name": "lua_load", "sig": "48895c24", "target": "sj_dst_load_hook"},
+      {"name": "lua_dump", "sig": "4883ec38", "target": "lua_dump", "trace_target": "sj_trace_lua_dump"},
+      {"name": "lua_status", "sig": "0fb6410a", "target": "lua_status"},
+      {"name": "lua_gc", "sig": "48895c24", "target": "sj_dst_gc"},
+      {"name": "lua_error", "sig": "4883ec28", "target": "lua_error", "trace_target": "sj_trace_lua_error"},
+      {"name": "lua_next", "sig": "40534883", "target": "lua_next"},
+      {"name": "lua_concat", "sig": "48895c24", "target": "lua_concat"},
+      {"name": "lua_newuserdata", "sig": "48895c24", "target": "lua_newuserdata"},
+      {"name": "lua_getupvalue", "sig": "4883ec28", "target": "lua_getupvalue"},
+      {"name": "lua_setupvalue", "sig": "40574883", "target": "lua_setupvalue"},
+      {"name": "lua_setfuncsource", "sig": "48895c24", "target": "starvejit_setfuncsource"},
+      {"name": "lua_getfuncsource", "sig": "4883ec28", "target": "starvejit_getfuncsource"},
+      {"name": "luaL_where", "sig": "40534881", "target": "luaL_where"},
+      {"name": "luaL_error", "sig": "48895424", "target": "luaL_error", "trace_target": "sj_trace_lual_error"},
+      {"name": "luaL_newmetatable", "sig": "48895c24", "target": "luaL_newmetatable"},
+      {"name": "luaL_checkstack", "sig": "48895c24", "target": "luaL_checkstack"},
+      {"name": "luaL_getmetafield", "sig": "48895c24", "target": "luaL_getmetafield"},
+      {"name": "luaL_callmeta", "sig": "48895c24", "target": "luaL_callmeta"},
+      {"name": "luaL_findtable", "sig": "48895c24", "target": "luaL_findtable"},
+      {"name": "luaL_prepbuffer", "sig": "40574883", "target": "luaL_prepbuffer"},
+      {"name": "luaL_addlstring", "sig": "4d85c00f", "target": "luaL_addlstring"},
+      {"name": "luaL_pushresult", "sig": "40574883", "target": "luaL_pushresult"},
+      {"name": "luaL_addvalue", "sig": "48897424", "target": "luaL_addvalue"},
+      {"name": "luaL_buffinit", "sig": "488d4218", "target": "luaL_buffinit"},
+      {"name": "luaL_ref", "sig": "48895c24", "target": "luaL_ref"},
+      {"name": "luaL_unref", "sig": "4585c078", "target": "luaL_unref"},
+      {
+        "name": "luaL_loadbuffer", "sig": "4883ec38", "target": "sj_dst_loadbuffer_hook",
+        "trace_target": "sj_trace_lual_loadbuffer"
+      },
+      {
+        "name": "luaL_loadstring", "sig": "40574883", "target": "sj_dst_loadstring_hook",
+        "trace_target": "sj_trace_lual_loadstring"
+      },
+      {"name": "luaL_argerror", "sig": "40535541", "target": "luaL_argerror"},
+      {"name": "luaL_checkudata", "sig": "48895c24", "target": "luaL_checkudata"},
+      {"name": "luaL_checktype", "sig": "48895c24", "target": "luaL_checktype"},
+      {"name": "luaL_checkany", "sig": "48895c24", "target": "luaL_checkany"},
+      {"name": "luaL_checklstring", "sig": "48896c24", "target": "luaL_checklstring"},
+      {"name": "luaL_optlstring", "sig": "48895c24", "target": "luaL_optlstring"},
+      {"name": "luaL_checknumber", "sig": "48895c24", "target": "luaL_checknumber"},
+      {"name": "luaL_optnumber", "sig": "48895c24", "target": "luaL_optnumber"},
+      {"name": "luaL_checkinteger", "sig": "48895c24", "target": "luaL_checkinteger"},
+      {"name": "luaL_checkboolean", "sig": "48897424", "target": "starvejit_dst_checkboolean"},
+      {"name": "luaL_optboolean", "sig": "48895c24", "target": "starvejit_dst_optboolean"},
+      {"name": "luaL_optinteger", "sig": "48895c24", "target": "luaL_optinteger"},
+      {"name": "luaL_openlib", "sig": "48895c24", "target": "luaL_openlib"},
+      {"name": "luaL_gsub", "sig": "4c8bdc48", "target": "luaL_gsub"},
+      {"name": "luaL_checkoption", "sig": "48895c24", "target": "luaL_checkoption"},
+      {"name": "luaL_register", "sig": "4533c9e9", "target": "luaL_register"},
+      {"name": "lua_set_gc_time_budget", "sig": "f30f1105", "target": "sj_dst_set_gc_time_budget"},
+      {"name": "lua_sethook", "sig": "418bc048", "target": "lua_sethook"},
+      {"name": "lua_gethookmask", "sig": "0fb64164", "target": "lua_gethookmask"},
+      {"name": "lua_getstack", "sig": "4c8b4928", "target": "lua_getstack"},
+      {"name": "lua_getlocal", "sig": "48895c24", "target": "lua_getlocal"},
+      {"name": "lua_setlocal", "sig": "48895c24", "target": "lua_setlocal"},
+      {"name": "lua_getinfo", "sig": "48895c24", "target": "lua_getinfo"},
+      {"name": "lua_yield", "sig": "48895c24", "target": "lua_yield"},
+      {"name": "lua_resume", "sig": "40534883", "target": "lua_resume", "trace_target": "sj_trace_lua_resume"},
+      {"name": "lua_newstate", "sig": "48895c24", "target": "sj_dst_newstate"},
+      {"name": "lua_close", "sig": "48895c24", "target": "sj_dst_lua_close"},
+      {"name": "lua_is_io_sandboxed", "sig": "8a81c100", "target": "sj_dst_is_io_sandboxed"},
+      {"name": "luaL_openlibs", "sig": "48895c24", "target": "sj_dst_openlibs"}
+    ],
+    "win64_oracle_hooks": [
+      {
+        "name": "luaL_loadbuffer", "stolen_len": 9, "direct_only": false, "sig": "4883ec384889542420",
+        "enabled_expr": "want_load"
+      },
+      {
+        "name": "luaL_loadstring", "stolen_len": 6, "direct_only": false, "sig": "40574883ec30",
+        "enabled_expr": "want_load"
+      },
+      {
+        "name": "luaL_loadfile", "stolen_len": 11, "direct_only": false, "sig": "405356574881ec40020000",
+        "enabled_expr": "want_load"
+      },
+      {"name": "lua_load", "stolen_len": 5, "direct_only": false, "sig": "48895c2408", "enabled_expr": "want_load"},
+      {"name": "lua_pcall", "stolen_len": 5, "direct_only": false, "sig": "48895c2408", "enabled_expr": "1"},
+      {"name": "lua_error", "stolen_len": 9, "direct_only": true, "sig": "", "enabled_expr": "1"},
+      {"name": "lua_call", "stolen_len": 5, "direct_only": false, "sig": "48895c2408", "enabled_expr": "want_call"},
+      {
+        "name": "lua_dump", "stolen_len": 8, "direct_only": false, "sig": "4883ec38488b4110",
+        "enabled_expr": "want_dump"
+      },
+      {
+        "name": "lua_getfield", "stolen_len": 5, "direct_only": false, "sig": "48895c2408",
+        "enabled_expr": "want_field"
+      },
+      {
+        "name": "lua_setfield", "stolen_len": 5, "direct_only": false, "sig": "48895c2408",
+        "enabled_expr": "want_field"
+      },
+      {
+        "name": "lua_setfenv", "stolen_len": 5, "direct_only": false, "sig": "48895c2408",
+        "enabled_expr": "want_compat"
+      },
+      {
+        "name": "lua_getfenv", "stolen_len": 7, "direct_only": false, "sig": "4883ec284c8bd1",
+        "enabled_expr": "want_compat"
+      },
+      {
+        "name": "lua_setmetatable", "stolen_len": 6, "direct_only": false, "sig": "40534883ec20",
+        "enabled_expr": "want_compat"
+      },
+      {
+        "name": "lua_getmetatable", "stolen_len": 7, "direct_only": false, "sig": "4883ec284c8bd1",
+        "enabled_expr": "want_compat"
+      },
+      {"name": "lua_gc", "stolen_len": 5, "direct_only": false, "sig": "48895c2408", "enabled_expr": "want_gc"},
+      {
+        "name": "lua_resume", "stolen_len": 6, "direct_only": false, "sig": "40534883ec20",
+        "enabled_expr": "want_compat"
+      },
+      {"name": "ll_require", "stolen_len": 5, "direct_only": false, "sig": "48895c2408", "enabled_expr": "want_compat"},
+      {"name": "lua_newstate", "stolen_len": 5, "direct_only": false, "sig": "48895c2410", "enabled_expr": "want_hook"},
+      {"name": "lua_close", "stolen_len": 5, "direct_only": false, "sig": "48895c2408", "enabled_expr": "1"}
+    ],
+    "win64_engine_schema": [
+      ["zip", ["kleiloadlua", "zlib_inflate_reset", "zlib_inflate_init2", "zlib_inflate", "zlib_inflate_end"]],
+      ["anim", ["find_anim", "find_build", "get_facing"]],
+      [
+        "core",
+        [
+          "sim_update_gc", "mat4_mul", "mat4_transpose", "string_hash", "entmgr_postupdate", "comp_postupdate_noop",
+          "vtbl_soundemitter", "fn_soundemitter_pu", "vtbl_follower", "fn_follower_pu", "entmgr_get_by_guid",
+          "em_update", "em_wallupdate", "em_flush_pending"
+        ]
+      ],
+      [
+        "spatial",
+        [
+          "query_cached", "query_raw", "cell_circle", "vis_cached", "vis_raw", "sim_find_entities", "em_find_entities",
+          "tagset_ctor", "tagset_dtor", "tagset_has_tag", "tagset_add_tag", "tagset_rem_tag", "parse_tag_table",
+          "vec_reserve", "vec_insert_n", "klei_free", "ent_upd_cached_pos", "em_upd_ent_pos", "sh_upd_ent_pos"
+        ]
+      ],
+      [
+        "bullet",
+        [
+          "cache_vtable", "cache_dtor", "cache_add", "cache_remove", "cache_rm_contain", "cache_clean_pair",
+          "cache_clean_proxy", "cache_find_pair", "g_overlapping", "dbvt_ctor_defer", "dbvt_reset_defer",
+          "phys_deser_typo", "ddw_vtable", "step_sim", "aligned_alloc_ptr", "aligned_free_ptr", "aligned_alloc_def",
+          "aligned_free_def", "apply_damping", "predict_integrated", "create_pred_cont", "uf_sort_islands",
+          "integ_transforms", "proceed_to_tr", "update_inertia", "update_act_state", "disable_deact_b",
+          "deact_time_f32", "phys_setshape_dup", "comp_shape_vtbl", "comp_get_aabb", "comp_calc_iner",
+          "comp_get_margin", "pred_uncon", "dbvt_clean_site", "dbvt_clean_end", "phys_set_cmask_cpp",
+          "phys_set_collides_cpp", "phys_set_cgroup_cpp", "phys_add_to_world", "phys_rem_from_world",
+          "phys_update_active", "dbvt_bp_vtbl", "sync_motion_states", "sync_single_motion", "phys_motion_vtbl",
+          "phys_threaded_flag", "tr_setpos_inner", "tr_set_listener"
+        ]
+      ],
+      ["nv", ["set_local_thunk", "set_thunk", "mark_dirty", "nm_get_ent_by_netid"]],
+      [
+        "proxies",
+        [
+          "ent_has_any_tag", "ent_has_all_tags", "phys_set_cmask_proxy", "ent_set_parent_proxy", "ent_set_parent_cpp",
+          "pf_is_clear_proxy", "pf_world_to_tile", "pf_is_clear_cpp", "sim_find_ents_reg", "em_find_ents_reg",
+          "map_get_tcoords_proxy", "map_get_txy_proxy", "lua_toarrayornil", "lual_checkinteger"
+        ]
+      ],
+      [
+        "direct",
+        [
+          "fn_hs_intern", "fn_hs_ctor", "fn_color4_ctor", "fn_ent_set_vis", "fn_ent_set_aabb", "fn_ent_set_prefab",
+          "fn_ent_add_tag", "fn_ent_remove_tag", "fn_ent_set_pristine", "fn_ent_retire", "fn_ent_can_pred_mvmt",
+          "fn_ent_on_spawned", "fn_tr_set_pos", "fn_tr_set_rot", "fn_tr_set_scale", "fn_tr_get_facingrot",
+          "fn_tr_set_facingmodel", "fn_tr_clr_hist", "fn_tr_update", "fn_tr_set_on_plat", "fn_phys_set_pos",
+          "fn_phys_set_vel", "fn_phys_set_mvel", "fn_phys_set_mvelovr", "fn_phys_clr_mvelovr", "fn_phys_stop",
+          "fn_phys_set_damp", "fn_phys_set_cmask", "fn_phys_set_cgroup", "fn_phys_set_mass", "fn_phys_set_tmass0",
+          "fn_phys_set_collides", "fn_phys_set_active", "fn_phys_set_dontrem", "fn_phys_set_frict",
+          "fn_phys_set_restit", "fn_phys_clr_hist", "fn_phys_set_shape", "fn_phys_get_vel", "fn_phys_get_mspeed",
+          "fn_anim_play", "fn_anim_push", "fn_anim_set_build", "fn_anim_buildhassym", "fn_anim_set_bank",
+          "fn_anim_set_bankplay", "fn_anim_set_layer", "fn_anim_set_scale", "fn_anim_set_dtest", "fn_anim_set_dwrite",
+          "fn_anim_set_dbias", "fn_anim_done", "fn_anim_hide", "fn_anim_show", "fn_anim_hide_sym", "fn_anim_show_sym",
+          "fn_anim_set_paused", "fn_anim_set_pct", "fn_anim_set_hue", "fn_anim_set_sat", "fn_anim_set_bri",
+          "fn_anim_set_time", "fn_anim_set_frame", "fn_anim_set_dtmult", "fn_anim_set_raytest", "fn_anim_clr_allsym",
+          "fn_anim_clr_sym", "fn_anim_set_finoff", "fn_anim_set_sortord", "fn_anim_set_orient", "fn_anim_set_bloom",
+          "fn_anim_set_haunted", "fn_anim_set_lightovr", "fn_anim_set_floatp", "fn_anim_use_ptfilt",
+          "fn_anim_make_fdirty", "fn_anim_get_len", "fn_anim_get_time", "fn_anim_get_nframes", "fn_anim_get_frame",
+          "fn_anim_ovr_shade", "fn_anim_set_erosion", "fn_anim_set_hat_off", "fn_anim_set_csbo", "fn_anim_set_addcol",
+          "fn_anim_set_multcol", "fn_anim_ovr_multcol", "fn_net_get_client", "fn_netmgr_listing", "fn_map_get_tile_xy",
+          "fn_map_get_tile", "fn_map_is_vground", "fn_map_is_notvalid", "fn_map_get_nodeid_pt", "fn_map_get_tilenode",
+          "fn_map_get_tcenter3", "fn_map_tile_visited", "fn_map_get_tcoords", "fn_map_get_txy", "fn_light_enable",
+          "fn_light_set_rad", "fn_light_set_falloff", "fn_light_set_intens", "fn_light_set_colour",
+          "fn_light_en_climod", "fn_lw_time_in_light", "fn_lw_time_in_dark", "fn_lw_set_lthresh", "fn_lw_set_mthresh",
+          "fn_lw_set_dthresh", "fn_gc_on_creep", "fn_rm_is_on_road", "fn_pf_has_wall", "fn_pf_get_status",
+          "fn_pf_kill_search", "fn_pf_pos_to_cell", "fn_pf_has_hoppable", "fn_pf_add_wall", "fn_pf_rem_wall",
+          "fn_ds_set_size", "fn_ds_enable", "fn_mm_set_icon", "fn_mm_set_prio", "fn_mm_set_enabled", "fn_snd_kill",
+          "fn_snd_killall", "fn_snd_play1", "fn_snd_play2", "fn_snd_set_vol", "fn_snd_playing", "fn_snd_set_mute",
+          "fn_snd_setparam", "fn_fol_set_offset", "fn_fol_stop", "fn_fol_is_following", "fn_em_create_ent",
+          "fn_klei_alloc", "fn_ent_proxy_ctor", "ent_proxy_ctr", "fn_nm_reference", "fn_sim_call_lua", "const_deg2rad",
+          "const_ticktime", "const_anim_noframe", "g_empty_debug_str", "iat_clock"
+        ]
+      ],
+      [
+        "rm3",
+        [
+          "send_ser_if_chg", "netcomp_serialize", "netcomp_postser", "ent_serialize_fn", "ent_postser_fn",
+          "ent_serialize_tags", "bs_write_bits", "bs_reset", "bs_add_bits_realloc", "bs_write_bs", "bs_netorder_guard",
+          "bs_netorder_flag", "ssic_bsw_1", "ssic_bsw_2", "ssic_bsw_3", "ssic_bsw_4", "vtbl_netcomp_rm3",
+          "comp_getnet_this", "comp_getnet_null", "comp_uses32_false", "comp_uses32_true", "vtbl_comp_dynshadow",
+          "vtbl_comp_dynshadow2", "vtbl_comp_follower", "vtbl_comp_light", "vtbl_comp_minimap", "vtbl_comp_transform",
+          "vtbl_comp_soundemit", "vtbl_comp_animstate", "vtbl_comp_physics", "vtbl_comp_shardcli",
+          "vtbl_comp_lightwatch", "vtbl_comp_mapexpl", "set_vismask", "remove_all_maps", "vis_remove", "vis_insert",
+          "update_preser", "dereference", "dereference_list", "nc_getnetid", "nc_queryser"
+        ]
+      ],
+      ["stdlib", ["luaopen_io", "luaopen_os", "luaopen_package", "db_errorfb", "lua_geterror", "lual_loadfile"]]
+    ],
+    "win64_client_exclusive": {
+      "field_order": [
+        "rm3_on_frame_packet", "rm3_dtor", "vtbl_rakpeer", "rakpeer_receive", "vtbl_netrm", "netrm_on_closed_conn",
+        "rm3_check_flow", "raknet_guid_init", "bs_init_default", "bs_init_buf", "bs_dtor", "bs_reset", "bs_read_bit",
+        "bs_read_bits", "bs_ignore_bits", "bs_ignore_bytes", "bs_read_bs", "bs_unread_bits", "bs_read_u32",
+        "bs_read_u64", "netid_get_obj", "conn_set_constr", "rm3_ref_internal", "conn_add_constr", "conn_add_query",
+        "rm3_bcast_destr", "rm3_deref", "rm3_on_serialize", "destruct_min_bits", "phys_add_body", "phys_remove_body",
+        "phys_dtor", "bt_set_com_xform", "set_render_target", "get_matrix", "does_anim_bloom", "vtbl_render_anim",
+        "render_anim_fn", "vtbl_vfx_effect", "vfx_effect_fn", "vtbl_image_drawable", "image_drawable_fn",
+        "shader_apply_uniforms", "shader_apply_list", "vtbl_shader_1", "vtbl_shader_2", "draw_anim_frame",
+        "iat_glUniform1f", "iat_glUniform2fv", "iat_glUniform3fv", "iat_glUniform4fv", "iat_glUniformMatrix2fv",
+        "iat_glUniformMatrix3fv", "iat_glUniformMatrix4fv", "iat_glUniform1fv", "iat_glUseProgram",
+        "iat_eglSwapBuffers", "iat_eglSwapInterval", "mesh_set_stencil", "mesh_can_upload", "mesh_resource",
+        "mesh_symbol", "mesh_matrix", "mesh_create", "mesh_release", "mesh_push", "mesh_colour", "mesh_push_matrix",
+        "mesh_textures", "mesh_bind_texture", "mesh_filter", "mesh_draw", "mesh_bind_vertices", "mesh_pop",
+        "renderbuffer_primary_release", "mesh_child_loop", "renderbuffer_vtable", "renderbuffer_retire", "mesh_shader",
+        "mesh_bloom_shader", "mesh_tick", "mesh_draws", "anim_release", "anim_read_playback", "vtbl_comp_animstate"
+      ],
+      "vtable_checks": [
+        ["vtbl_rakpeer", 23, "rakpeer_receive"],
+        ["vtbl_netrm", 7, "netrm_on_closed_conn"],
+        ["vtbl_render_anim", 0, "render_anim_fn"],
+        ["vtbl_vfx_effect", 0, "vfx_effect_fn"],
+        ["vtbl_image_drawable", 0, "image_drawable_fn"],
+        ["vtbl_shader_1", 0, "shader_apply_uniforms"],
+        ["vtbl_shader_2", 0, "shader_apply_uniforms"],
+        ["renderbuffer_vtable", 2, "renderbuffer_retire"],
+        ["vtbl_comp_animstate", 0, "anim_release"],
+        ["vtbl_comp_animstate", 20, "anim_read_playback"]
+      ],
+      "iat_imports": {
+        "iat_glUniform1f": {"dll": "libGLESv2.dll", "ordinal": 112},
+        "iat_glUniform2fv": {"dll": "libGLESv2.dll", "ordinal": 117},
+        "iat_glUniform3fv": {"dll": "libGLESv2.dll", "ordinal": 121},
+        "iat_glUniform4fv": {"dll": "libGLESv2.dll", "ordinal": 125},
+        "iat_glUniformMatrix2fv": {"dll": "libGLESv2.dll", "ordinal": 128},
+        "iat_glUniformMatrix3fv": {"dll": "libGLESv2.dll", "ordinal": 129},
+        "iat_glUniformMatrix4fv": {"dll": "libGLESv2.dll", "ordinal": 130},
+        "iat_glUniform1fv": {"dll": "libGLESv2.dll", "ordinal": 113},
+        "iat_glUseProgram": {"dll": "libGLESv2.dll", "ordinal": 131},
+        "iat_eglSwapBuffers": {"dll": "libEGL.dll", "ordinal": 32},
+        "iat_eglSwapInterval": {"dll": "libEGL.dll", "ordinal": 22}
+      },
+      "render_checks": {
+        "mesh": [
+          "mesh_unload", "mesh_shutdown", "mesh_upload", "mesh_lookup", "mesh_fast_caller", "mesh_primary_vbo",
+          "mesh_build_owner", "mesh_draw_caller", "mesh_draw_call", "mesh_tick_site", "mesh_unloading_build",
+          "mesh_bind_vbo", "mesh_current_shader", "mesh_shader_pair", "mesh_can_upload", "mesh_resource", "mesh_symbol",
+          "mesh_matrix", "mesh_create", "mesh_release", "mesh_push", "mesh_colour", "mesh_push_matrix", "mesh_textures",
+          "mesh_symbol_map", "mesh_hidden_layer", "mesh_hidden_symbol", "mesh_overridesymbol", "mesh_bind_texture",
+          "mesh_filter", "mesh_draw", "mesh_bind_vertices", "mesh_draw_world", "mesh_draw_uniforms", "mesh_draw_arrays",
+          "mesh_shader_program", "mesh_texture_slots", "mesh_symbol_colour", "mesh_symbol_colour_multiply",
+          "mesh_symbol_params", "mesh_symbol_light", "mesh_symbol_light_scale", "mesh_symbol_bloom",
+          "mesh_symbol_restore", "mesh_child_lookup", "mesh_child_attachments", "mesh_child_draw",
+          "mesh_attachment_offset", "mesh_attachment_matrix", "mesh_child_call_transform", "mesh_sibling_frames",
+          "mesh_sibling_params", "mesh_sibling_stride", "mesh_pop", "mesh_draw_counter"
+        ],
+        "mesh_pass": [
+          "mesh_world_stage", "mesh_colour_pass", "mesh_pass_count_and_test", "mesh_pass_loop", "mesh_blend_mode",
+          "mesh_depth_write", "mesh_stencil_operations"
+        ],
+        "mesh_stencil": [
+          "mesh_stencil_pass", "mesh_stencil_replace", "mesh_stencil_id", "mesh_set_stencil", "mesh_apply_stencil_test",
+          "mesh_element_transform", "mesh_world_transform"
+        ],
+        "renderbuffer": [
+          "renderbuffer_register", "renderbuffer_assign", "mesh_release", "renderbuffer_retire_site",
+          "renderbuffer_destruct", "renderbuffer_delete"
+        ],
+        "fps_unlock": ["game_set_netbook_mode", "game_frame_interval_store", "sim_game_ptr_load"],
+        "anim_tween": [
+          "anim_render_get_frame", "anim_render_drawable_ptr", "anim_def_get_frame_idx", "mesh_draw_caller",
+          "mesh_symbol", "mesh_matrix", "fn_anim_set_paused", "fn_anim_set_dtmult", "fn_anim_set_frame",
+          "anim_while_paused", "sim_pause_flags", "anim_render_ui", "sim_frame_step", "anim_time_copy"
+        ]
+      },
+      "render_references": [
+        ["mesh_shader_pair", 2, "mesh_shader"],
+        ["mesh_shader_pair", 10, "mesh_bloom_shader"],
+        ["mesh_tick_site", 8, "mesh_tick"],
+        ["mesh_draw_counter", 2, "mesh_draws"]
+      ]
+    }
+  },
+  "meta": {
+    "layouts": {
+      "cDrawableAnim": {"linux_x64": {"inherit_sort": "0x00a", "layer": "0x04c", "cur_anim_def": "0x0c8"}},
+      "cEntity": {
+        "linux_x64": {
+          "guid": "0x008", "name_str": "0x010", "prefab_str": "0x030", "prefab_hash": "0x050",
+          "children_begin": "0x070", "children_end": "0x078", "parent": "0x088", "platform_children_begin": "0x090",
+          "platform_children_end": "0x098", "platform": "0x0a8", "sim": "0x0c8", "comps_begin": "0x0d0",
+          "comps_end": "0x0d8", "scene_node": "0x0e8", "ui_node": "0x0f0", "visible": "0x0f8", "selected": "0x0f9",
+          "tagset": "0x120", "tags_dirty": "0x168", "netvars_tree": "0x180", "nv_ever_dirty": "0x1a8",
+          "nv_dirty_rearm": "0x1a9", "sleeping": "0x1ac", "can_sleep": "0x1ae", "in_limbo": "0x1b0",
+          "in_spatial_hash": "0x1b1", "has_local_dirty_nv": "0x1b3", "net_comp": "0x1b8", "transform_comp": "0x1c0",
+          "animstate_comp": "0x1c8", "pos_source_comp": "0x1d8", "cached_pos_x": "0x1e8", "cached_pos_y": "0x1ec",
+          "cached_pos_z": "0x1f0", "retired": "0x1f4"
+        },
+        "win64_msvc": {
+          "guid": "0x008", "name_str": "0x010", "prefab_str": "0x038", "prefab_hash": "0x060",
+          "children_begin": "0x088", "children_end": "0x090", "parent": "0x0a0", "platform_children_begin": "0x0b0",
+          "platform_children_end": "0x0b8", "platform": "0x0c8", "sim": "0x0f0", "comps_begin": "0x100",
+          "comps_end": "0x108", "scene_node": "0x118", "ui_node": "0x120", "visible": "0x128", "selected": "0x129",
+          "tagset": "0x150", "tags_dirty": "0x198", "netvars_tree": "0x1b0", "nv_ever_dirty": "0x1c0",
+          "nv_dirty_rearm": "0x1c1", "sleeping": "0x1c4", "can_sleep": "0x1c6", "in_limbo": "0x1c8",
+          "in_spatial_hash": "0x1c9", "has_local_dirty_nv": "0x1cb", "net_comp": "0x1d0", "transform_comp": "0x1d8",
+          "animstate_comp": "0x1e0", "pos_source_comp": "0x1f0", "cached_pos_x": "0x200", "cached_pos_y": "0x204",
+          "cached_pos_z": "0x208", "retired": "0x20c"
+        }
+      },
+      "cTransformComponent": {
+        "linux_x64": {
+          "owner_ent": "0x018", "follower_comp": "0x030", "local_pos_x": "0x038", "local_pos_y": "0x03c",
+          "local_pos_z": "0x040", "scale_x": "0x070", "scale_y": "0x074", "scale_z": "0x078", "rotation": "0x088",
+          "local_mat": "0x090", "local_inv_mat": "0x0d0", "world_mat": "0x110", "world_inv_mat": "0x150",
+          "facing": "0x190", "on_platform": "0x19c", "prior_rep_flags": "0x1b8", "dirty_rep_flags": "0x1ba"
+        },
+        "win64_msvc": {
+          "owner_ent": "0x018", "follower_comp": "0x030", "local_pos_x": "0x038", "local_pos_y": "0x03c",
+          "local_pos_z": "0x040", "scale_x": "0x070", "scale_y": "0x074", "scale_z": "0x078", "rotation": "0x088",
+          "local_mat": "0x090", "local_inv_mat": "0x0d0", "world_mat": "0x110", "world_inv_mat": "0x150",
+          "facing": "0x190", "on_platform": "0x19c", "prior_rep_flags": "0x1b8", "dirty_rep_flags": "0x1ba"
+        }
+      },
+      "cNetworkComponent": {
+        "linux_x64": {
+          "owner_ent": "0x018", "replica_subobj": "0x020", "vis_mask": "0x1b0", "bitstream": "0x1e8",
+          "last_ser_mode": "0x308"
+        },
+        "win64_msvc": {
+          "owner_ent": "0x018", "replica_subobj": "0x020", "vis_mask": "0x1b0", "bitstream": "0x1e8",
+          "last_ser_mode": "0x308"
+        }
+      },
+      "cNetVar": {
+        "linux_x64": {
+          "dirty_flags": "0x08", "event_str": "0x10", "event_len": "0x18", "owner_ent": "0x30", "val": "0x38",
+          "ushortarray_begin": "0x40", "ushortarray_end": "0x48", "ushortarray_cap": "0x50"
+        },
+        "win64_msvc": {
+          "dirty_flags": "0x08", "event_str": "0x10", "event_len": "0x28", "owner_ent": "0x38", "val": "0x40",
+          "ushortarray_begin": "0x50", "ushortarray_end": "0x58", "ushortarray_cap": "0x60"
+        }
+      },
+      "cSoundEmitterComponent": {
+        "linux_x64": {
+          "owner_ent": "0x18", "events_begin": "0x20", "events_end": "0x28", "enabled": "0x80", "muted": "0x81",
+          "prior_rep_flags": "0x82", "dirty_rep_flags": "0x83", "param_sounds": "0x88", "active_sounds": "0x90",
+          "volume_mult": "0x98"
+        },
+        "win64_msvc": {
+          "owner_ent": "0x18", "events_begin": "0x28", "events_end": "0x30", "enabled": "0x78", "muted": "0x79",
+          "prior_rep_flags": "0x7a", "dirty_rep_flags": "0x7b", "param_sounds": "0x80", "active_sounds": "0x88",
+          "volume_mult": "0x90"
+        }
+      },
+      "cLightComponent": {
+        "linux_x64": {
+          "owner_ent": "0x18", "calc_radius": "0x20", "falloff": "0x24", "intensity": "0x28", "radius": "0x2c",
+          "colour_rgb": "0x30", "enabled": "0x34", "disable_on_remove": "0x35", "client_modulated": "0x36",
+          "prior_rep_flags": "0x37", "dirty_rep_flags": "0x38"
+        },
+        "win64_msvc": {
+          "owner_ent": "0x18", "calc_radius": "0x20", "falloff": "0x24", "intensity": "0x28", "radius": "0x2c",
+          "colour_rgb": "0x30", "enabled": "0x34", "disable_on_remove": "0x35", "client_modulated": "0x36",
+          "prior_rep_flags": "0x37", "dirty_rep_flags": "0x38"
+        }
+      },
+      "cFollowerComponent": {
+        "linux_x64": {
+          "owner_ent": "0x18", "symbol_hash": "0x20", "offset_x": "0x30", "offset_y": "0x34", "offset_z": "0x38",
+          "target_guid": "0x4c", "target_ent": "0x50", "offset_dirty": "0x5a", "owner_transform": "0x60",
+          "prior_rep_flags": "0x70", "dirty_rep_flags": "0x71"
+        },
+        "win64_msvc": {
+          "owner_ent": "0x18", "symbol_hash": "0x20", "offset_x": "0x30", "offset_y": "0x34", "offset_z": "0x38",
+          "target_guid": "0x4c", "target_ent": "0x50", "offset_dirty": "0x5a", "owner_transform": "0x60",
+          "prior_rep_flags": "0x70", "dirty_rep_flags": "0x71"
+        }
+      },
+      "cMiniMapEntityComponent": {
+        "linux_x64": {
+          "priority": "0x20", "icon_hash": "0x28", "enabled": "0x38", "prior_rep_flags": "0x39",
+          "dirty_rep_flags": "0x3a", "can_use_cache": "0x3e", "is_proxy": "0x3f"
+        },
+        "win64_msvc": {
+          "priority": "0x20", "icon_hash": "0x28", "enabled": "0x38", "prior_rep_flags": "0x39",
+          "dirty_rep_flags": "0x3a", "can_use_cache": "0x3e", "is_proxy": "0x3f"
+        }
+      },
+      "SpatialHash": {
+        "linux_x64": {"cells_begin": "0x00", "cells_end": "0x08", "ent_map": "0x20", "cell_size": "0x48"},
+        "win64_msvc": {"cells_begin": "0x08", "cells_end": "0x10", "ent_map": "0x28", "cell_size": "0x38"}
+      },
+      "cSimulation": {
+        "linux_x64": {
+          "time_scale": "0x074", "paused": "0x078", "entity_mgr": "0x0a0", "sim_step": "0x0a8", "sim_tick": "0x0b8",
+          "static_tick": "0x0c8", "lua_state": "0x0d8", "game_ptr": "0x0e0", "fixed_sim_acc": "0x2a4"
+        },
+        "win64_msvc": {
+          "time_scale": "0x044", "paused": "0x048", "entity_mgr": "0x078", "sim_step": "0x080", "sim_tick": "0x090",
+          "static_tick": "0x0a0", "lua_state": "0x0b0", "game_ptr": "0x0b8", "fixed_sim_acc": "0x238"
+        }
+      },
+      "btRigidBody": {
+        "linux_x64": {
+          "world_transform": "0x008", "interp_world_transform": "0x048", "interp_lin_vel": "0x088",
+          "interp_ang_vel": "0x098", "broadphase_handle": "0x0c0", "collision_shape": "0x0c8",
+          "collision_flags": "0x0e0", "island_tag": "0x0e4", "activation_state": "0x0ec", "deactivation_time": "0x0f0",
+          "friction": "0x0f4", "restitution": "0x0f8", "internal_type": "0x100", "hit_fraction": "0x110",
+          "ccd_motion_threshold": "0x118", "linear_velocity": "0x154", "angular_velocity": "0x164",
+          "linear_damping": "0x1d8", "angular_damping": "0x1dc", "additional_damping": "0x1e0",
+          "lin_sleep_thresh": "0x1f4", "ang_sleep_thresh": "0x1f8", "motion_state": "0x200"
+        },
+        "win64_msvc": {
+          "world_transform": "0x010", "interp_world_transform": "0x050", "interp_lin_vel": "0x090",
+          "interp_ang_vel": "0x0a0", "broadphase_handle": "0x0c8", "collision_shape": "0x0d0",
+          "collision_flags": "0x0e8", "island_tag": "0x0ec", "activation_state": "0x0f4", "deactivation_time": "0x0f8",
+          "friction": "0x0fc", "restitution": "0x100", "internal_type": "0x108", "hit_fraction": "0x118",
+          "ccd_motion_threshold": "0x120", "linear_velocity": "0x160", "angular_velocity": "0x170",
+          "linear_damping": "0x1f0", "angular_damping": "0x1f4", "additional_damping": "0x1f8",
+          "lin_sleep_thresh": "0x20c", "ang_sleep_thresh": "0x210", "motion_state": "0x218"
+        }
+      },
+      "btDiscreteDynamicsWorld": {
+        "linux_x64": {
+          "col_objs_count": "0x00c", "col_objs_data": "0x018", "dispatch_info_ccd": "0x040", "broadphase": "0x060",
+          "non_static_bodies_count": "0x144", "non_static_bodies_data": "0x150", "local_time": "0x170",
+          "sync_all_motion_states": "0x17a", "latency_motion_state": "0x1a4"
+        },
+        "win64_msvc": {
+          "col_objs_count": "0x00c", "col_objs_data": "0x018", "dispatch_info_ccd": "0x040", "broadphase": "0x060",
+          "non_static_bodies_count": "0x144", "non_static_bodies_data": "0x150", "local_time": "0x170",
+          "sync_all_motion_states": "0x17a", "latency_motion_state": "0x1a4"
+        }
+      },
+      "btBroadphaseProxy": {
+        "linux_x64": {"client_object": "0x00", "collision_filter_group": "0x08", "collision_filter_mask": "0x0a"},
+        "win64_msvc": {"client_object": "0x00", "collision_filter_group": "0x08", "collision_filter_mask": "0x0a"}
+      },
+      "cWin64Client": {
+        "win64_msvc": {
+          "netmgr_is_client": "0x0308", "netmgr_is_server": "0x0309", "netmgr_done_loading_map": "0x0500",
+          "netmgr_is_hosting": "0x1a58", "rm3_rakpeer": "0x0008", "rm3_cur_dealloc_rep": "0x0078",
+          "rm3_worlds": "0x0088", "rm3_vis_maps_base": "0x08a8", "game_static_scheduler": "0x0050",
+          "game_frame_interval": "0x01d0", "game_netbook_mode": "0x01d4", "renderer_matrix_depth": "0x0870",
+          "renderer_matrix_views": "0x0874", "renderer_render_pass": "0x0938", "shader_vs_stage": "0x0008",
+          "shader_ps_stage": "0x0060", "shader_gl_program": "0x00ec", "shader_uniform_defs": "0x0158",
+          "uniform_table_ptr": "0x0188", "uniform_buckets": "0x8010", "uniform_num_buckets": "0x8018",
+          "uniform_stacks_begin": "0x8388"
+        }
+      }
+    }
+  }
+}
