@@ -325,6 +325,49 @@ def check_active_dst_build(errors):
     return bundle.build_id
 
 
+KB_EXPECTED_SLICES = (
+    "01_dst_lua51_and_mod_compat.md",
+    "02_vm_jit_mjit_gc_seh.md",
+    "03_dst_engine_physics_rm3.md",
+    "04_client_render_pacing_ui.md",
+    "05_builds_steam_reporter_release.md",
+)
+KB_PATH_RE = re.compile(r"`((?:tests|vm|dst|tools|workshop|docs)/[A-Za-z0-9_./-]+)`")
+
+
+def check_knowledge_base(errors):
+    kb_dir = ROOT / "docs/knowledge_base"
+    readme = kb_dir / "README.md"
+    if not readme.is_file():
+        errors.append("Missing knowledge base index: docs/knowledge_base/README.md")
+        return 0
+    readme_txt = readme.read_text(encoding="utf-8")
+    for name in KB_EXPECTED_SLICES:
+        slice_path = kb_dir / name
+        if not slice_path.is_file():
+            errors.append(f"Missing knowledge base slice: docs/knowledge_base/{name}")
+        elif name not in readme_txt:
+            errors.append(f"docs/knowledge_base/README.md: missing link/reference to {name}")
+
+    verified_paths = 0
+    for md in sorted(kb_dir.glob("*.md")):
+        rel_md = md.relative_to(ROOT).as_posix()
+        txt = md.read_text(encoding="utf-8")
+        test_refs = 0
+        for m in KB_PATH_RE.finditer(txt):
+            cited = m.group(1).rstrip("/")
+            if any(tok in cited for tok in ("*", "<", "{", "..")):
+                continue
+            verified_paths += 1
+            if cited.startswith("tests/"):
+                test_refs += 1
+            if not (ROOT / cited).exists():
+                errors.append(f"{rel_md}: cited repository path does not exist: `{cited}`")
+        if md.name in KB_EXPECTED_SLICES and test_refs == 0:
+            errors.append(f"{rel_md}: must cite existing regression tests under `tests/...`")
+    return verified_paths
+
+
 def main():
     errors = []
     check_bat_files(errors)
@@ -332,6 +375,7 @@ def main():
     ver = check_versions(errors)
     check_workshop_descriptions(errors)
     dst_build = check_active_dst_build(errors)
+    kb_paths = check_knowledge_base(errors)
     checked_files, max_lines, _ = check_modularity_budgets(errors)
     if errors:
         for err in errors:
@@ -341,6 +385,7 @@ def main():
         f"[OK] All repo invariants passed "
         f"(version={ver}, dst_build={dst_build}, 3 .bat strict CRLF/ASCII-launcher, 2 .ps1 UTF-8 BOM, "
         f"dynamic package_release.sh, Workshop descriptions <= {WORKSHOP_DESC_MAX_BYTES}B & zero [code] tags, "
+        f"knowledge_base={len(KB_EXPECTED_SLICES)} slices/{kb_paths} verified paths, "
         f"modularity: max {max_lines}/{MODULARITY_MAX_FILE_LINES}L across {checked_files} files & "
         f"dir <= {MODULARITY_MAX_DIR_FILES} files)"
     )

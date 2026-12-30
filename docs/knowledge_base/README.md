@@ -1,0 +1,60 @@
+# StarveJIT Engineering Knowledge Base & Issue Postmortem Ledger
+
+Living institutional memory of **undocumented Don't Starve Together C++/Lua engine mechanisms**, **PUC-Rio Lua 5.1.4 vs LuaJIT 2.1 semantic traps**, **encrypted/giant Workshop mod interactions**, and **every real-world bug / Sentry crash (`STARVEJIT-*`) solved along the way** — paired with verified regression tests.
+
+> **Mandatory Workflow Contract (for Agents & Contributors):**
+> 1. **Read before editing or porting:** Before modifying a subsystem or porting a new DST build, read the matching slice (`01`–`05`) below so previously solved engine/VM/mod traps are never reintroduced.
+> 2. **Update on every real bug fix or newly discovered game mechanism:** Whenever you fix a user/Workshop/Sentry issue or uncover an undocumented DST engine behavior, update the matching slice (`Part A` mechanism + `Part B` postmortem entry with its exact `tests/...` regression test path) **in the same commit**.
+> 3. **Automated link & test-path enforcement:** `tools/check_repo_invariants.py` (`make test-invariants`) verifies that every slice is indexed here and that every concrete repository path (`tests/...`, `vm/...`, `dst/...`, `tools/...`, `workshop/...`, `docs/...`) cited in backticks across `docs/knowledge_base/*.md` exists on disk.
+
+---
+
+## 1. Subsystem → Knowledge Base Slice Router
+
+| Slice | Scope & Files Covered | When You MUST Read It |
+|---|---|---|
+| **[01_dst_lua51_and_mod_compat.md](01_dst_lua51_and_mod_compat.md)** | `vm/src/lj_{lex,parse,debug,strscan,strfmt*}.c`, `vm/src/luac51/`, `vm/src/sj_msvcr90_strtod.h`, `vm/src/luaconf.h`, `dst/plugins/` | Touching Lua 5.1 syntax/stdlib surface, the 17 hardcoded limits (`250` slots / `BC_FR2`, `LUAI_MAXCALLS=20000`, `LUAI_MAXCCALLS=200`), giant 20+ MB Cave `map_fn` saves (`BC_KEXT0..31` / array counter), `L->sj_tc` tail-calls, `\x1bLuaQ` `.luac` / `string.dump`, `MSVCR90` `strtod`/formatting, `pairs()` order, `WorldSim` PRNG, VFS, or encrypted/plugin mods. |
+| **[02_vm_jit_mjit_gc_seh.md](02_vm_jit_mjit_gc_seh.md)** | `vm/src/cvm/`, `vm/src/mjit/`, `tools/stencils/`, `vm/src/lj_{trace,record,asm*,mcode,gc,tab,err,state,cdata,api}.c`, `vm/src/sj_*_verify.h` | Touching Clang `preserve_none + musttail` CVM & table ICs, Copy-and-Patch Tier-1.5 MJIT & `cframe_canyield` OSR rules, Tier-2 Trace JIT (`>2 GiB` Win64 ASLR, `RID_DISPATCH` `rbx` vs `r14`, `IR_CALLXS` re-entry), GC64 / `sj_slab` / `SJShape` / `SJTNewFB` / deadkey tombstones, or Win64 SEH (`lj_err_unwind_win`). |
+| **[03_dst_engine_physics_rm3.md](03_dst_engine_physics_rm3.md)** | `dst/opt/linux/`, `dst/opt/win64_engine/`, `dst/opt/common/`, `dst/opt/sj_dst_abi.h`, `dst/opt/sj_dst_find_order.h`, `tools/verify_bin_cfg.py` | Touching GCC/Itanium vs MSVC VC9 STL layouts, `Luna<T>` & `cComponentLuaProxy` generation checks (`mRetired`), `cTagSet` / `SpatialHash` / `FindEntities` unstable `std::sort` tie-breaking, Bullet `60 Hz` substeps (`2x` speed & client lag-comp) / slabs / Win32 & Linux parallel worker pools, Direct-Bridge (`Opt 64A` & `NOFPRCLOBBER`), or RM3 `0x02` NetVar re-arm & `shard_network`. |
+| **[04_client_render_pacing_ui.md](04_client_render_pacing_ui.md)** | `dst/opt/win64_client/`, `dst/inject/sj_win64_lua_fps_bridge.inc`, `workshop/`, `tests/dst_gameplay/{frame_pacing,win64_gui}/` | Touching `Load FE` vs `Unload FE -> LOAD BE` dual-VM lifecycle, `NetPace` (`CONSTRUCT..SERIALIZE` single-frame atomicity + `PhysDefer`), ANGLE `1.0.0.2249` / GLES2 `UniformCache` + `BoneTrim` + `BloomCull` + `AnimMeshCache`, `FPSUnlock` (`eglSwapInterval` & minimize throttle), `AnimTween` (FP32 polar-basis & 2-cycle loop wrap), UI hover-hook thrashing, or client proxy-DLL/plugin handoff. |
+| **[05_builds_steam_reporter_release.md](05_builds_steam_reporter_release.md)** | `dst/builds/`, `tools/dst_build/`, `dst/inject/`, `dst/reporter/`, `dst/telemetry/`, `dst/scripts/`, `tools/install.*`, `tools/release/` | Porting a new DST build (`765779..770015+`), modifying `sj_dst_inject*` / `dbghelp_proxy.c`, Steamworks `msvcr90.dll!_onexit` `SteamGameServer_Shutdown` / `crashhandler64.dll` / `steam_appid.txt`, Crash Reporter v2 / VEH / `diagnose_windows.bat`, Linux `glibc <= 2.29` wrappers, `.bat`/`.ps1` installers, Breakpad `--image` symbols, or Steam Workshop `publish_workshop.py`. |
+
+---
+
+## 2. Quick Lookup: Major Workshop Mod & Gameplay Bug Index
+
+| Mod / Gameplay Feature | Workshop ID | Key Mechanism / Solved Issue | Slice(s) |
+|---|---|---|---|
+| **【璇儿】Xuan'er** | `workshop-3014076942` | `76942` folder-name anti-tamper check; `load(empty_reader)` `B == 5` call-hook decryption stride (`STARVEJIT-3J`); ~200k `debug.sethook` flush storm (`STARVEJIT-KY`); `Load FE` vs `LOAD BE` server-mod asset mounting | [01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md), [04](04_client_render_pacing_ui.md) |
+| **《能力勋章》Functional Medal** | `workshop-1909182187` | Prometheus `__concat`-boxed locals (`medal_mysterious.lua`) + yieldable coroutine `BC_CAT` OSR-exit before `lj_meta_cat` mutates stack (`STARVEJIT-A8`); `asyncfilesexist.cpp(61)` if `ForceEnableMod`-loaded in `Load FE` | [01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md), [04](04_client_render_pacing_ui.md) |
+| **《RB3动作预览》ActionQueue RB3** | `workshop-3479690934` | Executes box-select planting previews inside yieldable coroutines (`cframe_canyield != 0`), exposing MJIT `BC_CAT` stack mutation when paired with *Functional Medal* (`STARVEJIT-A8`) | [01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md), [04](04_client_render_pacing_ui.md) |
+| **《信息卡片》Info Card (Chilla-VM)** | `workshop-3783735406` | `cx:s0101` Lua-vs-C `BC_CALLT` max recursion depth binary search (`STARVEJIT-2Q`); per-frame inventory-hover `debug.sethook` trace-flush thrashing (`CLI-03`); `_G.jit`/`_G.ffi` stealth checks | [01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md), [04](04_client_render_pacing_ui.md) |
+| **《五彩助手》Colorful Helper (Prometheus)** | `workshop-2845329337` | 17-digit float dispatch literals (`1.3663645140947707e16`) requiring VS2008 `MSVCR90` `_LDBL12` 80→53-bit tie-toward-zero `strtod` (`STARVEJIT-62`); unsigned 32-bit Klei `Luna<Bit>` `_G.bit` | [01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md) |
+| **《丰收秘境》Harvest Mysterious Realm** | `workshop-3609964985` | High-VA (>4 GiB) Win64 polynomial cipher traces hitting `asm_fuseloadk64` `as->mctop` vs `as->mctoporig` RIP-displacement bug (`STARVEJIT-1W`) | [01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md) |
+| **《DST动画补帧》Animation Tween Plugin** | `workshop-3844633071` | Scoped `sj_plugin_needs_anim_handoff` + 3-site atomic rollback prologue handoff (`DrawAnimFrame`, `mesh_child_loop`, `mesh_matrix`) without disabling hooks for unrelated FFI plugins (`CLI-06`) | [01](01_dst_lua51_and_mod_compat.md), [04](04_client_render_pacing_ui.md) |
+| **240FPS / HyperSmooth / DontStarveLuaJIT2** | Local `bin64/*.dll` | Leftover `bin64/{dinput8,winmm,Injector,frida-gum,iphlpapi,version}.dll` detour collisions -> disk-scoped `<exe_dir>\` detection, C++ hook bypass, plugin-host co-load guard & Main Menu warning (`CLI-05`) | [01](01_dst_lua51_and_mod_compat.md), [04](04_client_render_pacing_ui.md), [05](05_builds_steam_reporter_release.md) |
+| **Don't Starve Alone (DSA)** | `workshop-2657513551` | Single-process local server (`net_mgr[0x309] != 0`): disables pure-client `NetPace` while enabling server Bullet optimizations (`PM-06`) | [03](03_dst_engine_physics_rm3.md), [04](04_client_render_pacing_ui.md) |
+| **Giant 20–100+ MB Cave World Saves** | Vanilla / Modded Caves | `map_fn` >1.25M numeric array literals hitting `524,288` cap -> zero-constant register counter (`narr >= 32,768`) + 2.22M `BC_KEXT0..31` + `kpinned` | [01](01_dst_lua51_and_mod_compat.md) |
+| **Ice Flingomatic (`2x` Speed) & Wolfgang Lag-Comp** | Vanilla Gameplay | `60 Hz` Bullet `maxSubSteps >= 2` floor for `SetTimeScale(2+)` ballistic projectiles (`PM-01`); uncapped client `maxSubSteps = 4` + zero-delay non-construct `NetPace` for `PredictWalking` (`PM-02`) | [03](03_dst_engine_physics_rm3.md), [04](04_client_render_pacing_ui.md) |
+| **Cross-Shard Seasons, `moondial` & Worm AI** | Vanilla Master+Caves | `shard_network` (`mNetComp == NULL`) + `0x1c1`/`0x1a9 = 0x02` RM3 NetVar re-arm (`PM-03`, `PM-04`); equal-distance `FindEntities` GCC/MSVC unstable `std::sort` (`PM-08`); sparse `#t` `luaH_getn` (`PM-10`) | [01](01_dst_lua51_and_mod_compat.md), [03](03_dst_engine_physics_rm3.md) |
+
+---
+
+## 3. `STARVEJIT-*` Sentry & Audit ID Quick Index
+
+- **Lua 5.1, Parser, `\x1bLuaQ` & Mod Loaders:** `STARVEJIT-1W` ([01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md)) · `STARVEJIT-2Q` ([01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md)) · `STARVEJIT-3D`/`3F` ([01](01_dst_lua51_and_mod_compat.md), [04](04_client_render_pacing_ui.md)) · `STARVEJIT-3J` ([01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md)) · `STARVEJIT-3Z` ([01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md)) · `STARVEJIT-4A`/`4B` ([01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md)) · `STARVEJIT-62` ([01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md)) · `STARVEJIT-C`/`D`/`F`/`H`/`J`/`K` ([01](01_dst_lua51_and_mod_compat.md)) · `STARVEJIT-H8` ([01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md)) · `STARVEJIT-TJ` ([01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md)) · `STARVEJIT-VB` ([01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md))
+- **CVM, MJIT, Trace JIT, GC64 & Win64 SEH:** `STARVEJIT-10K` ([01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md)) · `STARVEJIT-10R` ([02](02_vm_jit_mjit_gc_seh.md)) · `STARVEJIT-1C` ([02](02_vm_jit_mjit_gc_seh.md), [05](05_builds_steam_reporter_release.md)) · `STARVEJIT-3B`/`3C`/`5S`/`6S` ([02](02_vm_jit_mjit_gc_seh.md)) · `STARVEJIT-A8` ([01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md), [04](04_client_render_pacing_ui.md)) · `STARVEJIT-DB`/`RF`/`W3` ([02](02_vm_jit_mjit_gc_seh.md)) · `STARVEJIT-G0`/`J5`/`J8`/`RJ`/`T3`/`V4`/`V5`/`WX` ([02](02_vm_jit_mjit_gc_seh.md)) · `STARVEJIT-KS`/`KY`/`PM`/`PW`/`QA` ([01](01_dst_lua51_and_mod_compat.md), [02](02_vm_jit_mjit_gc_seh.md), [04](04_client_render_pacing_ui.md)) · `STARVEJIT-RS`/`SJ`/`VW` ([02](02_vm_jit_mjit_gc_seh.md))
+- **DST C++ Engine, Direct-Bridge, RM3 & Client Render:** `STARVEJIT-10`/`14` ([04](04_client_render_pacing_ui.md)) · `STARVEJIT-31` ([02](02_vm_jit_mjit_gc_seh.md), [03](03_dst_engine_physics_rm3.md)) · `STARVEJIT-63` ([03](03_dst_engine_physics_rm3.md), [05](05_builds_steam_reporter_release.md)) · `STARVEJIT-AY` ([02](02_vm_jit_mjit_gc_seh.md), [03](03_dst_engine_physics_rm3.md), [04](04_client_render_pacing_ui.md)) · `STARVEJIT-N` ([03](03_dst_engine_physics_rm3.md), [04](04_client_render_pacing_ui.md))
+- **Builds, Steamworks Teardown, Crash Reporter v2 & Packaging:** `STARVEJIT-16`/`17`/`1J`/`1Z`/`2E` ([05](05_builds_steam_reporter_release.md)) · `STARVEJIT-2N` ([04](04_client_render_pacing_ui.md), [05](05_builds_steam_reporter_release.md)) · `STARVEJIT-2R` ([03](03_dst_engine_physics_rm3.md), [05](05_builds_steam_reporter_release.md)) · `STARVEJIT-3H`/`48`/`50`/`66`/`6J`/`E`/`NR`/`SW`/`TC`/`X` ([05](05_builds_steam_reporter_release.md))
+
+---
+
+## 4. Entry Template for New Discoveries & Bug Fixes
+
+When adding a new postmortem to `Part B` of slice `01`..`05` (and updating `Part A` if a new game/engine mechanism was uncovered), use this compact 5-field format:
+
+1. **ID / Commit / Context:** `STARVEJIT-XX` (or user/Workshop mod report + DST build ID).
+2. **Exact Symptom:** Observable crash, error message, desync, or visual/frame-pacing anomaly.
+3. **Root Cause (Mechanism):** Exact DST C++ / Lua 5.1 / VM / OS mechanism that triggered it.
+4. **Invariant / Fix:** Permanent architectural rule + exact source files enforcing it.
+5. **Verified Regression Test(s):** Backticked `tests/...` file path(s) proving the bug cannot regress.

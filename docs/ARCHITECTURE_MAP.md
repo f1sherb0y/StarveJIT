@@ -10,7 +10,7 @@ Look up a subsystem, optimization, verifier or tool by its source file. The [rel
 | `dst/` | DST integration: `builds/` (authoritative per-build `build.json` + `bindings.json` + generated `*.inc` slices), `inject/`, `opt/` (`linux/`, `win64_engine/`, `win64_client/`), `plugins/`, `telemetry/`, `reporter/`, `oracle/`, `scripts/`. Build artifacts go to `build/dst/`. |
 | `tests/` | Domain-grouped tests (`tests/README.md`): `conformance/{core,gc,jit,mjit,rounds}/`, `c_api/{vm,dst_linux,dst_win64,plugins}/`, `dst/`, `fuzz/`, `reporter/`, `upstream/luajit/`, `dst_gameplay/` (incl. `stress/{scripts,analysis}/`). |
 | `tools/` | 14 root entries: CLIs (`sjprof.py`, `sjcode.py`, `verify_bin_cfg.py`, `verify_win64_rvas.py`, `check_repo_invariants.py`, `oracle_{diff,run}.py`, `install.{sh,ps1}`, `starvejit-prof`) + packages `dst_build/`, `bin_cfg/`, `sjprof_lib/`, `release/`. |
-| `docs/` | Architecture & ops guides (`env-vars.md`, `updating-dst-build.md`, `windows-crash-reporting.md`, `machine-code-765779.md`, `oracle-tracing.md`, `stress-765779.md`). |
+| `docs/` | Architecture, ops & institutional knowledge base (`knowledge_base/README.md` + `01..05_*.md`, `env-vars.md`, `updating-dst-build.md`, `windows-crash-reporting.md`, `machine-code-765779.md`, `oracle-tracing.md`, `encrypted-mods.md`, `stress-765779.md`). |
 | `workshop/` | Client-only Steam Workshop companion mod (`modinfo.lua` is the version SSOT). |
 
 ## 2. Linux DST Engine Opts (`Opt 1`..`Opt 75D`)

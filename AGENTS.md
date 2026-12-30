@@ -8,7 +8,9 @@ For mandatory compatibility and performance contracts, see [REQUIREMENTS.md](REQ
 
 ## 1. Repository & Architecture Map
 
-> **First-stop index:** See **[docs/ARCHITECTURE_MAP.md](docs/ARCHITECTURE_MAP.md)** for the 1-screen lookup from any Linux/Win64 `Opt #`, VM subsystem, Verifier (`#1–#8`), or tool to its exact file/slice.
+> **First-stop indexes (read before editing!):**
+> - **[docs/ARCHITECTURE_MAP.md](docs/ARCHITECTURE_MAP.md)** — 1-screen lookup from any Linux/Win64 `Opt #`, VM subsystem, Verifier (`#1–#8`), or tool to its exact file/slice.
+> - **[docs/knowledge_base/README.md](docs/knowledge_base/README.md)** — Living **DST Engine Mechanisms & Issue Postmortem Ledger** (`01`..`05`, covering 68+ `STARVEJIT-*` & Workshop mod bugs + regression tests). **Always read the target subsystem's slice before editing or porting a DST build, and append any newly solved bug or newly uncovered DST mechanism + its `tests/...` regression test in the same commit.**
 
 | Path | Role | Size / Notes |
 |---|---|---|
@@ -79,7 +81,7 @@ For mandatory compatibility and performance contracts, see [REQUIREMENTS.md](REQ
 
 | Subsystem Changed | Build Command(s) | Exact Verification Command(s) |
 |---|---|---|
-| **Repo invariants (versions, `.bat`/`.ps1` encodings, Workshop BBCode, modularity budgets)** | — | `make test-invariants` (or `python3 tools/check_repo_invariants.py`) |
+| **Repo invariants (versions, `.bat`/`.ps1` encodings, Workshop BBCode, modularity budgets, knowledge-base paths)** | — | `make test-invariants` (or `python3 tools/check_repo_invariants.py`) |
 | **VM core / Lua 5.1 parity / JIT / MJIT / Profiler** | `make vm` | `make test` · `make diff-test` · `make test-upstream` · `make verify-vm` (isolated `build/verifier/starvejit` w/ MCode verifier, 4-region `>2 GiB` High-VA, `0xCC` poison, asserts) · `make verify-san` · `make fuzz-diff` (`FUZZ_COUNT=500`, differential Lua 5.1 fuzzer vs `lua5.1`) · `python3 tests/dst/test_parallel_build.py` |
 | **Win64 VM & SEH unwind (`lj_err.c`, `lj_asm_x86.h`)** | `make vm-win64` | `make test-win64` (Wine smoke) + native Win64 compile/run of `tests/c_api/dst_win64/test_win64_seh_av.c` against `lib/libstarvejit_win64.a` |
 | **Linux DST injector & engine opts (`dst/inject/sj_dst_inject.c`, `dst/opt/linux/`)** | `make dst` | `make test` · `make test-dst-opt` (compiles `tests/c_api/dst_linux/test_dst_opt_linux_r*.c` with `-DSTARVEJIT_OPT_UNIT_TEST`) · `make verify-bin-cfg` |
@@ -95,6 +97,7 @@ For mandatory compatibility and performance contracts, see [REQUIREMENTS.md](REQ
 ## 4. Deep-Dive Documentation
 
 - [docs/ARCHITECTURE_MAP.md](docs/ARCHITECTURE_MAP.md) — 1-screen index from any Linux/Win64 `Opt #`, VM slice, Verifier (`#1–#8`), or tool to its exact file path.
+- [docs/knowledge_base/README.md](docs/knowledge_base/README.md) — Subsystem-indexed DST engine/Lua 5.1 mechanisms & postmortem ledger (`01` Lua 5.1/mods, `02` VM/JIT/GC/SEH, `03` C++ engine/Bullet/RM3, `04` Client render/NetPace/UI, `05` Multi-build/Steam/Reporter/Release).
 - [REQUIREMENTS.md](REQUIREMENTS.md) — Mandatory behavioral parity (`PR-1..PR-7`), gameplay (`GAME-1..GAME-3`), and verification criteria (`VER-1..VER-3`).
 - [docs/env-vars.md](docs/env-vars.md) — Runtime environment variables, defaults, and engine toggle naming conventions.
 - [docs/updating-dst-build.md](docs/updating-dst-build.md) — Step-by-step playbook for porting StarveJIT to a new DST build.
