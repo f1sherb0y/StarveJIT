@@ -59,7 +59,7 @@ try {
         $tokens = $null; $errors = $null
         $ast = [System.Management.Automation.Language.Parser]::ParseFile($psScript, [ref]$tokens, [ref]$errors)
         if ($errors -and $errors.Count -gt 0) { throw "Parse errors in install.ps1: $($errors[0].Message)" }
-        $helperNames = @('Normalize-DstDir', 'Read-ManifestInfo', 'Find-DstTargets', 'Get-ExpectedSha256', 'Test-StarveJitProxy')
+        $helperNames = @('Normalize-DstDir', 'Read-ManifestInfo', 'Find-DstTargets', 'Get-ExpectedSha256', 'Get-ReleaseZipName', 'Test-StarveJitProxy')
         $funcDefs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and ($helperNames -contains $n.Name) }, $false)
         foreach ($fn in $funcDefs) { Invoke-Expression $fn.Extent.Text }
 
@@ -77,6 +77,16 @@ try {
         if ($null -ne (Get-ExpectedSha256 $shaSpoofOnly 'StarveJIT-v1.1.3-win64-dst.zip')) {
             throw 'Get-ExpectedSha256 matched substring spoof!'
         }
+        if ((Get-ReleaseZipName $shaSample) -ne 'StarveJIT-v1.1.3-win64-dst.zip' -or
+            $null -ne (Get-ReleaseZipName $shaSpoofOnly)) { throw 'Get-ReleaseZipName picked the wrong file' }
+
+        # "irm ... | iex" runs the script from a string. GetString keeps a BOM,
+        # as irm does, and PowerShell 5.1 then fails to parse param().
+        $asDownloaded = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($psScript))
+        try { [void][scriptblock]::Create($asDownloaded) }
+        catch { throw "install.ps1 cannot run through irm | iex: $_" }
+        'PASS install.ps1 parses as a downloaded string (irm | iex)'
+
         $psText = [IO.File]::ReadAllText($psScript, [Text.Encoding]::UTF8)
         if ($psText -notmatch 'Missing SHA256SUMS\.txt') {
             throw 'install.ps1 must fail closed when SHA256SUMS.txt is missing'

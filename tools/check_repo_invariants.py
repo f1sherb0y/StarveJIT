@@ -4,8 +4,9 @@
 Enforces:
   1. Strict CRLF line endings, no UTF-8 BOM, and ASCII-only CMD launcher on all
      three Windows .bat scripts (install, uninstall, diagnose).
-  2. UTF-8 BOM on PowerShell scripts containing non-ASCII text (required by
-     Windows PowerShell 5.1).
+  2. ASCII-only, BOM-free tools/install.ps1 ("irm ... | iex" cannot parse a
+     BOM), and a UTF-8 BOM on PowerShell files containing non-ASCII text
+     (required by Windows PowerShell 5.1).
   3. Consistent release version across Workshop metadata, VM sources, Crash
      Reporter headers, diagnose.bat, CHANGELOG.md, and REQUIREMENTS.md.
   4. Dynamic version resolution (no hardcoded VERSION="vX.Y.Z") in
@@ -112,13 +113,18 @@ def check_bat_files(errors):
                 errors.append(f"{rel}: invalid UTF-8 payload: {exc}")
 
 
-def check_ps1_bom(errors):
-    for rel in ("tools/install.ps1", "tests/dst/test_win64_setup.ps1"):
+def check_ps1_encoding(errors):
+    online, local = "tools/install.ps1", "tests/dst/test_win64_setup.ps1"
+    for rel in (online, local):
         path = ROOT / rel
         if not path.is_file():
             errors.append(f"Missing PowerShell file: {rel}")
             continue
         raw = path.read_bytes()
+        if rel == online:
+            if not raw.isascii():
+                errors.append(f"{rel}: must be ASCII-only without a BOM (irm | iex cannot parse a BOM)")
+            continue
         if not raw.startswith(UTF8_BOM):
             errors.append(f"{rel}: must start with UTF-8 BOM for Windows PowerShell 5.1")
         try:
@@ -371,7 +377,7 @@ def check_knowledge_base(errors):
 def main():
     errors = []
     check_bat_files(errors)
-    check_ps1_bom(errors)
+    check_ps1_encoding(errors)
     ver = check_versions(errors)
     check_workshop_descriptions(errors)
     dst_build = check_active_dst_build(errors)
@@ -383,7 +389,7 @@ def main():
         sys.exit(1)
     print(
         f"[OK] All repo invariants passed "
-        f"(version={ver}, dst_build={dst_build}, 3 .bat strict CRLF/ASCII-launcher, 2 .ps1 UTF-8 BOM, "
+        f"(version={ver}, dst_build={dst_build}, 3 .bat strict CRLF/ASCII-launcher, install.ps1 ASCII/no BOM, "
         f"dynamic package_release.sh, Workshop descriptions <= {WORKSHOP_DESC_MAX_BYTES}B & zero [code] tags, "
         f"knowledge_base={len(KB_EXPECTED_SLICES)} slices/{kb_paths} verified paths, "
         f"modularity: max {max_lines}/{MODULARITY_MAX_FILE_LINES}L across {checked_files} files & "

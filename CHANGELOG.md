@@ -2,6 +2,11 @@
 
 All notable changes to **StarveJIT** will be documented in this file.
 
+## [Unreleased]
+
+- Fixed the recommended Windows one-line install (`irm ... | iex`), which failed with a red parse error in Windows PowerShell 5.1 since v1.1.0. The matching online uninstall command is fixed too.
+- The Windows and Linux online installers no longer call `api.github.com`, so they no longer fail with `403 rate limit exceeded` on shared or VPN addresses.
+
 ## [1.3.0] - 2026-12-30
 
 - Added full support for **Don't Starve Together Build `770015` (64-bit)** across Windows Client, Self-Hosted worlds, Proton, Windows Dedicated Server, and Linux x86-64 Dedicated Server, while preserving single-binary multi-build compatibility with `768999`, `768736`, `768513`, and `765779` (including dual Authenticode signatures for Steam `322330` and standalone `343050` Windows Dedicated Server binaries).

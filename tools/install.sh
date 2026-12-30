@@ -304,18 +304,20 @@ def download(proton, names):
                 url, headers={"User-Agent": "StarveJIT-Installer"}), timeout=60) as response:
             return response.read()
 
-    release = json.loads(fetch(f"https://api.github.com/repos/{REPO}/releases/latest"))
-    urls = {a["name"]: a["browser_download_url"] for a in release["assets"]}
+    # Release links, not api.github.com, which allows 60 anonymous calls an
+    # hour for everyone behind the same address.
+    latest = f"https://github.com/{REPO}/releases/latest/download/"
     suffix = "-win64-dst.zip" if proton else "-linux-x64-dst-server.tar.gz"
-    name = next((key for key in urls if key.endswith(suffix)), None)
-    if not name or "SHA256SUMS.txt" not in urls:
-        raise ValueError(f"Missing {suffix} or checksums in the latest GitHub release")
+    pattern = r"([0-9a-fA-F]{64})[ \t]+\*?(StarveJIT-v[0-9A-Za-z.+-]+" + re.escape(suffix) + r")[ \t]*"
+    sums = fetch(latest + "SHA256SUMS.txt").decode().splitlines()
+    entry = next(filter(None, (re.fullmatch(pattern, line) for line in sums)), None)
+    if not entry:
+        raise ValueError(f"Missing {suffix} in the latest GitHub release")
+    expected, name = entry.groups()
     print(f"Downloading {name}")
-    data = fetch(urls[name])
-    digest = hashlib.sha256(data).hexdigest()
-    sums = fetch(urls["SHA256SUMS.txt"]).decode().splitlines()
-    if not any(line.split() in ([digest, name], [digest, "*" + name]) for line in sums):
-        raise ValueError(f"Missing or incorrect SHA-256 for {name}")
+    data = fetch(latest + name)
+    if hashlib.sha256(data).hexdigest() != expected.lower():
+        raise ValueError(f"Incorrect SHA-256 for {name}")
 
     # Read only the named payload, never run a script from an archive.
     base = name.split(".zip" if proton else ".tar.gz")[0]

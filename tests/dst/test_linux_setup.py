@@ -1,10 +1,14 @@
 """Offline installer tests. Run with python3 tests/dst/test_linux_setup.py."""
+import hashlib
+import io
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
+import zipfile
 
 REPO = Path(__file__).resolve().parents[2]
 INSTALL = REPO / "tools/install.sh"
@@ -500,6 +504,28 @@ class Setup(unittest.TestCase):
             self.assertIn("-DstDir", txt, f"{readme} must document -DstDir single-target option for install.ps1")
             self.assertIn("30..1000", txt, f"{readme} must document explicit FPS range 30..1000")
             self.assertNotIn("75..1000", txt, f"{readme} still lists 75..1000 instead of 30..1000")
+
+    def test_online_download_uses_release_links(self):
+        source = INSTALL.read_text(encoding="utf-8").split("<<'PY'\n", 1)[1].rsplit("\ntry:\n    main(", 1)[0]
+        setup = {}
+        exec(compile(source, str(INSTALL), "exec"), setup)
+        name = "StarveJIT-v9.9.9-win64-dst.zip"
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr(f"{name[:-4]}/dbghelp.dll", PROXY)
+        base = "https://github.com/f1sherb0y/StarveJIT/releases/latest/download/"
+        digest = hashlib.sha256(archive.getvalue()).hexdigest()
+        files = {base + name: archive.getvalue(),
+                 base + "SHA256SUMS.txt": f"{'0' * 64}  other-{name}\n{digest}  {name}\n".encode()}
+
+        def fetch(request, timeout):
+            return io.BytesIO(files[request.full_url])  # KeyError on any other URL
+
+        with mock.patch("urllib.request.urlopen", fetch):
+            self.assertEqual(setup["download"](True, ["dbghelp.dll"]), {"dbghelp.dll": PROXY})
+            files[base + name] += b"tampered"
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                setup["download"](True, ["dbghelp.dll"])
 
 
 if __name__ == "__main__":

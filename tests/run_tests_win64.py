@@ -733,7 +733,7 @@ def test_install_uninstall_scripts():
         assert not os.path.exists(os.path.join(dst_dir, "bin64", "StarveJIT")), "uninstall leaked StarveJIT/!"
         assert not os.path.exists(reg_path + ".starvejit.json"), "uninstall leaked user.reg.starvejit.json!"
         assert '"dbghelp"' not in open(reg_path).read(), "uninstall leaked dbghelp override!"
-        # Verify Windows installer/uninstaller .bat strict CRLF + ASCII-only & install.ps1 UTF-8 BOM
+        # Verify Windows installer/uninstaller .bat strict CRLF + ASCII-only & install.ps1 ASCII-only
         for bat_name in ("starvejit-dst-win64-install.bat", "starvejit-dst-win64-uninstall.bat"):
             bat_bytes = open(os.path.join(ROOT, "dst", "scripts", bat_name), "rb").read()
             assert bat_bytes.replace(b"\r\n", b"").count(b"\n") == 0, f"{bat_name} has bare LF!"
@@ -741,7 +741,7 @@ def test_install_uninstall_scripts():
             assert not bat_bytes.startswith(b"\xef\xbb\xbf"), f"{bat_name} must not have UTF-8 BOM!"
             assert all(b < 128 for b in bat_bytes), f"{bat_name} must be strictly ASCII-only!"
         ps1_bytes = open(os.path.join(ROOT, "tools", "install.ps1"), "rb").read()
-        assert ps1_bytes.startswith(b"\xef\xbb\xbf"), "tools/install.ps1 must keep UTF-8 BOM for PowerShell 5.1!"
+        assert ps1_bytes.isascii(), "tools/install.ps1 must be ASCII without a BOM for irm | iex!"
         # A third-party proxy must survive an upgrade and repeated removal.
         dll = os.path.join(dst_dir, "bin64", "dbghelp.dll")
         original = b"other DLL with a reference to StarveJIT"

@@ -1,4 +1,4 @@
-﻿# StarveJIT Windows x64 One-Line Installer / Uninstaller
+# StarveJIT Windows x64 One-Line Installer / Uninstaller
 # Usage:
 #   Install:   irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex
 #   Uninstall: & ([scriptblock]::Create((irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1))) -Uninstall
@@ -10,6 +10,19 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Repo = "f1sherb0y/StarveJIT"
+
+# Keep this file pure ASCII without a BOM. PowerShell 5.1 needs a BOM to read
+# non-ASCII text from a file, but "irm ... | iex" fails to parse a BOM.
+$zh = @{
+    PickFolder = '\u8bf7\u9009\u62e9\u9965\u8352\u8054\u673a\u7248\u6e38\u620f\u76ee\u5f55'
+    BadRuntime = '\u6b64\u7248\u672c\u7f3a\u5c11\u8fd0\u884c\u5e93\uff0c\u8bf7\u4e0b\u8f7d\u4fee\u590d\u7248\u3002'
+    Removed    = '\u5378\u8f7d\u5b8c\u6210'
+    Reports    = '\u9ed8\u8ba4\u4e0a\u62a5\u65e5\u5fd7\u3001Lua \u5c40\u90e8\u53d8\u91cf\u3001\u8fd0\u884c\u6570\u636e\u548c\u5c0f\u578b\u8f6c\u50a8\u3002\u5173\u95ed'
+    Installed  = '\u5b89\u88c5\u5b8c\u6210'
+    CloseGame  = '\u8bf7\u5148\u5173\u95ed\u6e38\u620f\u548c\u4e0a\u62a5\u7a0b\u5e8f\u3002'
+    NoGame     = '\u672a\u627e\u5230 64 \u4f4d\u6e38\u620f\u76ee\u5f55\u3002'
+}
+foreach ($key in @($zh.Keys)) { $zh[$key] = [regex]::Unescape($zh[$key]) }
 
 $script:installMode = if ($LocalPackage) {
     if ($Uninstall) { 'ps-local-uninstall' } else { 'ps-local-install' }
@@ -243,7 +256,7 @@ function Prompt-DstDirInteractive {
     try {
         Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
         $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-        $dlg.Description = "Select Don't Starve Together folder (contains bin64) / 请选择饥荒联机版游戏目录"
+        $dlg.Description = "Select Don't Starve Together folder (contains bin64) / $($zh.PickFolder)"
         $dlg.ShowNewFolderButton = $false
         if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) {
             return $dlg.SelectedPath
@@ -268,7 +281,7 @@ function Test-StarveJitProxy([string]$File, [switch]$Installing) {
     if (-not $text.Contains('[StarveJIT pid=') -or -not $text.Contains('Lua 5.1 C API entrypoints redirected')) { return $false }
     if ($Installing -and $text -match '(?i)\x00lib(winpthread|gcc_s_seh|stdc\+\+|ssp|gomp)-\d+\.dll\x00') {
         $script:installSourceCheck = "mingw_runtime:$($Matches[0].Trim([char]0))"
-        throw "This StarveJIT DLL requires $($Matches[0].Trim([char]0)). Please use a standalone build. 此版本缺少运行库，请下载修复版。"
+        throw "This StarveJIT DLL requires $($Matches[0].Trim([char]0)). Please use a standalone build. $($zh.BadRuntime)"
     }
     return $true
 }
@@ -279,6 +292,15 @@ function Get-ExpectedSha256([string]$ShaText, [string]$FileName) {
     foreach ($line in ($ShaText -split "`r?`n")) {
         if ($line -match $pattern) {
             return $Matches[1].ToLowerInvariant()
+        }
+    }
+    return $null
+}
+
+function Get-ReleaseZipName([string]$ShaText) {
+    foreach ($line in ($ShaText -split "`r?`n")) {
+        if ($line -match '^[0-9a-fA-F]{64}[ \t]+\*?(StarveJIT-v[0-9A-Za-z.+-]+-win64-dst\.zip)[ \t]*$') {
+            return $Matches[1]
         }
     }
     return $null
@@ -389,16 +411,16 @@ function Update-StarveJit([string]$Target, [string]$Source) {
             if ($hasReporter -and -not (Get-ChildItem -LiteralPath $dir -Force)) {
                 [IO.Directory]::Delete($dir)
             }
-            Write-Host "[OK] Removed StarveJIT from $Target / 卸载完成"
+            Write-Host "[OK] Removed StarveJIT from $Target / $($zh.Removed)"
             Write-InstallLog -Result 'ok' -Target $bin -Source $Source -SourceCheck 'n/a'
         } else {
             if ($hasDll -and -not $ours) { Move-SetupFile $dll $bak }
             Move-SetupFile (Join-Path $work 'dbghelp.dll') $dll
             if ($files.Count) {
                 Write-Host "Crash reports include logs, Lua locals, runtime data and minidumps by default."
-                Write-Host "默认上报日志、Lua 局部变量、运行数据和小型转储。关闭 / Disable: bin64\StarveJIT\StarveJITReporter.exe --disable or STARVEJIT_REPORTS=0"
+                Write-Host "$($zh.Reports) / Disable: bin64\StarveJIT\StarveJITReporter.exe --disable or STARVEJIT_REPORTS=0"
             }
-            Write-Host "[OK] StarveJIT installed / 安装完成 $dll" -ForegroundColor Green
+            Write-Host "[OK] StarveJIT installed / $($zh.Installed) $dll" -ForegroundColor Green
             Write-InstallLog -Result 'ok' -Target $bin -Source $Source
         }
     } catch {
@@ -409,7 +431,7 @@ function Update-StarveJit([string]$Target, [string]$Source) {
         }
         if ($createdDir -and -not (Get-ChildItem -LiteralPath $dir -Force)) { [IO.Directory]::Delete($dir) }
         Write-InstallLog -Result 'rolled_back' -Reason ("$failure") -Target $bin -Source $Source
-        throw "Close DST and the reporter, then retry. 请先关闭游戏和上报程序。 $failure"
+        throw "Close DST and the reporter, then retry. $($zh.CloseGame) $failure"
     } finally {
         if ($cleanup) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -456,7 +478,7 @@ if (-not $targets -or $targets.Count -eq 0) {
     }
     Write-Host "Tip: Pass -DstDir '<path-to-Don't Starve Together>' or download StarveJIT-*-win64-dst.zip from Releases." -ForegroundColor Yellow
     if ($only32) { $script:installTarget = $only32 }
-    throw "No supported 64-bit game installation found. 未找到 64 位游戏目录。"
+    throw "No supported 64-bit game installation found. $($zh.NoGame)"
 }
 
 if ($LocalPackage) {
@@ -501,31 +523,32 @@ try {
         Write-Host "[INFO] Found local Steam Workshop StarveJIT DLL: $srcDll" -ForegroundColor Cyan
     } else {
         Write-Host "[INFO] Fetching latest StarveJIT release from GitHub ($Repo)..." -ForegroundColor Cyan
-        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "StarveJIT-Installer" }
-        $asset = $rel.assets | Where-Object { $_.name -like "*-win64-dst.zip" } | Select-Object -First 1
-        if (-not $asset) {
+        # Release links, not api.github.com, which allows 60 anonymous calls
+        # an hour for everyone behind the same address.
+        $base = "https://github.com/$Repo/releases/latest/download"
+        $headers = @{ "User-Agent" = "StarveJIT-Installer" }
+        try { $shaText = (Invoke-WebRequest -Uri "$base/SHA256SUMS.txt" -Headers $headers -UseBasicParsing).Content }
+        catch {
+            $script:installSourceCheck = 'missing_sha256sums'
+            throw "Missing SHA256SUMS.txt in latest GitHub release. $_"
+        }
+        if ($shaText -is [byte[]]) { $shaText = [Text.Encoding]::UTF8.GetString($shaText) }
+        $zipName = Get-ReleaseZipName $shaText
+        if (-not $zipName) {
             $script:installSourceCheck = 'missing_release_asset'
             throw "Could not find *-win64-dst.zip in latest GitHub release."
         }
-        $shaAsset = $rel.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
-        if (-not $shaAsset) {
-            $script:installSourceCheck = 'missing_sha256sums'
-            throw "Missing SHA256SUMS.txt in latest GitHub release."
-        }
-        $zipPath = Join-Path $tmpDir $asset.name
-        Invoke-WebRequest -Uri $asset.browser_download_url -Headers @{ "User-Agent" = "StarveJIT-Installer" } -OutFile $zipPath -UseBasicParsing
-
-        $shaText = (Invoke-WebRequest -Uri $shaAsset.browser_download_url -Headers @{ "User-Agent" = "StarveJIT-Installer" } -UseBasicParsing).Content
-        if ($shaText -is [byte[]]) { $shaText = [Text.Encoding]::UTF8.GetString($shaText) }
-        $want = Get-ExpectedSha256 -ShaText $shaText -FileName $asset.name
+        $zipPath = Join-Path $tmpDir $zipName
+        Invoke-WebRequest -Uri "$base/$zipName" -Headers $headers -OutFile $zipPath -UseBasicParsing
+        $want = Get-ExpectedSha256 -ShaText $shaText -FileName $zipName
         if (-not $want) {
             $script:installSourceCheck = 'missing_sha256_entry'
-            throw "No valid SHA-256 for $($asset.name) in SHA256SUMS.txt"
+            throw "No valid SHA-256 for $zipName in SHA256SUMS.txt"
         }
         $got = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
         if ($got -ne $want) {
             $script:installSourceCheck = 'sha256_mismatch'
-            throw "SHA-256 mismatch for $($asset.name) (expected $want, got $got)"
+            throw "SHA-256 mismatch for $zipName (expected $want, got $got)"
         }
         Write-Host "[OK] SHA-256 verified ($got)" -ForegroundColor Green
 
