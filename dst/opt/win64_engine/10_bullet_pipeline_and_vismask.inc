@@ -237,6 +237,42 @@ static srv_bt_integ_tr_fn  g_srv_orig_bt_integ_tr   = NULL;
 static srv_bt_upd_inert_fn g_srv_orig_bt_upd_inert  = NULL;
 static srv_bt_upd_act_fn   g_srv_orig_bt_upd_act    = NULL;
 
+struct SjSrvBtPool;
+static struct SjSrvBtPool *sj_srv_bt_get_active_pool(void);
+static int sj_srv_bt_try_parallel_pred_uncon(struct SjSrvBtPool *pool,
+                                             uint8_t **bodies, int32_t n,
+                                             float dt,
+                                             srv_bt_apply_damp_fn apply_damp,
+                                             srv_bt_pred_integ_fn pred_tr);
+static int sj_srv_bt_try_parallel_integrate(struct SjSrvBtPool *pool,
+                                            uint8_t **bodies, int32_t n,
+                                            float dt, int use_ccd);
+static int sj_srv_bt_try_parallel_activation(struct SjSrvBtPool *pool,
+                                             uint8_t **bodies, int32_t n,
+                                             float dt, uint8_t disable_deact,
+                                             float deact_time);
+static int sj_srv_bt_try_parallel_sync_motion(struct SjSrvBtPool *pool,
+                                              void *world, uint8_t *w,
+                                              int sync_all,
+                                              const void *motion_vtbl,
+                                              int use_base_dt, float base_dt,
+                                              float local_time,
+                                              void (*sync_single)(void *, void *),
+                                              void (*set_pos)(void *, const float[3]));
+static int sj_srv_bt_try_parallel_dbvt_all_overlap(struct SjSrvBtPool *pool,
+                                                   const uint8_t *pairs,
+                                                   int32_t cnt,
+                                                   int32_t start_idx,
+                                                   int32_t num_clean);
+SJ_SRV_API void sj_srv_bt_compound_calc_inertia_cached(const void *shape,
+                                                       int32_t n_children,
+                                                       const float local_aabb_min[3],
+                                                       const float local_aabb_max[3],
+                                                       float margin, float mass,
+                                                       float out_inertia[3],
+                                                       int *out_hit);
+static int sj_srv_install_opt59d_sync_single(void);
+
 static void sj_srv_bt_integrate_transforms_hook(void *world_ptr, float dt)
 {
   uint8_t *w = (uint8_t *)world_ptr;
@@ -255,6 +291,10 @@ static void sj_srv_bt_integrate_transforms_hook(void *world_ptr, float dt)
 
   bodies = *SJ_ABI_PTR(uint8_t **const, w, SJ_BT_WORLD_WIN_OFF_NON_STATIC_BODIES_DATA);
   use_ccd = (w[SJ_BT_WORLD_WIN_OFF_DISPATCH_INFO_CCD] != 0u) ? 1 : 0;
+
+  if (sj_srv_bt_try_parallel_integrate(sj_srv_bt_get_active_pool(),
+                                       bodies, n, dt, use_ccd))
+    return;
 
   for (i = 0; i < n; i++) {
     uint8_t *body = bodies[i];
@@ -300,6 +340,10 @@ static void sj_srv_bt_update_activation_hook(void *world_ptr, float dt)
   bodies = *SJ_ABI_PTR(uint8_t **const, w, SJ_BT_WORLD_WIN_OFF_NON_STATIC_BODIES_DATA);
   disable_deact = *(const uint8_t *)(g_srv_base + g_srv_rvas->bullet.disable_deact_b);
   deact_time = *(const float *)(g_srv_base + g_srv_rvas->bullet.deact_time_f32);
+
+  if (sj_srv_bt_try_parallel_activation(sj_srv_bt_get_active_pool(),
+                                        bodies, n, dt, disable_deact, deact_time))
+    return;
 
   for (i = 0; i < n; i++) {
     uint8_t *body = bodies[i];
@@ -393,10 +437,12 @@ static void sj_srv_bt_compound_calc_inertia_hook(const void *shape, float mass,
   if (n_children > 0 &&
       vt[1] == (g_srv_base + g_srv_rvas->bullet.comp_get_aabb) &&
       vt[11] == (g_srv_base + g_srv_rvas->bullet.comp_get_margin)) {
-    sj_srv_bt_compound_calc_inertia(SJ_ABI_CPTR(float, s, SJ_WIN_BT_CSHAPE_OFF_LOCAL_AABB_MIN),
-                                    SJ_ABI_CPTR(float, s, SJ_WIN_BT_CSHAPE_OFF_LOCAL_AABB_MAX),
-                                    SJ_ABI_RD(float, s, SJ_WIN_BT_CSHAPE_OFF_MARGIN),
-                                    mass, out_inertia);
+    sj_srv_bt_compound_calc_inertia_cached(
+        shape, n_children,
+        SJ_ABI_CPTR(float, s, SJ_WIN_BT_CSHAPE_OFF_LOCAL_AABB_MIN),
+        SJ_ABI_CPTR(float, s, SJ_WIN_BT_CSHAPE_OFF_LOCAL_AABB_MAX),
+        SJ_ABI_RD(float, s, SJ_WIN_BT_CSHAPE_OFF_MARGIN),
+        mass, out_inertia, NULL);
     return;
   }
   g_srv_orig_bt_comp_calc_iner(shape, mass, out_inertia);
@@ -586,6 +632,10 @@ static void sj_srv_bt_predict_uncon_hook(void *world, float dt)
       ? g_srv_orig_bt_pred_integ
       : (srv_bt_pred_integ_fn)(g_srv_base + g_srv_rvas->bullet.predict_integrated);
 
+  if (sj_srv_bt_try_parallel_pred_uncon(sj_srv_bt_get_active_pool(),
+                                        bodies, n, dt, apply_damp, pred_tr))
+    return;
+
   for (i = 0; i < n; i++) {
     uint8_t *body = bodies[i];
     if (i + 2 < n)
@@ -699,6 +749,15 @@ static void sj_srv_bt_dbvt_cleanup_pairs(uint8_t *bp, uint8_t *pc_arr,
 
   idx = cid % cnt;
   if (idx < 0) idx += cnt;
+
+  if (num_clean <= cnt &&
+      sj_srv_bt_try_parallel_dbvt_all_overlap(
+          sj_srv_bt_get_active_pool(),
+          *SJ_ABI_PTR(const uint8_t *const, pc_arr, SJ_WIN_BT_ARR_OFF_DATA),
+          cnt, idx, num_clean)) {
+    SJ_ABI_WR(int32_t, bp, SJ_WIN_BT_DBVT_BP_OFF_CID, (cid + num_clean) % cnt);
+    return;
+  }
 
   while (done < num_clean) {
     uint8_t *pairs = *SJ_ABI_PTR(uint8_t *const, pc_arr, SJ_WIN_BT_ARR_OFF_DATA);
@@ -1315,6 +1374,14 @@ static void sj_srv_bt_sync_motion_states_hook(void *world)
   int use_base_dt = (lat_comp && fts != 0.0f);
   float base_dt = use_base_dt ? (local_time - fts) : local_time;
 
+  if (!threaded &&
+      sj_srv_bt_try_parallel_sync_motion(
+          sj_srv_bt_get_active_pool(), world, w,
+          w[SJ_BT_WORLD_WIN_OFF_SYNC_ALL_MOTION_STATES] != 0u,
+          motion_vtbl, use_base_dt, base_dt, local_time,
+          sync_single, set_pos))
+    return;
+
   if (w[SJ_BT_WORLD_WIN_OFF_SYNC_ALL_MOTION_STATES] != 0u) {
     int n = SJ_ABI_RD(int32_t, w, SJ_BT_WORLD_WIN_OFF_COL_OBJS_COUNT);
     int i;
@@ -1421,9 +1488,12 @@ static int sj_srv_install_opt22_bt_sync_motion(void)
       !sj_srv_verify_bytes(g_srv_rvas->bullet.tr_set_listener, sig_lst, sizeof(sig_lst), "cTransform::SetListener"))
     return 0;
 
-  return sj_srv_install_detour(g_srv_rvas->bullet.sync_motion_states, sig_sms, sizeof(sig_sms), 15,
-                               (uintptr_t)sj_srv_bt_sync_motion_states_hook, &orig,
-                               "btDDW::synchronizeMotionStates");
+  if (!sj_srv_install_detour(g_srv_rvas->bullet.sync_motion_states, sig_sms, sizeof(sig_sms), 15,
+                             (uintptr_t)sj_srv_bt_sync_motion_states_hook, &orig,
+                             "btDDW::synchronizeMotionStates"))
+    return 0;
+  (void)sj_srv_install_opt59d_sync_single();
+  return 1;
 }
 
 /* =========================================================================

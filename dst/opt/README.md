@@ -71,8 +71,9 @@ Both `dst/opt/linux/` and `dst/opt/win64_engine/` `#include` the pure-C cross-pl
 | `07_db_register.inc` | 903 | `sj_dst_opt_win64_server_register_direct()` spec tables & registration |
 | `08_zip_anim_proxies.inc` | 1,302 | Opt 11 (Win32 mmap ZIP), Opt 12 (`FindBuild`/`FindAnim` via `sj_opt_caches_rm3.h`), Opt 13 (9 fast C++ proxies) |
 | `09_rm3_and_netvars.inc` | 1,244 | Opt 14 (RM3 v4 11-class clean-entity skip + `0x1c1=0x02` re-arm via `sj_opt_caches_rm3.h`), Opt 15 (`Update`/`WallUpdate`), Opt 16 (`nv-lua-set-fast`) |
-| `10_bullet_pipeline_and_vismask.inc` | 1,580 | Opt 17–22 (Bullet pipeline via `sj_opt_bullet_pipeline.h`), Opt 23 (`RM3::SetVisibilityMask`) |
-| `11_epochs_and_init.inc` | 735 | Opt 26 mutation-safe epoch hooks, client coordination, unified `sj_dst_opt_win64_engine_init()` |
+| `10_bullet_pipeline_and_vismask.inc` | 1,650 | Opt 17–22 (Bullet pipeline via `sj_opt_bullet_pipeline.h` + `Opt 42` parallel worker integration), Opt 23 (`RM3::SetVisibilityMask`) |
+| `11_epochs_and_init.inc` | 750 | Opt 26 mutation-safe epoch hooks, client coordination, unified `sj_dst_opt_win64_engine_init()` |
+| `12_opts_33_75_port.inc` | 1,778 | Wave-2 port of flagship Linux Opts 33–75D: `Opt 66A` 5-class `{64,80,128,256,672B}` Bullet slab, `EMPU v6` (`Opts 46B/46C/68A/69C`), `FindEntities v6` & `SjDstTagSet` SSE2 (`Opts 44/60A–B/61C–D/68B/73B`), 256-slot `__index` & 64-slot compound inertia caches + `Opt 59D-1` `syncSingleMotion` + `ServerSleepPred` (`Opts 54A/62A/65B/71B/74B`), and `Opt 42` pure-Win32 `SRWLOCK`/`CONDITION_VARIABLE` parallel Bullet worker pool (`STARVEJIT_DST_PHYSICS_THREADS`, zero `libwinpthread`) |
 
 ## Win64 Client-Only (`dst/opt/sj_dst_opt_win64.c` -> `dst/opt/win64_client/`)
 

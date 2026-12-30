@@ -1,0 +1,644 @@
+/* =========================================================================
+** [44] Wave 2 Port of Flagship Linux Opts 33–75D on Unified Win64 Engine
+**      (`dst/opt/win64_engine/12_opts_33_75_port.inc`):
+**      1. Opt 66A: 5-class {64, 80, 128, 256, 672B} 16B/32B/64B-aligned Bullet slab
+**      2. Opts 46B/46C/68A/69C (EMPU v6): 4096-slot entity component mask cache,
+**         cTransform::Update no-op skip, sorted attach & Phase D compaction
+**      3. Opts 44/60A–B/61C–D/68B/73B (FindEntities v6 & SjDstTagSet):
+**         cTagSet::HasTag SSE2, add_merged/try_remove, 16-slot tag-table cache +
+**         mutation invalidation + SJShape tag tables, top-K & two-circle cull
+**      4. Opts 54A/59D-1/62A/65B/71B/74B:
+**         256-slot UAF-safe __index cache, btCompoundShape inertia cache,
+**         synchronizeSingleMotionState detour, collision-mask pack & ServerSleepPred
+**      5. Opt 42: Pure-Win32 SRWLOCK + CONDITION_VARIABLE parallel Bullet pool,
+**         LPT / counting-sort / 128-color kernels & 3-mode dual-profile gate
+** ========================================================================= */
+
+static int g_w2_tr_upd_calls = 0;
+static int g_w2_other_upd_calls = 0;
+static int g_w2_em_flush_calls = 0;
+
+static void w2_mock_comp_noop(void *comp, float dt)
+{
+  (void)comp;
+  (void)dt;
+}
+
+static void w2_mock_tr_update(void *comp, float dt)
+{
+  (void)comp;
+  (void)dt;
+  g_w2_tr_upd_calls++;
+}
+
+static void w2_mock_other_update(void *comp, float dt)
+{
+  (void)comp;
+  (void)dt;
+  g_w2_other_upd_calls++;
+}
+
+static void w2_mock_em_flush(void *em)
+{
+  (void)em;
+  g_w2_em_flush_calls++;
+}
+
+static int g_w2_ssm_setpos_calls = 0;
+static int g_w2_ssm_em_upd_calls = 0;
+static int g_w2_ssm_fallback_calls = 0;
+static float g_w2_ssm_last_pos[3];
+
+static void w2_mock_tr_setpos_inner(void *tr, const float pos[3])
+{
+  (void)tr;
+  g_w2_ssm_setpos_calls++;
+  g_w2_ssm_last_pos[0] = pos[0];
+  g_w2_ssm_last_pos[1] = pos[1];
+  g_w2_ssm_last_pos[2] = pos[2];
+}
+
+static void w2_mock_tr_set_listener(void *listener, const float *mat)
+{
+  (void)listener;
+  (void)mat;
+}
+
+static void w2_mock_em_upd_pos(void *em, void *ent,
+                               const float *old_pos, const float *new_pos)
+{
+  (void)em;
+  (void)ent;
+  (void)old_pos;
+  g_w2_ssm_em_upd_calls++;
+  g_w2_ssm_last_pos[0] = new_pos[0];
+  g_w2_ssm_last_pos[1] = new_pos[1];
+  g_w2_ssm_last_pos[2] = new_pos[2];
+}
+
+static void w2_mock_ssm_fallback(void *world, void *body)
+{
+  (void)world;
+  (void)body;
+  g_w2_ssm_fallback_calls++;
+}
+
+static const void *g_w2_desc_anc = NULL;
+static int w2_mock_is_descendant(const void *ent, const void *anc)
+{
+  (void)ent;
+  return (anc != NULL && anc == g_w2_desc_anc) ? 1 : 0;
+}
+
+static void w2_init_synth_bt_body(uint8_t *b, int idx)
+{
+  float fi = (float)(idx + 1);
+  memset(b, 0, 0x2c0u);
+  /* Identity 3x3 world basis + origin */
+  *(float *)(b + 0x00u) = 1.0f;
+  *(float *)(b + 0x14u) = 1.0f;
+  *(float *)(b + 0x28u) = 1.0f;
+  *(float *)(b + 0x30u) = fi * 0.5f;
+  *(float *)(b + 0x34u) = 1.0f;
+  *(float *)(b + 0x38u) = -fi * 0.25f;
+  /* Identity 3x3 interp basis + origin */
+  *(float *)(b + 0x40u) = 1.0f;
+  *(float *)(b + 0x54u) = 1.0f;
+  *(float *)(b + 0x68u) = 1.0f;
+  *(float *)(b + 0x70u) = fi * 0.5f;
+  *(float *)(b + 0x74u) = 1.0f;
+  *(float *)(b + 0x78u) = -fi * 0.25f;
+  /* Dynamic active rigid body (collisionFlags = 0, activationState = 1) */
+  *(uint32_t *)(b + 0xe8u) = 0u;
+  *(int32_t *)(b + 0xf8u)  = 1;
+  *(float *)(b + 0xfcu)    = (idx % 5 == 0) ? 0.0f : 0.25f; /* deactivationTime */
+  *(float *)(b + 0x120u)   = 1.0f;                          /* hitFraction */
+  /* Linear velocity (+0x160), zero angular velocity (+0x170), invMass (+0x180), damping (+0x1b0) */
+  *(float *)(b + 0x160u)   = (idx % 7 == 0) ? 0.0f : (1.5f + 0.01f * fi);
+  *(float *)(b + 0x164u)   = 0.0f;
+  *(float *)(b + 0x168u)   = (idx % 7 == 0) ? 0.0f : (-0.75f);
+  *(float *)(b + 0x180u)   = 1.0f;  /* m_inverseMass > 0 */
+  *(float *)(b + 0x1b0u)   = 0.15f; /* m_linearDamping */
+  *(float *)(b + 0x1b4u)   = 0.05f; /* m_angularDamping */
+  *(float *)(b + 0x240u)   = 0.8f;  /* m_linearSleepingThreshold */
+  *(float *)(b + 0x244u)   = 1.0f;  /* m_angularSleepingThreshold */
+}
+
+static void test_wave2_opts_33_75_win64(void)
+{
+  printf("\n--- [44] Testing Wave 2 Win64 Opts 33–75D Parity & Parallel Bullet Pool ---\n");
+
+  /* 1. Opt 66A: 5-class {64, 80, 128, 256, 672B} aligned Bullet slab */
+  {
+    void *p64, *p72, *p128, *p256, *p664, *p1024, *p664_reused;
+    sj_srv_bt_opt66a_reset_for_test();
+    CHECK(sj_srv_bt_slab_class_opt66a(64, 16) == 0 &&
+          sj_srv_bt_slab_class_opt66a(72, 16) == 1 &&
+          sj_srv_bt_slab_class_opt66a(128, 64) == 2 &&
+          sj_srv_bt_slab_class_opt66a(256, 64) == 3 &&
+          sj_srv_bt_slab_class_opt66a(664, 16) == 4 &&
+          sj_srv_bt_slab_class_opt66a(673, 16) == -1,
+          "Opt 66A: 5-class size mapping covers btCapsuleShape (72B) & btRigidBody (664B)");
+
+    p64   = sj_srv_bt_slab_alloc(48, 64);
+    p72   = sj_srv_bt_slab_alloc(72, 16);
+    p128  = sj_srv_bt_slab_alloc(120, 64);
+    p256  = sj_srv_bt_slab_alloc(200, 64);
+    p664  = sj_srv_bt_slab_alloc(664, 32);
+    p1024 = sj_srv_bt_slab_alloc(1024, 64);
+    CHECK(p64 && ((uintptr_t)p64 & 63u) == 0u &&
+          p72 && ((uintptr_t)p72 & 15u) == 0u &&
+          p128 && ((uintptr_t)p128 & 63u) == 0u &&
+          p256 && ((uintptr_t)p256 & 63u) == 0u &&
+          p664 && ((uintptr_t)p664 & 31u) == 0u &&
+          p1024 && ((uintptr_t)p1024 & 63u) == 0u,
+          "Opt 66A: all 5 slab classes + >672B fallback honor requested 16B/32B/64B alignments");
+
+    sj_srv_bt_slab_free(p664);
+    p664_reused = sj_srv_bt_slab_alloc(664, 16);
+    CHECK(p664_reused == p664,
+          "Opt 66A: class-4 (672B btRigidBody) LIFO freelist reuses freed block in O(1)");
+    sj_srv_bt_slab_free(p664_reused);
+    sj_srv_bt_slab_free(p64);
+    sj_srv_bt_slab_free(p72);
+    sj_srv_bt_slab_free(p128);
+    sj_srv_bt_slab_free(p256);
+    sj_srv_bt_slab_free(p1024);
+  }
+
+  /* 2. EMPU v6 (Opts 46B/46C/68A/69C) + cTransform::Update no-op skip */
+  {
+    void *se_vtbl[8], *fol_vtbl[8], *tr_vtbl[8], *other_vtbl[8];
+    uint8_t se_comp[0x40], fol_comp[0x40], tr_comp[0x200], other_comp[0x40];
+    uint8_t ent[0x260], em[0x2c0];
+    uint8_t *comps[3];
+    uint8_t pool_tr[0x60], pool_other[0x60];
+    uint8_t *pools[2];
+    void *tr_arr[1], *other_arr[1];
+    int hit = -1;
+    uint32_t m1, m2, m3;
+
+    memset(se_vtbl, 0, sizeof(se_vtbl));
+    memset(fol_vtbl, 0, sizeof(fol_vtbl));
+    memset(tr_vtbl, 0, sizeof(tr_vtbl));
+    memset(other_vtbl, 0, sizeof(other_vtbl));
+    memset(se_comp, 0, sizeof(se_comp));
+    memset(fol_comp, 0, sizeof(fol_comp));
+    memset(tr_comp, 0, sizeof(tr_comp));
+    memset(other_comp, 0, sizeof(other_comp));
+    memset(ent, 0, sizeof(ent));
+    memset(em, 0, sizeof(em));
+    memset(pool_tr, 0, sizeof(pool_tr));
+    memset(pool_other, 0, sizeof(pool_other));
+
+    tr_vtbl[1]    = (void *)w2_mock_tr_update;
+    other_vtbl[1] = (void *)w2_mock_other_update;
+    *(void **)se_comp    = se_vtbl;
+    *(void **)fol_comp   = fol_vtbl;
+    *(void **)tr_comp    = tr_vtbl;
+    *(void **)other_comp = other_vtbl;
+
+    comps[0] = tr_comp;
+    comps[1] = se_comp;
+    *(uint32_t *)(ent + 0x08u) = 101u;         /* SJ_ENT_WIN_OFF_GUID */
+    *(uint8_t ***)(ent + 0x70u) = &comps[0];   /* SJ_ENT_WIN_OFF_COMPS_BEGIN */
+    *(uint8_t ***)(ent + 0x78u) = &comps[2];   /* SJ_ENT_WIN_OFF_COMPS_END */
+
+    sj_srv_empu_reset();
+    m1 = sj_srv_empu_get_entity_mask(ent, 0u, se_vtbl, fol_vtbl, &hit);
+    CHECK(hit == 0 && (m1 & SJ_COMP_BIT_SOUND) != 0u && (m1 & SJ_COMP_BIT_FOLLOWER) == 0u,
+          "EMPU v6: cold lookup populates SoundEmitter bitmask");
+    m2 = sj_srv_empu_get_entity_mask(ent, 0u, se_vtbl, fol_vtbl, &hit);
+    CHECK(hit == 1 && m2 == m1,
+          "EMPU v6: warm lookup hits O(1) 4096-slot cache");
+
+    comps[2] = fol_comp;
+    *(uint8_t ***)(ent + 0x78u) = &comps[3];
+    m3 = sj_srv_empu_get_entity_mask(ent, 0u, se_vtbl, fol_vtbl, &hit);
+    CHECK(hit == 0 && (m3 & (SJ_COMP_BIT_SOUND | SJ_COMP_BIT_FOLLOWER)) ==
+                      (SJ_COMP_BIT_SOUND | SJ_COMP_BIT_FOLLOWER),
+          "EMPU v6: mutating comps_end invalidates cache and adds Follower bit");
+
+    /* cTransform::Update no-op skip when interp queues (+0x1a0, +0x1a8) are NULL */
+    CHECK(sj_srv_transform_update_is_noop(tr_comp) == 1,
+          "Opt 15/69C: cTransform::Update is noop when interp q0/q1 are NULL");
+    *(void **)(tr_comp + 0x1a0u) = (void *)0x1;
+    CHECK(sj_srv_transform_update_is_noop(tr_comp) == 0,
+          "Opt 15/69C: cTransform::Update is active when interp q0 is non-NULL");
+    *(void **)(tr_comp + 0x1a0u) = NULL;
+
+    tr_arr[0] = tr_comp;
+    other_arr[0] = other_comp;
+    *(void ***)(pool_tr + 0x10u) = &tr_arr[0];
+    *(void ***)(pool_tr + 0x18u) = &tr_arr[1];
+    *(void ***)(pool_other + 0x10u) = &other_arr[0];
+    *(void ***)(pool_other + 0x18u) = &other_arr[1];
+    pools[0] = pool_tr;
+    pools[1] = pool_other;
+    *(uint8_t ***)(em + 0x78u) = &pools[0]; /* SJ_EM_WIN_OFF_UPDATE_LISTS_BEGIN */
+    *(uint8_t ***)(em + 0x80u) = &pools[2]; /* SJ_EM_WIN_OFF_UPDATE_LISTS_END */
+
+    g_w2_tr_upd_calls = 0;
+    g_w2_other_upd_calls = 0;
+    g_w2_em_flush_calls = 0;
+    sj_srv_ut_call_em_update_fast(em, 0.0333f, (void *)w2_mock_comp_noop,
+                                  tr_vtbl, (void *)w2_mock_em_flush);
+    CHECK(g_w2_tr_upd_calls == 0 && g_w2_other_upd_calls == 1 && g_w2_em_flush_calls == 1,
+          "Opt 15/69C: sj_srv_em_update_fast skips noop cTransform::Update while running active pools");
+
+    *(void **)(tr_comp + 0x1a8u) = (void *)0x1;
+    sj_srv_ut_call_em_update_fast(em, 0.0333f, (void *)w2_mock_comp_noop,
+                                  tr_vtbl, (void *)w2_mock_em_flush);
+    CHECK(g_w2_tr_upd_calls == 1 && g_w2_other_upd_calls == 2,
+          "Opt 15/69C: sj_srv_em_update_fast invokes cTransform::Update when interp q1 is non-NULL");
+
+    /* Sorted attach + Phase D compaction */
+    {
+      uint32_t tids[4] = { 10u, 20u, 40u, 50u };
+      int exists = 0;
+      void *arr[5] = { (void *)0x10, (void *)0x20, (void *)0x30, (void *)0x40, (void *)0x50 };
+      void *rem[2] = { (void *)0x20, (void *)0x40 };
+      void *out_rem[2] = { NULL, NULL };
+      size_t rem_cnt = 0;
+      CHECK(sj_srv_ent_attach_sorted_pos(tids, 4, 30u, &exists) == 2u && exists == 0,
+            "Opt 68A: sj_srv_ent_attach_sorted_pos locates insertion slot");
+      CHECK(sj_srv_ent_attach_sorted_pos(tids, 4, 40u, &exists) == 2u && exists == 1,
+            "Opt 68A: sj_srv_ent_attach_sorted_pos detects existing TypeID");
+      CHECK(sj_srv_phase_d_compact_comps(arr, 5, rem, 2, out_rem, &rem_cnt) == 3u &&
+            rem_cnt == 2u && arr[0] == (void *)0x10 && arr[1] == (void *)0x30 &&
+            arr[2] == (void *)0x50,
+            "Opt 46C/59D-3: Phase D sparse compaction preserves relative order");
+    }
+  }
+
+  /* 3. FindEntities v6 & SjDstTagSet (Opts 44/60A–B/61C–D/68B/73B) */
+  {
+    uint32_t tags[33];
+    SjMsvcTagSetAbi ts;
+    uint32_t i;
+    for (i = 0u; i < 33u; i++)
+      tags[i] = 100u + i * 10u;
+    for (i = 0u; i <= 33u; i++) {
+      uint32_t k;
+      CHECK(sj_srv_tagset_has_tag_sse2(tags, i, 50u) == 0u &&
+            sj_srv_tagset_has_tag_sse2(tags, i, 9999u) == 0u,
+            "Opt 61D: SSE2 HasTag rejects out-of-range hashes across 0..33 lengths");
+      for (k = 0u; k < i; k++) {
+        CHECK(sj_srv_tagset_has_tag_sse2(tags, i, tags[k]) == 1u &&
+              sj_srv_tagset_has_tag(tags, i, tags[k]) == 1 &&
+              sj_srv_tagset_has_tag_sse2(tags, i, tags[k] + 3u) == 0u,
+              "Opt 61D: SSE2 HasTag matches scalar NOFPRCLOBBER HasTag across all positions");
+      }
+    }
+
+    memset(&ts, 0, sizeof(ts));
+    ts.data = ts.inline_tags;
+    ts.cap  = 8u;
+    CHECK(sj_srv_tagset_add_merged(&ts, 300u) == 2 &&
+          sj_srv_tagset_add_merged(&ts, 100u) == 2 &&
+          sj_srv_tagset_add_merged(&ts, 200u) == 2 &&
+          sj_srv_tagset_add_merged(&ts, 200u) == 1 &&
+          ts.count == 3u && ts.dirty == 1u &&
+          ts.data[0] == 100u && ts.data[1] == 200u && ts.data[2] == 300u,
+          "Opt 68B: sj_srv_tagset_add_merged inserts sorted in-place and deduplicates");
+    ts.dirty = 0u;
+    CHECK(sj_srv_tagset_try_remove(&ts, 999u) == 0 && ts.dirty == 0u &&
+          sj_srv_tagset_try_remove(&ts, 200u) == 1 && ts.dirty == 1u &&
+          ts.count == 2u && ts.data[0] == 100u && ts.data[1] == 300u,
+          "Opt 68B: sj_srv_tagset_try_remove shifts sorted tags and marks dirty");
+
+    /* 16-slot FindEntities v6 tag-table query cache + in-place mutation detection */
+    {
+      lua_State *L = luaL_newstate();
+      uint32_t h1[8], h2[8], h3[8];
+      int n1, n2, n3;
+      CHECK(L != NULL, "FindEntities v6: luaL_newstate");
+      if (L) {
+        sj_srv_tag_caches_reset();
+        lua_newtable(L);
+        lua_pushliteral(L, "monster");
+        lua_rawseti(L, -2, 1);
+        lua_pushliteral(L, "hostile");
+        lua_rawseti(L, -2, 2);
+
+        n1 = sj_srv_ut_fe_parse_tag_tv_v6(L, 1, h1, 8);
+        n2 = sj_srv_ut_fe_parse_tag_tv_v6(L, 1, h2, 8);
+        CHECK(n1 == 2 && n2 == 2 &&
+              h1[0] == sj_srv_string_hash("monster") &&
+              h1[1] == sj_srv_string_hash("hostile") &&
+              h2[0] == h1[0] && h2[1] == h1[1],
+              "Opt 60A: 16-slot tag-table query cache populates and serves warm hit");
+
+        /* Mutate t[2] in-place -> raw_tv mismatch MUST invalidate cached hashes! */
+        lua_pushliteral(L, "epic");
+        lua_rawseti(L, 1, 2);
+        n3 = sj_srv_ut_fe_parse_tag_tv_v6(L, 1, h3, 8);
+        CHECK(n3 == 2 &&
+              h3[0] == sj_srv_string_hash("monster") &&
+              h3[1] == sj_srv_string_hash("epic"),
+              "Opt 60A: in-place Lua tag-table mutation invalidates 16-slot cache immediately");
+        lua_close(L);
+      }
+    }
+
+    /* Top-K distance selection & two-circle CheckSleepers spatial cull */
+    {
+      SjSrvFindEntItem items[8] = {
+        { 90.0f, 9u }, { 10.0f, 1u }, { 70.0f, 7u }, { 30.0f, 3u },
+        { 50.0f, 5u }, { 20.0f, 2u }, { 80.0f, 8u }, { 40.0f, 4u }
+      };
+      size_t k = sj_srv_find_ent_topk_select(items, 8u, 3u);
+      CHECK(k == 3u && items[0].guid == 1u && items[1].guid == 2u && items[2].guid == 3u,
+            "Opt 73B: sj_srv_find_ent_topk_select extracts sorted top-K nearest entities");
+      CHECK(sj_srv_spatial_cell_in_two_circles(0, 0, 4.0f, 0.0f, 0.0f, 100.0f, 100.0f,
+                                               10.0f, 10.0f, 0.0f) == 1 &&
+            sj_srv_spatial_cell_in_two_circles(10, 10, 4.0f, 0.0f, 0.0f, 100.0f, 100.0f,
+                                               5.0f, 5.0f, 0.0f) == 0,
+            "Opt 44: sj_srv_spatial_cell_in_two_circles matches union of 2 sleep circles");
+    }
+  }
+
+  /* 4. Opts 54A / 59D-1 / 62A / 65B / 71B / 74B */
+  {
+    /* 62A: 256-slot UAF-safe metatable __index prover cache (1-level & 2-level) */
+    lua_State *L = luaL_newstate();
+    CHECK(L != NULL, "Opt 62A: luaL_newstate");
+    if (L) {
+      const GCtab *t1, *t2;
+      int hit = -1;
+      luaL_openlibs(L);
+      CHECK(luaL_dostring(L,
+          "Ents = {}\n"
+          "MT1 = {}; MT1.__index = MT1\n"
+          "T1 = setmetatable({ x = 1 }, MT1)\n"
+          "Base2 = {}; Base2.__index = Base2\n"
+          "MT2 = setmetatable({}, Base2); MT2.__index = MT2\n"
+          "T2 = setmetatable({ y = 2 }, MT2)\n") == 0,
+          "Opt 62A: setup 1-level and 2-level Lua component tables");
+      lua_getglobal(L, "Ents");
+      sj_srv_ut_pw_ro_setup_direct(L, tabV(L->top - 1), NULL, NULL);
+      lua_pop(L, 1);
+
+      lua_getglobal(L, "T1");
+      t1 = tabV(L->top - 1);
+      CHECK(sj_srv_ut_pw_mt_chain_lacks_onpw_cached(t1, &hit) == 1 && hit == 0,
+            "Opt 62A: 1-level MT cold prover populates cache");
+      CHECK(sj_srv_ut_pw_mt_chain_lacks_onpw_cached(t1, &hit) == 1 && hit == 1,
+            "Opt 62A: 1-level MT warm prover hits O(1) Node* cache");
+      CHECK(luaL_dostring(L, "MT1.OnPhysicsWake = function() end") == 0 &&
+            sj_srv_ut_pw_mt_chain_lacks_onpw_cached(t1, &hit) == 0,
+            "Opt 62A: defining OnPhysicsWake on cached MT1 immediately returns 0");
+      lua_pop(L, 1);
+
+      lua_getglobal(L, "T2");
+      t2 = tabV(L->top - 1);
+      CHECK(sj_srv_ut_pw_mt_chain_lacks_onpw_cached(t2, &hit) == 1 && hit == 0,
+            "Opt 62A: 2-level MT cold prover populates cache");
+      CHECK(sj_srv_ut_pw_mt_chain_lacks_onpw_cached(t2, &hit) == 1 && hit == 1,
+            "Opt 62A: 2-level MT warm prover hits O(1) Node* cache");
+      CHECK(luaL_dostring(L, "Base2.OnPhysicsWake = function() end") == 0 &&
+            sj_srv_ut_pw_mt_chain_lacks_onpw_cached(t2, &hit) == 0,
+            "Opt 62A: defining OnPhysicsWake on Base2 immediately returns 0");
+      lua_pop(L, 1);
+
+      sj_dst_opt_win64_server_on_lua_close(L);
+      lua_close(L);
+    }
+
+    /* 74B: 64-slot btCompoundShape inertia memoization cache */
+    {
+      uint8_t fake_shape[0x80];
+      const float amin[3] = { -1.0f, -2.0f, -1.5f };
+      const float amax[3] = {  1.0f,  2.0f,  1.5f };
+      float ref[3], c1[3], c2[3], c3[3];
+      int hit = -1;
+      memset(fake_shape, 0, sizeof(fake_shape));
+      sj_srv_bt_comp_iner_cache_reset();
+      sj_srv_bt_compound_calc_inertia(amin, amax, 0.04f, 10.0f, ref);
+      sj_srv_bt_compound_calc_inertia_cached(fake_shape, 3, amin, amax, 0.04f, 10.0f, c1, &hit);
+      CHECK(hit == 0 && c1[0] == ref[0] && c1[1] == ref[1] && c1[2] == ref[2],
+            "Opt 74B: btCompoundShape inertia cold call matches exact reference");
+      sj_srv_bt_compound_calc_inertia_cached(fake_shape, 3, amin, amax, 0.04f, 10.0f, c2, &hit);
+      CHECK(hit == 1 && c2[0] == ref[0] && c2[1] == ref[1] && c2[2] == ref[2],
+            "Opt 74B: btCompoundShape inertia warm call hits 64-slot cache");
+      sj_srv_bt_compound_calc_inertia_cached(fake_shape, 4, amin, amax, 0.04f, 10.0f, c3, &hit);
+      CHECK(hit == 0, "Opt 74B: child-count mutation invalidates inertia cache");
+    }
+
+    /* 59D-1: btDiscreteDynamicsWorld::synchronizeSingleMotionState detour */
+    {
+      void *motion_vtbl[4] = { NULL, NULL, NULL, NULL };
+      uint8_t world[0x260], body[0x260], ms[0x30], tr[0x200], ent[0x260], sim[0x100], em[0x2c0];
+      uint8_t threaded_flag = 0u;
+
+      memset(world, 0, sizeof(world));
+      memset(body, 0, sizeof(body));
+      memset(ms, 0, sizeof(ms));
+      memset(tr, 0, sizeof(tr));
+      memset(ent, 0, sizeof(ent));
+      memset(sim, 0, sizeof(sim));
+      memset(em, 0, sizeof(em));
+
+      *(float *)(world + 0x170u) = 0.016f; /* localTime */
+      *(float *)(world + 0x174u) = 0.033f; /* fixedTimeStep */
+      *(void **)ms = motion_vtbl;
+      *(void **)(ms + 0x10u) = tr;
+      *(void **)(body + 0x218u) = ms;      /* SJ_BT_BODY_WIN_OFF_MOTION_STATE */
+      *(float *)(body + 0x120u) = 1.0f;    /* hitFraction */
+      *(float *)(body + 0x080u) = 5.0f;    /* interp origin X */
+      *(float *)(body + 0x084u) = 0.0f;
+      *(float *)(body + 0x088u) = -3.0f;   /* interp origin Z */
+
+      *(void **)(tr + 0x18u) = ent;        /* owner_ent */
+      /* Identity local/world/inv matrices so translate_only succeeds */
+      *(float *)(tr + 0x28u) = 1.0f; *(float *)(tr + 0x3cu) = 1.0f; *(float *)(tr + 0x50u) = 1.0f; *(float *)(tr + 0x64u) = 1.0f;
+      *(float *)(tr + 0x58u) = 5.0f; *(float *)(tr + 0x5cu) = 0.0f; *(float *)(tr + 0x60u) = -3.0f;
+      *(float *)(tr + 0x70u) = 1.0f; *(float *)(tr + 0x74u) = 1.0f; *(float *)(tr + 0x78u) = 1.0f; /* scale */
+      *(float *)(tr + 0x7cu) = 5.0f; *(float *)(tr + 0x80u) = 0.0f; *(float *)(tr + 0x84u) = -3.0f; /* local pos */
+      *(float *)(tr + 0x90u) = 1.0f; *(float *)(tr + 0xa4u) = 1.0f; *(float *)(tr + 0xb8u) = 1.0f; *(float *)(tr + 0xccu) = 1.0f;
+      *(float *)(tr + 0xc0u) = 5.0f; *(float *)(tr + 0xc4u) = 0.0f; *(float *)(tr + 0xc8u) = -3.0f; /* world pos */
+      *(float *)(tr + 0xd0u) = 1.0f; *(float *)(tr + 0xe4u) = 1.0f; *(float *)(tr + 0xf8u) = 1.0f; *(float *)(tr + 0x10cu) = 1.0f;
+      *(float *)(tr + 0x100u) = -5.0f; *(float *)(tr + 0x104u) = 0.0f; *(float *)(tr + 0x108u) = 3.0f;
+
+      *(void **)(ent + 0x68u)  = sim;
+      *(void **)(ent + 0x100u) = tr + 0x20u; /* SJ_ENT_WIN_OFF_POS_SOURCE_COMP == tr + 0x20 */
+      *(void **)(sim + 0x78u)  = em;
+
+      /* Stationary body -> 0 setpos / 0 em_upd / 0 fallback */
+      g_w2_ssm_setpos_calls = g_w2_ssm_em_upd_calls = g_w2_ssm_fallback_calls = 0;
+      sj_srv_ut_call_bt_sync_single_motion(world, body, motion_vtbl, &threaded_flag,
+                                           (void *)w2_mock_tr_setpos_inner,
+                                           (void *)w2_mock_tr_set_listener,
+                                           (void *)w2_mock_em_upd_pos,
+                                           w2_mock_ssm_fallback);
+      CHECK(g_w2_ssm_setpos_calls == 0 && g_w2_ssm_em_upd_calls == 0 && g_w2_ssm_fallback_calls == 0,
+            "Opt 59D-1: stationary rigid body skips Transform & SpatialHash sync completely");
+
+      /* Moving body -> fast translate-only updates world pos & SpatialHash without fallback */
+      *(float *)(body + 0x1f0u) = 10.0f; /* SJ_BT_BODY_WIN_OFF_INTERP_LIN_VEL X (+0x1f0) */
+      sj_srv_ut_call_bt_sync_single_motion(world, body, motion_vtbl, &threaded_flag,
+                                           (void *)w2_mock_tr_setpos_inner,
+                                           (void *)w2_mock_tr_set_listener,
+                                           (void *)w2_mock_em_upd_pos,
+                                           w2_mock_ssm_fallback);
+      CHECK(g_w2_ssm_em_upd_calls == 1 && g_w2_ssm_setpos_calls == 0 &&
+            g_w2_ssm_fallback_calls == 0 && fabs(g_w2_ssm_last_pos[0] - 5.16f) < 1e-4f,
+            "Opt 59D-1: moving root rigid body runs inline translate-only Transform sync");
+
+      /* Threaded physics flag != 0 -> clean fallback to stock syncSingleMotion */
+      threaded_flag = 1u;
+      sj_srv_ut_call_bt_sync_single_motion(world, body, motion_vtbl, &threaded_flag,
+                                           (void *)w2_mock_tr_setpos_inner,
+                                           (void *)w2_mock_tr_set_listener,
+                                           (void *)w2_mock_em_upd_pos,
+                                           w2_mock_ssm_fallback);
+      CHECK(g_w2_ssm_fallback_calls == 1,
+            "Opt 59D-1: phys_threaded_flag != 0 falls back cleanly to original method");
+    }
+
+    /* 65B & 71B: Collision mask packer & ServerSleepPred evaluator */
+    {
+      const uint32_t masks[3] = { 0x0001u, 0x0040u, 0x0100u };
+      SjFlushClientSnap snap;
+      uint64_t awake_mask = 0ULL;
+      uint8_t should_sleep = 1u;
+      int dummy_ent = 1, dummy_root = 2, dummy_player = 3;
+
+      CHECK(sj_srv_phys_pack_coll_mask(masks, 3) == (int16_t)0x0141,
+            "Opt 65B: sj_srv_phys_pack_coll_mask packs multi-arg collision masks");
+
+      memset(&snap, 0, sizeof(snap));
+      snap.valid = 1;
+      snap.count = 1u;
+      snap.entries[0].px = 10.0f;
+      snap.entries[0].pz = 20.0f;
+      snap.entries[0].client_bit = (1ULL << 3);
+      snap.entries[0].player_ent = &dummy_player;
+
+      CHECK(sj_srv_server_sleep_pred_eval(&snap, &dummy_ent, &dummy_root,
+                                          12.0f, 22.0f, 1, 0ULL, 1u,
+                                          w2_mock_is_descendant,
+                                          &awake_mask, &should_sleep) == 1 &&
+            awake_mask == (1ULL << 3) && should_sleep == 0u,
+            "Opt 71B: ServerSleepPred wakes sleeping entity inside wake_sq and sets client vismask");
+
+      g_w2_desc_anc = &dummy_player;
+      CHECK(sj_srv_server_sleep_pred_eval(&snap, &dummy_ent, &dummy_root,
+                                          500.0f, 500.0f, 1, 0ULL, 1u,
+                                          w2_mock_is_descendant,
+                                          &awake_mask, &should_sleep) == 1 &&
+            awake_mask == (1ULL << 3) && should_sleep == 0u,
+            "Opt 71B: ServerSleepPred keeps player inventory descendant awake regardless of distance");
+      g_w2_desc_anc = NULL;
+    }
+  }
+
+  /* 5. Opt 42: Pure-Win32 Parallel Bullet Worker Pool + Dual-Profile Gate */
+  {
+    uint64_t seq_vals[1024], par_vals[1024];
+    int active_w1 = 0, active_w4 = 0, i;
+
+    CHECK(sj_srv_bt_resolve_physics_threads_env("0", NULL, 8) == 0 &&
+          sj_srv_bt_resolve_physics_threads_env("1", NULL, 8) == 0 &&
+          sj_srv_bt_resolve_physics_threads_env("4", NULL, 8) == 4 &&
+          sj_srv_bt_resolve_physics_threads_env("99", NULL, 8) == SJ_COMMON_BT_POOL_MAX_THREADS &&
+          sj_srv_bt_resolve_physics_threads_env(NULL, "3", 8) == 3 &&
+          sj_srv_bt_resolve_physics_threads_env(NULL, NULL, 8) == 4,
+          "Opt 42: STARVEJIT_DST_PHYSICS_THREADS env parser resolves and clamps thread counts");
+
+    for (i = 0; i < 1024; i++)
+      seq_vals[i] = par_vals[i] = (uint64_t)(i + 1);
+    CHECK(sj_srv_ut_bt_pool_exercise(1, 32, seq_vals, 1024, &active_w1) == 1 &&
+          active_w1 == 1,
+          "Opt 42: 1-thread pool runs inline without spawning extra threads");
+    CHECK(sj_srv_ut_bt_pool_exercise(4, 32, par_vals, 1024, &active_w4) == 4 &&
+          active_w4 == 4 && memcmp(seq_vals, par_vals, sizeof(seq_vals)) == 0,
+          "Opt 42: 4-thread Win32 SRWLOCK/CONDITION_VARIABLE pool executes all 4 slices deterministically");
+
+    /* Parallel pred_uncon + integrate + activation across 160 synthetic rigid bodies */
+    {
+      enum { NB = 160 };
+      uint8_t *raw_seq = (uint8_t *)malloc((size_t)NB * 0x2c0u + 64u);
+      uint8_t *raw_par = (uint8_t *)malloc((size_t)NB * 0x2c0u + 64u);
+      uint8_t *b_seq[NB], *b_par[NB];
+      SjSrvBtDampCache dc;
+      CHECK(raw_seq != NULL && raw_par != NULL, "Opt 42: alloc 160 synthetic rigid bodies");
+      if (raw_seq && raw_par) {
+        uint8_t *aseq = (uint8_t *)(((uintptr_t)raw_seq + 63u) & ~(uintptr_t)63u);
+        uint8_t *apar = (uint8_t *)(((uintptr_t)raw_par + 63u) & ~(uintptr_t)63u);
+        memset(&dc, 0, sizeof(dc));
+        for (i = 0; i < NB; i++) {
+          b_seq[i] = aseq + (size_t)i * 0x2c0u;
+          b_par[i] = apar + (size_t)i * 0x2c0u;
+          w2_init_synth_bt_body(b_seq[i], i);
+          memcpy(b_par[i], b_seq[i], 0x2c0u);
+
+          CHECK(sj_srv_bt_predict_unconstrained_body(b_seq[i], 0.0333333f, &dc) == 1,
+                "Opt 42: sequential predictUnconstrainedMotion reference");
+          SJ_ABI_WR(float, b_seq[i], SJ_BT_BODY_WIN_OFF_HIT_FRACTION, 1.0f);
+          CHECK(sj_srv_bt_integrate_body_zero_angvel(b_seq[i], 0.0333333f, 0) == 1,
+                "Opt 42: sequential integrateTransforms reference");
+          sj_srv_bt_update_activation_body(b_seq[i], 0.0333333f, 0u, 2.0f);
+        }
+
+        CHECK(sj_srv_ut_bt_pool_parallel_phases(4, b_par, NB, 0.0333333f, 0u, 2.0f) == 1,
+              "Opt 42: 4-thread parallel pred_uncon + integrate + activation succeeded");
+        for (i = 0; i < NB; i++) {
+          if (memcmp(b_seq[i], b_par[i], 0x2c0u) != 0)
+            break;
+        }
+        CHECK(i == NB,
+              "Opt 42: 4-thread parallel Bullet phases are 100% bit-identical to sequential across all 160 bodies");
+      }
+      free(raw_seq);
+      free(raw_par);
+    }
+
+    /* LPT island partitioning & 128-color constraint batch planner */
+    {
+      const int man_counts[4] = { 10, 40, 20, 30 };
+      int w_of_isl[4] = { -1, -1, -1, -1 };
+      const uint8_t is_dyn[4] = { 1u, 1u, 1u, 0u };
+      const int32_t ca[3] = { 0, 1, 2 };
+      const int32_t cb[3] = { 1, 2, 3 };
+      const int32_t fc[3] = { 0, 1, 2 };
+      int32_t order[3], f0[3], f1[3], fov[3];
+      SjBtColorPlan128 plan;
+
+      sj_srv_bt_partition_islands_lpt(man_counts, 4, 2, w_of_isl);
+      CHECK(w_of_isl[1] != w_of_isl[3] &&
+            (man_counts[0] * (w_of_isl[0] == 0) + man_counts[1] * (w_of_isl[1] == 0) +
+             man_counts[2] * (w_of_isl[2] == 0) + man_counts[3] * (w_of_isl[3] == 0)) == 50,
+            "Opt 42F: LPT island partition balances {10,40,20,30} into 50/50 across 2 workers");
+
+      CHECK(sj_srv_bt_color_constraints_128(4, is_dyn, 3, ca, cb, 3, fc, 1,
+                                            order, f0, f1, fov, &plan) == 1 &&
+            plan.n_colors == 2 && plan.color_off[plan.n_colors] == 3,
+            "Opt 42F: 128-color constraint planner colors chain (0-1, 1-2, 2-static) into 2 colors");
+    }
+
+    /* 3-mode Dual-Profile Gate: Dedicated Server ON, Self-Hosted Client ON, Pure Client OFF */
+    {
+      uint8_t fake_nm[0x320];
+      void *nm_slot = fake_nm;
+      memset(fake_nm, 0, sizeof(fake_nm));
+
+      /* Dedicated server (is_client == 0) -> pool ON (4 threads) */
+      sj_srv_ut_set_client_profile_mock(0, NULL, 4);
+      CHECK(sj_srv_ut_bt_is_pool_active_for_profile() == 4,
+            "Opt 42 Dual-Profile: Dedicated Server activates 4-thread Bullet pool");
+
+      /* Self-hosted client (is_client == 1, nm[0x309] == 1 -> is_server == 1) -> pool ON (4 threads) */
+      fake_nm[0x309u] = 1u;
+      sj_srv_ut_set_client_profile_mock(1, &nm_slot, 4);
+      CHECK(sj_srv_ut_bt_is_pool_active_for_profile() == 4,
+            "Opt 42 Dual-Profile: Self-Hosted Win64 Client (is_server=1) activates 4-thread Bullet pool");
+
+      /* Pure remote client (is_client == 1, nm[0x309] == 0 -> is_server == 0) -> pool OFF (0 threads) */
+      fake_nm[0x309u] = 0u;
+      sj_srv_ut_set_client_profile_mock(1, &nm_slot, 4);
+      CHECK(sj_srv_ut_bt_is_pool_active_for_profile() == 0,
+            "Opt 42 Dual-Profile: Pure Remote Win64 Client (is_server=0) keeps Bullet pool OFF");
+    }
+  }
+}

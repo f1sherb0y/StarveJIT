@@ -1,10 +1,10 @@
 /*
 ** StarveJIT Win64 DST Unified Dual-Profile C++ Engine Optimizations
 ** (dontstarve_dedicated_server_nullrenderer_x64.exe & dontstarve_steam_x64.exe
-**  — Builds 768999 / 768736 / 768513 / 765779, PE64/MSVC, ImageBase 0x140000000)
+**  — Builds 770015 / 768999 / 768736 / 768513 / 765779, PE64/MSVC, ImageBase 0x140000000)
 **
 ** Canonical public header for the Unified Dual-Profile Win64 Engine
-** (implemented in sj_dst_opt_win64_server.c -> dst/opt/win64_engine/01..11_*.inc;
+** (implemented in sj_dst_opt_win64_server.c -> dst/opt/win64_engine/01..12_*.inc;
 **  sj_dst_opt_win64_server.h is retained as a 100% backward-compatible alias).
 **
 ** All per-build PE identities, RVA tables, and 19-class C++ field layouts are
@@ -74,6 +74,17 @@
 **           FindEntities v5/v5.5 bloom + per-cell epochs, Luna dispatch expansion,
 **           idle-frame pre-fault reserve, O(K) entity-driven PostUpdateComponents,
 **           RM3::Update dirty-only alreadyPreSerialized reset, GCstr hash cache
+**   Opts 33–75D (Wave 2 Cross-Platform Port onto dst/opt/common/sj_opt_*.h):
+**           Opt 66A 5-class {64,80,128,256,672B} Bullet slab (btRigidBody 664B),
+**           Opt 46B/68A/69C EMPU v6 active-component bitmask + cTransform noop
+**           skip + Opt 46C/59D-3 Phase D sparse compaction, Opts 44/60A-B/61C-D/
+**           68B/73B/74D-2 FindEntities v6 & SjDstTagSet SSE2 HasTag / inline
+**           add_merged / try_remove + tag-query cache + top-K + 2-cell pos_epoch,
+**           Opts 54A/59D-1/62A/65B/67B/68C/70D/71B/74B 256-slot MT __index cache +
+**           64-slot btCompoundShape inertia cache + syncSingleMotion detour +
+**           ServerSleepPred, Opts 73E/75A NOFPRCLOBBER GCstr cache & expanded
+**           zero-stack-shift Luna<T> fast-paths, and Opt 42 pure-Win32 SRWLOCK +
+**           CONDITION_VARIABLE parallel Bullet worker pool (zero MinGW DLLs)
 **
 ** Every target RVA, prologue byte sequence, vtable slot, and .data function
 ** pointer is verified before patching a single byte. Any mismatch cleanly
@@ -649,6 +660,112 @@ int32_t sj_srv_ut_dir_phys_set_dontrem(void *proxy, int32_t b);
 int32_t sj_srv_ut_dir_phys_set_sphere(void *proxy, double r);
 int32_t sj_srv_ut_dir_phys_set_capsule(void *proxy, double r, double h);
 int32_t sj_srv_ut_dir_phys_set_cylinder(void *proxy, double r, double h);
+
+/* Wave 2: Ported Linux Opts 33–75D unit-test entrypoints */
+#include "common/sj_opt_common_base.h"
+#include "common/sj_opt_tagset_spatial.h"
+#include "common/sj_opt_caches_rm3.h"
+#include "common/sj_opt_bullet_empu.h"
+
+struct GCtab;
+
+int      sj_srv_bt_slab_class_opt66a(size_t size, int alignment);
+void     sj_srv_bt_opt66a_reset_for_test(void);
+
+void     sj_srv_empu_reset(void);
+uint32_t sj_srv_empu_classify_comp_vtbl(const void *vtbl, uintptr_t exe_base,
+                                        const void *se_vtbl, const void *fol_vtbl);
+uint32_t sj_srv_empu_get_entity_mask(const uint8_t *ent, uintptr_t exe_base,
+                                     const void *se_vtbl, const void *fol_vtbl,
+                                     int *out_hit);
+int      sj_srv_transform_update_is_noop(const uint8_t *tr);
+size_t   sj_srv_ent_attach_sorted_pos(const uint32_t *tids, size_t n,
+                                      uint32_t new_tid, int *out_exists);
+size_t   sj_srv_phase_d_compact_ents(void **arr, size_t n,
+                                     void *const *rem_sorted, size_t k);
+size_t   sj_srv_phase_d_compact_comps(void **arr, size_t n,
+                                      void *const *rem_sorted, size_t k,
+                                      void **out_removed, size_t *io_rem_cnt);
+
+void     sj_srv_tag_caches_reset(void);
+int      sj_srv_ut_fe_parse_tag_tv_v6(lua_State *L, int idx,
+                                      uint32_t *out, int max_n);
+uint8_t  sj_srv_tagset_has_tag_sse2(const uint32_t *tags, uint32_t count,
+                                    uint32_t hash);
+int      sj_srv_tagset_add_merged(SjMsvcTagSetAbi *ts, uint32_t hash);
+int      sj_srv_tagset_try_remove(SjMsvcTagSetAbi *ts, uint32_t hash);
+size_t   sj_srv_find_ent_topk_select(SjSrvFindEntItem *items, size_t n, size_t k);
+int      sj_srv_spatial_cell_in_two_circles(int32_t cx, int32_t cz,
+                                            float cell_size,
+                                            float c1x, float c1z,
+                                            float c2x, float c2z,
+                                            float r1, float r2, float pad);
+
+int      sj_srv_ut_pw_mt_chain_lacks_onpw_cached(const struct GCtab *t, int *out_hit);
+void     sj_srv_bt_comp_iner_cache_reset(void);
+void     sj_srv_bt_compound_calc_inertia_cached(const void *shape,
+                                                int32_t n_children,
+                                                const float local_aabb_min[3],
+                                                const float local_aabb_max[3],
+                                                float margin, float mass,
+                                                float out_inertia[3],
+                                                int *out_hit);
+int16_t  sj_srv_phys_pack_coll_mask(const uint32_t *masks, int count);
+int      sj_srv_server_sleep_pred_eval(const SjFlushClientSnap *snap,
+                                       const void *ent, const void *root_ent,
+                                       float root_x, float root_z,
+                                       int has_net, uint64_t cur_vismask,
+                                       uint8_t cur_sleeping,
+                                       int (*is_descendant_of)(const void *ent, const void *anc),
+                                       uint64_t *out_awake_mask,
+                                       uint8_t *out_should_sleep);
+
+int      sj_srv_bt_resolve_physics_threads_env(const char *phys_env,
+                                               const char *legacy_env,
+                                               int hw_cpus);
+void     sj_srv_bt_partition_islands_lpt(const int *man_counts, int n_islands,
+                                         int n_workers, int *out_worker_of_island);
+int      sj_srv_bt_counting_sort_manifolds(void **mans, int n,
+                                           const int32_t *ids, void **tmp,
+                                           uint32_t *counts, size_t counts_cap);
+int      sj_srv_bt_color_constraints_128(int32_t n_bodies,
+                                         const uint8_t *body_is_dyn,
+                                         int32_t n_contacts,
+                                         const int32_t *c_body_a,
+                                         const int32_t *c_body_b,
+                                         int32_t n_frics,
+                                         const int32_t *f_contact_idx,
+                                         int32_t min_color_cnt,
+                                         int32_t *out_contact_order,
+                                         int32_t *out_c_fric0,
+                                         int32_t *out_c_fric1,
+                                         int32_t *out_fric_overflow,
+                                         SjBtColorPlan128 *out_plan);
+void     sj_srv_bt_merge_worker_deltas(uint8_t *main_bodies,
+                                       const uint8_t *const *worker_bodies,
+                                       int nw, int32_t n_bodies);
+
+int      sj_srv_ut_bt_pool_exercise(int requested_threads, int iterations,
+                                    uint64_t *io_vals, int n,
+                                    int *out_active_workers);
+int      sj_srv_ut_bt_pool_parallel_phases(int requested_threads,
+                                           uint8_t **bodies, int32_t n,
+                                           float dt, uint8_t disable_deact,
+                                           float deact_time);
+void     sj_srv_ut_set_client_profile_mock(int is_client,
+                                           void **g_netmgr_slot,
+                                           int target_threads);
+int      sj_srv_ut_bt_is_pool_active_for_profile(void);
+void     sj_srv_ut_call_bt_sync_single_motion(void *world, void *body,
+                                              void *motion_vtbl,
+                                              const uint8_t *threaded_flag_ptr,
+                                              void *fn_setpos_inner,
+                                              void *fn_set_listener,
+                                              void *fn_em_upd_pos,
+                                              void (*fallback_orig)(void *, void *));
+void     sj_srv_ut_call_em_update_fast(void *em_ptr, float dt,
+                                       void *noop_fn, void *tr_vtbl,
+                                       void *flush_fn);
 
 #endif /* STARVEJIT_WIN64_SRV_UNIT_TEST */
 

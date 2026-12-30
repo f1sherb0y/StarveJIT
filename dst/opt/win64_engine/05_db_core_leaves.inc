@@ -427,6 +427,14 @@ static const void   *g_srv_pw_ro_class_idx  = NULL;
 static int           g_srv_pw_ro_stock_bad  = 0;
 static int           g_srv_pw_ro_cidx_tries = 0;
 
+static void sj_srv_pw_mt_cache_reset(void);
+SJ_SRV_API void sj_srv_tag_caches_reset(void);
+SJ_SRV_API void sj_srv_empu_reset(void);
+static int sj_srv_pw_mt_chain_lacks_key_cached(const GCtab *t, const GCstr *key,
+                                               int max_depth, int *out_cache_hit);
+SJ_OPT_NO_SSE static void sj_srv_resolve_tag_hs_nosse(const char *s,
+                                                      SjMsvcHashedString *out_hs);
+
 static void sj_srv_pw_ro_reset(void)
 {
   g_srv_pw_ro_L          = NULL;
@@ -442,6 +450,9 @@ static void sj_srv_pw_ro_reset(void)
   g_srv_pw_ro_class_idx  = NULL;
   g_srv_pw_ro_stock_bad  = 0;
   g_srv_pw_ro_cidx_tries = 0;
+  sj_srv_pw_mt_cache_reset();
+  sj_srv_tag_caches_reset();
+  sj_srv_empu_reset();
 }
 
 static void sj_srv_pw_ro_reset_if_g(global_State *g)
@@ -512,16 +523,7 @@ static inline int sj_srv_pw_ro_tab_has_key(const GCtab *t, const GCstr *key)
 
 static int sj_srv_pw_ro_chain_lacks_key(const GCtab *t, const GCstr *key, int max_depth)
 {
-  SjCommonPwRoCtx ctx;
-  ctx.L             = g_srv_pw_ro_L;
-  ctx.ents          = g_srv_pw_ro_ents;
-  ctx.str_ents      = g_srv_pw_ro_str_ents;
-  ctx.str_comps     = g_srv_pw_ro_str_comps;
-  ctx.str_index     = g_srv_pw_ro_str_index;
-  ctx.str_under     = g_srv_pw_ro_str_under;
-  ctx.str_metatable = g_srv_pw_ro_str_metatable;
-  ctx.class_idx_fn  = g_srv_pw_ro_class_idx;
-  return sj_common_pw_ro_chain_lacks_key(&ctx, t, key, max_depth);
+  return sj_srv_pw_mt_chain_lacks_key_cached(t, key, max_depth, NULL);
 }
 
 /* 100% READ-ONLY proof that scripts/mainfunctions.lua:OnPhysicsWake(guid) is a
@@ -1171,15 +1173,11 @@ static int32_t sj_srv_dir_ent_set_pristine(void *proxy)
 
 static int32_t sj_srv_dir_ent_add_tag(void *proxy, const char *s)
 {
-  typedef void (*hs_fn)(SjMsvcHashedString *, const char *);
   typedef void (*add_fn)(void *, const SjMsvcHashedString *);
   uint8_t *ent = sj_srv_ent_resolve(proxy);
   if (ent && s) {
     SjMsvcHashedString hs;
-    hs.hash = 0;
-    hs.pad04 = 0;
-    hs.str = *(const char *const *)(g_srv_base + g_srv_rvas->direct.g_empty_debug_str);
-    ((hs_fn)(g_srv_base + g_srv_rvas->direct.fn_hs_intern))(&hs, s);
+    sj_srv_resolve_tag_hs_nosse(s, &hs);
     ((add_fn)(g_srv_base + g_srv_rvas->direct.fn_ent_add_tag))(ent, &hs);
   }
   return 0;

@@ -744,7 +744,7 @@ static int sj_srv_ent_has_multitag_fast(void *proxy, lua_State *L,
     const TValue *tv = L->base + i;
     if (tvisstr(tv)) {
       const GCstr *s = strV(tv);
-      q[i] = sj_srv_string_hash_len(strdata(s), s->len);
+      q[i] = sj_srv_gcstr_klei_hash(s);
     } else if (tvisnum(tv)) {
       q[i] = (uint32_t)(int64_t)numV(tv);
     } else {
@@ -840,7 +840,7 @@ static int sj_srv_pf_parse_flags_tab(const GCtab *t, uint8_t flags[6])
         return 0;
       {
         const GCstr *ks = sh->keys[hi];
-        uint32_t h = sj_srv_string_hash_len(strdata(ks), ks->len);
+        uint32_t h = sj_srv_gcstr_klei_hash(ks);
         sj_srv_pf_apply_flag_hash(flags, h, tvistrue(&slots[hi]) ? 1 : 0);
       }
     }
@@ -870,7 +870,7 @@ static int sj_srv_pf_parse_flags_tab(const GCtab *t, uint8_t flags[6])
           return 0;
         {
           const GCstr *ks = strV(&nd->key);
-          uint32_t h = sj_srv_string_hash_len(strdata(ks), ks->len);
+          uint32_t h = sj_srv_gcstr_klei_hash(ks);
           sj_srv_pf_apply_flag_hash(flags, h, tvistrue(&nd->val) ? 1 : 0);
         }
       }

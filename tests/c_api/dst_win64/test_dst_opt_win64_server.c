@@ -31,6 +31,7 @@
 #include "server/03_waves6_8_direct_and_spatial.inc"
 #include "server/04_stream_b_sjshape_and_s31.inc"
 #include "server/05_v117_waves12_15_and_r2.inc"
+#include "server/06_wave2_opts_33_75.inc"
 
 int main(void)
 {
@@ -78,6 +79,7 @@ int main(void)
   test_round2_track2a_win64();
   test_round3_dst_engine_win64();
   test_round6_dst_engine_win64();
+  test_wave2_opts_33_75_win64();
 
   printf("\n=== Summary: %d/%d assertions passed (%d failed) ===\n",
          g_tests_run - g_tests_failed, g_tests_run, g_tests_failed);

@@ -1,7 +1,7 @@
 /*
 ** StarveJIT Win64 DST Unified Dual-Profile C++ Engine Optimizations
 ** (dontstarve_dedicated_server_nullrenderer_x64.exe & dontstarve_steam_x64.exe
-**  — Builds 768999 / 768736 / 768513 / 765779, PE64/MSVC)
+**  — Builds 770015 / 768999 / 768736 / 768513 / 765779, PE64/MSVC)
 **
 ** Single-TU unity driver including ordered modular .inc slices under
 ** dst/opt/win64_engine/ (canonical public header: sj_dst_opt_win64_engine.h;
@@ -21,3 +21,4 @@
 #include "win64_engine/09_rm3_and_netvars.inc"
 #include "win64_engine/10_bullet_pipeline_and_vismask.inc"
 #include "win64_engine/11_epochs_and_init.inc"
+#include "win64_engine/12_opts_33_75_port.inc"

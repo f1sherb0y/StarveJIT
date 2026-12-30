@@ -11,10 +11,27 @@ static srv_tagset_mut_fn g_srv_orig_ts_rem_w7 = NULL;
 static srv_ent_ucp_fn    g_srv_orig_ent_ucp_w7 = NULL;
 static srv_em_flush_fn   g_srv_orig_em_flush_w7 = NULL;
 
+SJ_SRV_API int sj_srv_tagset_add_merged(SjMsvcTagSet *ts, uint32_t hash);
+SJ_SRV_API int sj_srv_tagset_try_remove(SjMsvcTagSet *ts, uint32_t hash);
+static int     sj_srv_install_opt61d_tagset_has(void);
+static void    sj_srv_bt_pool_configure_env(int want_bullet);
+SJ_SRV_API void sj_srv_bt_comp_iner_cache_reset(void);
+
 static void sj_srv_ts_add_hook_w7(void *ts, const void *hs)
 {
-  const SjMsvcTagSet *t = (const SjMsvcTagSet *)ts;
-  uint32_t old_cnt = t ? t->count : 0u;
+  SjMsvcTagSet *t = (SjMsvcTagSet *)ts;
+  uint32_t old_cnt;
+  if (t && hs) {
+    uint32_t h = *(const uint32_t *)hs;
+    int mr = sj_srv_tagset_add_merged(t, h);
+    if (mr == 1)
+      return; /* already present */
+    if (mr == 2) {
+      sj_srv_fe_on_add_tag(h);
+      return;
+    }
+  }
+  old_cnt = t ? t->count : 0u;
   g_srv_orig_ts_add_w7(ts, hs);
   if (t && t->count != old_cnt) {
     /* Opt 29 (Opt 75B-1): Monotonic bloom OR instead of global epoch bump! */
@@ -29,7 +46,13 @@ static void sj_srv_ts_add_hook_w7(void *ts, const void *hs)
 
 static void sj_srv_ts_rem_hook_w7(void *ts, const void *hs)
 {
-  /* Opt 29 (Opt 75B-1): RemoveTag NEVER bumps cell_epoch (bloom stays superset). */
+  /* Opt 29 (Opt 75B-1) + Opt 60B: binary-search in-place tag removal without
+     bouncing through stock O(N) linear scan; RemoveTag never bumps cell_epoch. */
+  if (ts && hs) {
+    (void)sj_srv_tagset_try_remove((SjMsvcTagSet *)ts, *(const uint32_t *)hs);
+    sj_srv_fe_on_remove_tag();
+    return;
+  }
   g_srv_orig_ts_rem_w7(ts, hs);
   sj_srv_fe_on_remove_tag();
 }
@@ -178,6 +201,7 @@ static void sj_dst_opt_win64_engine_init_with_rvas(
   g_srv_phys_in_direct_bridge = 0;
   g_orig_srv_phys_update_active = NULL;
   sj_srv_pw_ro_reset();
+  sj_srv_bt_comp_iner_cache_reset();
 
   if (sj_srv_env_is_disabled("STARVEJIT_DST_ENGINE_OPT")) {
     if (g_srv_log)
@@ -239,9 +263,13 @@ static void sj_dst_opt_win64_engine_init_with_rvas(
     }
   }
 
-  if (want_bullet)
+  if (want_bullet) {
+    sj_srv_bt_pool_configure_env(1);
     sj_srv_install_opt1_bullet(want_slab, &opt1_adj, &opt1_defer,
                                &opt1_phys, &opt1_sub, &opt1_slab);
+  } else {
+    sj_srv_bt_pool_configure_env(0);
+  }
   /* Always install UpdateGC on client so Opt 3 pacing / host-dirty tracking
      stays decoupled from STARVEJIT_DST_JIT_FRAME_BUDGET. */
   if (want_jit_reset || R->is_client) {
@@ -257,8 +285,10 @@ static void sj_dst_opt_win64_engine_init_with_rvas(
     opt5_pu = sj_srv_install_opt5_postupdate();
   if (want_getent)
     opt6_ge = sj_srv_install_opt6_get_entity();
-  if (want_spatial)
+  if (want_spatial) {
     sj_srv_install_opt7_8_spatial(&opt7_sh, &opt8_fe);
+    (void)sj_srv_install_opt61d_tagset_has();
+  }
   if (want_luna)
     opt9_luna = sj_srv_install_opt9_luna_thunks();
   if (want_direct) {

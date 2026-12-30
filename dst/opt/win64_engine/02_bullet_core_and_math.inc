@@ -586,11 +586,17 @@ static int sj_srv_bt_slab_ensure_arena(void)
   return g_bt_slab_arena != NULL;
 }
 
+static void *sj_srv_bt_opt66a_try_alloc(size_t size, int alignment);
+static int   sj_srv_bt_opt66a_try_free(void *ptr);
+
 SJ_SRV_API void *sj_srv_bt_slab_alloc(size_t size, int alignment)
 {
-  int cls = sj_srv_bt_slab_class(size, alignment);
-  void *ret = NULL;
+  int cls;
+  void *ret = sj_srv_bt_opt66a_try_alloc(size, alignment);
+  if (ret)
+    return ret;
 
+  cls = sj_srv_bt_slab_class(size, alignment);
   if (cls >= 0) {
     AcquireSRWLockExclusive(&g_bt_slab_lock);
     if (!g_bt_slab_arena)
@@ -616,6 +622,8 @@ SJ_SRV_API void *sj_srv_bt_slab_alloc(size_t size, int alignment)
 SJ_SRV_API void sj_srv_bt_slab_free(void *ptr)
 {
   if (!ptr)
+    return;
+  if (sj_srv_bt_opt66a_try_free(ptr))
     return;
   if (g_bt_slab_arena) {
     uintptr_t off = (uintptr_t)ptr - (uintptr_t)g_bt_slab_arena;

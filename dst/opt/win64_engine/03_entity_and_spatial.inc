@@ -89,6 +89,12 @@ SJ_SRV_API int sj_srv_pu_can_use_entity_driven(const uint8_t *const *pools_beg,
   return 1;
 }
 
+SJ_SRV_API uint32_t sj_srv_empu_get_entity_mask(const uint8_t *ent,
+                                                uintptr_t exe_base,
+                                                const void *se_vtbl,
+                                                const void *fol_vtbl,
+                                                int *out_hit);
+
 static void sj_srv_post_update_components(void *mgr, const SjMsvcPtrVec *filter)
 {
   typedef void (*post_update_fn)(void *comp);
@@ -137,6 +143,7 @@ static void sj_srv_post_update_components(void *mgr, const SjMsvcPtrVec *filter)
           const void *tvtbl = targets[ti];
           post_update_fn pfn = (post_update_fn)((void *const *)tvtbl)[4];
           int is_fol = (tvtbl == fol_vtbl) ? 1 : 0;
+          uint32_t want_bit = is_fol ? SJ_COMP_BIT_FOLLOWER : SJ_COMP_BIT_SOUND;
           size_t fi;
           for (fi = 0u; fi < fcnt; fi++) {
             uint8_t *ent = (uint8_t *)fbegin[fi];
@@ -149,6 +156,8 @@ static void sj_srv_post_update_components(void *mgr, const SjMsvcPtrVec *filter)
               if (fbegin[dj] == (void *)ent) { dup = 1; break; }
             }
             if (dup) continue;
+            if ((sj_srv_empu_get_entity_mask(ent, g_srv_base, se_vtbl, fol_vtbl, NULL) & want_bit) == 0u)
+              continue;
             cb = *SJ_ABI_PTR(uint8_t *const *const, ent, SJ_ENT_WIN_OFF_COMPS_BEGIN);
             ce = *SJ_ABI_PTR(uint8_t *const *const, ent, SJ_ENT_WIN_OFF_COMPS_END);
             for (; cb < ce; cb++) {
@@ -346,8 +355,12 @@ SJ_SRV_API const SjMsvcSpatialCell *sj_srv_spatial_find_cell(
   return sj_common_spatial_find_cell(begin, end, cx, cz);
 }
 
-SJ_SRV_API int sj_srv_tagset_has_tag(const uint32_t *tags, uint32_t count,
-                                     uint32_t hash)
+/* NOTE: Called from SJ_DCALL_NOFPRCLOBBER Direct-Bridge leaves (Entity:HasTag,
+   HasAnyTag, HasAllTags) — MUST remain strictly scalar (SJ_OPT_NO_SSE)!
+   C++ cTagSet::HasTag detours & FindEntities use sj_srv_tagset_has_tag_sse2. */
+SJ_SRV_API SJ_OPT_NO_SSE int sj_srv_tagset_has_tag(const uint32_t *tags,
+                                                   uint32_t count,
+                                                   uint32_t hash)
 {
   return sj_common_tagset_bsearch_u32(tags, count, hash);
 }
@@ -973,51 +986,11 @@ static int g_srv_spawn_prefab_ok = 0;
    query so duplicate musttags never falsely reject entities with fewer tags.
    Returns >= 0 tag count if parsed directly (metatable-free pure-string array
    or nil), or -1 to fall back cleanly to stock ParseTagTable. */
+static int sj_srv_fe_parse_tag_tv_v6(const TValue *tv, uint32_t *out, int max_n);
+
 static int sj_srv_fe_parse_tag_tv(const TValue *tv, uint32_t *out, int max_n)
 {
-  const GCtab *t;
-  uint32_t asz, i;
-  int cnt = 0;
-
-  if (tvisnil(tv))
-    return 0;
-  if (!tvistab(tv))
-    return -1;
-  t = tabV(tv);
-#if defined(STARVEJIT) && LJ_GC64
-  if (tabref(t->metatable) != NULL || t->hmask > 0u || sj_tab_is_shaped(t) ||
-      !tvisnil(&noderef(t->node)[0].val))
-    return -1;
-#else
-  if (tabref(t->metatable) != NULL || t->hmask > 0u ||
-      !tvisnil(&noderef(t->node)[0].val))
-    return -1;
-#endif
-  asz = t->asize;
-  for (i = 0u; i < asz; i++) {
-    cTValue *v = arrayslot(t, i);
-    if (tvisnil(v))
-      continue;
-    if (!tvisstr(v))
-      return -1;
-    {
-      const GCstr *s = strV(v);
-      uint32_t h = sj_srv_gcstr_klei_hash(s);
-      int j, dup = 0;
-      for (j = 0; j < cnt; j++) {
-        if (out[j] == h) {
-          dup = 1;
-          break;
-        }
-      }
-      if (!dup) {
-        if (cnt >= max_n)
-          return -1;
-        out[cnt++] = h;
-      }
-    }
-  }
-  return cnt;
+  return sj_srv_fe_parse_tag_tv_v6(tv, out, max_n);
 }
 
 typedef struct SjSrvFeItemsBuildCtx {

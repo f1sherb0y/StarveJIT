@@ -45,22 +45,23 @@ Unity driver: `dst/opt/sj_dst_opt_linux.c` (`dst/opt/sj_dst_opt_linux.h` + share
 | `20b_entity_add_spawn_io.inc` | **Opt 34B** (`Entity:Add*`), **Opt 36/40C/54B-C/60E/61A-4/63A/68A/69E/72C/74E-2** (`SpawnPrefab`/`CreateEntity`), `mmap` ZIP/DiskFS |
 | `21_profiler_aba_init.inc` | **Opt 42A** C++ sub-zone profiler, Round 34B (**Opt 74E/75A/75C/75D-2**) installers, `lua_close` ABA hook, `sj_dst_opt_linux_init()` |
 
-## 3. Win64 DST Engine & Client Opts (`Opt 1`..`Opt 32` + Client)
-Unified Dual-Profile Engine (runs on **BOTH** Win64 Client & Dedicated Server): `dst/opt/sj_dst_opt_win64_server.c` (`dst/opt/sj_dst_opt_win64_engine.h`, forwarded by `sj_dst_opt_win64_server.h`) + `dst/opt/sj_dst_abi.h` + `dst/opt/sj_dst_win64_rvas.h` → `dst/opt/win64_engine/`:
+## 3. Win64 DST Engine & Client Opts (`Opt 1`..`Opt 75D` + Client)
+Unified Dual-Profile Engine (runs on **BOTH** Win64 Client & Dedicated Server): `dst/opt/sj_dst_opt_win64_server.c` (`dst/opt/sj_dst_opt_win64_engine.h`, forwarded by `sj_dst_opt_win64_server.h`) + `dst/opt/sj_dst_abi.h` + `dst/opt/sj_dst_win64_rvas.h` → `dst/opt/win64_engine/` (12 slices):
 
 | Slice (`dst/opt/win64_engine/...`) | Opts / Subsystems |
 |---|---|
 | `01_layouts_and_patch.inc` | MSVC x64 struct proofs, `g_srv_rvas`, safe Win64 detour/vtable infra |
-| `02_bullet_core_and_math.inc` | **Opt 1A/D/E** (Bullet adj/substep/slab), **Opt 2/28** (JIT budget), **Opt 3** (Mat4), **Opt 4/32** (`StringHash`), **Opt 74E-3** |
-| `03_entity_and_spatial.inc` | **Opt 5/30/75B-2** (`PostUpdateComponents`), **Opt 6** (`GetEntityByGUID`), **Opt 7/8/26/29/73B/74D-2/75B-1** (`SpatialHash`/`FindEntities` v5) |
+| `02_bullet_core_and_math.inc` | **Opt 1A/D/E + Opt 66A** (Bullet adj/substep/5-class slab), **Opt 2/28** (JIT budget), **Opt 3** (Mat4), **Opt 4/32** (`StringHash`), **Opt 74E-3** |
+| `03_entity_and_spatial.inc` | **Opt 5/30/69C/75B-2** (`PostUpdateComponents` + `EMPU v6`), **Opt 6** (`GetEntityByGUID`), **Opt 7/8/26/29/60A–B/73B/74D-2/75B-1** (`SpatialHash`/`FindEntities` v6) |
 | `04_luna_thunks.inc` | **Opt 9 v3** (33 `Luna<T>::thunk` cached-MT dispatch), **Opt 27/32/72C/74D-1** |
-| `05_db_core_leaves.inc` | **Opt 10** core Win64 Direct-Bridge leaves + **Opt 16/20A/61B/62A/64A** kernels |
+| `05_db_core_leaves.inc` | **Opt 10** core Win64 Direct-Bridge leaves + **Opt 16/20A/61B/62A/64A** 256-slot `__index` & `AddTag` cache kernels |
 | `06_db_ext_leaves.inc` | Guarded Physics/Entity/Wave 3–12 Direct-Bridge leaves (**Opt 10/24/32/64A/72D-1/74E-1** + `STARVEJIT-31/63` guards) |
 | `07_db_register.inc` | `sj_dst_opt_win64_server_register_direct()` `specs[]` table & client/server registration |
-| `08_zip_anim_proxies.inc` | **Opt 11** (Win32 mmap ZIP), **Opt 12** (`FindBuild`/`FindAnim`), **Opt 13** (9 fast C++ proxies), **Opt 73E** |
-| `09_rm3_and_netvars.inc` | **Opt 14** (RM3 v4 clean-entity skip + `0x1c1=0x02` re-arm), **Opt 15** (`Update`/`WallUpdate`), **Opt 16** (`nv-lua-set-fast`), **Opt 31/75C** |
-| `10_bullet_pipeline_and_vismask.inc` | **Opt 17–22/25/72A-4/72B-2/73A/74B-1** (Bullet pipeline), **Opt 23** (`RM3::SetVisibilityMask`) |
-| `11_epochs_and_init.inc` | **Opt 26/29** mutation-safe epoch hooks, client coordination, `sj_dst_opt_win64_engine_init()` |
+| `08_zip_anim_proxies.inc` | **Opt 11** (Win32 mmap ZIP), **Opt 12** (`FindBuild`/`FindAnim`), **Opt 13** (9 fast C++ proxies), **Opt 73E/75A** |
+| `09_rm3_and_netvars.inc` | **Opt 14** (RM3 v4 clean-entity skip + `0x1c1=0x02` re-arm), **Opt 15/69C** (`Update`/`WallUpdate` + `cTransform` noop skip), **Opt 16** (`nv-lua-set-fast`), **Opt 31/75C** |
+| `10_bullet_pipeline_and_vismask.inc` | **Opt 17–22/25/42/59D-1/72A-4/72B-2/73A/74B** (Bullet pipeline + parallel pool & compound inertia cache), **Opt 23** (`RM3::SetVisibilityMask`) |
+| `11_epochs_and_init.inc` | **Opt 26/29/61D/68B** mutation-safe epoch & `cTagSet` hooks, client coordination, `sj_dst_opt_win64_engine_init()` |
+| `12_opts_33_75_port.inc` | Wave-2 port of flagship Linux **Opts 33–75D**: **Opt 66A** 5-class `{64..672B}` Bullet slab, **EMPU v6** (`46B/46C/68A/69C`), **FindEntities v6** (`44/60A–B/61C–D/68B/73B`), **Opts 54A/59D-1/62A/65B/71B/74B**, and **Opt 42** pure-Win32 `SRWLOCK`/`CONDITION_VARIABLE` parallel Bullet worker pool |
 
 Client-Exclusive Hooks: `dst/opt/sj_dst_opt_win64.c` (`dst/opt/sj_dst_opt_win64.h`) → `dst/opt/win64_client/`:
 
@@ -108,7 +109,7 @@ Client-Exclusive Hooks: `dst/opt/sj_dst_opt_win64.c` (`dst/opt/sj_dst_opt_win64.
 | `conformance/{core,gc,jit,mjit,rounds}/` | Lua 5.1/mod quirks (`core/`), generational/Track A GC (`gc/`), Trace JIT & profiler (`jit/`), split Tier-1 MJIT suites (`mjit/`), per-round regressions `r1`–`r34` (`rounds/`); discovered recursively by `tests/run_tests.py` & `tests/run_tests_win64.py` |
 | `c_api/vm/` | Embedded VM/JIT/GC/verifier/Direct-Bridge C-API tests (`make test` · `make verify-vm` · `make verify-san`) |
 | `c_api/dst_linux/` | Linux DST Build 765779 engine optimization unit suites `r4`–`r36` (`make test-dst-opt`) |
-| `c_api/dst_win64/` | Win64 engine/client/SEH/gather C suites (`server/01..05_*.inc` slices included by `test_dst_opt_win64_server.c`) |
+| `c_api/dst_win64/` | Win64 engine/client/SEH/gather C suites (`server/01..06_*.inc` slices included by `test_dst_opt_win64_server.c`) |
 | `c_api/plugins/` | DST Lua plugin host (`test_dst_plugins.c`) & shared GUID lookup (`test_guid_lookup.c`) |
 | `dst/` | Linux/Win64 installer tests (`test_linux_setup.py`, `test_win64_setup.ps1`), Win64 RVA tests (`test_win64_rvas.py`), DST bindings C test |
 | `dst_gameplay/` | Live DST E2E suite (`run_gameplay_suite.py`, `scenes/`) + `stress/` (`run.py`, `scripts/*.lua`, `analysis/*.py`, `test_analysis.py`) |

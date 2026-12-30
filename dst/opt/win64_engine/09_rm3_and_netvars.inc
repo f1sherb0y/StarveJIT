@@ -980,6 +980,8 @@ static int sj_srv_install_opt14_rm3(int want_v3, int want_full,
 ** Opt 15: cEntityManager::Update & WallUpdate O(1) Noop Pool Skip
 ** ========================================================================= */
 
+SJ_SRV_API int sj_srv_transform_update_is_noop(const uint8_t *tr);
+
 static void sj_srv_em_update_fast(void *em_ptr, float dt)
 {
   typedef void (*batch_fn_t)(float);
@@ -990,6 +992,7 @@ static void sj_srv_em_update_fast(void *em_ptr, float dt)
   const uint8_t *st = sim ? SJ_ABI_RD(const uint8_t *, sim, SJ_SIM_WIN_OFF_GAME_PTR) : NULL;
   uint32_t mode = st ? SJ_ABI_RD(uint32_t, st, SJ_WIN_GAME_OFF_SIM_STATE) : 0u;
   void *noop_fn = (void *)(g_srv_base + g_srv_rvas->core.comp_postupdate_noop);
+  const void *tr_vtbl = (const void *)(g_srv_base + g_srv_rvas->rm3.vtbl_comp_transform);
 
   if (mode != 1u && mode != 2u) {
     uint8_t **lb = *SJ_ABI_PTR(uint8_t **const, em, SJ_EM_WIN_OFF_UPDATE_LISTS_BEGIN);
@@ -1005,11 +1008,21 @@ static void sj_srv_em_update_fast(void *em_ptr, float dt)
           void **cb = *SJ_ABI_PTR(void **const, list, SJ_WIN_CPOOL_OFF_ACTIVE_BEGIN);
           void **ce = *SJ_ABI_PTR(void **const, list, SJ_WIN_CPOOL_OFF_ACTIVE_END);
           if (cb < ce) {
-            void *fn = (*(void *const *const *)(*cb))[1]; /* +0x08 */
+            const void *const *vt0 = *(const void *const *const *)(*cb);
+            void *fn = (void *)vt0[1]; /* +0x08 */
             if (fn != noop_fn) {
-              for (; cb < ce; cb++) {
-                void *c = *cb;
-                ((comp_upd_fn_t)((*(void *const *const *)c)[1]))(c, dt);
+              if ((const void *)vt0 == tr_vtbl) {
+                for (; cb < ce; cb++) {
+                  void *c = *cb;
+                  if (sj_srv_transform_update_is_noop((const uint8_t *)c))
+                    continue;
+                  ((comp_upd_fn_t)((*(void *const *const *)c)[1]))(c, dt);
+                }
+              } else {
+                for (; cb < ce; cb++) {
+                  void *c = *cb;
+                  ((comp_upd_fn_t)((*(void *const *const *)c)[1]))(c, dt);
+                }
               }
             }
           }
@@ -1018,11 +1031,21 @@ static void sj_srv_em_update_fast(void *em_ptr, float dt)
         void **cb = *SJ_ABI_PTR(void **const, list, SJ_WIN_CPOOL_OFF_ALL_BEGIN);
         void **ce = *SJ_ABI_PTR(void **const, list, SJ_WIN_CPOOL_OFF_ALL_END);
         if (cb < ce) {
-          void *fn = (*(void *const *const *)(*cb))[1];
+          const void *const *vt0 = *(const void *const *const *)(*cb);
+          void *fn = (void *)vt0[1];
           if (fn != noop_fn) {
-            for (; cb < ce; cb++) {
-              void *c = *cb;
-              ((comp_upd_fn_t)((*(void *const *const *)c)[1]))(c, dt);
+            if ((const void *)vt0 == tr_vtbl) {
+              for (; cb < ce; cb++) {
+                void *c = *cb;
+                if (sj_srv_transform_update_is_noop((const uint8_t *)c))
+                  continue;
+                ((comp_upd_fn_t)((*(void *const *const *)c)[1]))(c, dt);
+              }
+            } else {
+              for (; cb < ce; cb++) {
+                void *c = *cb;
+                ((comp_upd_fn_t)((*(void *const *const *)c)[1]))(c, dt);
+              }
             }
           }
         }
@@ -1178,7 +1201,7 @@ static int sj_srv_nv_set_dispatch(void *nv_ptr, lua_State *L, int is_local)
       uint32_t h;
       if (tvisstr(tv)) {
         const GCstr *s = strV(tv);
-        h = sj_srv_string_hash_len(strdata(s), s->len);
+        h = sj_srv_gcstr_klei_hash(s);
       } else {
         h = (uint32_t)(int64_t)numV(tv);
       }
