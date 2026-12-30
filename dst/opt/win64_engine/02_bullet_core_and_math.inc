@@ -591,12 +591,10 @@ static int   sj_srv_bt_opt66a_try_free(void *ptr);
 
 SJ_SRV_API void *sj_srv_bt_slab_alloc(size_t size, int alignment)
 {
-  int cls;
-  void *ret = sj_srv_bt_opt66a_try_alloc(size, alignment);
-  if (ret)
-    return ret;
+  int cls = sj_srv_bt_slab_class(size, alignment);
+  void *ret = NULL;
 
-  cls = sj_srv_bt_slab_class(size, alignment);
+  /* 1. Fast 64B cache-line-aligned 1 GB contiguous arena ({64, 128, 256, 512B}). */
   if (cls >= 0) {
     AcquireSRWLockExclusive(&g_bt_slab_lock);
     if (!g_bt_slab_arena)
@@ -614,6 +612,12 @@ SJ_SRV_API void *sj_srv_bt_slab_alloc(size_t size, int alignment)
       return ret;
   }
 
+  /* 2. Opt 66A multi-class slab (serves btRigidBody 664B in class 4 [672B]
+        plus overflow chunks if any 256 MB arena class ever fills up). */
+  ret = sj_srv_bt_opt66a_try_alloc(size, alignment);
+  if (ret)
+    return ret;
+
   if (g_srv_orig_bt_aligned_alloc)
     return g_srv_orig_bt_aligned_alloc(size, alignment);
   return _aligned_malloc(size, (size_t)(alignment > 0 ? alignment : 16));
@@ -622,8 +626,6 @@ SJ_SRV_API void *sj_srv_bt_slab_alloc(size_t size, int alignment)
 SJ_SRV_API void sj_srv_bt_slab_free(void *ptr)
 {
   if (!ptr)
-    return;
-  if (sj_srv_bt_opt66a_try_free(ptr))
     return;
   if (g_bt_slab_arena) {
     uintptr_t off = (uintptr_t)ptr - (uintptr_t)g_bt_slab_arena;
@@ -636,6 +638,8 @@ SJ_SRV_API void sj_srv_bt_slab_free(void *ptr)
       return;
     }
   }
+  if (sj_srv_bt_opt66a_try_free(ptr))
+    return;
   if (g_srv_orig_bt_aligned_free)
     g_srv_orig_bt_aligned_free(ptr);
   else

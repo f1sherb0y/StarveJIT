@@ -824,7 +824,7 @@ SJ_OPT_UNUSED_INLINE size_t sj_common_find_ent_topk_select(SjFindEntItem *items,
                                                            size_t n,
                                                            size_t k)
 {
-  size_t i;
+  size_t i, out_k;
   if (!items || n == 0u || k == 0u)
     return 0u;
   if (k >= n) {
@@ -844,6 +844,7 @@ SJ_OPT_UNUSED_INLINE size_t sj_common_find_ent_topk_select(SjFindEntItem *items,
     }
     return 1u;
   }
+  out_k = k;
   for (i = k / 2u; i > 0u; i--)
     sj_find_ent_heap_adjust(items, i - 1u, k, items[i - 1u]);
   for (i = k; i < n; i++) {
@@ -856,7 +857,7 @@ SJ_OPT_UNUSED_INLINE size_t sj_common_find_ent_topk_select(SjFindEntItem *items,
     items[last] = items[0];
     sj_find_ent_heap_adjust(items, 0u, last, tmp);
   }
-  return i > 0u ? (k + 1u) : 0u;
+  return out_k;
 }
 
 /* Opt 16 / Opt 6: Safeguarded 3-step interpolation + binary fallback search

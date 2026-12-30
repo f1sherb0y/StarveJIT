@@ -390,35 +390,10 @@ static int sj_srv_fe_parse_tag_tv_v6(const TValue *tv, uint32_t *out, int max_n)
     return -1;
 
 #if defined(STARVEJIT) && LJ_GC64
-  if (sj_tab_is_shaped(t)) {
-    /* Pure-array tables never carry an SJShape; shaped tables have string keys,
-       which stock ParseTagTable also visits via lua_next (reading string values!).
-       Handle shaped tables with string values and empty hash overflow directly! */
-    const SJShape *sh = sj_tab_shape(t);
-    const TValue *slots = tvref(t->array);
-    uint32_t nk = sh ? (uint32_t)sh->nkeys : 0u;
-    if (t->hmask > 0u || !tvisnil(&noderef(t->node)[0].val))
-      return -1;
-    for (i = 0u; i < nk; i++) {
-      if (tvisnil(&slots[i]))
-        continue;
-      if (!tvisstr(&slots[i]))
-        return -1;
-      {
-        uint32_t h = sj_srv_fe_gcstr_tag_hash(strV(&slots[i]));
-        int j, dup = 0;
-        for (j = 0; j < cnt; j++) {
-          if (out[j] == h) { dup = 1; break; }
-        }
-        if (!dup) {
-          if (cnt >= max_n)
-            return -1;
-          out[cnt++] = h;
-        }
-      }
-    }
-    return cnt;
-  }
+  /* Stock ParseTagTable uses integer array keys (lua_rawgeti 1..n); shaped
+     string-keyed tables must fall back (-1) to stock ParseTagTable. */
+  if (sj_tab_is_shaped(t))
+    return -1;
 #endif
 
   if (t->hmask > 0u || !tvisnil(&noderef(t->node)[0].val))

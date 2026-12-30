@@ -1,7 +1,7 @@
 [h1]StarveJIT[/h1]
 
 面向《饥荒联机版》的高性能优化引擎——显著提升帧率与稳定性，兼容主流加密模组、超大型模组与常见 LuaJIT 插件生态。
-适配版本：[b]DST Build 770015 / 768999 / 768736 / 768513 / 765779（64位）[/b]（Windows 客户端及自建房 / Linux & Steam Deck / Linux 专用服务器）｜当前版本：[b]v1.2.13[/b]
+适配版本：[b]DST Build 770015 / 768999 / 768736 / 768513 / 765779（64位）[/b]（Windows 客户端及自建房 / Linux & Steam Deck / Linux 专用服务器）｜当前版本：[b]v1.3.0[/b]
 
 [h2]性能对比[/h2]
 测试场景：同屏常驻 1,504 个持续活跃实体（781 只多阵营无敌混战生物、50 座持续开火的眼球炮塔、38 台供电运行的投石机、375 只高频移动生物、50 座龙蝇火炉及浆果丛/花丛；无灭火、无冰冻、零减员）。生成后预热 10 秒，连续采集 20 秒纯稳态数据，同脚本各测 3 轮取中位数：
@@ -96,8 +96,8 @@
 详细说明与关闭方法：[url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
 
 [h2]更新日志[/h2]
-[b]v1.2.13[/b] — 2026-12-27
-修复《能力勋章》(1909182187) +《RB3动作预览》(3479690934) 框选种植崩溃，修复客户端动画补帧在萤火虫、池塘水波与角色着火遮罩上的图层错配，恢复 Linux 专用服务器对 glibc >= 2.29（Debian 12 / Ubuntu 20.04 等）的兼容，并修复 30 余项 VM、JIT、GC 与故障上报稳定性问题（支持 Build 768999 / 768736 / 768513 / 765779）。请等 Steam 下载完成，退出游戏并停止本机专服，再重新运行安装脚本。
+[b]v1.3.0[/b] — 2026-12-30
+新增对《饥荒联机版》最新正式版 [b]Build 770015[/b]（及 768999 / 768736 / 768513 / 765779）的完整支持；引入全新 [b]Clang preserve_none + musttail CVM[/b] 尾调用解释器（含逐指令表访问内联缓存）与 [b]Copy-and-Patch Tier-1 / Tier-1.5 模板方法 JIT[/b]；将 Linux 全部核心引擎加速（Opts 33–75D，含原生 Win32 多线程 Bullet 物理工作池、EMPU v6、FindEntities v6 与 5 级对齐物理对象池）完整同步至 Windows 客户端、自建房与专用服务器。请等 Steam 下载完成，退出游戏并停止本机专服，再重新运行一次安装脚本。
 历史版本更新记录与详细技术说明请查看 [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url]。
 
 项目源码与问题反馈：[url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]

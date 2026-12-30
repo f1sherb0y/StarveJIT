@@ -1,12 +1,13 @@
 /* =========================================================================
 ** [44] Wave 2 Port of Flagship Linux Opts 33–75D on Unified Win64 Engine
 **      (`dst/opt/win64_engine/12_opts_33_75_port.inc`):
-**      1. Opt 66A: 5-class {64, 80, 128, 256, 672B} 16B/32B/64B-aligned Bullet slab
+**      1. Opt 66A: 5-class {64, 80, 128, 256, 672B} aligned Bullet slab +
+**         64B cache-line-aligned {64..512B} arena preservation
 **      2. Opts 46B/46C/68A/69C (EMPU v6): 4096-slot entity component mask cache,
 **         cTransform::Update no-op skip, sorted attach & Phase D compaction
 **      3. Opts 44/60A–B/61C–D/68B/73B (FindEntities v6 & SjDstTagSet):
 **         cTagSet::HasTag SSE2, add_merged/try_remove, 16-slot tag-table cache +
-**         mutation invalidation + SJShape tag tables, top-K & two-circle cull
+**         mutation invalidation, top-K & two-circle cull
 **      4. Opts 54A/59D-1/62A/65B/71B/74B:
 **         256-slot UAF-safe __index cache, btCompoundShape inertia cache,
 **         synchronizeSingleMotionState detour, collision-mask pack & ServerSleepPred
@@ -90,38 +91,39 @@ static int w2_mock_is_descendant(const void *ent, const void *anc)
   return (anc != NULL && anc == g_w2_desc_anc) ? 1 : 0;
 }
 
+/* Win64 MSVC btRigidBody layout (vtable @ +0x00, m_worldTransform @ +0x10) */
 static void w2_init_synth_bt_body(uint8_t *b, int idx)
 {
   float fi = (float)(idx + 1);
   memset(b, 0, 0x2c0u);
-  /* Identity 3x3 world basis + origin */
-  *(float *)(b + 0x00u) = 1.0f;
-  *(float *)(b + 0x14u) = 1.0f;
-  *(float *)(b + 0x28u) = 1.0f;
-  *(float *)(b + 0x30u) = fi * 0.5f;
-  *(float *)(b + 0x34u) = 1.0f;
-  *(float *)(b + 0x38u) = -fi * 0.25f;
-  /* Identity 3x3 interp basis + origin */
-  *(float *)(b + 0x40u) = 1.0f;
-  *(float *)(b + 0x54u) = 1.0f;
-  *(float *)(b + 0x68u) = 1.0f;
-  *(float *)(b + 0x70u) = fi * 0.5f;
-  *(float *)(b + 0x74u) = 1.0f;
-  *(float *)(b + 0x78u) = -fi * 0.25f;
+  /* Identity 3x3 m_worldTransform (+0x10) + origin (+0x40) */
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_WORLD_TRANSFORM + 0x00u) = 1.0f;
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_WORLD_TRANSFORM + 0x14u) = 1.0f;
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_WORLD_TRANSFORM + 0x28u) = 1.0f;
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_WORLD_TRANSFORM + 0x30u) = fi * 0.5f;
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_WORLD_TRANSFORM + 0x34u) = 1.0f;
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_WORLD_TRANSFORM + 0x38u) = -fi * 0.25f;
+  /* Identity 3x3 m_interpolationWorldTransform (+0x50) + origin (+0x80) */
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_INTERP_WORLD_TRANSFORM + 0x00u) = 1.0f;
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_INTERP_WORLD_TRANSFORM + 0x14u) = 1.0f;
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_INTERP_WORLD_TRANSFORM + 0x28u) = 1.0f;
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_INTERP_WORLD_TRANSFORM + 0x30u) = fi * 0.5f;
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_INTERP_WORLD_TRANSFORM + 0x34u) = 1.0f;
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_INTERP_WORLD_TRANSFORM + 0x38u) = -fi * 0.25f;
   /* Dynamic active rigid body (collisionFlags = 0, activationState = 1) */
-  *(uint32_t *)(b + 0xe8u) = 0u;
-  *(int32_t *)(b + 0xf8u)  = 1;
-  *(float *)(b + 0xfcu)    = (idx % 5 == 0) ? 0.0f : 0.25f; /* deactivationTime */
-  *(float *)(b + 0x120u)   = 1.0f;                          /* hitFraction */
-  /* Linear velocity (+0x160), zero angular velocity (+0x170), invMass (+0x180), damping (+0x1b0) */
-  *(float *)(b + 0x160u)   = (idx % 7 == 0) ? 0.0f : (1.5f + 0.01f * fi);
-  *(float *)(b + 0x164u)   = 0.0f;
-  *(float *)(b + 0x168u)   = (idx % 7 == 0) ? 0.0f : (-0.75f);
-  *(float *)(b + 0x180u)   = 1.0f;  /* m_inverseMass > 0 */
-  *(float *)(b + 0x1b0u)   = 0.15f; /* m_linearDamping */
-  *(float *)(b + 0x1b4u)   = 0.05f; /* m_angularDamping */
-  *(float *)(b + 0x240u)   = 0.8f;  /* m_linearSleepingThreshold */
-  *(float *)(b + 0x244u)   = 1.0f;  /* m_angularSleepingThreshold */
+  *(uint32_t *)(b + SJ_BT_BODY_WIN_OFF_COLLISION_FLAGS) = 0u;
+  *(int32_t *)(b + SJ_BT_BODY_WIN_OFF_ACTIVATION_STATE) = 1;
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_DEACTIVATION_TIME)  = (idx % 5 == 0) ? 0.0f : 0.25f;
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_HIT_FRACTION)       = 1.0f;
+  /* Linear velocity (+0x160), zero angular velocity (+0x170), damping (+0x1f0), sleep (+0x20c) */
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_LINEAR_VELOCITY + 0u) = (idx % 7 == 0) ? 0.0f : (1.5f + 0.01f * fi);
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_LINEAR_VELOCITY + 4u) = 0.0f;
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_LINEAR_VELOCITY + 8u) = (idx % 7 == 0) ? 0.0f : (-0.75f);
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_LINEAR_DAMPING)       = 0.15f;
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_ANGULAR_DAMPING)      = 0.05f;
+  *(uint8_t *)(b + SJ_BT_BODY_WIN_OFF_ADDITIONAL_DAMPING) = 0u;
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_LIN_SLEEP_THRESH)     = 0.8f;
+  *(float *)(b + SJ_BT_BODY_WIN_OFF_ANG_SLEEP_THRESH)     = 1.0f;
 }
 
 static void test_wave2_opts_33_75_win64(void)
@@ -134,10 +136,11 @@ static void test_wave2_opts_33_75_win64(void)
     sj_srv_bt_opt66a_reset_for_test();
     CHECK(sj_srv_bt_slab_class_opt66a(64, 16) == 0 &&
           sj_srv_bt_slab_class_opt66a(72, 16) == 1 &&
-          sj_srv_bt_slab_class_opt66a(128, 64) == 2 &&
-          sj_srv_bt_slab_class_opt66a(256, 64) == 3 &&
+          sj_srv_bt_slab_class_opt66a(128, 16) == 2 &&
+          sj_srv_bt_slab_class_opt66a(256, 16) == 3 &&
           sj_srv_bt_slab_class_opt66a(664, 16) == 4 &&
-          sj_srv_bt_slab_class_opt66a(673, 16) == -1,
+          sj_srv_bt_slab_class_opt66a(673, 16) == -1 &&
+          sj_srv_bt_slab_class_opt66a(128, 32) == -1,
           "Opt 66A: 5-class size mapping covers btCapsuleShape (72B) & btRigidBody (664B)");
 
     p64   = sj_srv_bt_slab_alloc(48, 64);
@@ -147,12 +150,12 @@ static void test_wave2_opts_33_75_win64(void)
     p664  = sj_srv_bt_slab_alloc(664, 32);
     p1024 = sj_srv_bt_slab_alloc(1024, 64);
     CHECK(p64 && ((uintptr_t)p64 & 63u) == 0u &&
-          p72 && ((uintptr_t)p72 & 15u) == 0u &&
+          p72 && ((uintptr_t)p72 & 63u) == 0u &&
           p128 && ((uintptr_t)p128 & 63u) == 0u &&
           p256 && ((uintptr_t)p256 & 63u) == 0u &&
           p664 && ((uintptr_t)p664 & 31u) == 0u &&
           p1024 && ((uintptr_t)p1024 & 63u) == 0u,
-          "Opt 66A: all 5 slab classes + >672B fallback honor requested 16B/32B/64B alignments");
+          "Opt 66A: 64..512B arena preserves 64B cache-line alignment & 664B btRigidBody hits 32B-aligned class-4 slab");
 
     sj_srv_bt_slab_free(p664);
     p664_reused = sj_srv_bt_slab_alloc(664, 16);
@@ -200,9 +203,9 @@ static void test_wave2_opts_33_75_win64(void)
 
     comps[0] = tr_comp;
     comps[1] = se_comp;
-    *(uint32_t *)(ent + 0x08u) = 101u;         /* SJ_ENT_WIN_OFF_GUID */
-    *(uint8_t ***)(ent + 0x70u) = &comps[0];   /* SJ_ENT_WIN_OFF_COMPS_BEGIN */
-    *(uint8_t ***)(ent + 0x78u) = &comps[2];   /* SJ_ENT_WIN_OFF_COMPS_END */
+    *(uint32_t *)(ent + SJ_ENT_WIN_OFF_GUID)        = 101u;
+    *(uint8_t ***)(ent + SJ_ENT_WIN_OFF_COMPS_BEGIN) = &comps[0];
+    *(uint8_t ***)(ent + SJ_ENT_WIN_OFF_COMPS_END)   = &comps[2];
 
     sj_srv_empu_reset();
     m1 = sj_srv_empu_get_entity_mask(ent, 0u, se_vtbl, fol_vtbl, &hit);
@@ -213,7 +216,7 @@ static void test_wave2_opts_33_75_win64(void)
           "EMPU v6: warm lookup hits O(1) 4096-slot cache");
 
     comps[2] = fol_comp;
-    *(uint8_t ***)(ent + 0x78u) = &comps[3];
+    *(uint8_t ***)(ent + SJ_ENT_WIN_OFF_COMPS_END) = &comps[3];
     m3 = sj_srv_empu_get_entity_mask(ent, 0u, se_vtbl, fol_vtbl, &hit);
     CHECK(hit == 0 && (m3 & (SJ_COMP_BIT_SOUND | SJ_COMP_BIT_FOLLOWER)) ==
                       (SJ_COMP_BIT_SOUND | SJ_COMP_BIT_FOLLOWER),
@@ -222,10 +225,10 @@ static void test_wave2_opts_33_75_win64(void)
     /* cTransform::Update no-op skip when interp queues (+0x1a0, +0x1a8) are NULL */
     CHECK(sj_srv_transform_update_is_noop(tr_comp) == 1,
           "Opt 15/69C: cTransform::Update is noop when interp q0/q1 are NULL");
-    *(void **)(tr_comp + 0x1a0u) = (void *)0x1;
+    *(void **)(tr_comp + SJ_TR_AUX_OFF_INTERP_Q0) = (void *)0x1;
     CHECK(sj_srv_transform_update_is_noop(tr_comp) == 0,
           "Opt 15/69C: cTransform::Update is active when interp q0 is non-NULL");
-    *(void **)(tr_comp + 0x1a0u) = NULL;
+    *(void **)(tr_comp + SJ_TR_AUX_OFF_INTERP_Q0) = NULL;
 
     tr_arr[0] = tr_comp;
     other_arr[0] = other_comp;
@@ -235,8 +238,8 @@ static void test_wave2_opts_33_75_win64(void)
     *(void ***)(pool_other + 0x18u) = &other_arr[1];
     pools[0] = pool_tr;
     pools[1] = pool_other;
-    *(uint8_t ***)(em + 0x78u) = &pools[0]; /* SJ_EM_WIN_OFF_UPDATE_LISTS_BEGIN */
-    *(uint8_t ***)(em + 0x80u) = &pools[2]; /* SJ_EM_WIN_OFF_UPDATE_LISTS_END */
+    *(uint8_t ***)(em + SJ_EM_WIN_OFF_UPDATE_LISTS_BEGIN) = &pools[0];
+    *(uint8_t ***)(em + SJ_EM_WIN_OFF_UPDATE_LISTS_END)   = &pools[2];
 
     g_w2_tr_upd_calls = 0;
     g_w2_other_upd_calls = 0;
@@ -246,28 +249,42 @@ static void test_wave2_opts_33_75_win64(void)
     CHECK(g_w2_tr_upd_calls == 0 && g_w2_other_upd_calls == 1 && g_w2_em_flush_calls == 1,
           "Opt 15/69C: sj_srv_em_update_fast skips noop cTransform::Update while running active pools");
 
-    *(void **)(tr_comp + 0x1a8u) = (void *)0x1;
+    *(void **)(tr_comp + SJ_TR_AUX_OFF_INTERP_Q1) = (void *)0x1;
     sj_srv_ut_call_em_update_fast(em, 0.0333f, (void *)w2_mock_comp_noop,
                                   tr_vtbl, (void *)w2_mock_em_flush);
     CHECK(g_w2_tr_upd_calls == 1 && g_w2_other_upd_calls == 2,
           "Opt 15/69C: sj_srv_em_update_fast invokes cTransform::Update when interp q1 is non-NULL");
 
-    /* Sorted attach + Phase D compaction */
+    /* Sorted attach + Phase D GUID-ordered entity & component compaction */
     {
       uint32_t tids[4] = { 10u, 20u, 40u, 50u };
       int exists = 0;
-      void *arr[5] = { (void *)0x10, (void *)0x20, (void *)0x30, (void *)0x40, (void *)0x50 };
-      void *rem[2] = { (void *)0x20, (void *)0x40 };
-      void *out_rem[2] = { NULL, NULL };
+      uint8_t e_arr[5][0x20], c_arr[5][0x30];
+      void *ents_vec[5], *comps_vec[5], *rem_ents[2], *out_rem[2] = { NULL, NULL };
       size_t rem_cnt = 0;
+      int k;
+      for (k = 0; k < 5; k++) {
+        memset(e_arr[k], 0, sizeof(e_arr[k]));
+        memset(c_arr[k], 0, sizeof(c_arr[k]));
+        *(uint32_t *)(e_arr[k] + SJ_ENT_WIN_OFF_GUID) = (uint32_t)((k + 1) * 10);
+        *(void **)(c_arr[k] + 0x18u) = e_arr[k]; /* SJ_WIN_COMP_OFF_OWNER_ENT */
+        ents_vec[k]  = e_arr[k];
+        comps_vec[k] = c_arr[k];
+      }
+      rem_ents[0] = e_arr[1]; /* GUID 20 */
+      rem_ents[1] = e_arr[3]; /* GUID 40 */
+
       CHECK(sj_srv_ent_attach_sorted_pos(tids, 4, 30u, &exists) == 2u && exists == 0,
             "Opt 68A: sj_srv_ent_attach_sorted_pos locates insertion slot");
       CHECK(sj_srv_ent_attach_sorted_pos(tids, 4, 40u, &exists) == 2u && exists == 1,
             "Opt 68A: sj_srv_ent_attach_sorted_pos detects existing TypeID");
-      CHECK(sj_srv_phase_d_compact_comps(arr, 5, rem, 2, out_rem, &rem_cnt) == 3u &&
-            rem_cnt == 2u && arr[0] == (void *)0x10 && arr[1] == (void *)0x30 &&
-            arr[2] == (void *)0x50,
-            "Opt 46C/59D-3: Phase D sparse compaction preserves relative order");
+      CHECK(sj_srv_phase_d_compact_ents(ents_vec, 5, rem_ents, 2) == 3u &&
+            ents_vec[0] == e_arr[0] && ents_vec[1] == e_arr[2] && ents_vec[2] == e_arr[4],
+            "Opt 46C/59D-3: Phase D entity compaction removes retired GUIDs in O(k log n)");
+      CHECK(sj_srv_phase_d_compact_comps(comps_vec, 5, rem_ents, 2, out_rem, &rem_cnt) == 3u &&
+            rem_cnt == 2u && comps_vec[0] == c_arr[0] && comps_vec[1] == c_arr[2] &&
+            comps_vec[2] == c_arr[4] && out_rem[0] == c_arr[1] && out_rem[1] == c_arr[3],
+            "Opt 46C/59D-3: Phase D component compaction preserves relative order and records removed comps");
     }
   }
 
@@ -430,6 +447,18 @@ static void test_wave2_opts_33_75_win64(void)
       void *motion_vtbl[4] = { NULL, NULL, NULL, NULL };
       uint8_t world[0x260], body[0x260], ms[0x30], tr[0x200], ent[0x260], sim[0x100], em[0x2c0];
       uint8_t threaded_flag = 0u;
+      const float lmat[16] = {
+        1.0f, 0.0f, 0.0f, 5.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f, -3.0f,
+        0.0f, 0.0f, 0.0f, 1.0f
+      };
+      const float imat[16] = {
+        1.0f, 0.0f, 0.0f, -5.0f,
+        0.0f, 1.0f, 0.0f,  0.0f,
+        0.0f, 0.0f, 1.0f,  3.0f,
+        0.0f, 0.0f, 0.0f,  1.0f
+      };
 
       memset(world, 0, sizeof(world));
       memset(body, 0, sizeof(body));
@@ -439,30 +468,34 @@ static void test_wave2_opts_33_75_win64(void)
       memset(sim, 0, sizeof(sim));
       memset(em, 0, sizeof(em));
 
-      *(float *)(world + 0x170u) = 0.016f; /* localTime */
-      *(float *)(world + 0x174u) = 0.033f; /* fixedTimeStep */
+      *(float *)(world + SJ_BT_WORLD_WIN_OFF_LOCAL_TIME) = 0.016f;
+      *(float *)(world + 0x174u) = 0.033f; /* SJ_WIN_BT_WORLD_OFF_FIXED_TIMESTEP */
       *(void **)ms = motion_vtbl;
-      *(void **)(ms + 0x10u) = tr;
-      *(void **)(body + 0x218u) = ms;      /* SJ_BT_BODY_WIN_OFF_MOTION_STATE */
-      *(float *)(body + 0x120u) = 1.0f;    /* hitFraction */
-      *(float *)(body + 0x080u) = 5.0f;    /* interp origin X */
-      *(float *)(body + 0x084u) = 0.0f;
-      *(float *)(body + 0x088u) = -3.0f;   /* interp origin Z */
+      *(void **)(ms + 0x08u) = tr; /* SJ_WIN_PHYS_MSTATE_OFF_TRANSFORM */
+      *(void **)(body + SJ_BT_BODY_WIN_OFF_MOTION_STATE) = ms;
+      *(float *)(body + SJ_BT_BODY_WIN_OFF_HIT_FRACTION) = 1.0f;
+      *(float *)(body + SJ_BT_BODY_WIN_OFF_INTERP_WORLD_TRANSFORM + 0x30u) = 5.0f;
+      *(float *)(body + SJ_BT_BODY_WIN_OFF_INTERP_WORLD_TRANSFORM + 0x34u) = 0.0f;
+      *(float *)(body + SJ_BT_BODY_WIN_OFF_INTERP_WORLD_TRANSFORM + 0x38u) = -3.0f;
 
-      *(void **)(tr + 0x18u) = ent;        /* owner_ent */
-      /* Identity local/world/inv matrices so translate_only succeeds */
-      *(float *)(tr + 0x28u) = 1.0f; *(float *)(tr + 0x3cu) = 1.0f; *(float *)(tr + 0x50u) = 1.0f; *(float *)(tr + 0x64u) = 1.0f;
-      *(float *)(tr + 0x58u) = 5.0f; *(float *)(tr + 0x5cu) = 0.0f; *(float *)(tr + 0x60u) = -3.0f;
-      *(float *)(tr + 0x70u) = 1.0f; *(float *)(tr + 0x74u) = 1.0f; *(float *)(tr + 0x78u) = 1.0f; /* scale */
-      *(float *)(tr + 0x7cu) = 5.0f; *(float *)(tr + 0x80u) = 0.0f; *(float *)(tr + 0x84u) = -3.0f; /* local pos */
-      *(float *)(tr + 0x90u) = 1.0f; *(float *)(tr + 0xa4u) = 1.0f; *(float *)(tr + 0xb8u) = 1.0f; *(float *)(tr + 0xccu) = 1.0f;
-      *(float *)(tr + 0xc0u) = 5.0f; *(float *)(tr + 0xc4u) = 0.0f; *(float *)(tr + 0xc8u) = -3.0f; /* world pos */
-      *(float *)(tr + 0xd0u) = 1.0f; *(float *)(tr + 0xe4u) = 1.0f; *(float *)(tr + 0xf8u) = 1.0f; *(float *)(tr + 0x10cu) = 1.0f;
-      *(float *)(tr + 0x100u) = -5.0f; *(float *)(tr + 0x104u) = 0.0f; *(float *)(tr + 0x108u) = 3.0f;
+      *(void **)(tr + SJ_TR_WIN_OFF_OWNER_ENT) = ent;
+      *(float *)(tr + SJ_TR_WIN_OFF_LOCAL_POS_X) = 5.0f;
+      *(float *)(tr + SJ_TR_WIN_OFF_LOCAL_POS_Y) = 0.0f;
+      *(float *)(tr + SJ_TR_WIN_OFF_LOCAL_POS_Z) = -3.0f;
+      *(float *)(tr + 0x50u) = 5.0f;  /* SJ_WIN_TR_OFF_WORLD_POS_X */
+      *(float *)(tr + 0x54u) = 0.0f;
+      *(float *)(tr + 0x58u) = -3.0f;
+      *(float *)(tr + SJ_TR_WIN_OFF_SCALE_X) = 1.0f;
+      *(float *)(tr + SJ_TR_WIN_OFF_SCALE_Y) = 1.0f;
+      *(float *)(tr + SJ_TR_WIN_OFF_SCALE_Z) = 1.0f;
+      memcpy(tr + SJ_TR_WIN_OFF_LOCAL_MAT,     lmat, 64);
+      memcpy(tr + SJ_TR_WIN_OFF_LOCAL_INV_MAT, imat, 64);
+      memcpy(tr + SJ_TR_WIN_OFF_WORLD_MAT,     lmat, 64);
+      memcpy(tr + SJ_TR_WIN_OFF_WORLD_INV_MAT, imat, 64);
 
-      *(void **)(ent + 0x68u)  = sim;
-      *(void **)(ent + 0x100u) = tr + 0x20u; /* SJ_ENT_WIN_OFF_POS_SOURCE_COMP == tr + 0x20 */
-      *(void **)(sim + 0x78u)  = em;
+      *(void **)(ent + SJ_ENT_WIN_OFF_SIM)             = sim;
+      *(void **)(ent + SJ_ENT_WIN_OFF_POS_SOURCE_COMP) = tr + 0x20u; /* SJ_WIN_TR_OFF_POS_PROVIDER_SUBOBJ */
+      *(void **)(sim + SJ_SIM_WIN_OFF_ENTITY_MGR)      = em;
 
       /* Stationary body -> 0 setpos / 0 em_upd / 0 fallback */
       g_w2_ssm_setpos_calls = g_w2_ssm_em_upd_calls = g_w2_ssm_fallback_calls = 0;
@@ -475,14 +508,14 @@ static void test_wave2_opts_33_75_win64(void)
             "Opt 59D-1: stationary rigid body skips Transform & SpatialHash sync completely");
 
       /* Moving body -> fast translate-only updates world pos & SpatialHash without fallback */
-      *(float *)(body + 0x1f0u) = 10.0f; /* SJ_BT_BODY_WIN_OFF_INTERP_LIN_VEL X (+0x1f0) */
+      *(float *)(body + SJ_BT_BODY_WIN_OFF_INTERP_LIN_VEL) = 10.0f;
       sj_srv_ut_call_bt_sync_single_motion(world, body, motion_vtbl, &threaded_flag,
                                            (void *)w2_mock_tr_setpos_inner,
                                            (void *)w2_mock_tr_set_listener,
                                            (void *)w2_mock_em_upd_pos,
                                            w2_mock_ssm_fallback);
       CHECK(g_w2_ssm_em_upd_calls == 1 && g_w2_ssm_setpos_calls == 0 &&
-            g_w2_ssm_fallback_calls == 0 && fabs(g_w2_ssm_last_pos[0] - 5.16f) < 1e-4f,
+            g_w2_ssm_fallback_calls == 0 && fabsf(g_w2_ssm_last_pos[0] - 5.16f) < 1e-4f,
             "Opt 59D-1: moving root rigid body runs inline translate-only Transform sync");
 
       /* Threaded physics flag != 0 -> clean fallback to stock syncSingleMotion */
@@ -628,14 +661,14 @@ static void test_wave2_opts_33_75_win64(void)
       CHECK(sj_srv_ut_bt_is_pool_active_for_profile() == 4,
             "Opt 42 Dual-Profile: Dedicated Server activates 4-thread Bullet pool");
 
-      /* Self-hosted client (is_client == 1, nm[0x309] == 1 -> is_server == 1) -> pool ON (4 threads) */
-      fake_nm[0x309u] = 1u;
+      /* Self-hosted client (is_client == 1, nm[SJ_WCLI_WIN_OFF_NETMGR_IS_SERVER] == 1) -> pool ON (4 threads) */
+      fake_nm[SJ_WCLI_WIN_OFF_NETMGR_IS_SERVER] = 1u;
       sj_srv_ut_set_client_profile_mock(1, &nm_slot, 4);
       CHECK(sj_srv_ut_bt_is_pool_active_for_profile() == 4,
             "Opt 42 Dual-Profile: Self-Hosted Win64 Client (is_server=1) activates 4-thread Bullet pool");
 
-      /* Pure remote client (is_client == 1, nm[0x309] == 0 -> is_server == 0) -> pool OFF (0 threads) */
-      fake_nm[0x309u] = 0u;
+      /* Pure remote client (is_client == 1, nm[SJ_WCLI_WIN_OFF_NETMGR_IS_SERVER] == 0) -> pool OFF (0 threads) */
+      fake_nm[SJ_WCLI_WIN_OFF_NETMGR_IS_SERVER] = 0u;
       sj_srv_ut_set_client_profile_mock(1, &nm_slot, 4);
       CHECK(sj_srv_ut_bt_is_pool_active_for_profile() == 0,
             "Opt 42 Dual-Profile: Pure Remote Win64 Client (is_server=0) keeps Bullet pool OFF");

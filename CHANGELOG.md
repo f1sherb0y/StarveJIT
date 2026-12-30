@@ -2,6 +2,19 @@
 
 All notable changes to **StarveJIT** will be documented in this file.
 
+## [1.3.0] - 2026-12-30
+
+- Added full support for **Don't Starve Together Build `770015` (64-bit)** across Windows Client, Self-Hosted worlds, Proton, Windows Dedicated Server, and Linux x86-64 Dedicated Server, while preserving single-binary multi-build compatibility with `768999`, `768736`, `768513`, and `765779` (including dual Authenticode signatures for Steam `322330` and standalone `343050` Windows Dedicated Server binaries).
+- Introduced the **Clang `preserve_none + musttail` CVM Interpreter (`vm/src/cvm/`)** with zero-overhead direct tail-call dispatch and per-PC polymorphic/monomorphic inline table caches (`TGETS`/`TSETS`/`TGETV`/`TSETV`/`TGETB`/`TSETB`).
+- Upgraded **Tier-1 Method JIT & Tier-1.5 Super-Stencils (`vm/src/mjit/`, `vm/src/cvm/stencils/`)** to a cross-ABI **Copy-and-Patch** stencil architecture across both Linux SysV x86-64 and Windows x64 (`RtlAddFunctionTable` SEH unwind parity), eliminating handwritten x64 assembly divergence while accelerating cold/warm Lua method compilation.
+- Ported all flagship Linux C++ engine optimizations (**Opts 33–75D**) onto a unified cross-platform kernel library (`dst/opt/common/sj_opt_*.h`) and brought full parity to the **Win64 Unified Dual-Profile Engine (`dst/opt/win64_engine/12_opts_33_75_port.inc`)** across Windows Client, Self-Hosted worlds, and Windows Dedicated Server:
+  - **Opt 42 Pure-Win32 Parallel Bullet Worker Pool (`STARVEJIT_DST_PHYSICS_THREADS`):** Zero-dependency `SRWLOCK` + `CONDITION_VARIABLE` worker pool (`kernel32.dll` only, zero `libwinpthread` DLLs) accelerating `predictUnconstrainedMotion`, `integrateTransforms`, `updateActivationState`, `btDbvt` SSE2 AABB checks, and LPT / 128-color constraint batching on Dedicated Servers and Self-Hosted Clients (automatically idle on pure remote clients).
+  - **Opt 66A 5-Class Aligned Bullet Slab Allocator:** `{64, 80, 128, 256, 672B}` 16B/32B/64B-aligned thread-safe slabs covering `btRigidBody` (`664B`) and `btCapsuleShape` (`72B`).
+  - **EMPU v6 (`Opts 46B/46C/68A/69C`) & `FindEntities v6` (`Opts 44/60A–B/61C–D/68B/73B`):** 4,096-slot self-verifying entity active-component bitmask cache, `cTransform::Update` no-op interpolation skip, `cTagSet::HasTag` SSE2 detour, inline `add_merged_u32`/`try_remove_u32`, 2,048-slot `AddTag` & `HashedString` intern caches, 16-slot mutation-exact Lua tag-table query cache, top-K distance selection, and two-circle `CheckSleepers` spatial culling.
+  - **Opts 54A/59D-1/62A/65B/71B/74B:** 256-slot UAF-safe metatable `__index` prover cache for `OnPhysicsWake` read-only skip, 64-slot `btCompoundShape` inertia memoization cache, `btDiscreteDynamicsWorld::synchronizeSingleMotionState` translate-only detour, and hoisted `ServerSleepPred` evaluation.
+- Unified all 19 C++ engine class layouts onto disassembler-verified `dst/opt/sj_dst_abi.h` + `meta.inc` typed offset macros (`SJ_<CLASS>_OFF_*`, zero raw magic-hex struct offsets), compacted per-build `bindings.json` schemas (`-76,845 LOC` deduplication), and added fail-closed `bullet.phys_motion_vtbl` RVA verification across all 5 builds.
+- After updating, quit DST, stop any local dedicated servers, and rerun the installer to replace `dbghelp.dll` / `libstarvejit_dst.so`.
+
 ## [1.2.13] - 2026-12-27
 
 - Fixed the *Functional Medal / 能力勋章* (`workshop-1909182187`) + *Action Preview / RB3动作预览* (`workshop-3479690934`) box-select planting crash (`STARVEJIT-A8`: Tier-1 MJIT `BC_CAT` now OSR-exits to the interpreter before `lj_meta_cat` mutates coroutine stack slots across yields).
