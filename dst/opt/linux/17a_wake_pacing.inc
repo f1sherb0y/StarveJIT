@@ -1751,10 +1751,18 @@ static int install_opt_rm3_serialize_fast(void)
       0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x48,0x89,0xf5
     };
     static const uint8_t endbr64_4[4] = { 0xf3,0x0f,0x1e,0xfa };
-    static const uint8_t p_bsw1[5] = { 0xe8,0x49,0x15,0xfe,0xff };
-    static const uint8_t p_bsw2[5] = { 0xe8,0xbf,0x14,0xfe,0xff };
-    static const uint8_t p_bsw3[5] = { 0xe8,0x6a,0x14,0xfe,0xff };
-    static const uint8_t p_bsw4[5] = { 0xe8,0xfb,0x13,0xfe,0xff };
+    static const uint8_t p_bsw1[5] = {
+      0xe8, SJ_REL32_BYTES(DST_OFF_BS_WRITE_BS_FN, DST_OFF_RM3_SSIC_BSWRITE_1 + 5UL)
+    };
+    static const uint8_t p_bsw2[5] = {
+      0xe8, SJ_REL32_BYTES(DST_OFF_BS_WRITE_BS_FN, DST_OFF_RM3_SSIC_BSWRITE_2 + 5UL)
+    };
+    static const uint8_t p_bsw3[5] = {
+      0xe8, SJ_REL32_BYTES(DST_OFF_BS_WRITE_BS_FN, DST_OFF_RM3_SSIC_BSWRITE_3 + 5UL)
+    };
+    static const uint8_t p_bsw4[5] = {
+      0xe8, SJ_REL32_BYTES(DST_OFF_BS_WRITE_BS_FN, DST_OFF_RM3_SSIC_BSWRITE_4 + 5UL)
+    };
     void *o_tags = NULL;
     if (opt_verify_bytes(DST_OFF_BS_ADD_BITS_REALLOC_FN, endbr64_4, 4, "bs_realloc_r28") &&
         opt_install_callorig(DST_OFF_ENT_SERIALIZE_TAGS_FN, p_ser_tags, 8,

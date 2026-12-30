@@ -30,7 +30,13 @@ from .schema import (
     load_build,
     verify_triple_identities,
 )
-from .solver import ResolutionRecord, RoleSolver, derive_linux_structural_rvas, normalize_code_span
+from .solver import (
+    ResolutionRecord,
+    RoleSolver,
+    derive_linux_structural_rvas,
+    derive_win64_phys_motion_vtbl,
+    normalize_code_span,
+)
 from .verify_all import NON_RVA_LINUX_MACROS, run_full_build_verification
 
 
@@ -332,6 +338,13 @@ def port_dst_build(
                 for fk, fv in list(v.items()):
                     rec = track_resolve(role, hex_int(fv), f"engine.{k}.{fk}")
                     v[fk] = _fmt_same(fv, rec.new_rva)
+        if "bullet" in wp and "phys_threaded_flag" in wp["bullet"] and "phys_motion_vtbl" in wp["bullet"]:
+            derived_mvt = derive_win64_phys_motion_vtbl(rimg, hex_int(wp["bullet"]["phys_threaded_flag"]))
+            if derived_mvt is not None:
+                wp["bullet"]["phys_motion_vtbl"] = _fmt_same(wp["bullet"]["phys_motion_vtbl"], derived_mvt)
+                unresolved = [
+                    u for u in unresolved if not (u["role"] == role and u["symbol"] == "engine.bullet.phys_motion_vtbl")
+                ]
 
     luna_diffs_all: List[Dict] = []
     for role in BUILD_ROLES:

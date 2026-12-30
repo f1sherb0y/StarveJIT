@@ -14,7 +14,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 # Git / Source Reading Helper (strictly read-only, expands local .inc slices)
 # ---------------------------------------------------------------------------
 _LOCAL_INC_RE = re.compile(
-    r'^\s*#\s*include\s+"([^"]+\.inc)"\s*(?:/\*.*?\*/\s*|//[^\n]*)?$'
+    r'^\s*#\s*include\s+"([^"]+\.inc|(?:[^"]*/)?sj_opt_[^"]+\.h)"\s*(?:/\*.*?\*/\s*|//[^\n]*)?$'
 )
 
 
@@ -36,10 +36,16 @@ def read_repo_file(
     git_rev: Optional[str],
     _seen: Optional[Set[str]] = None,
     overrides: Optional[Dict[str, str]] = None,
+    _once_headers: Optional[Set[str]] = None,
 ) -> str:
     norm_rel = posixpath.normpath(rel_path.replace("\\", "/"))
     if overrides:
         norm_rel = overrides.get(norm_rel, norm_rel)
+    once_headers = set() if _once_headers is None else _once_headers
+    if norm_rel.endswith(".h"):
+        if norm_rel in once_headers:
+            return ""
+        once_headers.add(norm_rel)
     seen = set() if _seen is None else _seen
     if norm_rel in seen:
         raise ValueError(f"Circular .inc include detected: {norm_rel}")
@@ -51,7 +57,7 @@ def read_repo_file(
         m = _LOCAL_INC_RE.match(line.rstrip("\r\n"))
         if m:
             inc_rel = posixpath.normpath(posixpath.join(base_dir, m.group(1)))
-            child = read_repo_file(repo, inc_rel, git_rev, next_seen, overrides)
+            child = read_repo_file(repo, inc_rel, git_rev, next_seen, overrides, once_headers)
             out.append(child)
             if child and not child.endswith("\n"):
                 out.append("\n")
@@ -168,17 +174,19 @@ def parse_c_functions(src: str) -> Dict[str, CFuncDef]:
     i = 0
     n = len(lines)
     start_re = re.compile(
-        r"^(?:__attribute__\s*\(\(.*?\)\)\s*)*"
-        r"(?:static|SJ_SRV_API|SJ_OPT_API|inline|const|unsigned|signed|struct|void|int|double|float|char|uint\d+_t|int\d+_t|uintptr_t|size_t)\b"
+        r"^(?:(?:__attribute__\s*\(\(.*?\)\)|SJ_OPT_NO_SSE|SJ_OPT_HOT|SJ_OPT_COLD)\s*)*"
+        r"(?:static|SJ_SRV_API|SJ_OPT_API|SJ_OPT_UNUSED_INLINE|SJ_OPT_FORCE_INLINE|SJ_OPT_NOINLINE|inline|const|unsigned|signed|struct|void|int|double|float|char|uint\d+_t|int\d+_t|uintptr_t|size_t)\b"
     )
     while i < n:
         line = lines[i]
         if not line or line[0].isspace() or line.startswith("#") or not start_re.match(line):
             i += 1
             continue
-        # Check for preceding __attribute__ lines
+        # Check for preceding __attribute__ / SJ_OPT_NO_SSE lines
         attr_start = i
-        if attr_start > 0 and "__attribute__" in raw_lines[attr_start - 1]:
+        if attr_start > 0 and (
+            "__attribute__" in raw_lines[attr_start - 1] or "SJ_OPT_NO_SSE" in raw_lines[attr_start - 1]
+        ):
             attr_start -= 1
         # Accumulate signature lines until '{' or ';'
         j = i
@@ -257,7 +265,7 @@ def parse_c_functions(src: str) -> Dict[str, CFuncDef]:
                 break
             k += 1
         raw_hdr = "\n".join(raw_lines[attr_start : j + 1])
-        has_no_sse = "no-sse" in raw_hdr
+        has_no_sse = "no-sse" in raw_hdr or "SJ_OPT_NO_SSE" in raw_hdr
         funcs[fname] = CFuncDef(
             name=fname,
             start_line=i + 1,

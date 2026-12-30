@@ -10,7 +10,7 @@ https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md
 [中文说明]
 等 Steam 下载完成并退出游戏。在 Steam 库目录打开 steamapps/workshop/content/322330/3853257361，直接运行对应脚本。
 
-本模组包含适用于《饥荒联机版》（Build 768999 / 768736 / 768513 / 765779，64位）的原生加速文件：
+本模组包含适用于《饥荒联机版》（Build 770015 / 768999 / 768736 / 768513 / 765779，64位）的原生加速文件：
 
 1. Windows 客户端 / 自建房 / 专用服：
    - 安装：双击运行 install_windows.bat（专服目录可直接拖到 install_windows.bat 上）
@@ -34,7 +34,7 @@ https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md
 After Steam finishes downloading, quit DST and run the script below from steamapps/workshop/content/322330/3853257361 in your Steam library.
 
 This mod bundles StarveJIT native binaries for Don't Starve Together
-(Build 768999 / 768736 / 768513 / 765779, 64-bit):
+(Build 770015 / 768999 / 768736 / 768513 / 765779, 64-bit):
 
 1. Windows Client / Self-Hosted / Dedicated Server:
    - Install:   Double-click install_windows.bat (or drag a Dedicated Server folder onto install_windows.bat)

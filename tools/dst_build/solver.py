@@ -715,3 +715,52 @@ def derive_linux_structural_rvas(
                     break
 
     return overrides, ui_on_added
+
+
+_WIN64_MOTION_GET_WT_SIG = bytes.fromhex(
+    "0f284110660f7f020f284920660f7f4a100f284130660f7f42200f284940660f7f4a30c3"
+)
+
+
+def derive_win64_phys_motion_vtbl(pe_img: PE64Image, threaded_flag_rva: int) -> Optional[int]:
+    """
+    Structurally locate the 3-slot `cPhysicsComponent` btMotionState `.rdata` vtable
+    (`[dtor, getWorldTransform, setWorldTransform]`), anchored by its 36B SSE2
+    `getWorldTransform` body and `setWorldTransform`'s RIP-relative check of
+    `bullet.phys_threaded_flag`.
+    """
+    if ".text" not in pe_img.sec_map or ".rdata" not in pe_img.sec_map or not threaded_flag_rva:
+        return None
+    va_t, _, off_t, sz_t = pe_img.sec_map[".text"]
+    va_r, _, off_r, sz_r = pe_img.sec_map[".rdata"]
+    text = pe_img.data[off_t : off_t + sz_t]
+    rdata = pe_img.data[off_r : off_r + sz_r]
+
+    slot1_vas: Set[int] = set()
+    pos = 0
+    while True:
+        idx = text.find(_WIN64_MOTION_GET_WT_SIG, pos)
+        if idx < 0:
+            break
+        slot1_vas.add(pe_img.img_base + va_t + idx)
+        pos = idx + 1
+    if not slot1_vas:
+        return None
+
+    cands: List[int] = []
+    for off in range(0, len(rdata) - 23, 8):
+        s0, s1, s2 = struct.unpack_from("<3Q", rdata, off)
+        if s1 not in slot1_vas:
+            continue
+        r0, r2 = s0 - pe_img.img_base, s2 - pe_img.img_base
+        if pe_img.sec_of_rva(r0) != ".text" or pe_img.sec_of_rva(r2) != ".text":
+            continue
+        b2 = pe_img.read_rva(r2, 64) or b""
+        for i in range(len(b2) - 7):
+            if b2[i] == 0x80 and b2[i + 1] == 0x3D and b2[i + 6] == 0x00:
+                disp = struct.unpack_from("<i", b2, i + 2)[0]
+                if r2 + i + 7 + disp == threaded_flag_rva:
+                    cands.append(va_r + off)
+                    break
+    return cands[0] if len(cands) == 1 else None
+

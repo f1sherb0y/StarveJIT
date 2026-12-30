@@ -1,0 +1,150 @@
+{
+  "build": "770015",
+  "roles": {
+    "linux_server": {
+      "binary_name": "dontstarve_dedicated_server_nullrenderer_x64",
+      "size_bytes": 5470496,
+      "sha256": "4031199a5a29d2e8cfaa6ccae6a259f0606617c3c49444c34053d7d2c5d97c92",
+      "gnu_build_id": "6896e82d8d9d4a1875adc8c4c6038ffd4363c002",
+      "rodata_rva": "0x442000",
+      "rodata_size": "0x0d7718",
+      "comp_vtable_anchors": {"0x70": "0x06f700", "0x78": "0x06f710", "0x80": "0x06f720", "0x88": "0x06f740"},
+      "expected_comp_vtables": 43,
+      "expected_sleep_vtables": 3
+    },
+    "windows_server": {
+      "binary_name": "dontstarve_dedicated_server_nullrenderer_x64.exe",
+      "size_bytes": 6591824,
+      "sha256": "f911a973116edae25f685e6ff3af89ca4d55c9d2a5ce39136ca3c43afc87d42c",
+      "timestamp": "0x6b32a91b",
+      "size_of_image": "0x006de000",
+      "entry_point": "0x4415ec",
+      "rdata_rva": "0x44e000",
+      "rdata_size": "0x0ce397",
+      "expected_comp_vtables": 45,
+      "expected_sleep_vtables": 3,
+      "alt_sha256": ["98b33b95766436fe3af69a6baa7aa5b19d98b7674fdbb258e15ff78af4a4379c"]
+    },
+    "windows_client": {
+      "binary_name": "dontstarve_steam_x64.exe", "size_bytes": 7241040,
+      "sha256": "64a48c36e21345d6b9fec7cef93201ebd73fd42d9bb90d0ffb1bdc60ad48e09b", "timestamp": "0x6b32a91b",
+      "size_of_image": "0x0077e000", "entry_point": "0x4b4a2c", "rdata_rva": "0x4c2000", "rdata_size": "0x0f1b3f",
+      "expected_comp_vtables": 62, "expected_sleep_vtables": 3
+    }
+  },
+  "scripts_bundles": {
+    "scripts_zip_sha256": [
+      "2b9cdf8f0cff3840aaa2333bbb57dde422c588b8b55c69d5f5bfee84af782d7d",
+      "c15d4a12654899373413a77ff0391d72444bffe8ff0ec6aa5733bf691f533fe8"
+    ]
+  },
+  "contracts": {
+    "anim_find_has_log_flag": true, "linux_register_netvar_returns_bool": true,
+    "transform_wrappers_validate_proxy": true, "phys_setshape_checks_related_list": true,
+    "linux_phys_setshape_dup_len": 46, "win64_phys_setshape_dup_len": 46, "em_deferred_pos_sleep": true,
+    "addcomp_reuses_existing_proxy": true
+  },
+  "layouts": {
+    "cPhysicsComponent": {
+      "linux_x64": {
+        "owner_ent": "0x18", "waker": "0x58", "related_begin": "0x28", "related_end": "0x30", "transform": "0x60",
+        "radius": "0x68", "mass": "0x6c", "height": "0x70", "damping": "0x74", "world": "0x78", "friction": "0x88",
+        "motor_x": "0x8c", "motor_y": "0x90", "motor_z": "0x94", "saved_motor_x": "0x98", "saved_motor_y": "0x9c",
+        "saved_motor_z": "0xa0", "body": "0xb0", "shape": "0xc0", "sec_world_obj": "0xc8", "motion_state": "0xd0",
+        "restitution": "0xd8", "active": "0xdc", "keep_on_sleep": "0xdd", "wake_cnt": "0xde", "cmask": "0xe4",
+        "local_cmask": "0xe6", "cgroup": "0xe8", "prior_rep_flags": "0xea", "dirty_rep_flags": "0xec"
+      },
+      "win64_msvc": {
+        "owner_ent": "0x18", "waker": "0x60", "related_begin": "0x30", "related_end": "0x38", "transform": "0x68",
+        "radius": "0x70", "mass": "0x74", "height": "0x78", "damping": "0x7c", "world": "0x80", "friction": "0x90",
+        "motor_x": "0x94", "motor_y": "0x98", "motor_z": "0x9c", "saved_motor_x": "0xa0", "saved_motor_y": "0xa4",
+        "saved_motor_z": "0xa8", "body": "0xb8", "shape": "0xc8", "sec_world_obj": "0xd0", "motion_state": "0xd8",
+        "restitution": "0xe0", "active": "0xe4", "keep_on_sleep": "0xe5", "wake_cnt": "0xe6", "cmask": "0xec",
+        "local_cmask": "0xee", "cgroup": "0xf0", "prior_rep_flags": "0xf2", "dirty_rep_flags": "0xf4"
+      }
+    },
+    "cAnimStateComponent": {
+      "linux_x64": {
+        "owner_ent": "0x018", "time": "0x028", "dt_multiplier": "0x02c", "cur_anim_hash": "0x030", "bank_hash": "0x040",
+        "build_hash": "0x050", "skin_build_hash": "0x060", "play_mode": "0x090", "ray_test_on_bb": "0x098",
+        "paused": "0x099", "prior_rep_flags": "0x09c", "dirty_rep_flags": "0x0a0", "rep_time": "0x0a4",
+        "add_colour": "0x0ac", "mult_colour": "0x0b0", "hue": "0x0b4", "saturation": "0x0b6", "brightness": "0x0b8",
+        "override_flags": "0x0e0", "drawable": "0x0f0", "facing": "0x110", "animate_while_paused": "0x128",
+        "hidden_begin": "0x170", "hidden_end": "0x178", "hidden_cap": "0x180", "sort_order": "0x1ba"
+      },
+      "win64_msvc": {
+        "owner_ent": "0x018", "time": "0x028", "dt_multiplier": "0x02c", "cur_anim_hash": "0x030", "bank_hash": "0x040",
+        "build_hash": "0x050", "skin_build_hash": "0x060", "play_mode": "0x090", "ray_test_on_bb": "0x098",
+        "paused": "0x099", "prior_rep_flags": "0x09c", "dirty_rep_flags": "0x0a0", "rep_time": "0x0a4",
+        "add_colour": "0x0ac", "mult_colour": "0x0b0", "hue": "0x0b4", "saturation": "0x0b6", "brightness": "0x0b8",
+        "override_flags": "0x0e0", "drawable": "0x0f0", "facing": "0x118", "animate_while_paused": "0x130",
+        "hidden_begin": "0x180", "hidden_end": "0x188", "hidden_cap": "0x190", "sort_order": "0x1b2"
+      }
+    },
+    "cDrawableAnim": {
+      "linux_x64": "@common",
+      "win64_msvc": {
+        "inherit_sort": "0x00a", "layer": "0x04c", "cur_anim_def": "0x0d0", "ui": "0x164", "time": "0x154"
+      }
+    },
+    "cEntityManager": {
+      "linux_x64": {
+        "next_guid": "0x008", "next_local_guid": "0x00c", "sim": "0x010", "wall_update_lists_begin": "0x030",
+        "wall_update_lists_end": "0x038", "update_lists_begin": "0x048", "update_lists_end": "0x050",
+        "post_update_lists_begin": "0x078", "post_update_lists_end": "0x080", "ents_begin": "0x0a8",
+        "ents_end": "0x0b0", "new_ents_begin": "0x0d8", "new_ents_end": "0x0e0", "awake_ents_begin": "0x0f8",
+        "awake_ents_end": "0x100", "complist_begin": "0x128", "complist_end": "0x130", "factory_mutex": "0x148",
+        "factories_begin": "0x178", "factories_end": "0x180", "ent_chunks": "0x198", "ent_chunk_cnt": "0x1a8",
+        "spatial_hash": "0x1c8", "awake_spatial_hash": "0x1d0", "sleep_on": "0x238", "sleep_dirty": "0x239"
+      },
+      "win64_msvc": {
+        "next_guid": "0x008", "next_local_guid": "0x00c", "sim": "0x010", "update_lists_begin": "0x040",
+        "update_lists_end": "0x048", "wall_update_lists_begin": "0x060", "wall_update_lists_end": "0x068",
+        "post_update_lists_begin": "0x0a0", "post_update_lists_end": "0x0a8", "ents_begin": "0x0e0",
+        "ents_end": "0x0e8", "new_ents_begin": "0x120", "new_ents_end": "0x128", "spatial_hash": "0x228",
+        "sleep_on": "0x288", "sleep_dirty": "0x289"
+      }
+    },
+    "cEntity": "@common",
+    "cTransformComponent": "@common",
+    "cNetworkComponent": "@common",
+    "cNetVar": "@common",
+    "cSoundEmitterComponent": "@common",
+    "cLightComponent": "@common",
+    "cFollowerComponent": "@common",
+    "cMiniMapEntityComponent": "@common",
+    "cUITransformComponent": {
+      "linux_x64": {
+        "owner_ent": "0x018", "h_anchor": "0x060", "v_anchor": "0x064", "scale_mode": "0x068", "local_pos_x": "0x06c",
+        "local_pos_y": "0x070", "local_pos_z": "0x074", "scale_x": "0x084", "scale_y": "0x088", "scale_z": "0x08c",
+        "rotation": "0x090", "facing": "0x094", "max_prop_upscale": "0x198", "scissor_ptr": "0x1a0",
+        "dirty_flags": "0x1b0"
+      },
+      "win64_msvc": {
+        "owner_ent": "0x018", "h_anchor": "0x048", "v_anchor": "0x04c", "scale_mode": "0x050", "local_pos_x": "0x054",
+        "local_pos_y": "0x058", "local_pos_z": "0x05c", "scale_x": "0x06c", "scale_y": "0x070", "scale_z": "0x074",
+        "rotation": "0x078", "facing": "0x07c", "max_prop_upscale": "0x180", "scissor_ptr": "0x188",
+        "dirty_flags": "0x198"
+      }
+    },
+    "SpatialHash": "@common",
+    "cSimulation": "@common",
+    "btRigidBody": "@common",
+    "btDiscreteDynamicsWorld": "@common",
+    "btBroadphaseProxy": "@common",
+    "cWin64Client": "@common"
+  },
+  "check_c_allowlist": [
+    {
+      "role": "linux_server",
+      "wrapper_fn": "sj_dir_ent_add_comp_r28_common",
+      "rva_name": "DST_OFF_ENT_ATTACH_COMP",
+      "allowed_vcall_targets": ["0x1504e0"],
+      "reason": "Benign component-vtable over-approximation: [vcall+0x90]->0x1504e0 is cUITransform::OnAddedToEntity (TypeID 0x1504e0), unreachable because g_addcomp_slots[] only allocates verified non-UI component types.",
+      "receiver_exclusion_proof": {
+        "excluded_class": "cUITransform", "excluded_type_id": "0xd74dae38", "vtable_get_type_id_slot": "0x38",
+        "vtable_on_added_slot": "0x90"
+      }
+    }
+  ]
+}

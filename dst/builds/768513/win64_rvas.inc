@@ -111,7 +111,7 @@ static const SjWin64EngineRvas g_sj_win64_rvas_srv_active = {
     0x4bec10UL, /* dbvt_bp_vtbl */
     0x37a7f0UL, /* sync_motion_states */
     0x37a760UL, /* sync_single_motion */
-    0x459248UL, /* phys_motion_vtbl */
+    0x4591a8UL, /* phys_motion_vtbl */
     0x5691a2UL, /* phys_threaded_flag */
     0x0938a0UL, /* tr_setpos_inner */
     0x0329d0UL, /* tr_set_listener */
@@ -491,7 +491,7 @@ static const SjWin64EngineRvas g_sj_win64_rvas_cli_active = {
     0x54c030UL, /* dbvt_bp_vtbl */
     0x3e1c40UL, /* sync_motion_states */
     0x3e1bb0UL, /* sync_single_motion */
-    0x4d0c78UL, /* phys_motion_vtbl */
+    0x4d0b18UL, /* phys_motion_vtbl */
     0x600862UL, /* phys_threaded_flag */
     0x0a0b30UL, /* tr_setpos_inner */
     0x0397a0UL, /* tr_set_listener */

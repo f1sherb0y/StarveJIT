@@ -1002,7 +1002,7 @@
         "dbvt_clean_end": "0x399107", "phys_set_cmask_cpp": "0x09f1d0", "phys_set_collides_cpp": "0x09f250",
         "phys_set_cgroup_cpp": "0x09f2c0", "phys_add_to_world": "0x09ec40", "phys_rem_from_world": "0x09ecc0",
         "phys_update_active": "0x09f340", "dbvt_bp_vtbl": "0x4c1ca0", "sync_motion_states": "0x37d550",
-        "sync_single_motion": "0x37d4c0", "phys_motion_vtbl": "0x45c2b8", "phys_threaded_flag": "0x56d1a2",
+        "sync_single_motion": "0x37d4c0", "phys_motion_vtbl": "0x45c218", "phys_threaded_flag": "0x56d1a2",
         "tr_setpos_inner": "0x0979d0", "tr_set_listener": "0x033c70"
       },
       "nv": {
@@ -1128,7 +1128,7 @@
         "dbvt_clean_end": "0x400c97", "phys_set_cmask_cpp": "0x0a8db0", "phys_set_collides_cpp": "0x0a8e70",
         "phys_set_cgroup_cpp": "0x0a8ee0", "phys_add_to_world": "0x0a87e0", "phys_rem_from_world": "0x0a8860",
         "phys_update_active": "0x0a8fa0", "dbvt_bp_vtbl": "0x54f090", "sync_motion_states": "0x3e51a0",
-        "sync_single_motion": "0x3e5110", "phys_motion_vtbl": "0x4d3d08", "phys_threaded_flag": "0x604862",
+        "sync_single_motion": "0x3e5110", "phys_motion_vtbl": "0x4d3ba8", "phys_threaded_flag": "0x604862",
         "tr_setpos_inner": "0x0a1330", "tr_set_listener": "0x038310"
       },
       "nv": {

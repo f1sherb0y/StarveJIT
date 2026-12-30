@@ -898,6 +898,36 @@ def main():
         if pe.read_u64(sc["bullet.aligned_free_ptr"]) != pe.img_base + sc["bullet.aligned_free_def"]:
             fail(f"{nm} aligned_free_ptr does not point to aligned_free_def")
 
+        # 3-slot cPhysicsComponent btMotionState vtable (phys_motion_vtbl)
+        mvt = sc["bullet.phys_motion_vtbl"]
+        if pe.sec_of_rva(mvt) != ".rdata":
+            fail(f"{nm} bullet.phys_motion_vtbl 0x{mvt:x} not in .rdata")
+        else:
+            ms_slots = [pe.read_u64(mvt + si * 8) for si in range(3)]
+            if any(not fn_va or pe.sec_of_rva(fn_va - pe.img_base) != ".text" for fn_va in ms_slots):
+                fail(f"{nm} bullet.phys_motion_vtbl 0x{mvt:x} slots {[hex(x or 0) for x in ms_slots]} not all in .text")
+            else:
+                get_wt_sig = bytes.fromhex(
+                    "0f284110660f7f020f284920660f7f4a100f284130660f7f42200f284940660f7f4a30c3"
+                )
+                s1_rva = ms_slots[1] - pe.img_base
+                s2_rva = ms_slots[2] - pe.img_base
+                if pe.read_rva(s1_rva, len(get_wt_sig)) != get_wt_sig:
+                    fail(f"{nm} bullet.phys_motion_vtbl[1] (0x{s1_rva:x}) getWorldTransform signature mismatch")
+                else:
+                    b2 = pe.read_rva(s2_rva, 64) or b""
+                    tf_rva = sc["bullet.phys_threaded_flag"]
+                    if not any(
+                        b2[i] == 0x80
+                        and b2[i + 1] == 0x3D
+                        and b2[i + 6] == 0x00
+                        and s2_rva + i + 7 + struct.unpack_from("<i", b2, i + 2)[0] == tf_rva
+                        for i in range(max(0, len(b2) - 7))
+                    ):
+                        fail(f"{nm} bullet.phys_motion_vtbl[2] (0x{s2_rva:x}) does not check bullet.phys_threaded_flag (0x{tf_rva:x})")
+                    else:
+                        vt_checks += 1
+
         # Empty debug string & IAT clock
         if pe.read_cstr(pe.read_u64(sc["direct.g_empty_debug_str"])) != "":
             fail(f"{nm} g_empty_debug_str does not point to empty string")
