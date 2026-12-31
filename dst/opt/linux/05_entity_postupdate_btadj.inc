@@ -1084,26 +1084,48 @@ static void sj_bt_rem_proxy_hook(void *cache, void *proxy, void *disp)
 
 static void sj_bt_clean_proxy_hook(void *cache, void *proxy, void *disp)
 {
-  if (__builtin_expect(g_bt_any_tombstones != 0, 0))
-    sj_bt_flush_all_tombstones();
+  int slot = -1;
+  int32_t sz;
+  SjBtAdjIndex *adj;
 
-  int32_t sz = SJ_ABI_RD(int32_t, cache, SJ_LA_BT_PC_OFF_COUNT);
-  if (sz <= 0) return;
+  if (!proxy)
+    return;
+  sz = SJ_ABI_RD(int32_t, cache, SJ_LA_BT_PC_OFF_COUNT);
+  if (sz <= 0)
+    return;
 
-  SjBtAdjIndex *adj = sj_bt_get_adj(cache, 1);
+  adj = sj_bt_get_adj_slot(cache, 1, &slot);
   if (!adj) {
+    if (__builtin_expect(g_bt_any_tombstones != 0, 0))
+      sj_bt_flush_all_tombstones();
     g_orig_bt_clean_proxy(cache, proxy, disp);
     return;
   }
-  if (adj->tracked_count != sz)
-    sj_bt_adj_rebuild(adj, cache);
+  if (adj->tracked_count != sz) {
+    if (slot >= 0 && g_bt_adj_tombstones[slot] > 0)
+      sj_bt_flush_slot_tombstones(slot);
+    sz = SJ_ABI_RD(int32_t, cache, SJ_LA_BT_PC_OFF_COUNT);
+    if (sz <= 0)
+      return;
+    if (adj->tracked_count != sz)
+      sj_bt_adj_rebuild(adj, cache);
+  }
 
+  /* NOTE: Do NOT flush pending bulk tombstones here when adj->tracked_count == sz!
+     btCollisionWorld::removeCollisionObject calls cleanProxyFromPairs(proxy)
+     immediately before destroyProxy(proxy) -> removeOverlappingPairsContainingProxy(proxy)
+     on every body in a ProcessDeletedEntities batch. Flushing here would force K
+     full O(P) compactions/rehashes/rebuilds instead of 1! Tombstoned pairs already
+     have pProxy0 == NULL, pProxy1 == NULL, algorithm == NULL, while adj->links[idx]
+     retains ln->p0/next0/next1 intact across tombstoned slots. */
   bt_clean_pair_fn clean_fn = (bt_clean_pair_fn)(g_opt_pie + DST_OFF_BT_CLEAN_PAIR);
   BtBroadphasePair *pairs = (*SJ_ABI_PTR(BtBroadphasePair *, cache, SJ_LA_BT_PC_OFF_DATA));
   int32_t idx = sj_bt_adj_head(adj, proxy);
   while (idx != -1) {
     int32_t next = sj_bt_adj_next(adj, idx, proxy);
-    clean_fn(cache, &pairs[idx], disp);
+    BtBroadphasePair *pr = &pairs[idx];
+    if ((pr->pProxy0 == proxy || pr->pProxy1 == proxy) && pr->algorithm != NULL)
+      clean_fn(cache, pr, disp);
     idx = next;
   }
 }

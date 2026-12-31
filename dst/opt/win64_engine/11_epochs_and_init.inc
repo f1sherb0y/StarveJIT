@@ -1760,6 +1760,74 @@ SJ_SRV_API int sj_srv_ut_bt_bulk_tombstone_test(void)
     }
   }
 
+  /* 3. Regression test for btCollisionWorld::removeCollisionObject batch pattern:
+        cleanProxyFromPairs(p0) -> removeOverlappingPairsContainingProxy(p0) ->
+        cleanProxyFromPairs(p1) -> removeOverlappingPairsContainingProxy(p1)
+        inside FlushPendingEntities (g_srv_in_em_flush > 0), including a shared
+        pair (p0, p1). cleanProxyFromPairs(p1) MUST NOT prematurely flush p0's
+        deferred tombstones mid-batch! */
+  pairs[0].p0 = proxies[0];
+  pairs[0].p1 = proxies[1];
+  pairs[0].algorithm = (void *)(uintptr_t)0x2000;
+  for (i = 1; i < 140; i++) {
+    void *pa = (i < 75) ? (void *)proxies[0] : (void *)proxies[1];
+    void *pb = (void *)proxies[i + 1];
+    int32_t id_a = SJ_ABI_RD(int32_t, pa, SJ_WIN_BT_PROXY_OFF_UID);
+    int32_t id_b = SJ_ABI_RD(int32_t, pb, SJ_WIN_BT_PROXY_OFF_UID);
+    pairs[i].p0 = (id_a <= id_b) ? pa : pb;
+    pairs[i].p1 = (id_a <= id_b) ? pb : pa;
+    pairs[i].algorithm = (void *)(uintptr_t)(0x2000 + i);
+  }
+  hc->m_size = 140;
+  (void)sj_common_bt_paircache_compact_and_rehash(pc);
+  (void)sj_srv_bt_rebuild_sidecar(&sc->adj, hc);
+
+  fake_g_overlap = 140;
+  g_srv_ut_mock_clean_pair_calls = 0;
+  g_srv_in_em_flush = 1;
+
+  sj_srv_bt_clean_proxy_hook(pc, proxies[0], NULL);
+  sj_srv_bt_rm_contain_hook(pc, proxies[0], NULL);
+  /* 75 pairs tombstoned and deferred (m_size stays 140 until flush exit)! */
+  if (g_srv_ut_mock_clean_pair_calls != 75 ||
+      sc->tombstone_cnt != 75 ||
+      hc->m_size != 140 ||
+      fake_g_overlap != 65) {
+    g_srv_in_em_flush = 0;
+    ok = 0;
+    goto cleanup;
+  }
+
+  /* cleanProxyFromPairs(proxies[1]) MUST NOT flush sc->tombstone_cnt! */
+  sj_srv_bt_clean_proxy_hook(pc, proxies[1], NULL);
+  if (sc->tombstone_cnt != 75 ||
+      hc->m_size != 140 ||
+      g_srv_ut_mock_clean_pair_calls != 140) {
+    g_srv_in_em_flush = 0;
+    ok = 0;
+    goto cleanup;
+  }
+
+  sj_srv_bt_rm_contain_hook(pc, proxies[1], NULL);
+  if (sc->tombstone_cnt != 140 ||
+      hc->m_size != 140 ||
+      fake_g_overlap != 0 ||
+      g_srv_ut_mock_clean_pair_calls != 140) {
+    g_srv_in_em_flush = 0;
+    ok = 0;
+    goto cleanup;
+  }
+
+  g_srv_in_em_flush = 0;
+  sj_srv_bt_flush_all_tombstones();
+  if (sc->tombstone_cnt != 0 ||
+      g_srv_bt_any_tombstones != 0 ||
+      hc->m_size != 0 ||
+      sc->adj.tracked_size != 0) {
+    ok = 0;
+    goto cleanup;
+  }
+
 cleanup:
   sj_srv_bt_free_sidecar(pc);
   g_srv_bt_clean_pair = NULL;

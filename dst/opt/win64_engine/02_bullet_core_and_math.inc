@@ -469,38 +469,53 @@ static void *sj_srv_bt_rm_hook(void *self, void *p0, void *p1, void *disp)
 static void sj_srv_bt_clean_proxy_hook(void *self, void *proxy, void *disp)
 {
   SjSrvBtHashedCache *cache = (SjSrvBtHashedCache *)self;
+  SjSrvBtSidecar *sc;
   SjSrvBtAdj *adj;
   int32_t uid, node;
 
-  if (__builtin_expect(g_srv_bt_any_tombstones != 0, 0))
-    sj_srv_bt_flush_all_tombstones();
-
   if (!proxy || cache->m_size <= 0)
     return;
-  adj = sj_srv_bt_get_sidecar(self, 0);
+  sc = sj_srv_bt_get_sidecar_entry(self, 0);
+  adj = sc ? &sc->adj : NULL;
   if (!adj || !adj->valid) {
+    if (__builtin_expect(g_srv_bt_any_tombstones != 0, 0))
+      sj_srv_bt_flush_all_tombstones();
     g_srv_orig_bt_clean_proxy(self, proxy, disp);
     return;
   }
   if (adj->tracked_size != cache->m_size) {
-    if (!sj_srv_bt_rebuild_sidecar(adj, cache)) {
-      g_srv_orig_bt_clean_proxy(self, proxy, disp);
+    if (sc->tombstone_cnt > 0)
+      sj_srv_bt_flush_sidecar_tombstones(sc);
+    if (cache->m_size <= 0)
       return;
+    if (!adj->valid || adj->tracked_size != cache->m_size) {
+      if (!sj_srv_bt_rebuild_sidecar(adj, cache)) {
+        g_srv_orig_bt_clean_proxy(self, proxy, disp);
+        return;
+      }
     }
   }
 
+  /* NOTE: Do NOT flush pending bulk tombstones here when adj->tracked_size == m_size!
+     btCollisionWorld::removeCollisionObject calls cleanProxyFromPairs(proxy)
+     immediately before destroyProxy(proxy) -> removeOverlappingPairsContainingProxy(proxy)
+     on every body in a FlushPendingEntities batch. Tombstoned pairs already have
+     p0 == NULL, p1 == NULL, algorithm == NULL, while adj->links[node].next encodes
+     (idx << 1) | side without dereferencing tombstoned pair pointers. */
   uid = sj_srv_bt_proxy_uid(proxy);
   node = sj_srv_adj_head(adj, uid);
   while (node != -1) {
     int32_t next = adj->links[node].next;
     int32_t idx = node >> 1;
     if (idx < 0 || idx >= cache->m_size) {
+      if (sc->tombstone_cnt > 0)
+        sj_srv_bt_flush_sidecar_tombstones(sc);
       adj->valid = 0;
       g_srv_orig_bt_clean_proxy(self, proxy, disp);
       return;
     }
     SjSrvBtPair *pair = &cache->m_data[idx];
-    if (pair->p0 == proxy || pair->p1 == proxy)
+    if ((pair->p0 == proxy || pair->p1 == proxy) && pair->algorithm != NULL)
       g_srv_bt_clean_pair(self, pair, disp);
     node = next;
   }
@@ -613,6 +628,8 @@ static void sj_srv_bt_rm_contain_hook(void *self, void *proxy, void *disp)
       break;
     idx = node >> 1;
     if (idx < 0 || idx >= cache->m_size) {
+      if (sc->tombstone_cnt > 0)
+        sj_srv_bt_flush_sidecar_tombstones(sc);
       adj->valid = 0;
       g_srv_orig_bt_rm_contain(self, proxy, disp);
       return;
