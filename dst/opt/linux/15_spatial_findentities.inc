@@ -1036,12 +1036,13 @@ static uint64_t g_fe_ents_inv = 0ULL;
 static inline uint32_t sj_fe_resolve_gcstr_tag(const GCstr *s)
 {
   uint32_t h = 0;
+  const char *bytes = strdata(s);
   if (g_opt_direct_r19 &&
-      sj_fe_str_hash_lookup(g_fe_str_hash_cache, s, s->hash, s->len, &h))
+      sj_fe_str_hash_lookup(g_fe_str_hash_cache, s, s->hash, s->len, bytes, &h))
     return h;
-  h = sj_nv_hash_cached(g_fe_tag_hash_cache, strdata(s), s->len);
+  h = sj_nv_hash_cached(g_fe_tag_hash_cache, bytes, s->len);
   if (g_opt_direct_r19)
-    sj_fe_str_hash_store(g_fe_str_hash_cache, s, s->hash, s->len, h);
+    sj_fe_str_hash_store(g_fe_str_hash_cache, s, s->hash, s->len, bytes, h);
   return h;
 }
 

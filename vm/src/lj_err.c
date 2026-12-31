@@ -313,6 +313,19 @@ extern void __DestructExceptionObject(EXCEPTION_RECORD *rec, int nothrow);
 #define LJ_EXCODE_CHECK(cl)	(((cl) ^ LJ_EXCODE) <= 0xff)
 #define LJ_EXCODE_ERRCODE(cl)	((int)((cl) & 0xff))
 
+#ifndef EH_UNWINDING
+#define EH_UNWINDING		0x02u
+#endif
+#ifndef EH_EXIT_UNWIND
+#define EH_EXIT_UNWIND		0x04u
+#endif
+#ifndef EH_TARGET_UNWIND
+#define EH_TARGET_UNWIND	0x20u
+#endif
+#ifndef STATUS_UNWIND_CONSOLIDATE
+#define STATUS_UNWIND_CONSOLIDATE ((DWORD)0x80000029u)
+#endif
+
 #ifdef STARVEJIT
 #if LJ_TARGET_X64 && LJ_GC64
 LJ_FUNC SJCFrame *sj_cvm_find_cframe_win(uintptr_t establisher_sp);
@@ -324,14 +337,17 @@ static LJ_AINLINE lua_State *sj_unwind_win_valid_L(void *cf)
 {
   uintptr_t raw, lp;
   lua_State *L;
-  if (cf == NULL || ((uintptr_t)cf & 7u) != 0)
+  if (cf == NULL || ((uintptr_t)cf & (sizeof(void *) - 1u)) != 0)
     return NULL;
   L = cframe_L(cf);
   lp = (uintptr_t)L;
-  if (lp < 0x10000u || (lp & 7u) != 0 || lp >= ((uintptr_t)1 << 47))
+  if (lp < sizeof(lua_State) ||
+      !((lp & (sizeof(void *) - 1u)) == 0 &&
+        checkptrGC((GCobj *)lp) &&
+        ((GCobj *)lp)->gch.gct == (uint8_t)~LJ_TTHREAD))
     return NULL;
   raw = (uintptr_t)cframe_raw(L->cframe);
-  if (L->gct != (uint8_t)~LJ_TTHREAD || raw == 0 || (raw & 7u) != 0)
+  if (raw == 0 || (raw & (sizeof(void *) - 1u)) != 0)
     return NULL;
   return L;
 }
@@ -347,23 +363,26 @@ LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
   int is_cpp = (code == LJ_MSVC_EXCODE || code == LJ_GCC_EXCODE);
   SJCFrame *hit;
   void *cf;
-  if ((rec->ExceptionFlags & 6)) {  /* EH_UNWINDING|EH_EXIT_UNWIND */
+  if ((rec->ExceptionFlags & (EH_UNWINDING | EH_EXIT_UNWIND))) {
     int errcode = is_lj ? LJ_EXCODE_ERRCODE(code) : LUA_ERRRUN;
     if (code == STATUS_LONGJUMP &&
 	rec->ExceptionRecord &&
 	LJ_EXCODE_CHECK(rec->ExceptionRecord->ExceptionCode)) {
       errcode = LJ_EXCODE_ERRCODE(rec->ExceptionRecord->ExceptionCode);
-      if ((rec->ExceptionFlags & 0x20))
+      if ((rec->ExceptionFlags & EH_TARGET_UNWIND))
 	rec->ExceptionCode = 0;
     }
-    if (!is_lj && !is_cpp && code != STATUS_LONGJUMP &&
-	code != (DWORD)0x80000029u)
-      return 1;
     if (!ctx || !dispatch)
       return 1;
     hit = sj_cvm_find_cframe_win((uintptr_t)f);
     if (!hit)
       return 1;
+    if (!is_lj && !is_cpp && code != STATUS_LONGJUMP &&
+	code != STATUS_UNWIND_CONSOLIDATE) {
+      if (!(rec->ExceptionFlags & EH_TARGET_UNWIND))
+	sj_cvm_pop_thr_cf(hit);
+      return 1;
+    }
     cf = (hit->flags & 0x02u /* SJ_CF_RESUME */) ?
 	 (void *)((intptr_t)hit | CFRAME_RESUME) : (void *)hit;
     {
@@ -371,7 +390,7 @@ LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
       if (L == NULL)
 	return 1;
       err_unwind(L, cf, errcode);
-      if (!(rec->ExceptionFlags & 0x20))
+      if (!(rec->ExceptionFlags & EH_TARGET_UNWIND))
 	sj_cvm_pop_thr_cf(hit);
     }
   } else {
@@ -428,13 +447,13 @@ LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
   DWORD code = rec->ExceptionCode;
   int is_lj = LJ_EXCODE_CHECK(code);
   int is_cpp = (code == LJ_MSVC_EXCODE || code == LJ_GCC_EXCODE);
-  if ((rec->ExceptionFlags & 6)) {  /* EH_UNWINDING|EH_EXIT_UNWIND */
+  if ((rec->ExceptionFlags & (EH_UNWINDING | EH_EXIT_UNWIND))) {
     int errcode = is_lj ? LJ_EXCODE_ERRCODE(code) : LUA_ERRRUN;
     if (code == STATUS_LONGJUMP &&
 	rec->ExceptionRecord &&
 	LJ_EXCODE_CHECK(rec->ExceptionRecord->ExceptionCode)) {
       errcode = LJ_EXCODE_ERRCODE(rec->ExceptionRecord->ExceptionCode);
-      if ((rec->ExceptionFlags & 0x20)) {  /* EH_TARGET_UNWIND */
+      if ((rec->ExceptionFlags & EH_TARGET_UNWIND)) {
 	/* Unwinding is about to finish; revert the ExceptionCode so that
 	** RtlRestoreContext does not try to restore from a _JUMP_BUFFER.
 	*/
@@ -445,7 +464,7 @@ LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
     /* Never walk potentially corrupted Lua frames when an outer __except
     ** unwinds a hardware exception (AV, stack overflow, div0, etc.). */
     if (!is_lj && !is_cpp && code != STATUS_LONGJUMP &&
-	code != (DWORD)0x80000029u /* STATUS_UNWIND_CONSOLIDATE */) {
+	code != STATUS_UNWIND_CONSOLIDATE) {
       return 1;  /* ExceptionContinueSearch */
     }
     {

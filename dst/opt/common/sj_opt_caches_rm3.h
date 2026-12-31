@@ -195,14 +195,43 @@ sj_common_gcstr_hash_cache_lookup(SjGcstrHashSlotR34 *cache,
 }
 
 SJ_OPT_NO_SSE
+SJ_OPT_UNUSED_INLINE int
+sj_common_hs_ascii_ieq_nosse(const char *a, const char *b)
+{
+  size_t i = 0u;
+  if (!a || !b)
+    return 0;
+  if (a == b)
+    return 1;
+  for (;;) {
+    unsigned char ca = (unsigned char)a[i];
+    unsigned char cb = (unsigned char)b[i];
+    if (ca != cb) {
+      unsigned char la = (ca >= (unsigned char)'A' && ca <= (unsigned char)'Z')
+                         ? (unsigned char)(ca + 32u) : ca;
+      unsigned char lb = (cb >= (unsigned char)'A' && cb <= (unsigned char)'Z')
+                         ? (unsigned char)(cb + 32u) : cb;
+      if (la != lb)
+        return 0;
+    }
+    if (ca == 0u)
+      return 1;
+    i++;
+  }
+}
+
+SJ_OPT_NO_SSE
 SJ_OPT_UNUSED_INLINE const char *
-sj_common_hs_intern_cache_lookup(const SjCommonHsInternSlot *cache, uint32_t h)
+sj_common_hs_intern_cache_lookup(const SjCommonHsInternSlot *cache, uint32_t h,
+                                 const char *s)
 {
   const SjCommonHsInternSlot *sl;
-  if (!cache || h == 0u)
+  if (!cache || h == 0u || !s)
     return NULL;
   sl = &cache[h & SJ_HS_INTERN_CACHE_MASK];
-  return (sl->hash == h) ? sl->interned : NULL;
+  if (sl->hash != h || !sl->interned)
+    return NULL;
+  return sj_common_hs_ascii_ieq_nosse(sl->interned, s) ? sl->interned : NULL;
 }
 
 SJ_OPT_NO_SSE

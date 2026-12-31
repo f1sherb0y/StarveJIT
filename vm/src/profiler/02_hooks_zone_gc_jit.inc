@@ -453,6 +453,49 @@ static inline int sj_frame_is_func(lua_State *L, cTValue *frame)
   return (fo != NULL && fo != obj2gco(L) && fo->gch.gct == ~LJ_TFUNC);
 }
 
+/* Structural previous-frame step for profiler stack walkers: verifies 47-bit
+** GC64 bounds & BCIns alignment before reading frame_pc(frame)[-1], checks
+** L->stack bounds on prev, and verifies frame_pc(frame) lies inside the
+** caller GCproto's [proto_bc(pt) + 1, proto_bc(pt) + pt->sizebc] bytecode. */
+static inline cTValue *sj_prof_prev_frame(lua_State *L, cTValue *frame,
+                                          int *skip_varg_io)
+{
+  cTValue *stack = tvref(L->stack);
+  cTValue *bot = stack + LJ_FR2;
+  cTValue *prev;
+  if (stack == NULL || frame <= bot)
+    return NULL;
+  if (frame_islua(frame)) {
+    const BCIns *pc = frame_pc(frame);
+    uintptr_t pcv = (uintptr_t)pc;
+#if LJ_GC64
+    if ((pcv & ~(uintptr_t)LJ_GCVMASK) != 0)
+      return NULL;
+#endif
+    if (pcv < (uintptr_t)sizeof(global_State) + sizeof(GCproto) + sizeof(BCIns) ||
+        (pcv & (sizeof(BCIns) - 1u)) != 0)
+      return NULL;
+    prev = frame_prevl(frame);
+    if (prev <= bot || prev >= frame ||
+        !sj_frame_is_func(L, prev) || !isluafunc(frame_func(prev)))
+      return NULL;
+    {
+      GCproto *pt = funcproto(frame_func(prev));
+      const BCIns *bc = proto_bc(pt);
+      if (pc <= bc || pc > bc + pt->sizebc)
+        return NULL;
+    }
+    return prev;
+  } else {
+    if (skip_varg_io && frame_isvarg(frame))
+      *skip_varg_io = 1;
+    prev = frame_prevd(frame);
+    if (prev < stack || prev >= frame)
+      return NULL;
+    return prev;
+  }
+}
+
 /* ---- VM Internal Hooks: JIT --------------------------------------------- */
 
 #if LJ_HASJIT
@@ -1360,13 +1403,8 @@ void sj_prof_trace_exit(jit_State *J, TraceNo traceno, ExitNo exitno,
           break;
         }
         nextframe = frame;
-        if (frame_islua(frame)) {
-          uintptr_t pcv = (uintptr_t)frame_pc(frame);
-          if ((pcv >> 48) != 0 || pcv < 0x10000u) break;
-          frame = frame_prevl(frame);
-        } else {
-          frame = frame_prevd(frame);
-        }
+        frame = sj_prof_prev_frame(L, frame, NULL);
+        if (!frame) break;
       }
     }
     if (!pt) {

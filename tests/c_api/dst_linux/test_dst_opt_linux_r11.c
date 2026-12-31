@@ -422,27 +422,47 @@ static void test_opt49_addtag_fast(void)
     const char *s1 = "player";
     const char *s2 = "FX";
     const char *s_col = "colliding_slot";
+    const char *sdbm_a = "sj_jkepwcytgn";
+    const char *sdbm_b = "sj_zaafedpwfn";
     uint32_t h1 = sj_string_hash_fast(s1);
     uint32_t h2 = sj_string_hash_fast(s2);
     uint32_t h_col = h1 + SJ_HS_INTERN_CACHE_SIZE; /* same slot, different hash */
+    uint32_t h_sdbm_a = sj_string_hash_fast(sdbm_a);
+    uint32_t h_sdbm_b = sj_string_hash_fast(sdbm_b);
+
+    assert(h_sdbm_a != 0u && h_sdbm_a == h_sdbm_b);
 
     memset(cache, 0, sizeof(cache));
-    assert(sj_hs_intern_cache_lookup(cache, 0u) == NULL);
-    assert(sj_hs_intern_cache_lookup(cache, h1) == NULL);
+    assert(sj_hs_intern_cache_lookup(cache, 0u, s1) == NULL);
+    assert(sj_hs_intern_cache_lookup(cache, h1, NULL) == NULL);
+    assert(sj_hs_intern_cache_lookup(cache, h1, s1) == NULL);
 
     sj_hs_intern_cache_store(cache, 0u, "ignored");
-    assert(sj_hs_intern_cache_lookup(cache, 0u) == NULL);
+    assert(sj_hs_intern_cache_lookup(cache, 0u, "ignored") == NULL);
 
     sj_hs_intern_cache_store(cache, h1, s1);
     sj_hs_intern_cache_store(cache, h2, s2);
-    assert(sj_hs_intern_cache_lookup(cache, h1) == s1);
-    assert(sj_hs_intern_cache_lookup(cache, h2) == s2);
-    assert(sj_hs_intern_cache_lookup(cache, h_col) == NULL);
+    assert(sj_hs_intern_cache_lookup(cache, h1, s1) == s1);
+    assert(sj_hs_intern_cache_lookup(cache, h1, "PLAYER") == s1);
+    assert(sj_hs_intern_cache_lookup(cache, h2, s2) == s2);
+    assert(sj_hs_intern_cache_lookup(cache, h2, "fx") == s2);
+    assert(sj_hs_intern_cache_lookup(cache, h_col, s_col) == NULL);
+
+    /* 32-bit hash-collision safety: matching sl->hash with different bytes or
+       different length MUST return NULL (safe miss -> stock StringTable)! */
+    assert(sj_hs_intern_cache_lookup(cache, h1, "other_tag") == NULL);
+    assert(sj_hs_intern_cache_lookup(cache, h1, "play") == NULL);
+    assert(sj_hs_intern_cache_lookup(cache, h1, "player_2") == NULL);
+
+    sj_hs_intern_cache_store(cache, h_sdbm_a, sdbm_a);
+    assert(sj_hs_intern_cache_lookup(cache, h_sdbm_a, sdbm_a) == sdbm_a);
+    assert(sj_hs_intern_cache_lookup(cache, h_sdbm_a, "SJ_JKEPWCYTGN") == sdbm_a);
+    assert(sj_hs_intern_cache_lookup(cache, h_sdbm_b, sdbm_b) == NULL);
 
     /* Direct-mapped replacement on slot collision */
     sj_hs_intern_cache_store(cache, h_col, s_col);
-    assert(sj_hs_intern_cache_lookup(cache, h_col) == s_col);
-    assert(sj_hs_intern_cache_lookup(cache, h1) == NULL);
+    assert(sj_hs_intern_cache_lookup(cache, h_col, s_col) == s_col);
+    assert(sj_hs_intern_cache_lookup(cache, h1, s1) == NULL);
   }
 
   /* 49B: Inline 12-tag SBO & heap sorted insert */

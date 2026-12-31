@@ -27,6 +27,10 @@ extern int32_t sj_srv_ut_bt_premasked_dbvt_collide(int requested_threads,
                                                    void *(*add_fn)(void *, void *, void *));
 extern int     sj_srv_ut_bt_bulk_tombstone_test(void);
 extern int     sj_srv_ut_np_parallel_manifold_alloc_test(void);
+extern int     sj_srv_ut_tag_caches_nonempty_mask(void);
+extern void    sj_srv_ut_seed_tag_caches(const char *tag_str,
+                                         const char *interned_str);
+extern const void *sj_srv_ut_get_lua_cache_g(void);
 
 typedef struct W2BpPairRec {
   int32_t uid0;
@@ -794,6 +798,69 @@ static void test_wave2_opts_33_75_win64(void)
             "Track3 PM-01/DSA: 60 Hz Self-Hosted / DSA Client clamps maxSubSteps=10 -> 2 (prevents 10-substep hitch)");
       CHECK(s_cli == 4 && fabsf(lt_cli - 0.25f) < 1e-6f,
             "Track3 PM-02: Pure Remote Client preserves stock maxSubSteps=4 & localTime for Lag Compensation");
+    }
+
+    /* 9. Track 4: Hash-Cache Collision Safety & Unconditional on_lua_close Tag-Cache Reset */
+    {
+      SjHsInternSlot hs_cache[SJ_HS_INTERN_CACHE_SIZE];
+      SjFeStrHashSlot fe_cache[SJ_FE_STR_HASH_CACHE_SIZE];
+      const char *sdbm_a = "sj_jkepwcytgn";
+      const char *sdbm_b = "sj_zaafedpwfn";
+      uint32_t h_a = sj_srv_string_hash(sdbm_a);
+      uint32_t h_b = sj_srv_string_hash(sdbm_b);
+      char slab_buf[32];
+      uint32_t out_tag = 0u;
+      lua_State *L_tmp;
+
+      memset(hs_cache, 0, sizeof(hs_cache));
+      CHECK(h_a != 0u && h_a == h_b,
+            "Track4 SjHsInternSlot: verified 32-bit SDBM-65599 colliding pair");
+      sj_common_hs_intern_cache_store(hs_cache, h_a, sdbm_a);
+      CHECK(sj_common_hs_intern_cache_lookup(hs_cache, h_a, sdbm_a) == sdbm_a &&
+            sj_common_hs_intern_cache_lookup(hs_cache, h_a, "SJ_JKEPWCYTGN") == sdbm_a &&
+            sj_common_hs_intern_cache_lookup(hs_cache, h_b, sdbm_b) == NULL,
+            "Track4 SjHsInternSlot: case-insensitive hit + 32-bit SDBM hash collision returns NULL miss");
+
+      memset(fe_cache, 0, sizeof(fe_cache));
+      memcpy(slab_buf, "hostile", 8u);
+      sj_common_fe_str_hash_store(fe_cache, slab_buf, 0x1111u, 7u, slab_buf, 0xdeadbeefu);
+      CHECK(sj_common_fe_str_hash_lookup(fe_cache, slab_buf, 0x1111u, 7u, slab_buf, &out_tag) == 1 &&
+            out_tag == 0xdeadbeefu,
+            "Track4 SjFeStrHashSlot: exact ptr + lua_hash + len + bytes hit");
+      memcpy(slab_buf, "monster", 8u);
+      out_tag = 0u;
+      CHECK(sj_common_fe_str_hash_lookup(fe_cache, slab_buf, 0x1111u, 7u, slab_buf, &out_tag) == 0,
+            "Track4 SjFeStrHashSlot: same str_ptr + same lua_hash + same len with different bytes misses");
+
+      /* Unconditional tag-cache reset in sj_dst_opt_win64_server_on_lua_close(L)
+         even when g_srv_lua_cache_g == NULL */
+      sj_dst_opt_win64_server_on_lua_close(NULL);
+      CHECK(sj_srv_ut_get_lua_cache_g() == NULL &&
+            sj_srv_ut_tag_caches_nonempty_mask() == 0,
+            "Track4 on_lua_close(NULL): g_srv_lua_cache_g == NULL and tag caches start clean");
+
+      L_tmp = luaL_newstate();
+      CHECK(L_tmp != NULL, "Track4 on_lua_close: luaL_newstate");
+      if (L_tmp) {
+        uint32_t qh[12];
+        int qn;
+        lua_newtable(L_tmp);
+        lua_pushliteral(L_tmp, "monster");
+        lua_rawseti(L_tmp, -2, 1);
+        lua_pushliteral(L_tmp, "hostile");
+        lua_rawseti(L_tmp, -2, 2);
+        qn = sj_srv_ut_fe_parse_tag_tv_v6(L_tmp, 1, qh, 12);
+        sj_srv_ut_seed_tag_caches("monster", "monster");
+        CHECK(qn == 2 &&
+              sj_srv_ut_get_lua_cache_g() == NULL &&
+              sj_srv_ut_tag_caches_nonempty_mask() == 0xF,
+              "Track4 on_lua_close: all 4 Win64 tag caches populated while g_srv_lua_cache_g == NULL");
+
+        sj_dst_opt_win64_server_on_lua_close(L_tmp);
+        CHECK(sj_srv_ut_tag_caches_nonempty_mask() == 0,
+              "Track4 on_lua_close(L): unconditionally clears all 4 Win64 tag caches even when g_srv_lua_cache_g == NULL");
+        lua_close(L_tmp);
+      }
     }
   }
 }

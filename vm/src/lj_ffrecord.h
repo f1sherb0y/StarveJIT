@@ -10,8 +10,11 @@
 #include "lj_jit.h"
 
 #ifdef STARVEJIT
-#define SJ_DIRECT_HTSIZE	512u
+#define SJ_DIRECT_INIT_CAP	64u
 #define SJ_DIRECT_MT_MAX	64u
+#ifndef SJ_DIRECT_MAX_NATIVE_ARGS
+#define SJ_DIRECT_MAX_NATIVE_ARGS 10
+#endif
 
 typedef struct SJDirectEntry {
   lua_CFunction lua_cfunc;
@@ -29,14 +32,30 @@ typedef struct SJDirectEntry {
   uint8_t min_lua_args;
   uint8_t nnative_args;
   uint8_t ret_kind;
-  uint8_t arg_kinds[10];
-  uint8_t arg_lua_idx[10];
+  uint8_t arg_kinds[SJ_DIRECT_MAX_NATIVE_ARGS];
+  uint8_t arg_lua_idx[SJ_DIRECT_MAX_NATIVE_ARGS];
   uint8_t ud_mt_len;
   char ud_mt_name[SJ_DIRECT_MT_MAX];
 } SJDirectEntry;
 
+typedef struct SJDirectPage {
+  struct SJDirectPage *next;
+  uint32_t used;
+  uint32_t cap;
+  SJDirectEntry entries[1];
+} SJDirectPage;
+
+typedef struct SJDirectTable {
+  uint32_t cap;
+  uint32_t pad;
+  SJDirectPage *pages;
+  SJDirectEntry *buckets[1];
+} SJDirectTable;
+
 LJ_FUNC const SJDirectEntry *sj_direct_lookup(global_State *g, GCfunc *fn);
 LJ_FUNC void sj_direct_free(global_State *g);
+LJ_FUNC lua_Alloc sj_state_getallocf(global_State *g, void **ud);
+LJ_FUNC void sj_state_setallocf(global_State *g, lua_Alloc f, void *ud);
 #endif
 
 #if LJ_HASJIT

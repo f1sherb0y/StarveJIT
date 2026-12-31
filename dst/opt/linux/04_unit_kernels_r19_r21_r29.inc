@@ -160,19 +160,23 @@ SJ_OPT_API float sj_sim_ambient_lum_f32(uint8_t r, uint8_t g, uint8_t b)
   return (s > 0.0f) ? sqrtf(s) : 0.0f;
 }
 
-/* Opt 62B-3: GCstr-keyed 256-slot tag-hash cache (validated on ptr + lua_hash + len). */
+/* Opt 62B-3: GCstr-keyed 256-slot tag-hash cache (validated on ptr + lua_hash + len + bytes). */
 SJ_OPT_API int sj_fe_str_hash_lookup(const SjFeStrHashSlot *cache,
                                      const void *str_ptr, uint32_t lua_hash,
-                                     uint32_t len, uint32_t *out_tag)
+                                     uint32_t len, const char *str_bytes,
+                                     uint32_t *out_tag)
 {
-  return sj_common_fe_str_hash_lookup(cache, str_ptr, lua_hash, len, out_tag);
+  return sj_common_fe_str_hash_lookup(cache, str_ptr, lua_hash, len,
+                                      str_bytes, out_tag);
 }
 
 SJ_OPT_API void sj_fe_str_hash_store(SjFeStrHashSlot *cache,
                                      const void *str_ptr, uint32_t lua_hash,
-                                     uint32_t len, uint32_t tag_hash)
+                                     uint32_t len, const char *str_bytes,
+                                     uint32_t tag_hash)
 {
-  sj_common_fe_str_hash_store(cache, str_ptr, lua_hash, len, tag_hash);
+  sj_common_fe_str_hash_store(cache, str_ptr, lua_hash, len,
+                              str_bytes, tag_hash);
 }
 
 /* Opt 62C: Homogeneous ComponentList no-op skip & server Transform WallUpdate skip. */

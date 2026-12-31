@@ -2789,14 +2789,14 @@ void lj_asm_trace(jit_State *J, GCtrace *T)
     IRRef r;
     for (r = REF_FIRST; r < T->nins; r++) {
       if (T->ir[r].o == IR_RETF)
-        cold_res += 20;
+        cold_res += (MSize)(sizeof(sj_stencil_cold_retf_far) + 8u);
     }
     if ((!as->parent && T->sj_max_fdepth > 0) ||
         (as->parent && T->sj_max_fdepth > as->parent->sj_max_fdepth))
-      cold_res += 32;
+      cold_res += (MSize)(sizeof(sj_stencil_cold_calldepth_sub_win64) + 8u);
     if (!as->loopref && T->nsnap > 0 &&
         asm_count_snap_frames(T, &T->snap[T->nsnap - 1]) > 0)
-      cold_res += 32;
+      cold_res += (MSize)(sizeof(sj_stencil_cold_calldepth_sub_win64) + 8u);
     if (cold_res > 0) {
       if (as->mctop - cold_res <= as->mclim)
         lj_mcode_limiterr(J, (size_t)cold_res + 4*MCLIM_REDZONE);

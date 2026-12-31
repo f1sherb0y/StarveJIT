@@ -408,6 +408,22 @@ static void loop_undo(jit_State *J, IRRef ins, SnapNo nsnap, MSize nsnapmap)
     if (bp->val >= ins)
       bp->key = 0;
   }
+#ifdef STARVEJIT
+  {
+    BCReg s, nslots = J->baseslot + J->maxslot;
+    for (s = 0; s < nslots; s++) {
+      TRef tr = J->slot[s];
+      if (tr && !tref_isk(tr)) {
+	IRRef ref = tref_ref(tr);
+	if (ref >= REF_FIRST && (ref >= ins || IR(ref)->o == IR_NOP)) {
+	  lj_assertJ(!(tr & (TREF_FRAME | TREF_CONT)),
+		     "loop_undo killed frame/cont slot %d", s);
+	  J->slot[s] = 0;
+	}
+      }
+    }
+  }
+#endif
   for (ins--; ins >= REF_FIRST; ins--) {  /* Remove flags. */
     IRIns *ir = IR(ins);
     irt_clearphi(ir->t);

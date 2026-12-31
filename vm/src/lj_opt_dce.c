@@ -67,6 +67,27 @@ void lj_opt_dce(jit_State *J)
     dce_marksnap(J);
     dce_propagate(J);
     memset(J->bpropcache, 0, sizeof(J->bpropcache));  /* Invalidate cache. */
+#ifdef STARVEJIT
+    {
+      BCReg s, nslots = J->baseslot + J->maxslot;
+      lj_assertG_(G(J->L), nslots <= LJ_MAX_JSLOTS + LJ_STACK_EXTRA,
+		  "slot overflow in lj_opt_dce");
+      for (s = 0; s < nslots; s++) {
+	TRef tr = J->slot[s];
+	if (tr && !tref_isk(tr)) {
+	  IRRef ref = tref_ref(tr);
+	  if (ref >= REF_FIRST && IR(ref)->o == IR_NOP) {
+	    lj_assertG_(G(J->L), !(tr & (TREF_FRAME | TREF_CONT)),
+			"DCE killed frame/cont slot %d", s);
+	    J->slot[s] = 0;
+	  }
+	}
+      }
+      if (nslots < LJ_MAX_JSLOTS + LJ_STACK_EXTRA)
+	memset(&J->slot[nslots], 0,
+	       (size_t)(LJ_MAX_JSLOTS + LJ_STACK_EXTRA - nslots) * sizeof(TRef));
+    }
+#endif
   }
 }
 

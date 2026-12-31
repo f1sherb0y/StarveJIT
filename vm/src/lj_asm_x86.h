@@ -864,8 +864,10 @@ static MCode *sj_emit_cold_retf(ASMState *as, MCode *ret_addr)
   MCode *p = as->sj_cold_cur;
   MCode *start = p;
   MCode *stub = (MCode *)(void *)lj_vm_sj_tc_prune;
-  LJ_STATIC_ASSERT(sizeof(sj_stencil_cold_retf_near) <= 20);
-  LJ_STATIC_ASSERT(SJ_STENCIL_COLD_RETF_FAR_TOTAL_SIZE <= 20);
+  LJ_STATIC_ASSERT(sizeof(sj_stencil_cold_retf_near) <=
+                   sizeof(sj_stencil_cold_retf_far) + 8u);
+  LJ_STATIC_ASSERT(SJ_STENCIL_COLD_RETF_FAR_TOTAL_SIZE <=
+                   sizeof(sj_stencil_cold_retf_far) + 8u);
   if (jmprel_ok(stub, p + SJ_STENCIL_COLD_RETF_NEAR_REL32_CALL + 4)) {
     memcpy(p, sj_stencil_cold_retf_near, sizeof(sj_stencil_cold_retf_near));
     sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_COLD_RETF_NEAR_REL32_CALL,
@@ -3464,7 +3466,8 @@ static MCode *sj_emit_cold_calldepth_check(ASMState *as, uint32_t need,
   lj_assertA(need <= 0x7fffffffu, "calldepth need overflow");
 #if LJ_ABI_WIN
   LJ_STATIC_ASSERT(RID_DISPATCH == RID_EBX);
-  LJ_STATIC_ASSERT(sizeof(sj_stencil_cold_calldepth_check_win64) <= 32);
+  LJ_STATIC_ASSERT(sizeof(sj_stencil_cold_calldepth_check_win64) <=
+                   sizeof(sj_stencil_cold_calldepth_sub_win64) + 8u);
   memcpy(p, sj_stencil_cold_calldepth_check_win64,
          sizeof(sj_stencil_cold_calldepth_check_win64));
   sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_CHK_WIN64_DISP32_CURL, cur_l_ofs);
@@ -3478,7 +3481,8 @@ static MCode *sj_emit_cold_calldepth_check(ASMState *as, uint32_t need,
   p += sizeof(sj_stencil_cold_calldepth_check_win64);
 #else
   LJ_STATIC_ASSERT(RID_DISPATCH == RID_R14D);
-  LJ_STATIC_ASSERT(sizeof(sj_stencil_cold_calldepth_check_sysv) <= 32);
+  LJ_STATIC_ASSERT(sizeof(sj_stencil_cold_calldepth_check_sysv) <=
+                   sizeof(sj_stencil_cold_calldepth_sub_win64) + 8u);
   memcpy(p, sj_stencil_cold_calldepth_check_sysv,
          sizeof(sj_stencil_cold_calldepth_check_sysv));
   sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_CHK_SYSV_DISP32_CURL, cur_l_ofs);
@@ -3509,7 +3513,8 @@ static MCode *sj_emit_cold_calldepth_sub(ASMState *as, uint32_t nframes,
   lj_assertA(nframes <= 0x7fffffffu, "calldepth nframes overflow");
 #if LJ_ABI_WIN
   LJ_STATIC_ASSERT(RID_DISPATCH == RID_EBX);
-  LJ_STATIC_ASSERT(sizeof(sj_stencil_cold_calldepth_sub_win64) <= 32);
+  LJ_STATIC_ASSERT(sizeof(sj_stencil_cold_calldepth_sub_win64) <=
+                   sizeof(sj_stencil_cold_calldepth_sub_win64) + 8u);
   memcpy(p, sj_stencil_cold_calldepth_sub_win64,
          sizeof(sj_stencil_cold_calldepth_sub_win64));
   sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_SUB_WIN64_DISP32_CURL, cur_l_ofs);
@@ -3522,7 +3527,8 @@ static MCode *sj_emit_cold_calldepth_sub(ASMState *as, uint32_t nframes,
   p += sizeof(sj_stencil_cold_calldepth_sub_win64);
 #else
   LJ_STATIC_ASSERT(RID_DISPATCH == RID_R14D);
-  LJ_STATIC_ASSERT(sizeof(sj_stencil_cold_calldepth_sub_sysv) <= 32);
+  LJ_STATIC_ASSERT(sizeof(sj_stencil_cold_calldepth_sub_sysv) <=
+                   sizeof(sj_stencil_cold_calldepth_sub_win64) + 8u);
   memcpy(p, sj_stencil_cold_calldepth_sub_sysv,
          sizeof(sj_stencil_cold_calldepth_sub_sysv));
   sj_bridge_patch_i32((uint8_t *)p, SJ_STENCIL_CD_SUB_SYSV_DISP32_CURL, cur_l_ofs);
@@ -3738,7 +3744,7 @@ static void asm_tnew_stub(ASMState *as, IRIns *ir)
   } else if (ir->op2 == 0) {
     uint32_t asize = ir->op1;
     uint32_t size = (uint32_t)sizeof(GCtab) + asize * (uint32_t)sizeof(TValue);
-    uint32_t cls = sj_slab_sz2cls[(size + 7u) >> 3];
+    uint32_t cls = sj_slab_sz2cls[sj_slab_size_idx(size)];
     uint32_t slot_sz = sj_slab_cls2sz[cls];
     uint32_t packed = asize | (cls << 8) | (slot_sz << 16);
     lj_assertA(asize <= LJ_MAX_COLOSIZE, "bad stub TNEW asize");
@@ -3748,7 +3754,7 @@ static void asm_tnew_stub(ASMState *as, IRIns *ir)
     uint32_t hbits = sj_tnew_hbits(ir->op2);
     uint32_t nsz = (1u << hbits) * (uint32_t)sizeof(Node);
     uint32_t totalsz = (uint32_t)sizeof(GCtab) + nsz;
-    uint32_t total_cls = sj_slab_sz2cls[(totalsz + 7u) >> 3];
+    uint32_t total_cls = sj_slab_sz2cls[sj_slab_size_idx(totalsz)];
     uint32_t packed = hbits | (total_cls << 8) | (nsz << 16);
     lj_assertA(hbits >= 1 && hbits <= SJ_TAB_COLO_HASH_MAX &&
                sj_slab_cls2sz[total_cls] == totalsz,
@@ -3758,10 +3764,10 @@ static void asm_tnew_stub(ASMState *as, IRIns *ir)
   } else if (ir->op1 == 0) {
     uint32_t hbits = sj_tnew_hbits(ir->op2);
     uint32_t nsz = (1u << hbits) * (uint32_t)sizeof(Node);
-    uint32_t node_cls = sj_slab_sz2cls[(nsz + 7u) >> 3];
+    uint32_t node_cls = sj_slab_sz2cls[sj_slab_size_idx(nsz)];
     uint32_t packed = hbits | (node_cls << 8) | (nsz << 16);
     lj_assertA(hbits > SJ_TAB_COLO_HASH_MAX && hbits <= SJ_SLAB_MAX_HBITS &&
-               sj_slab_sz2cls[(sizeof(GCtab) + 7u) >> 3] == 6u &&
+               sj_slab_sz2cls[sj_slab_size_idx(sizeof(GCtab))] == SJ_SLAB_CLS_TAB &&
                sj_slab_cls2sz[node_cls] == nsz,
                "bad stub TNEW hash");
     emit_call(as, lj_vm_tnew_hash_fast);
@@ -3770,10 +3776,10 @@ static void asm_tnew_stub(ASMState *as, IRIns *ir)
     uint32_t asize = ir->op1;
     uint32_t hbits = sj_tnew_hbits(ir->op2);
     uint32_t tsz = (uint32_t)sizeof(GCtab) + asize * (uint32_t)sizeof(TValue);
-    uint32_t tab_cls = sj_slab_sz2cls[(tsz + 7u) >> 3];
+    uint32_t tab_cls = sj_slab_sz2cls[sj_slab_size_idx(tsz)];
     uint32_t tab_slot_sz = sj_slab_cls2sz[tab_cls];
     uint32_t nsz = (1u << hbits) * (uint32_t)sizeof(Node);
-    uint32_t node_cls = sj_slab_sz2cls[(nsz + 7u) >> 3];
+    uint32_t node_cls = sj_slab_sz2cls[sj_slab_size_idx(nsz)];
     uint32_t packed = asize | (hbits << 5) | (tab_cls << 8) |
                       (node_cls << 12) | ((tab_slot_sz >> 3) << 17) |
                       ((nsz >> 4) << 22);
@@ -3815,15 +3821,15 @@ static void asm_tdup_stub(ASMState *as, IRIns *ir)
   checkmclim(as);
   asm_guardcc(as, CC_E);
   emit_rr(as, XO_TEST, RID_RET|REX_64, RID_RET);
-  if (kt->sj_fb_slot & 0x8000u) {
-    uint32_t tidx = kt->sj_fb_slot & 0x7fffu;
+  if (kt->sj_fb_slot & SJ_TAB_IS_TPL) {
+    uint32_t tidx = kt->sj_fb_slot & SJ_TAB_FB_SLOT_MASK;
     lj_assertA(tidx >= 1u && tidx <= J2G(as->J)->sj_tpl_count, "bad stub TDUP skel idx");
     emit_call(as, lj_vm_tdup_skel_idx_fast);
     emit_loadi(as, RID_ECX, (int32_t)tidx);
   } else if (kt->hmask == 0) {
     uint32_t asize = kt->asize;
     uint32_t size = (uint32_t)sizeof(GCtab) + asize * (uint32_t)sizeof(TValue);
-    uint32_t cls = sj_slab_sz2cls[(size + 7u) >> 3];
+    uint32_t cls = sj_slab_sz2cls[sj_slab_size_idx(size)];
     uint32_t slot_sz = sj_slab_cls2sz[cls];
     uint32_t packed = asize | (cls << 8) | (slot_sz << 16);
     lj_assertA(asize <= LJ_MAX_COLOSIZE, "bad stub TDUP asize");
@@ -3835,7 +3841,7 @@ static void asm_tdup_stub(ASMState *as, IRIns *ir)
     uint32_t nsz = (kt->hmask + 1u) * (uint32_t)sizeof(Node);
     if (hbits <= SJ_TAB_COLO_HASH_MAX) {
       uint32_t totalsz = (uint32_t)sizeof(GCtab) + nsz;
-      uint32_t total_cls = sj_slab_sz2cls[(totalsz + 7u) >> 3];
+      uint32_t total_cls = sj_slab_sz2cls[sj_slab_size_idx(totalsz)];
       uint32_t packed = hbits | (total_cls << 8) | (nsz << 16);
       lj_assertA(kt->asize == 0 && hbits >= 1 && hbits <= SJ_TAB_COLO_HASH_MAX &&
                  sj_slab_cls2sz[total_cls] == totalsz,
@@ -3844,11 +3850,11 @@ static void asm_tdup_stub(ASMState *as, IRIns *ir)
       emit_loadi(as, RID_EDX, (int32_t)packed);
       emit_loada(as, RID_ECX, kt);
     } else {
-      uint32_t node_cls = sj_slab_sz2cls[(nsz + 7u) >> 3];
+      uint32_t node_cls = sj_slab_sz2cls[sj_slab_size_idx(nsz)];
       uint32_t packed = hbits | (node_cls << 8) | (nsz << 16);
       lj_assertA(kt->asize == 0 && hbits > SJ_TAB_COLO_HASH_MAX &&
                  hbits <= SJ_SLAB_MAX_HBITS &&
-                 sj_slab_sz2cls[(sizeof(GCtab) + 7u) >> 3] == 6u &&
+                 sj_slab_sz2cls[sj_slab_size_idx(sizeof(GCtab))] == SJ_SLAB_CLS_TAB &&
                  sj_slab_cls2sz[node_cls] == nsz,
                  "bad stub TDUP hash");
       emit_call(as, lj_vm_tdup_hash_fast);
@@ -4653,6 +4659,28 @@ LJ_STATIC_ASSERT(offsetof(SJPIC, entries) < 128);
 LJ_STATIC_ASSERT(offsetof(SJPIC, mask_bytes) < 128);
 LJ_STATIC_ASSERT(offsetof(SJPIC, shift) < 128);
 
+/* Position-independent 64-bit constant load for scratch-buffer emission
+** (never emits PC-relative [RIP + disp32] against a temporary stack buffer). */
+static void sj_emit_loadu64_abs(ASMState *as, Reg r, uint64_t u64)
+{
+  if (checku32(u64)) {
+    emit_loadi(as, r, (int32_t)u64);
+  } else if (checki32((int64_t)u64)) {
+    MCode *p = as->mcp;
+    *(int32_t *)(p-4) = (int32_t)u64;
+    as->mcp = emit_opm(XO_MOVmi, XM_REG, REX_64, r, p, -4);
+  } else if (checki32(dispofs(as, u64))) {
+    emit_rmro(as, XO_LEA, r|REX_64, RID_DISPATCH, (int32_t)dispofs(as, u64));
+  } else {
+    MCode *p = as->mcp;
+    *(uint64_t *)(p-8) = u64;
+    p[-9] = (MCode)(XI_MOVri+(r&7));
+    p[-10] = 0x48 + ((r>>3)&1);
+    p -= 10;
+    as->mcp = p;
+  }
+}
+
 /* Emit O(1) x86-64 Polymorphic Inline Cache (PIC) dispatch stub below `top`.
 ** Reads dynamic `entries`, `shift`, and `mask_bytes` from fixed `SJPIC *pic`
 ** so the table can grow lazily (32 -> 64 -> 128 -> 256 -> 512 slots) without
@@ -4678,8 +4706,7 @@ MCode *lj_asm_pic_emit(jit_State *J, SJPIC *pic, MCode *miss_target,
   memset(as, 0, sizeof(*as));
   as->J = J;
   as->mcp = buf + sizeof(buf);
-  /* Prevent emit_loadu64 from emitting stack-relative RID_RIP LEAs in buf. */
-  as->mctop = (MCode *)((uintptr_t)as->mcp ^ ((uintptr_t)1 << 40));
+  as->mctop = buf + sizeof(buf);
   as->mcbot = buf;
   as->mclim = buf + 16;
 
@@ -4725,7 +4752,7 @@ MCode *lj_asm_pic_emit(jit_State *J, SJPIC *pic, MCode *miss_target,
   emit_rmro(as, XO_MOVZXb, RID_ECX, RID_EDX, (int32_t)offsetof(SJPIC, shift));
   emit_i32(as, (int32_t)0x9e3779b1u);
   emit_rr(as, XO_IMULi, RID_ESI, RID_EAX);
-  emit_loadu64(as, RID_EDX, (uint64_t)(uintptr_t)pic);
+  sj_emit_loadu64_abs(as, RID_EDX, (uint64_t)(uintptr_t)pic);
 
   if (pic->kind == 1) {
     /* Unify all Lua functions onto proto_bc(pt) while keeping GCfunc* for C/FF. */

@@ -474,10 +474,28 @@ static GCproto *tr_proto(L51Reader *R, L51Proto *p,
       break;
     case L51_OP_CLOSURE: {
       uint32_t bx = L51_GET_Bx(ins);
+      L51Proto *child;
+      uint32_t u;
       if (a + 1 > max_reg) max_reg = a + 1;
-      if (bx >= p->sizep || pc51 + p->p[bx]->nups >= p->sizecode)
+      if (bx >= p->sizep)
         tr_error(T, "invalid CLOSURE in Lua 5.1 bytecode");
-      pc51 += p->p[bx]->nups;
+      child = p->p[bx];
+      if (pc51 + child->nups >= p->sizecode)
+        tr_error(T, "invalid CLOSURE in Lua 5.1 bytecode");
+      for (u = 0; u < child->nups; u++) {
+        uint32_t pins = p->code[++pc51];
+        uint32_t pop = L51_GET_OP(pins);
+        uint32_t pb = L51_GET_B(pins);
+        if (pop == L51_OP_MOVE) {
+          if (pb >= p->maxstacksize || pb >= L51_MAXSTACK)
+            tr_error(T, "register out of bounds in Lua 5.1 CLOSURE");
+        } else if (pop == L51_OP_GETUPVAL) {
+          if (pb >= T->uv_count)
+            tr_error(T, "upvalue index out of bounds in Lua 5.1 CLOSURE");
+        } else {
+          tr_error(T, "invalid CLOSURE upvalue pseudo-op in Lua 5.1 bytecode");
+        }
+      }
       break;
     }
     default: break;
@@ -578,7 +596,7 @@ static GCproto *tr_proto(L51Reader *R, L51Proto *p,
   /* Compute frame size and lazy scratch registers (stay within Lua 5.1 MAXSTACK=250 & LJ_MAX_SLOTS). */
   if (max_reg < p->numparams + ((p->is_vararg & L51_VARARG_HASARG) ? 1u : 0u))
     max_reg = p->numparams + ((p->is_vararg & L51_VARARG_HASARG) ? 1u : 0u);
-  if (max_reg > 250)
+  if (max_reg > L51_MAXSTACK)
     tr_error(T, "register overflow in Lua 5.1 bytecode");
   if (extra_fr2_reg > max_reg)
     max_reg = extra_fr2_reg;
@@ -959,7 +977,7 @@ static GCproto *tr_proto(L51Reader *R, L51Proto *p,
               int32_t sm = mr_prod_reg[cur];
               if (sc == 0 && (uint32_t)cur + 1 < p->sizecode)
                 sc = p->code[cur + 1];
-              sidx0 = (sc - 1u) * 50u + 1u;
+              sidx0 = (sc - 1u) * L51_LFIELDS_PER_FLUSH + 1u;
               smreg = (sm > (int32_t)sa) ? (uint32_t)sm : (sa + 1u);
               snfixed = smreg - sa - 1u;
               for (si = 1; si <= snfixed; si++) {
@@ -1111,7 +1129,7 @@ static GCproto *tr_proto(L51Reader *R, L51Proto *p,
         cval = p->code[pc51];
         T->pcmap[pc51] = T->nbc;
       }
-      idx0 = (cval - 1u) * 50u + 1u;
+      idx0 = (cval - 1u) * L51_LFIELDS_PER_FLUSH + 1u;
       if (b > 0) {
         uint32_t i;
         if (idx0 + b - 1u > 32767u && idx0 < 32767u * 32767u) {
@@ -1201,12 +1219,17 @@ static GCproto *tr_proto(L51Reader *R, L51Proto *p,
         uint32_t pop = L51_GET_OP(pins);
         uint32_t pb = L51_GET_B(pins);
         T->pcmap[pc51] = T->nbc;
-        if (pop == L51_OP_MOVE)
+        if (pop == L51_OP_MOVE) {
+          if (pb >= p->maxstacksize || pb >= T->framesize)
+            tr_error(T, "register out of bounds in Lua 5.1 CLOSURE");
           child_uv[u] = (uint16_t)(pb | PROTO_UV_LOCAL);
-        else if (pop == L51_OP_GETUPVAL)
+        } else if (pop == L51_OP_GETUPVAL) {
+          if (pb >= T->uv_count)
+            tr_error(T, "upvalue index out of bounds in Lua 5.1 CLOSURE");
           child_uv[u] = (uint16_t)pb;
-        else
+        } else {
           tr_error(T, "invalid CLOSURE upvalue pseudo-op in Lua 5.1 bytecode");
+        }
       }
       cpt = tr_proto(R, child, child_uv, child->nups);
       l51_anchor_obj(R, obj2gco(cpt), LJ_TPROTO);
@@ -1241,7 +1264,7 @@ static GCproto *tr_proto(L51Reader *R, L51Proto *p,
             int32_t sm = mr_prod_reg[cur];
             if (sc == 0 && (uint32_t)cur + 1 < p->sizecode)
               sc = p->code[cur + 1];
-            sidx0 = (sc - 1u) * 50u + 1u;
+            sidx0 = (sc - 1u) * L51_LFIELDS_PER_FLUSH + 1u;
             smreg = (sm > (int32_t)sa) ? (uint32_t)sm : (sa + 1u);
             snfixed = smreg - sa - 1u;
             for (si = 1; si <= snfixed; si++) {
@@ -1540,14 +1563,14 @@ static GCproto *tr_proto(L51Reader *R, L51Proto *p,
         int separate = body < 4096 && body < chunk / 16;
         SJChunk51 *buf = separate ? NULL : R->shared;
         if (!buf) {
-          size_t size = offsetof(SJChunk51, data) + (separate ? 12 + body : chunk);
+          size_t size = offsetof(SJChunk51, data) + (separate ? L51_HEADER_SIZE + body : chunk);
           if (size > LJ_MAX_MEM) tr_error(T, "bytecode chunk too large");
           buf = (SJChunk51 *)lj_mem_new_t(T->L, (MSize)size, SJ_PROF_ALLOC_PROTO);
           buf->refs = 0;
           buf->bytes = (MSize)size;
           if (separate) {
-            memcpy(buf->data, R->raw_header, 12);
-            memcpy(buf->data + 12, R->data + p->raw_start, body);
+            memcpy(buf->data, R->raw_header, L51_HEADER_SIZE);
+            memcpy(buf->data + L51_HEADER_SIZE, R->data + p->raw_start, body);
           } else {
             memcpy(buf->data, R->data, chunk);
             R->shared = buf;
@@ -1556,7 +1579,7 @@ static GCproto *tr_proto(L51Reader *R, L51Proto *p,
         buf->refs++;
         pt->sj_luac51 = buf;
         pt->sj_luac51_len = (MSize)body;
-        pt->sj_luac51_offset = separate ? 12 : (MSize)p->raw_start;
+        pt->sj_luac51_offset = separate ? L51_HEADER_SIZE : (MSize)p->raw_start;
       }
     }
   }
@@ -1576,7 +1599,7 @@ GCproto *sj_luac51_read(LexState *ls)
 {
   lua_State *L = ls->L;
   L51Reader R;
-  uint8_t hdr[12];
+  uint8_t hdr[L51_HEADER_SIZE];
   GCproto *pt;
   GCstr *chunkname;
 
@@ -1616,9 +1639,9 @@ GCproto *sj_luac51_read(LexState *ls)
   settabV(L, L->top++, R.anchor);
 
   /* Validate 12-byte PUC-Rio Lua 5.1 header. */
-  l51_ensure(&R, 12, "truncated Lua 5.1 bytecode header");
-  l51_read_bytes(&R, hdr, 12);
-  memcpy(R.raw_header, hdr, 12);
+  l51_ensure(&R, L51_HEADER_SIZE, "truncated Lua 5.1 bytecode header");
+  l51_read_bytes(&R, hdr, L51_HEADER_SIZE);
+  memcpy(R.raw_header, hdr, L51_HEADER_SIZE);
   if (memcmp(hdr, L51_SIGNATURE, 4) != 0 ||
       hdr[4] != L51_VERSION ||
       hdr[5] != L51_FORMAT ||

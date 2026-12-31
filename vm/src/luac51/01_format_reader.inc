@@ -18,8 +18,8 @@
 #define L51_GET_A(i)		((uint32_t)(((i) >> 6) & 0xffu))
 #define L51_GET_C(i)		((uint32_t)(((i) >> 14) & 0x1ffu))
 #define L51_GET_B(i)		((uint32_t)(((i) >> 23) & 0x1ffu))
-#define L51_GET_Bx(i)		((uint32_t)(((i) >> 14) & 0x3ffffu))
-#define L51_GET_sBx(i)		((int32_t)L51_GET_Bx(i) - 131071)
+#define L51_GET_Bx(i)		((uint32_t)(((i) >> 14) & L51_MAXARG_Bx))
+#define L51_GET_sBx(i)		((int32_t)L51_GET_Bx(i) - (int32_t)L51_MAXARG_sBx)
 
 #define L51_BITRK		256u
 #define L51_ISK(x)		(((x) & L51_BITRK) != 0)
@@ -126,7 +126,7 @@ typedef struct L51Reader {
   uint8_t sz_ins;
   uint8_t sz_num;
   uint8_t eof;
-  uint8_t raw_header[12];
+  uint8_t raw_header[L51_HEADER_SIZE];
   L51Proto *root;
   SJChunk51 *shared;
   SBuf *full_buf;
@@ -310,7 +310,7 @@ static void l51_read_proto(L51Reader *R, GCstr *parent_src, int depth,
   int32_t n;
   uint32_t i;
 
-  if (depth > 200)
+  if (depth > L51_MAX_NESTING)
     l51_error(R, "Lua 5.1 bytecode nesting too deep");
 
   p = (L51Proto *)calloc(1, sizeof(L51Proto));
@@ -335,7 +335,7 @@ static void l51_read_proto(L51Reader *R, GCstr *parent_src, int depth,
     l51_error(R, "invalid upvalue count in Lua 5.1 bytecode");
   if (p->numparams > 200)
     l51_error(R, "invalid parameter count in Lua 5.1 bytecode");
-  if (p->maxstacksize > 250)
+  if (p->maxstacksize > L51_MAXSTACK)
     l51_error(R, "invalid maxstacksize in Lua 5.1 bytecode");
 
   /* Read instructions. */

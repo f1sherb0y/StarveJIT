@@ -1543,8 +1543,38 @@ LUA_API void lua_upvaluejoin(lua_State *L, int idx1, int n1, int idx2, int n2)
   lj_checkapi(isluafunc(fn2), "stack slot %d is not a Lua function", idx2);
   lj_checkapi((uint32_t)n1 < fn1->l.nupvalues, "bad upvalue %d", n1+1);
   lj_checkapi((uint32_t)n2 < fn2->l.nupvalues, "bad upvalue %d", n2+1);
+#ifdef STARVEJIT
+  gcref(fn1->l.uvptr[n1])->uv.immutable = 0;
+  gcref(fn2->l.uvptr[n2])->uv.immutable = 0;
+  if ((uint32_t)n1 < funcproto(fn1)->sizeuv)
+    proto_uv(funcproto(fn1))[n1] &=
+        (uint16_t)~(PROTO_UV_IMMUTABLE | PROTO_UV_PRECLOSE);
+  if ((uint32_t)n2 < funcproto(fn2)->sizeuv)
+    proto_uv(funcproto(fn2))[n2] &=
+        (uint16_t)~(PROTO_UV_IMMUTABLE | PROTO_UV_PRECLOSE);
+#endif
   setgcrefr(fn1->l.uvptr[n1], fn2->l.uvptr[n2]);
   lj_gc_objbarrier(L, fn1, gcref(fn1->l.uvptr[n1]));
+#if defined(STARVEJIT) && LJ_HASJIT
+  {
+    global_State *g = G(L);
+    if (LJ_UNLIKELY(g->sj_recording_ccall || g->sj_ccall_depth > 0)) {
+      sj_ccall_blacklist(L, g->sj_active_ccall_fn);
+      if (g->sj_recording_ccall) g->sj_ccall_reentered = 1;
+      if (g->sj_ccall_depth > 0) {
+        g->sj_ccall_force_exit = 1;
+        g->sj_ccall_need_flush = 1;
+      }
+    }
+    if ((G2J(g)->state & LJ_TRACE_ACTIVE))
+      lj_trace_abort(g);
+    if (G2J(g)->sizetrace > 0) {
+      if (LJ_UNLIKELY(sj_prof_vm_flag))
+        sj_prof_set_flush_reason(G2J(g), SJ_PROF_FLUSH_SETUPVAL);
+      lj_trace_flushall(L);
+    }
+  }
+#endif
 }
 
 #ifdef STARVEJIT
@@ -1873,25 +1903,44 @@ LUA_API const char *lua_setupvalue(lua_State *L, int idx, int n)
     lj_gc_barrier(L, o, L->top);
 #ifdef STARVEJIT
     if (tvisfunc(f) && isluafunc(funcV(f))) {
-      GCupval *uv = &gcref(funcV(f)->l.uvptr[(uint32_t)(n-1)])->uv;
+      GCfunc *fn = funcV(f);
+      uint32_t uvi = (uint32_t)(n - 1);
+      GCupval *uv = &gcref(fn->l.uvptr[uvi])->uv;
+      GCproto *pt = funcproto(fn);
+      int invalidated = 0;
       if (uv->immutable) {
         uv->immutable = 0;
+        invalidated = 1;
+      }
+      if (uvi < pt->sizeuv) {
+        uint16_t *puv = &proto_uv(pt)[uvi];
+        if (*puv & (PROTO_UV_IMMUTABLE | PROTO_UV_PRECLOSE)) {
+          *puv &= (uint16_t)~(PROTO_UV_IMMUTABLE | PROTO_UV_PRECLOSE);
+          invalidated = 1;
+        }
+      }
 #if LJ_HASJIT
-        {
-          global_State *g = G(L);
-          if (LJ_UNLIKELY(g->sj_recording_ccall || g->sj_ccall_depth > 0)) {
-            sj_ccall_blacklist(L, g->sj_active_ccall_fn);
-            if (g->sj_recording_ccall) g->sj_ccall_reentered = 1;
-            if (g->sj_ccall_depth > 0) g->sj_ccall_force_exit = 1;
-          }
-          if (G2J(g)->sizetrace > 0) {
-            if (LJ_UNLIKELY(sj_prof_vm_flag))
-              sj_prof_set_flush_reason(G2J(g), SJ_PROF_FLUSH_SETUPVAL);
-            lj_trace_flushall(L);  /* Defers safely via sj_ccall_need_flush if in ccall. */
+      if (invalidated) {
+        global_State *g = G(L);
+        if (LJ_UNLIKELY(g->sj_recording_ccall || g->sj_ccall_depth > 0)) {
+          sj_ccall_blacklist(L, g->sj_active_ccall_fn);
+          if (g->sj_recording_ccall) g->sj_ccall_reentered = 1;
+          if (g->sj_ccall_depth > 0) {
+            g->sj_ccall_force_exit = 1;
+            g->sj_ccall_need_flush = 1;
           }
         }
-#endif
+        if ((G2J(g)->state & LJ_TRACE_ACTIVE))
+          lj_trace_abort(g);
+        if (G2J(g)->sizetrace > 0) {
+          if (LJ_UNLIKELY(sj_prof_vm_flag))
+            sj_prof_set_flush_reason(G2J(g), SJ_PROF_FLUSH_SETUPVAL);
+          lj_trace_flushall(L);  /* Defers safely via sj_ccall_need_flush if in ccall. */
+        }
       }
+#else
+      UNUSED(invalidated);
+#endif
     }
 #endif
   }
@@ -2415,15 +2464,25 @@ LUA_API int lua_gc(lua_State *L, int what, int data)
 LUA_API lua_Alloc lua_getallocf(lua_State *L, void **ud)
 {
   global_State *g = G(L);
+#ifdef STARVEJIT
+  return sj_state_getallocf(g, ud);
+#else
   if (ud) *ud = g->allocd;
   return g->allocf;
+#endif
 }
 
 LUA_API void lua_setallocf(lua_State *L, lua_Alloc f, void *ud)
 {
   global_State *g = G(L);
+  lj_checkapi(f != NULL, "bad allocator function");
+  if (!f) return;
+#ifdef STARVEJIT
+  sj_state_setallocf(g, f, ud);
+#else
   g->allocd = ud;
   g->allocf = f;
+#endif
 }
 
 #ifdef STARVEJIT
@@ -3633,6 +3692,18 @@ LJ_STATIC_ASSERT(SJ_DIRECT_MAX_NATIVE_ARGS == 10);
 LJ_STATIC_ASSERT(sizeof(((SJDirectEntry *)0)->arg_kinds) == SJ_DIRECT_MAX_NATIVE_ARGS);
 LJ_STATIC_ASSERT(sizeof(((SJDirectEntry *)0)->arg_lua_idx) == SJ_DIRECT_MAX_NATIVE_ARGS);
 
+static LJ_AINLINE size_t sj_direct_tab_bytes(uint32_t cap)
+{
+  return offsetof(SJDirectTable, buckets) +
+         (size_t)cap * sizeof(SJDirectEntry *);
+}
+
+static LJ_AINLINE size_t sj_direct_page_bytes(uint32_t cap)
+{
+  return offsetof(SJDirectPage, entries) +
+         (size_t)cap * sizeof(SJDirectEntry);
+}
+
 static uint32_t sj_direct_hash(lua_CFunction f, uint8_t match_uv0, void *uv0)
 {
   uint64_t k1 = (uint64_t)(uintptr_t)f;
@@ -3640,19 +3711,19 @@ static uint32_t sj_direct_hash(lua_CFunction f, uint8_t match_uv0, void *uv0)
     ? ((uint64_t)(uintptr_t)uv0 ^ 0x9e3779b97f4a7c15ULL) : 0ULL;
   uint64_t h = (k1 >> 4) ^ (k1 * 0xbf58476d1ce4e5b9ULL) ^
                (k2 >> 3) ^ (k2 * 0x94d049bb133111ebULL);
-  return (uint32_t)((h ^ (h >> 32)) & (SJ_DIRECT_HTSIZE - 1u));
+  return (uint32_t)(h ^ (h >> 32));
 }
 
-static const SJDirectEntry *sj_direct_probe(const SJDirectEntry *tab,
-                                            lua_CFunction f,
-                                            uint8_t match_uv0, void *uv0)
+static SJDirectEntry *sj_direct_probe_mut(SJDirectTable *tab,
+                                          lua_CFunction f,
+                                          uint8_t match_uv0, void *uv0)
 {
-  uint32_t mask = SJ_DIRECT_HTSIZE - 1u;
-  uint32_t idx = sj_direct_hash(f, match_uv0, uv0);
+  uint32_t mask = tab->cap - 1u;
+  uint32_t idx = sj_direct_hash(f, match_uv0, uv0) & mask;
   uint32_t step;
-  for (step = 0; step < SJ_DIRECT_HTSIZE; step++) {
-    const SJDirectEntry *e = &tab[(idx + step) & mask];
-    if (e->lua_cfunc == NULL)
+  for (step = 0; step < tab->cap; step++) {
+    SJDirectEntry *e = tab->buckets[(idx + step) & mask];
+    if (e == NULL)
       return NULL;
     if (e->lua_cfunc == f && e->match_uv0_lud == match_uv0 &&
         (!match_uv0 || e->expected_uv0_lud == uv0))
@@ -3663,27 +3734,86 @@ static const SJDirectEntry *sj_direct_probe(const SJDirectEntry *tab,
 
 const SJDirectEntry *sj_direct_lookup(global_State *g, GCfunc *fn)
 {
-  const SJDirectEntry *tab;
+  SJDirectTable *tab;
   const SJDirectEntry *e;
   if (!g->sj_direct_tab || g->sj_direct_count == 0 || !fn || !iscfunc(fn))
     return NULL;
-  tab = (const SJDirectEntry *)g->sj_direct_tab;
+  tab = (SJDirectTable *)g->sj_direct_tab;
   if (fn->c.nupvalues >= 1 && tvislightud(&fn->c.upvalue[0])) {
     void *uv0 = lightudV(g, &fn->c.upvalue[0]);
-    e = sj_direct_probe(tab, fn->c.f, 1, uv0);
+    e = sj_direct_probe_mut(tab, fn->c.f, 1, uv0);
     if (e) return e;
   }
-  return sj_direct_probe(tab, fn->c.f, 0, NULL);
+  return sj_direct_probe_mut(tab, fn->c.f, 0, NULL);
 }
 
 void sj_direct_free(global_State *g)
 {
   if (g->sj_direct_tab) {
-    g->allocf(g->allocd, g->sj_direct_tab,
-              SJ_DIRECT_HTSIZE * sizeof(SJDirectEntry), 0);
+    SJDirectTable *tab = (SJDirectTable *)g->sj_direct_tab;
+    SJDirectPage *pg = tab->pages;
+    while (pg != NULL) {
+      SJDirectPage *next = pg->next;
+      g->allocf(g->allocd, pg, sj_direct_page_bytes(pg->cap), 0);
+      pg = next;
+    }
+    g->allocf(g->allocd, tab, sj_direct_tab_bytes(tab->cap), 0);
     g->sj_direct_tab = NULL;
     g->sj_direct_count = 0;
   }
+}
+
+/* Grow open-addressed bucket array while keeping SJDirectEntry addresses
+** permanently pinned inside chained SJDirectPage slabs (compiled traces
+** bake &de->generation via IR_XLOAD). */
+static SJDirectTable *sj_direct_grow(global_State *g, SJDirectTable *old_tab)
+{
+  uint32_t new_cap = old_tab ? (old_tab->cap << 1) : SJ_DIRECT_INIT_CAP;
+  uint32_t mask, i;
+  size_t new_bytes;
+  SJDirectTable *ntab;
+  if (old_tab && old_tab->cap > (1u << 26))
+    return NULL;
+  new_bytes = sj_direct_tab_bytes(new_cap);
+  ntab = (SJDirectTable *)g->allocf(g->allocd, NULL, 0, new_bytes);
+  if (!ntab)
+    return NULL;
+  memset(ntab, 0, new_bytes);
+  ntab->cap = new_cap;
+  ntab->pages = old_tab ? old_tab->pages : NULL;
+  mask = new_cap - 1u;
+  if (old_tab) {
+    for (i = 0; i < old_tab->cap; i++) {
+      SJDirectEntry *oe = old_tab->buckets[i];
+      if (oe != NULL) {
+        uint32_t idx = sj_direct_hash(oe->lua_cfunc, oe->match_uv0_lud,
+                                      oe->expected_uv0_lud) & mask;
+        while (ntab->buckets[idx] != NULL)
+          idx = (idx + 1u) & mask;
+        ntab->buckets[idx] = oe;
+      }
+    }
+    g->allocf(g->allocd, old_tab, sj_direct_tab_bytes(old_tab->cap), 0);
+  }
+  g->sj_direct_tab = ntab;
+  return ntab;
+}
+
+static SJDirectEntry *sj_direct_alloc_entry(global_State *g, SJDirectTable *tab)
+{
+  SJDirectPage *pg = tab->pages;
+  if (!pg || pg->used >= pg->cap) {
+    size_t pbytes = sj_direct_page_bytes(SJ_DIRECT_INIT_CAP);
+    pg = (SJDirectPage *)g->allocf(g->allocd, NULL, 0, pbytes);
+    if (!pg)
+      return NULL;
+    memset(pg, 0, pbytes);
+    pg->cap = SJ_DIRECT_INIT_CAP;
+    pg->used = 0;
+    pg->next = tab->pages;
+    tab->pages = pg;
+  }
+  return &pg->entries[pg->used++];
 }
 
 LUA_API int starvejit_register_direct_cfunc(lua_State *L,
@@ -3691,7 +3821,8 @@ LUA_API int starvejit_register_direct_cfunc(lua_State *L,
 {
   global_State *g;
   SJDirectEntry entry;
-  SJDirectEntry *tab;
+  SJDirectTable *tab;
+  SJDirectEntry *existing;
   uint32_t i, idx, mask, step;
   uint8_t next_lua = 0, last_str_lua = 0xff;
   int has_self = 0, has_out3 = 0;
@@ -3780,36 +3911,41 @@ LUA_API int starvejit_register_direct_cfunc(lua_State *L,
   }
 
   g = G(L);
-  if (!g->sj_direct_tab) {
-    size_t bytes = SJ_DIRECT_HTSIZE * sizeof(SJDirectEntry);
-    tab = (SJDirectEntry *)g->allocf(g->allocd, NULL, 0, bytes);
-    if (!tab) return -1;
-    memset(tab, 0, bytes);
-    g->sj_direct_tab = tab;
-    g->sj_direct_count = 0;
-  } else {
-    tab = (SJDirectEntry *)g->sj_direct_tab;
+#if LJ_HASJIT
+  if (LJ_UNLIKELY(g->sj_recording_ccall)) {
+    g->sj_ccall_reentered = 1;
+    G2J(g)->sj_direct_match = NULL;
   }
-
-  mask = SJ_DIRECT_HTSIZE - 1u;
-  idx = sj_direct_hash(entry.lua_cfunc, entry.match_uv0_lud,
-                       entry.expected_uv0_lud);
-  for (step = 0; step < SJ_DIRECT_HTSIZE; step++) {
-    SJDirectEntry *slot = &tab[(idx + step) & mask];
-    if (slot->lua_cfunc == NULL) {
-      if (g->sj_direct_count >= (SJ_DIRECT_HTSIZE * 3u) / 4u)
-        return -1;
-      *slot = entry;
-      g->sj_direct_count++;
+#endif
+  tab = (SJDirectTable *)g->sj_direct_tab;
+  if (tab) {
+    existing = sj_direct_probe_mut(tab, entry.lua_cfunc, entry.match_uv0_lud,
+                                   entry.expected_uv0_lud);
+    if (existing) {
+      entry.generation = existing->generation + 1;
+      *existing = entry;
+      g->sj_mjit_gc_epoch++;  /* Retire old method call-site descriptors too. */
       return 0;
     }
-    if (slot->lua_cfunc == entry.lua_cfunc &&
-        slot->match_uv0_lud == entry.match_uv0_lud &&
-        (!entry.match_uv0_lud ||
-         slot->expected_uv0_lud == entry.expected_uv0_lud)) {
-      entry.generation = slot->generation + 1;
+  }
+  if (!tab ||
+      (uint64_t)(g->sj_direct_count + 1u) * 4ULL > (uint64_t)tab->cap * 3ULL) {
+    tab = sj_direct_grow(g, tab);
+    if (!tab) return -1;
+  }
+
+  mask = tab->cap - 1u;
+  idx = sj_direct_hash(entry.lua_cfunc, entry.match_uv0_lud,
+                       entry.expected_uv0_lud) & mask;
+  for (step = 0; step < tab->cap; step++) {
+    SJDirectEntry **bslot = &tab->buckets[(idx + step) & mask];
+    if (*bslot == NULL) {
+      SJDirectEntry *slot = sj_direct_alloc_entry(g, tab);
+      if (!slot)
+        return -1;
       *slot = entry;
-      g->sj_mjit_gc_epoch++;  /* Retire old method call-site descriptors too. */
+      *bslot = slot;
+      g->sj_direct_count++;
       return 0;
     }
   }

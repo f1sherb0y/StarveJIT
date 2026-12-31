@@ -1077,6 +1077,50 @@ static void test_fmod_oneshot_coalescer_kernels(void)
       played++;
   }
   assert(played == 4);
+
+  /* Uncapped long mod sound paths (>256B): two 300-byte paths sharing a 280-byte
+     prefix and differing at byte 280 MUST hash distinctly and keep independent
+     voice budgets! */
+  {
+    char long_a[301];
+    char long_b[301];
+    char long_a_case[301];
+    uint64_t ha, hb, ha_case;
+
+    for (i = 0; i < 300; i++) {
+      char c = (i % 35 == 0) ? '/' : (char)('a' + (i % 26));
+      long_a[i] = c;
+      long_b[i] = c;
+      long_a_case[i] = (c == '/') ? '\\' : (char)(c - ('a' - 'A'));
+    }
+    long_a[280] = 'x';
+    long_b[280] = 'y';
+    long_a_case[280] = 'X';
+    long_a[300] = '\0';
+    long_b[300] = '\0';
+    long_a_case[300] = '\0';
+
+    ha = sj_fmod_hash_path(long_a);
+    hb = sj_fmod_hash_path(long_b);
+    ha_case = sj_fmod_hash_path(long_a_case);
+    assert(ha != 0ULL && hb != 0ULL);
+    assert(ha != hb);
+    assert(ha == ha_case);
+
+    played = 0;
+    for (i = 0; i < 10; i++) {
+      if (!sj_fmod_coalesce_should_skip(&tbl, ha, qx, qz, 102U))
+        played++;
+    }
+    assert(played == 4);
+
+    played = 0;
+    for (i = 0; i < 10; i++) {
+      if (!sj_fmod_coalesce_should_skip(&tbl, hb, qx, qz, 102U))
+        played++;
+    }
+    assert(played == 4);
+  }
 }
 
 int main(void)

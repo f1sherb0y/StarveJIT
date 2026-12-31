@@ -34,6 +34,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct SJBCVerifyStats {
   uint64_t protos_checked;
@@ -273,6 +274,36 @@ static void sj_bc_verify_proto_impl(const GCproto *pt, const char *origin)
           snprintf(msg, sizeof(msg), "op=%u kgc D=%u >= sizekgc=%u",
                    (unsigned)op, (unsigned)d, (unsigned)pt->sizekgc);
           sj_bcv_fail(pt, origin, "OOB_KGC_D", pc, msg);
+        } else if (op == BC_FNEW) {
+          const GCobj *ko = proto_kgc(pt, ~(ptrdiff_t)d);
+          if (!ko || ko->gch.gct != ~LJ_TPROTO) {
+            snprintf(msg, sizeof(msg), "BC_FNEW kgc D=%u gct=%d != ~LJ_TPROTO",
+                     (unsigned)d, ko ? (int)ko->gch.gct : 0);
+            sj_bcv_fail(pt, origin, "BAD_FNEW_KGC", pc, msg);
+          } else {
+            const GCproto *cpt = gco2pt(ko);
+            const uint16_t *cuv = proto_uv(cpt);
+            MSize u;
+            for (u = 0; u < cpt->sizeuv; u++) {
+              uint16_t uvd = cuv[u];
+              if (uvd & PROTO_UV_LOCAL) {
+                uint32_t slot = (uint32_t)(uvd & 0xffu);
+                if (slot >= fsz) {
+                  snprintf(msg, sizeof(msg),
+                           "BC_FNEW child uv[%u] local slot=%u >= framesize=%u",
+                           (unsigned)u, (unsigned)slot, (unsigned)fsz);
+                  sj_bcv_fail(pt, origin, "OOB_FNEW_UV_LOCAL", pc, msg);
+                }
+              } else {
+                if ((uint32_t)uvd >= (uint32_t)pt->sizeuv) {
+                  snprintf(msg, sizeof(msg),
+                           "BC_FNEW child uv[%u] parent uv=%u >= sizeuv=%u",
+                           (unsigned)u, (unsigned)uvd, (unsigned)pt->sizeuv);
+                  sj_bcv_fail(pt, origin, "OOB_FNEW_UV_PARENT", pc, msg);
+                }
+              }
+            }
+          }
         }
         break;
       case BCMnum:
@@ -286,7 +317,7 @@ static void sj_bc_verify_proto_impl(const GCproto *pt, const char *origin)
         ptrdiff_t j = bc_j(ins);
         ptrdiff_t tgt = (ptrdiff_t)pc + 1 + j;
         g_sj_bcv_stats.jumps_checked++;
-        if (j < -32768 || j > 32767) {
+        if (j < -(ptrdiff_t)BCBIAS_J || j > (ptrdiff_t)(BCMAX_D - BCBIAS_J)) {
           snprintf(msg, sizeof(msg), "op=%u bc_j=%td out of int16 range",
                    (unsigned)op, j);
           sj_bcv_fail(pt, origin, "OOB_JUMP_DELTA", pc, msg);
@@ -352,7 +383,7 @@ static void sj_bc_verify_proto_impl(const GCproto *pt, const char *origin)
       /* Walk back across MULTRES-preserving ops (UCLO, and in sj_luac51
       ** arg-shifting MOV / dead trailing RETM after CALLT+RETM). */
       MSize p = pc - 1;
-      int is_luac51 = (origin && origin[0] == 's' && origin[1] == 'j');
+      int is_luac51 = (origin != NULL && strcmp(origin, "sj_luac51") == 0);
       int ok_mr = 0;
       while (p >= 1) {
         BCIns pins = bc[p];

@@ -369,10 +369,11 @@ static SjFeStrHashSlot g_nv_str_hash_cache[SJ_FE_STR_HASH_CACHE_SIZE];
 static inline uint32_t sj_nv_hash_gcstr_fast(const GCstr *gs)
 {
   uint32_t h = 0u;
-  if (sj_fe_str_hash_lookup(g_nv_str_hash_cache, gs, gs->hash, gs->len, &h))
+  const char *s = strdata(gs);
+  if (sj_fe_str_hash_lookup(g_nv_str_hash_cache, gs, gs->hash, gs->len, s, &h))
     return h;
-  h = sj_string_hash_fast_len(strdata(gs), (size_t)gs->len);
-  sj_fe_str_hash_store(g_nv_str_hash_cache, gs, gs->hash, gs->len, h);
+  h = sj_string_hash_fast_len(s, (size_t)gs->len);
+  sj_fe_str_hash_store(g_nv_str_hash_cache, gs, gs->hash, gs->len, s, h);
   return h;
 }
 

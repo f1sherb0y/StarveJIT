@@ -400,3 +400,13 @@
 - **Root Cause**: Stock LuaJIT drops Lua 5.1's `LUA_COMPAT_VARARG` (`VARARG_NEEDSARG`) implicit `arg` local table construction.
 - **Invariant / Fix**: Added `PROTO_VARARG_NEEDSARG` detection in `vm/src/lj_parse.c` and `vm/src/luac51/02_transpiler.inc`, materializing `{ ..., n = nvararg }` on entry across CVM (`vm/src/cvm/03_bc_call_ret_loop.inc`), MJIT (`vm/src/mjit/02_runtime_helpers.inc`), and Trace JIT (`vm/src/lj_record.c`).
 - **Verified Regression Test(s)**: `tests/conformance/core/test_lua51_core.lua`, `tests/conformance/core/test_cvm_parity.lua`.
+
+### 33. Closure & Upvalue Parity Sweep (`PROTO_UV_PRECLOSE`, `lua_upvaluejoin`, Property-Proxy `setfenv`, `\x1bLuaQ` `L51_OP_CLOSURE`)
+- **ID / Commit / Context**: `CL-2..CL-5` · Deep closure/upvalue adversarial audit against PUC-Rio Lua 5.1.4 following *Day & Night Shadows (Client)* (`workshop-3835974651`) verification.
+- **Exact Symptom / Error**:
+  1. `PROTO_UV_PRECLOSE` (`CL-2`): When an enclosing function passed a single-capture closure `fn` to a callee that mutated `fn`'s upvalue via `debug.setupvalue(fn, 1, 999)` before the enclosing function read its local `x`, the enclosing function returned the old value instead of `999`.
+  2. Property-Proxy `setfenv` (`CL-3`): Calling `setfenv(mmfn, custom_env)` on a Klei-shaped property-proxy `__index`/`__newindex` closure was bypassed by monomorphic Tier-2 Trace JIT and sticky `SJ_TAB_PROP_PROXY_BIT` in Tier-1.5 MJIT.
+  3. `lua_upvaluejoin` (`CL-4`): C API `lua_upvaluejoin` left traces executing `asm_uref`-baked `&uv->v` pointers into orphaned 48B `GCupval` slab slots (Heap UAF after GC sweep).
+  4. `\x1bLuaQ` `L51_OP_CLOSURE` (`CL-5`): Crafted `.luac` chunks with OOB `OP_MOVE` (`pb >= maxstacksize`) or `OP_GETUPVAL` (`pb >= nups`) pseudo-ops (rejected by `lua5.1` `luaG_checkcode`) were accepted by `02_transpiler.inc`.
+- **Invariant / Fix**: Restricted `PROTO_UV_PRECLOSE` in `vm/src/lj_parse.c` (`fs_fixup_uv2`) strictly to `sj_slot_unused_after` and cleared `PROTO_UV_IMMUTABLE | PROTO_UV_PRECLOSE` in `lua_setupvalue` (`vm/src/lj_api.c`); emitted `IRFL_FUNC_ENV == env` unconditionally in `vm/src/lj_record.c` and verified `mmfn->l.env == g->sj_prop_env` in `vm/src/mjit/03_fast_ic_helpers.inc`; cleared proto/upval immutability and unconditionally flushed traces in `lua_upvaluejoin` (`vm/src/lj_api.c`); and enforced `OP_MOVE` / `OP_GETUPVAL` pseudo-op bounds in `vm/src/luac51/02_transpiler.inc` and `vm/src/sj_bc_verify.h`.
+- **Verified Regression Test(s)**: `tests/conformance/jit/test_closure_audit_bugs.lua`, `tests/conformance/jit/test_dce_gfail_and_prop_setfenv.lua`, `tests/c_api/vm/test_upvaluejoin_and_direct_grow.c`.

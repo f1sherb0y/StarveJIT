@@ -260,6 +260,198 @@ static int test_starvejit_vw_trace_exit_oom(int skip_direct)
   return 0;
 }
 
+/* Real Win64 SEH __try/__except wrapper using .seh_handler + RtlUnwindEx so
+ * hardware 0xC0000005 access violations thrown inside lua_pcall genuinely run
+ * the Win64 SEH unwind pass across sj_cvm_enter_raw / lj_err_unwind_win. */
+#define TEST_SEH_CAUGHT_AV 0x5E40A7
+
+extern int sj_test_seh_try_catch_av(int (*fn)(void *), void *arg);
+
+int sj_test_seh_av_handler(EXCEPTION_RECORD *rec, void *establisher_frame,
+                           CONTEXT *ctx, void *dispatch_raw)
+{
+  typedef struct TestDispCtx {
+    ULONG64 ControlPc;
+    ULONG64 ImageBase;
+    PRUNTIME_FUNCTION FunctionEntry;
+    ULONG64 EstablisherFrame;
+    ULONG64 TargetIp;
+    PCONTEXT ContextRecord;
+    void (*LanguageHandler)(void);
+    PVOID HandlerData;
+    PUNWIND_HISTORY_TABLE HistoryTable;
+    ULONG ScopeIndex;
+    ULONG Fill0;
+  } TestDispCtx;
+  UNUSED(ctx);
+  if (!(rec->ExceptionFlags & 6u) &&
+      rec->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+      dispatch_raw != NULL) {
+    TestDispCtx *disp = (TestDispCtx *)dispatch_raw;
+    void *landing_ip = *(void **)((char *)establisher_frame + 32);
+    RtlUnwindEx(establisher_frame, landing_ip, rec,
+                (PVOID)(intptr_t)TEST_SEH_CAUGHT_AV,
+                disp->ContextRecord, disp->HistoryTable);
+  }
+  return 1; /* ExceptionContinueSearch */
+}
+
+__asm__(
+  ".text\n"
+  ".p2align 4\n"
+  ".globl sj_test_seh_try_catch_av\n"
+  ".seh_proc sj_test_seh_try_catch_av\n"
+  "sj_test_seh_try_catch_av:\n\t"
+  ".seh_handler sj_test_seh_av_handler, @except, @unwind\n\t"
+  "pushq %rbp\n\t.seh_pushreg %rbp\n\t"
+  "pushq %r15\n\t.seh_pushreg %r15\n\t"
+  "pushq %r14\n\t.seh_pushreg %r14\n\t"
+  "pushq %r13\n\t.seh_pushreg %r13\n\t"
+  "pushq %r12\n\t.seh_pushreg %r12\n\t"
+  "pushq %rsi\n\t.seh_pushreg %rsi\n\t"
+  "pushq %rdi\n\t.seh_pushreg %rdi\n\t"
+  "pushq %rbx\n\t.seh_pushreg %rbx\n\t"
+  "subq $40, %rsp\n\t"
+  ".seh_stackalloc 40\n\t"
+  ".seh_endprologue\n\t"
+  "leaq 1f(%rip), %rax\n\t"
+  "movq %rax, 32(%rsp)\n\t"
+  "movq %rcx, %rax\n\t"
+  "movq %rdx, %rcx\n\t"
+  "callq *%rax\n\t"
+  "nop\n"
+  "1:\n\t"
+  "nop\n\t"
+  "addq $40, %rsp\n\t"
+  "popq %rbx\n\t"
+  "popq %rdi\n\t"
+  "popq %rsi\n\t"
+  "popq %r12\n\t"
+  "popq %r13\n\t"
+  "popq %r14\n\t"
+  "popq %r15\n\t"
+  "popq %rbp\n\t"
+  "retq\n\t"
+  ".seh_endproc\n"
+);
+
+static int c_thr_lua_error(lua_State *L)
+{
+  int tid = (int)luaL_checkinteger(L, 1);
+  return luaL_error(L, "thr_lua_err_%d", tid);
+}
+
+static int c_thr_trigger_av(lua_State *L)
+{
+  TValue *frame = L->base - 1;
+  volatile uintptr_t bad_addr = (uintptr_t)0x58ULL;
+  frame->u64 = 0x0000000000000010ULL;
+  *(volatile uint64_t *)bad_addr = 1;
+  return 0;
+}
+
+static int run_lua_av_body(void *arg)
+{
+  lua_State *Lav = (lua_State *)arg;
+  lua_pushcfunction(Lav, c_thr_trigger_av);
+  lua_setglobal(Lav, "c_thr_trigger_av");
+  if (luaL_loadstring(Lav, "local function f() return c_thr_trigger_av() end; return f()") != 0)
+    return -1;
+  return lua_pcall(Lav, 0, 0, 0);
+}
+
+typedef struct SeqThrCtx {
+  int idx;
+  int ok;
+} SeqThrCtx;
+
+static DWORD WINAPI seq_seh_thread_proc(LPVOID param)
+{
+  SeqThrCtx *ctx = (SeqThrCtx *)param;
+  lua_State *L = luaL_newstate();
+  lua_State *Lav = luaL_newstate();
+  int rc;
+  if (!L || !Lav) {
+    if (L) lua_close(L);
+    if (Lav) lua_close(Lav);
+    return 10;
+  }
+  luaL_openlibs(L);
+
+  /* 1. Catch a real Lua luaL_error via Win64 SEH lua_pcall + run a JIT loop. */
+  lua_pushcfunction(L, c_thr_lua_error);
+  lua_pushinteger(L, ctx->idx);
+  rc = lua_pcall(L, 1, 0, 0);
+  if (rc != LUA_ERRRUN || !lua_isstring(L, -1) ||
+      !strstr(lua_tostring(L, -1), "thr_lua_err_")) {
+    lua_close(L);
+    return 11;
+  }
+  lua_pop(L, 1);
+
+  if (luaL_dostring(L,
+        "local s = 0\n"
+        "for i = 1, 90 do if i == 70 then s = s + 3 else s = s + i end end\n"
+        "assert(s == 4028)\n") != 0) {
+    lua_close(L);
+    return 12;
+  }
+
+  /* 2. Catch a real hardware 0xC0000005 AV inside lua_pcall via outer Win64 SEH
+   *    RtlUnwindEx unwinding across sj_cvm_enter_raw / lj_err_unwind_win. */
+  rc = sj_test_seh_try_catch_av(run_lua_av_body, Lav);
+  if (rc != TEST_SEH_CAUGHT_AV) {
+    lua_close(L);
+    return 13;
+  }
+
+  /* 3. Verify the SAME OS thread still catches Lua errors & runs JIT traces
+   *    cleanly after the hardware AV SEH unwind! */
+  lua_pushcfunction(L, c_thr_lua_error);
+  lua_pushinteger(L, ctx->idx + 1000);
+  rc = lua_pcall(L, 1, 0, 0);
+  if (rc != LUA_ERRRUN || !lua_isstring(L, -1) ||
+      !strstr(lua_tostring(L, -1), "thr_lua_err_")) {
+    lua_close(L);
+    return 14;
+  }
+  lua_pop(L, 1);
+
+  lua_close(L);
+  ctx->ok = 1;
+  return 0;
+}
+
+static int test_320_sequential_threads_seh(void)
+{
+  int i;
+  for (i = 1; i <= 320; i++) {
+    SeqThrCtx ctx;
+    HANDLE h;
+    DWORD exit_code = 99;
+    ctx.idx = i;
+    ctx.ok = 0;
+    h = CreateThread(NULL, 131072, seq_seh_thread_proc, &ctx,
+                     STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    if (!h) {
+      fprintf(stderr, "FAIL CreateThread at iter %d (err=%lu)\n",
+              i, (unsigned long)GetLastError());
+      return 1;
+    }
+    if (WaitForSingleObject(h, 30000) != WAIT_OBJECT_0 ||
+        !GetExitCodeThread(h, &exit_code) ||
+        exit_code != 0 || ctx.ok != 1) {
+      fprintf(stderr, "FAIL 320-thread SEH at iter %d: code=%lu ok=%d\n",
+              i, (unsigned long)exit_code, ctx.ok);
+      CloseHandle(h);
+      return 1;
+    }
+    CloseHandle(h);
+  }
+  printf("WIN64_320_THREADS_SEH_OK\n");
+  return 0;
+}
+
 int main(int argc, char **argv)
 {
   int skip_direct = (argc > 1 && strcmp(argv[1], "--skip-direct") == 0);
@@ -291,6 +483,9 @@ int main(int argc, char **argv)
 
   if (test_starvejit_vw_trace_exit_oom(skip_direct) != 0)
     return 6;
+
+  if (test_320_sequential_threads_seh() != 0)
+    return 7;
 
   /* 2. Directly verify lj_err_unwind_win unwind pass (EH_UNWINDING) returns
    *    ExceptionContinueSearch (1) for hardware exceptions without dereferencing cf/L. */

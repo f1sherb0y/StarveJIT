@@ -1272,7 +1272,7 @@ static inline uint64_t sj_fmod_hash_path(const char *path)
   size_t i;
   if (!path || path[0] == '\0')
     return 0ULL;
-  for (i = 0; i < 256U && path[i] != '\0'; i++) {
+  for (i = 0; path[i] != '\0'; i++) {
     unsigned char c = (unsigned char)path[i];
     if (c >= 'A' && c <= 'Z')
       c = (unsigned char)(c + ('a' - 'A'));

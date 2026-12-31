@@ -14,10 +14,7 @@ static uint32_t sj_format_alloc_frame(lua_State *L, SJProfThread *th,
     cTValue *cf_chk = frame;
     if (frame_isvarg(cf_chk)) cf_chk = frame_prevd(cf_chk);
     if (cf_chk > tvref(L->stack) + LJ_FR2) {
-      uintptr_t pcv = frame_islua(cf_chk) ? (uintptr_t)frame_pc(cf_chk) : 0x10000u;
-      cTValue *pf = ((pcv >> 48) == 0 && pcv >= 0x10000u)
-                      ? (frame_islua(cf_chk) ? frame_prevl(cf_chk) : frame_prevd(cf_chk))
-                      : NULL;
+      cTValue *pf = sj_prof_prev_frame(L, cf_chk, NULL);
       if (pf && pf > tvref(L->stack) + LJ_FR2 &&
           sj_frame_is_func(L, pf) &&
           isluafunc(frame_func(pf)) &&
@@ -139,19 +136,12 @@ void sj_prof_alloc_sample_slow(lua_State *L, size_t bytes, uint8_t obj_type)
             }
           }
           nextframe = frame;
-          cTValue *prev;
-          if (frame_islua(frame)) {
-            uintptr_t pcv = (uintptr_t)frame_pc(frame);
-            if ((pcv >> 48) != 0 || pcv < 0x10000u) break;
-            prev = frame_prevl(frame);
-          } else {
-            if (frame_isvarg(frame))
-              skip_varg_base = 1;
-            prev = frame_prevd(frame);
+          {
+            cTValue *prev = sj_prof_prev_frame(L, frame, &skip_varg_base);
+            if (!prev)
+              break;
+            frame = prev;
           }
-          if (prev >= frame || prev < tvref(L->stack))
-            break;
-          frame = prev;
         }
       }
     }
@@ -383,15 +373,9 @@ static void sj_prof_sample_cb(void *data, lua_State *L, int samples, int vmstate
       raw_ids[nframes++] = sj_format_frame(L, th, frame, nextframe);
     }
     nextframe = frame;
-    if (frame_islua(frame)) {
-      uintptr_t pcv = (uintptr_t)frame_pc(frame);
-      if ((pcv >> 48) != 0 || pcv < 0x10000u) break;
-      frame = frame_prevl(frame);
-    } else {
-      if (frame_isvarg(frame))
-        skip_varg_base = 1;
-      frame = frame_prevd(frame);
-    }
+    frame = sj_prof_prev_frame(L, frame, &skip_varg_base);
+    if (!frame)
+      break;
   }
 
   /* Reverse into root -> leaf order */

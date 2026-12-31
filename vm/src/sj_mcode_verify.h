@@ -29,10 +29,18 @@
 
 #if defined(SJ_VERIFIER) && LJ_TARGET_X64 && LJ_HASJIT
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if LJ_TARGET_WINDOWS
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#elif LJ_TARGET_POSIX
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 typedef struct SJMCodeVerifyStats {
   uint64_t traces_checked;
@@ -101,6 +109,7 @@ typedef struct SJX64Insn {
   uint8_t  is_indirect_call; /* FF /2 (call r/m64) */
   uint8_t  is_call_rax;      /* FF D0 specifically */
   uint8_t  is_movabs_rax;    /* 48 B8 imm64 */
+  uint8_t  is_uncond_jmp;    /* Unconditional JMP (EB / E9 / FF /4) */
   uint8_t  is_ret_or_jmp;    /* Unconditional control transfer (ends linear flow) */
   uint8_t  is_int3;          /* 0xCC */
   uint8_t  writes_rax;       /* Writes EAX/RAX/AL/AX */
@@ -425,7 +434,7 @@ static int sj_x64_decode(const uint8_t *buf, size_t max_len, SJX64Insn *out)
     if ((op2 >= 0x10 && op2 <= 0x17) || (op2 >= 0x28 && op2 <= 0x2F) ||
         (op2 >= 0x51 && op2 <= 0x5F) || (op2 >= 0x60 && op2 <= 0x6F) ||
         (op2 >= 0x74 && op2 <= 0x76) || op2 == 0x7F ||
-        (op2 >= 0xD0 && op2 <= 0xFF)) {
+        op2 >= 0xD0) {
       if (!sj_x64_decode_modrm(buf, max_len, &i, rex, 0, 0, 0, 0, out, &modrm))
         return 0;
       out->len = (uint8_t)i;
@@ -528,6 +537,7 @@ static int sj_x64_decode(const uint8_t *buf, size_t max_len, SJX64Insn *out)
   case 0xEB: /* JMP rel8 */
     if (i + 1 > max_len) return 0;
     out->is_rel_branch = 1;
+    out->is_uncond_jmp = 1;
     out->is_ret_or_jmp = 1;
     out->disp32 = (int8_t)buf[i++];
     out->len = (uint8_t)i;
@@ -540,6 +550,7 @@ static int sj_x64_decode(const uint8_t *buf, size_t max_len, SJX64Insn *out)
     memcpy(&d, buf + i, 4);
     i += 4;
     out->is_rel_branch = (op == 0xE8) ? 2 : 1;
+    out->is_uncond_jmp = (op == 0xE9);
     out->is_ret_or_jmp = (op == 0xE9);
     out->disp32 = d;
     out->len = (uint8_t)i;
@@ -787,6 +798,7 @@ static int sj_x64_decode(const uint8_t *buf, size_t max_len, SJX64Insn *out)
       if (modrm == 0xD0 && !(rex & 1u))
         out->is_call_rax = 1;
     } else if (ext == 4u) { /* JMP r/m64 */
+      out->is_uncond_jmp = 1;
       out->is_ret_or_jmp = 1;
     } else if (ext == 6u) { /* PUSH r/m64 */
       out->rsp_delta = -8;
@@ -906,16 +918,126 @@ static void sj_mcv_decode_segment(ASMState *as, MCode *seg_lo, MCode *seg_hi,
   UNUSED(J);
 }
 
+/* Return OS-verified readable byte span in [0, max_bytes] starting at `addr`
+** without ever faulting on unmapped pages or MCode PROT_NONE guard pages. */
+static size_t sj_mcv_readable_span(jit_State *J, uintptr_t addr, size_t max_bytes)
+{
+  if (addr == 0 || max_bytes == 0)
+    return 0;
+  /* Reject non-canonical x86-64 user addresses. */
+  if ((addr >> 47) != 0)
+    return 0;
+#if LJ_TARGET_WINDOWS
+  UNUSED(J);
+  {
+    DWORD olderr = GetLastError();
+    MEMORY_BASIC_INFORMATION mbi;
+    SIZE_T q = VirtualQuery((LPCVOID)addr, &mbi, sizeof(mbi));
+    uintptr_t reg_end;
+    SetLastError(olderr);
+    if (q != sizeof(mbi) || mbi.State != MEM_COMMIT ||
+        (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0 ||
+        (mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ |
+                        PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY |
+                        PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY)) == 0)
+      return 0;
+    reg_end = (uintptr_t)mbi.BaseAddress + (uintptr_t)mbi.RegionSize;
+    if (addr >= reg_end)
+      return 0;
+    if (reg_end - addr < max_bytes)
+      max_bytes = (size_t)(reg_end - addr);
+    return max_bytes;
+  }
+#elif LJ_TARGET_POSIX
+  {
+    static size_t cached_pgsz = 0;
+    size_t pgsz = __atomic_load_n(&cached_pgsz, __ATOMIC_RELAXED);
+    int saved_errno = errno;
+    uintptr_t page0;
+    size_t rem0;
+    if (pgsz == 0) {
+      long v = sysconf(_SC_PAGESIZE);
+      pgsz = (v > 0 && ((size_t)v & ((size_t)v - 1u)) == 0) ? (size_t)v : 4096u;
+      __atomic_store_n(&cached_pgsz, pgsz, __ATOMIC_RELAXED);
+    }
+    /* Reject PROT_NONE guard pages surrounding MCode slabs. */
+    if (J != NULL) {
+      MCode *area = J->mcarea;
+      int lim = 2048;
+      while (area && lim-- > 0) {
+        uintptr_t lo = (uintptr_t)area;
+        size_t sz = ((MCLink *)area)->size;
+        size_t asz = (sz + (pgsz - 1u)) & ~(pgsz - 1u);
+        uintptr_t hi = lo + asz;
+        if ((lo >= pgsz && addr >= lo - pgsz && addr < lo) ||
+            (addr >= hi && addr < hi + pgsz)) {
+          errno = saved_errno;
+          return 0;
+        }
+        if (addr >= lo && addr < hi && hi - addr < max_bytes)
+          max_bytes = (size_t)(hi - addr);
+        area = ((MCLink *)area)->next;
+      }
+    }
+    page0 = addr & ~(uintptr_t)(pgsz - 1u);
+    if (msync((void *)page0, pgsz, 0) != 0) {
+      errno = saved_errno;
+      return 0;
+    }
+    rem0 = (size_t)(page0 + pgsz - addr);
+    if (rem0 < max_bytes && msync((void *)(page0 + pgsz), pgsz, 0) != 0)
+      max_bytes = rem0;
+    errno = saved_errno;
+    return max_bytes;
+  }
+#else
+  UNUSED(J);
+  return 0;
+#endif
+}
+
+/* Exact matcher for emit_setvmstate(): `mov dword [RID_DISPATCH + statei], imm32`
+** (verifies ModRM mod/reg/rm + REX.W/REX.B; never matches `mov reg, imm32`). */
+static int sj_mcv_is_setvmstate(const uint8_t *raw, uint8_t ilen, int32_t statei)
+{
+  uint8_t rex = 0, rofs = 0, modrm, mod, ext, base_r;
+  int32_t disp = 0;
+  if (ilen < 6u) return 0;
+  if ((raw[0] & 0xf0u) == 0x40u) {
+    rex = raw[0];
+    rofs = 1u;
+  }
+  if ((rex & 8u) != 0 || ilen < (uint8_t)(rofs + 6u) || raw[rofs] != 0xC7u)
+    return 0;
+  modrm = raw[rofs + 1u];
+  mod = (modrm >> 6) & 3u;
+  ext = (modrm >> 3) & 7u;
+  base_r = (uint8_t)((modrm & 7u) | ((rex & 1u) ? 8u : 0u));
+  if (ext != 0u || base_r != RID_DISPATCH || (modrm & 7u) == 4u)
+    return 0;
+  if (mod == 1u) {
+    if (ilen != (uint8_t)(rofs + 7u)) return 0;
+    disp = (int8_t)raw[rofs + 2u];
+  } else if (mod == 2u) {
+    if (ilen != (uint8_t)(rofs + 10u)) return 0;
+    memcpy(&disp, raw + rofs + 2u, 4);
+  } else {
+    return 0;
+  }
+  return disp == statei;
+}
+
 /* Inspect entry basic block of a >2 GiB indirect-call callee (`movabs rax, target; call rax`).
 ** Because `movabs rax, target` overwrote RAX with `target` itself, any callee whose entry
 ** path READS RAX/EAX/AL before overwriting it is a guaranteed >2 GiB RAX-clobber ABI bug!
 ** Returns 1 if callee has RAX live-in on its entry path, 0 otherwise. */
-static int sj_mcv_callee_reads_rax(uintptr_t callee_addr, uintptr_t *read_pc_out)
+static int sj_mcv_callee_reads_rax_ex(jit_State *J, uintptr_t callee_addr,
+                                      uintptr_t *read_pc_out)
 {
   const uint8_t *p = (const uint8_t *)callee_addr;
-  size_t off = 0, limit = 96;
+  size_t off = 0, limit = sj_mcv_readable_span(J, callee_addr, 96u);
   int steps;
-  if (callee_addr < 0x10000u) return 0;
+  if (limit == 0) return 0;
   for (steps = 0; steps < 20 && off < limit; steps++) {
     SJX64Insn ins;
     int ilen = sj_x64_decode(p + off, limit - off, &ins);
@@ -931,6 +1053,11 @@ static int sj_mcv_callee_reads_rax(uintptr_t callee_addr, uintptr_t *read_pc_out
     off += (size_t)ilen;
   }
   return 0;
+}
+
+static int sj_mcv_callee_reads_rax(uintptr_t callee_addr, uintptr_t *read_pc_out)
+{
+  return sj_mcv_callee_reads_rax_ex(NULL, callee_addr, read_pc_out);
 }
 
 /* Main Verifier #1 entry point called at the end of lj_asm_trace(). */
@@ -1093,7 +1220,7 @@ static void sj_mcode_verify_trace(ASMState *as)
         (mc_start + offs[idx + 1]) == next_pc) {
       uintptr_t callee_read_pc = 0;
       g_sj_mcv_stats.far_calls_checked++;
-      if (sj_mcv_callee_reads_rax((uintptr_t)ins->imm64, &callee_read_pc)) {
+      if (sj_mcv_callee_reads_rax_ex(J, (uintptr_t)ins->imm64, &callee_read_pc)) {
         char msg[240];
         snprintf(msg, sizeof(msg),
                  ">2GiB `movabs rax, 0x%llx; call rax` invokes callee that READS RAX/EAX "
@@ -1136,7 +1263,7 @@ static void sj_mcode_verify_trace(ASMState *as)
         psnap->sj_pic_reg != RID_ESP && psnap->sj_pic_reg != RID_DISPATCH) {
       uint8_t kreg = psnap->sj_pic_reg;
       uintptr_t pexit = (uintptr_t)exitstub_addr(J, J->exitno);
-      uint32_t statei = (uint32_t)(GG_OFS(g.vmstate) - GG_OFS(dispatch));
+      int32_t statei = (int32_t)(GG_OFS(g.vmstate) - GG_OFS(dispatch));
       int kreg_saved = 0;
       int kreg_clobbered = 0;
       uintptr_t clobber_pc = 0;
@@ -1144,15 +1271,10 @@ static void sj_mcode_verify_trace(ASMState *as)
         const SJX64Insn *ins = &insns[idx];
         uintptr_t pc = mc_start + offs[idx];
         const uint8_t *raw = (const uint8_t *)pc;
-        intptr_t rofs;
         if (pc >= mc_hot_end) break;
         /* Stop at emit_setvmstate: `mov dword [RID_DISPATCH + statei], traceno` */
-        rofs = (raw[0] & 0xf0u) == 0x40u ? 1 : 0;
-        if (ins->len >= (uint8_t)(rofs + 6) && raw[rofs] == 0xC7u) {
-          uint32_t disp_val;
-          memcpy(&disp_val, raw + rofs + 2, 4);
-          if (disp_val == statei) break;
-        }
+        if (sj_mcv_is_setvmstate(raw, ins->len, statei))
+          break;
         if (ins->is_rel_branch == 1) {
           uintptr_t target = (uintptr_t)((intptr_t)(pc + ins->len) + (intptr_t)ins->disp32);
           if (target == pexit && kreg_clobbered) {
@@ -1189,28 +1311,44 @@ static void sj_mcode_verify_trace(ASMState *as)
     uintptr_t vmstate_pc = mc_start;
     uintptr_t side_head_cold_lo = 0, side_head_cold_hi = 0;
     if (as->parent) {
-      uint32_t statei = (uint32_t)(GG_OFS(g.vmstate) - GG_OFS(dispatch));
+      int32_t statei = (int32_t)(GG_OFS(g.vmstate) - GG_OFS(dispatch));
       for (idx = 0; idx < ninsns; idx++) {
         uintptr_t pc = mc_start + offs[idx];
         const uint8_t *raw = (const uint8_t *)pc;
-        intptr_t rofs;
         if (pc >= mc_hot_end) break;
-        rofs = (raw[0] & 0xf0u) == 0x40u ? 1 : 0;
-        if (insns[idx].len >= (uint8_t)(rofs + 6) && raw[rofs] == 0xC7u) {
-          uint32_t disp_val;
-          memcpy(&disp_val, raw + rofs + 2, 4);
-          if (disp_val == statei) {
-            vmstate_pc = pc + insns[idx].len;
-            break;
-          }
+        if (sj_mcv_is_setvmstate(raw, insns[idx].len, statei)) {
+          vmstate_pc = pc + insns[idx].len;
+          break;
         }
-        /* Record any cold stub entered from pre-vmstate side-trace head. */
+        /* Record any cold stub entered from pre-vmstate side-trace head by walking
+        ** decoded insns[] from tgt through its terminating unconditional jmp. */
         if (insns[idx].is_rel_branch == 1 && as->sj_cold_base && as->sj_cold_cur > as->sj_cold_base) {
           uintptr_t tgt = (uintptr_t)((intptr_t)(pc + insns[idx].len) + (intptr_t)insns[idx].disp32);
           if (tgt >= (uintptr_t)as->sj_cold_base && tgt < (uintptr_t)as->sj_cold_cur) {
-            if (!side_head_cold_lo || tgt < side_head_cold_lo) side_head_cold_lo = tgt;
-            /* Cold calldepth_check stub is <= 32B ending at jmp cont_addr (< vmstate_pc). */
-            if (tgt + 32u > side_head_cold_hi) side_head_cold_hi = tgt + 32u;
+            uintptr_t stub_end = tgt, max_int_tgt = tgt;
+            size_t k;
+            for (k = 0; k < ninsns; k++) {
+              if (mc_start + offs[k] == tgt) {
+                for (; k < ninsns; k++) {
+                  uintptr_t cpc = mc_start + offs[k];
+                  uintptr_t cnext = cpc + insns[k].len;
+                  if (cpc >= (uintptr_t)as->sj_cold_cur) break;
+                  if (insns[k].is_rel_branch == 1 && !insns[k].is_uncond_jmp) {
+                    uintptr_t bt = (uintptr_t)((intptr_t)cnext + (intptr_t)insns[k].disp32);
+                    if (bt > max_int_tgt && bt < (uintptr_t)as->sj_cold_cur)
+                      max_int_tgt = bt;
+                  }
+                  stub_end = cnext;
+                  if (insns[k].is_uncond_jmp && cnext > max_int_tgt)
+                    break;
+                }
+                break;
+              }
+            }
+            if (!side_head_cold_lo || tgt < side_head_cold_lo)
+              side_head_cold_lo = tgt;
+            if (stub_end > side_head_cold_hi)
+              side_head_cold_hi = stub_end;
           }
         }
       }

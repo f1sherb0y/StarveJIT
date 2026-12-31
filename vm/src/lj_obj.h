@@ -609,16 +609,29 @@ LJ_STATIC_ASSERT(sizeof(GCtab) == 64);
 #define SJ_TAB_FB_SLOT_MASK	0x3fffu
 #define SJ_TAB_UNMARKED_OOP	0x4000u
 #define SJ_TAB_IS_TPL		0x8000u
+LJ_STATIC_ASSERT((SJ_TAB_FB_SLOT_MASK & (SJ_TAB_UNMARKED_OOP | SJ_TAB_IS_TPL)) == 0);
+
+/* Inline TNEW(0,0) cache bits in GCfuncL.sj_tnew_slot:
+**   bit 15 (0x8000): SJ_FUNC_TNEW_SHAPE_BIT — low 15 bits hold SJTNewFB slot + 1.
+**   bit 15 == 0    : low 15 bits hold SJProtoTpl index (1..2048).
+*/
+#define SJ_FUNC_TNEW_SLOT_MASK	0x7fffu
+#define SJ_FUNC_TNEW_SHAPE_BIT	0x8000u
+LJ_STATIC_ASSERT((SJ_FUNC_TNEW_SLOT_MASK & SJ_FUNC_TNEW_SHAPE_BIT) == 0);
 #endif
 #else
 #define SJ_TAB_NOMM_INIT	((uint8_t)~0u)
 #endif
 
 #define sizetabcolo(n)	((n)*sizeof(TValue) + sizeof(GCtab))
+#define SJ_TAB_COLO_SEP		0x80u
 #if defined(STARVEJIT) && LJ_GC64
 /* Bit 6 of GCtab.colo marks colocated GCtab + Node[1<<hbits] (hbits = 1..6 -> 112/160/256/448/832/1600B).
-** Bit 7 (sign bit, colo < 0) marks separated hash part, matching array-colocation convention.
+** Bit 5 of GCtab.colo marks colocated GCtab + shaped TValue slots (cap_cls = 0..10).
+** Bit 7 (SJ_TAB_COLO_SEP, sign bit, colo < 0) marks separated storage.
+** Low 5 bits (SJ_TAB_COLO_VAL_MASK = 0x1fu) hold colocated count/hbits/cap_cls.
 */
+#define SJ_TAB_COLO_VAL_MASK	0x1fu
 #define SJ_TAB_COLO_HASH	0x40
 #define SJ_TAB_COLO_HASH_MAX	6u
 #define sizetabcolohash(hbits)	(((size_t)1u << (hbits))*sizeof(Node) + sizeof(GCtab))
@@ -630,6 +643,9 @@ LJ_STATIC_ASSERT(sizeof(GCtab) == 64);
 ** - GCtab.colo == SJ_TAB_COLO_SHAPE | cap_cls (sign bit 0x80 set if slots separated or unshaped)
 */
 #define SJ_TAB_COLO_SHAPE	0x20
+LJ_STATIC_ASSERT((SJ_TAB_COLO_VAL_MASK & (SJ_TAB_COLO_SHAPE | SJ_TAB_COLO_HASH | SJ_TAB_COLO_SEP)) == 0);
+LJ_STATIC_ASSERT(LJ_MAX_COLOSIZE <= SJ_TAB_COLO_VAL_MASK);
+LJ_STATIC_ASSERT(SJ_TAB_COLO_HASH_MAX <= SJ_TAB_COLO_VAL_MASK);
 #define SJ_SHAPE_TAG		0x80000000u
 #define SJ_SHAPE_COLO		0x40000000u
 #define SJ_SHAPE_ID_MASK	0x0000ffffu
@@ -669,6 +685,7 @@ typedef struct SJShape {
 } SJShape;
 
 LJ_STATIC_ASSERT(offsetof(SJShape, nilnode) == 0);
+LJ_STATIC_ASSERT((SJ_SHAPE_NCAPCLS - 1u) <= SJ_TAB_COLO_VAL_MASK);
 
 LJ_DATA const uint8_t sj_shape_caps[SJ_SHAPE_NCAPCLS];
 #define sizetabcoloshape(cap_cls) \
@@ -681,6 +698,10 @@ LJ_DATA const uint8_t sj_shape_caps[SJ_SHAPE_NCAPCLS];
 #define sj_shape_make_tag(id, cap_cls, colo) \
   (SJ_SHAPE_TAG | ((colo) ? SJ_SHAPE_COLO : 0u) | \
    (((uint32_t)(cap_cls)) << SJ_SHAPE_CAP_SHIFT) | ((uint32_t)(id)))
+#else
+#define SJ_TAB_COLO_VAL_MASK	0x7fu
+LJ_STATIC_ASSERT((SJ_TAB_COLO_VAL_MASK & SJ_TAB_COLO_SEP) == 0);
+LJ_STATIC_ASSERT(LJ_MAX_COLOSIZE <= SJ_TAB_COLO_VAL_MASK);
 #endif
 #define tabref(r)	((GCtab *)gcref((r)))
 #define noderef(r)	(mref((r), Node))
@@ -872,6 +893,10 @@ typedef struct SJUdMtCache {
 #define SJ_PROTO_TPL_MAX_CHAINS		32u
 #define SJ_PROTO_TPL_MAX_PROBES		32u
 #define SJ_PROTO_TPL_PROBE_TIMEOUT	2048u
+LJ_STATIC_ASSERT(SJ_TNEW_FB_SLOTS <= SJ_TAB_FB_SLOT_MASK);
+LJ_STATIC_ASSERT(SJ_PROTO_TPL_MAX <= SJ_TAB_FB_SLOT_MASK);
+LJ_STATIC_ASSERT(SJ_TNEW_FB_SLOTS <= SJ_FUNC_TNEW_SLOT_MASK);
+LJ_STATIC_ASSERT(SJ_PROTO_TPL_MAX <= SJ_FUNC_TNEW_SLOT_MASK);
 
 typedef struct SJTplProbe {
   GCtab   *tab;                         /* GC-rooted probed table (NULL = free). */

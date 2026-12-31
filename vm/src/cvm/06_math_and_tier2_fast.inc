@@ -453,7 +453,7 @@ static SJ_COLD_PALL uint32_t sj_cold_tab_len_slow(GCtab *t)
 SJ_USED static SJ_PRESERVE_ALL GCtab *sj_kern_tnew_empty(ASMFunction *dispatch)
 {
   global_State *g = sj_disp2g(dispatch);
-  GCtab *t = (GCtab *)sj_slab_pop_bin(&g->sj_slab.bins[6], sizeof(GCtab));
+  GCtab *t = (GCtab *)sj_slab_pop_bin(&g->sj_slab.bins[SJ_SLAB_CLS_TAB], sizeof(GCtab));
   if (LJ_UNLIKELY(t == NULL))
     return sj_kern_tnew_slow(dispatch, 0);
   sj_slab_link_gc(g, obj2gco(t), (uint8_t)~LJ_TTAB, sizeof(GCtab));
@@ -550,13 +550,13 @@ SJ_USED static SJ_PRESERVE_ALL GCtab *sj_kern_tnew_hash(ASMFunction *dispatch, u
   uint32_t node_cls = (packed >> 8) & 0xffu;
   size_t nsz = (size_t)(packed >> 16);
   uint32_t hsize = 1u << hbits;
-  GCtab *t = (GCtab *)sj_slab_pop_bin(&g->sj_slab.bins[6], sizeof(GCtab));
+  GCtab *t = (GCtab *)sj_slab_pop_bin(&g->sj_slab.bins[SJ_SLAB_CLS_TAB], sizeof(GCtab));
   Node *node;
   if (LJ_UNLIKELY(t == NULL))
     return sj_kern_tnew_slow(dispatch, hbits << 24);
   node = (Node *)sj_slab_pop_bin(&g->sj_slab.bins[node_cls], nsz);
   if (LJ_UNLIKELY(node == NULL)) {
-    sj_slab_push_bin(&g->sj_slab.bins[6], t);
+    sj_slab_push_bin(&g->sj_slab.bins[SJ_SLAB_CLS_TAB], t);
     return sj_kern_tnew_slow(dispatch, hbits << 24);
   }
   sj_slab_link_gc(g, obj2gco(t), (uint8_t)~LJ_TTAB, sizeof(GCtab) + nsz);
@@ -704,13 +704,13 @@ SJ_USED static SJ_PRESERVE_ALL GCtab *sj_kern_tdup_hash(
   global_State *g = sj_disp2g(dispatch);
   uint32_t node_cls = (packed >> 8) & 0xffu;
   size_t nsz = (size_t)(packed >> 16);
-  GCtab *t = (GCtab *)sj_slab_pop_bin(&g->sj_slab.bins[6], sizeof(GCtab));
+  GCtab *t = (GCtab *)sj_slab_pop_bin(&g->sj_slab.bins[SJ_SLAB_CLS_TAB], sizeof(GCtab));
   Node *dst;
   if (LJ_UNLIKELY(t == NULL))
     return sj_cold_tdup_slow(g, kt);
   dst = (Node *)sj_slab_pop_bin(&g->sj_slab.bins[node_cls], nsz);
   if (LJ_UNLIKELY(dst == NULL)) {
-    sj_slab_push_bin(&g->sj_slab.bins[6], t);
+    sj_slab_push_bin(&g->sj_slab.bins[SJ_SLAB_CLS_TAB], t);
     return sj_cold_tdup_slow(g, kt);
   }
   sj_slab_link_gc(g, obj2gco(t), (uint8_t)~LJ_TTAB, sizeof(GCtab) + nsz);
@@ -776,12 +776,12 @@ SJ_USED static SJ_PRESERVE_ALL GCtab *sj_kern_tdup_skel(
     sj_slab_link_gc(g, obj2gco(t), (uint8_t)~LJ_TTAB, sizeof(GCtab) + nsz);
     t->colo = (int8_t)(hbits | SJ_TAB_COLO_HASH);
   } else {
-    t = (GCtab *)sj_slab_pop_bin(&g->sj_slab.bins[6], sizeof(GCtab));
+    t = (GCtab *)sj_slab_pop_bin(&g->sj_slab.bins[SJ_SLAB_CLS_TAB], sizeof(GCtab));
     if (LJ_UNLIKELY(t == NULL))
       return sj_cold_tdup_slow(g, ptpl->gc_tpl);
     dst = (Node *)sj_slab_pop_bin(&g->sj_slab.bins[ptpl->slab_cls], nsz);
     if (LJ_UNLIKELY(dst == NULL)) {
-      sj_slab_push_bin(&g->sj_slab.bins[6], t);
+      sj_slab_push_bin(&g->sj_slab.bins[SJ_SLAB_CLS_TAB], t);
       return sj_cold_tdup_slow(g, ptpl->gc_tpl);
     }
     sj_slab_link_gc(g, obj2gco(t), (uint8_t)~LJ_TTAB, sizeof(GCtab) + nsz);
@@ -840,7 +840,7 @@ static GCtab *sj_alloc_shaped_tab(
     return NULL;
   cap_half = (uint32_t)((0x0073148310620c41ULL >> (cap_cls * 5u)) & 31u);
   cap_bytes = cap_half << 4;
-  slab_cls = (cap_cls == 0) ? 8u : (cap_cls + 9u);
+  slab_cls = (cap_cls == 0) ? SJ_SLAB_CLS_SHAPE0 : (cap_cls + SJ_SLAB_CLS_SHAPE_BASE);
   t = (GCtab *)sj_slab_pop_bin(&g->sj_slab.bins[slab_cls], sizeof(GCtab) + cap_bytes);
   if (LJ_UNLIKELY(t == NULL))
     return NULL;
@@ -878,7 +878,7 @@ SJ_USED static SJ_PRESERVE_ALL GCtab *sj_kern_tnew_fb(
   cslot = fn->l.sj_tnew_slot;
   if (cslot != 0) {
     uintptr_t pcoffs = ((uintptr_t)pc - (uintptr_t)mref(fn->l.pc, const BCIns)) >> 2;
-    if ((cslot & 0x8000u) == 0) {
+    if ((cslot & SJ_FUNC_TNEW_SHAPE_BIT) == 0) {
       if (!g->sj_tnew_tpl_disabled && pcoffs == fn->l.sj_tnew_pcoffs) {
 	const SJProtoTpl *ptpl = &g->sj_tpl_pool[cslot - 1u];
 	if (ptpl->retired == 0) {
@@ -888,7 +888,7 @@ SJ_USED static SJ_PRESERVE_ALL GCtab *sj_kern_tnew_fb(
 	fn->l.sj_tnew_slot = 0;
       }
     } else if (!g->sj_no_shape && pcoffs == fn->l.sj_tnew_pcoffs && g->sj_tnew_fb != NULL) {
-      uint32_t sidx = (cslot & SJ_TAB_FB_SLOT_MASK) - 1u;
+      uint32_t sidx = (cslot & SJ_FUNC_TNEW_SLOT_MASK) - 1u;
       SJTNewFB *fb = &g->sj_tnew_fb[sidx];
       if (fb->asize_idx == 0 && fb->shape_votes >= 4u)
 	return sj_alloc_shaped_tab(gg, fb, sidx, pc);
@@ -1132,10 +1132,10 @@ static LJ_AINLINE GCobj *sj_alloc_imm_uv(global_State *g, GCfuncL *parent, uint1
   GCupval *uv;
   if (!(uvi & PROTO_UV_LOCAL))
     return gcref(parent->uvptr[uvi]);
-  uv = (GCupval *)sj_slab_pop_bin(&g->sj_slab.bins[4], 48);
+  uv = (GCupval *)sj_slab_pop_bin(&g->sj_slab.bins[SJ_SLAB_CLS_UPVAL], sizeof(GCupval));
   if (LJ_UNLIKELY(uv == NULL))
     return NULL;
-  sj_slab_link_gc(g, obj2gco(uv), (uint8_t)~LJ_TUPVAL, 48);
+  sj_slab_link_gc(g, obj2gco(uv), (uint8_t)~LJ_TUPVAL, sizeof(GCupval));
   uv->closed = 1;
   uv->immutable = (uint8_t)((uvi >> 14) & 1u);
   setnilV(&uv->tv);
@@ -1165,8 +1165,8 @@ SJ_USED static SJ_PRESERVE_ALL GCfunc *sj_kern_fnew_imm(
     }
   }
 
-  fn_sz = 40u + (size_t)nuv * sizeof(GCRef);
-  fn = (GCfunc *)sj_slab_pop_bin(&g->sj_slab.bins[nuv + 3u], fn_sz);
+  fn_sz = sizeLfunc(nuv);
+  fn = (GCfunc *)sj_slab_pop_bin(&g->sj_slab.bins[SJ_SLAB_CLS_LFUNC0 + nuv], fn_sz);
   if (LJ_UNLIKELY(fn == NULL))
     return sj_cold_fnew_imm_slow(g, pt, parent);
 
@@ -1183,7 +1183,7 @@ SJ_USED static SJ_PRESERVE_ALL GCfunc *sj_kern_fnew_imm(
   }
   if ((pt->flags & 0xe0u) != 0xe0u)
     pt->flags = (uint8_t)(pt->flags + PROTO_CLCOUNT);
-  sj_slab_prof_check(g, fn_sz, 1);
+  sj_slab_prof_check(g, fn_sz, SJ_PROF_ALLOC_FUNC);
   return fn;
 }
 

@@ -25,6 +25,8 @@ The same observable behavior is required across execution tiers. The available t
 
 ## 2. Lua and mod compatibility
 
+**Universal pure-Lua mod compatibility (`MOD-1`):** StarveJIT must be compatible with **every Lua-only DST mod** (including mods that ship standard Klei `.ksh` shaders, textures, animation archives, or encrypted/obfuscated `\x1bLuaQ` bytecode and do not inject conflicting third-party native `.dll`/`.so` binaries). Any behavioral, simulation, rendering, animation, audio, or network discrepancy observed in a pure-Lua mod compared to official DST is a defect in StarveJIT — whether in the Lua VM or in StarveJIT's native C++ engine/client hooks — and must be resolved in StarveJIT.
+
 ### FR-1 — Source execution
 
 Compile and run Lua 5.1 source from files, strings and streaming readers. Eligible code must be able to reach the JIT. Unsupported operations must retain correct interpreter behavior.

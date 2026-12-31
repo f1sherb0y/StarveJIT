@@ -35,6 +35,12 @@
 #ifdef STARVEJIT
 #include "luajit.h"
 #include "lj_mjit.h"
+#if LJ_GC64 && LJ_LE
+#define SJ_NODE_VAL_HI_OFS \
+  ((int32_t)(offsetof(Node, val) + offsetof(TValue, u32.hi)))
+LJ_STATIC_ASSERT(offsetof(Node, val) == 0 &&
+		 sizeof(((TValue *)0)->u32.hi) == 4);
+#endif
 #endif
 
 /* Some local macros to save typing. Undef'd at the end. */
@@ -893,17 +899,21 @@ static void LJ_FASTCALL recff_next(jit_State *J, RecordFFData *rd)
               emitir(IRTGI(IR_EQ), tr_hmask, lj_ir_kint(J, 1));
               tr_node = emitir(IRT(IR_FLOAD, IRT_PGC), tab, IRFL_TAB_NODE);
               if (empty) {
-                TRef p0 = emitir(IRT(IR_ADD, IRT_PGC), tr_node, lj_ir_kintpgc(J, 4));
+                TRef p0 = emitir(IRT(IR_ADD, IRT_PGC), tr_node,
+                                 lj_ir_kintpgc(J, SJ_NODE_VAL_HI_OFS));
                 TRef v0 = emitir(IRT(IR_XLOAD, IRT_INT), p0, IRXLOAD_VOLATILE);
                 TRef p1 = emitir(IRT(IR_ADD, IRT_PGC), tr_node,
-                                 lj_ir_kintpgc(J, (int32_t)sizeof(Node) + 4));
+                                 lj_ir_kintpgc(J, (int32_t)sizeof(Node) +
+                                                  SJ_NODE_VAL_HI_OFS));
                 TRef v1 = emitir(IRT(IR_XLOAD, IRT_INT), p1, IRXLOAD_VOLATILE);
                 emitir(IRTGI(IR_EQ), v0, lj_ir_kint(J, -1));
                 emitir(IRTGI(IR_EQ), v1, lj_ir_kint(J, -1));
                 J->base[0] = TREF_NIL;
               } else {
                 Node *n = noderef(t->node);
-                int32_t ofs = !tvisnil(&n[0].val) ? 4 : ((int32_t)sizeof(Node) + 4);
+                int32_t ofs = !tvisnil(&n[0].val)
+                                ? SJ_NODE_VAL_HI_OFS
+                                : ((int32_t)sizeof(Node) + SJ_NODE_VAL_HI_OFS);
                 TRef p = emitir(IRT(IR_ADD, IRT_PGC), tr_node, lj_ir_kintpgc(J, ofs));
                 TRef v = emitir(IRT(IR_XLOAD, IRT_INT), p, IRXLOAD_VOLATILE);
                 emitir(IRTGI(IR_NE), v, lj_ir_kint(J, -1));

@@ -256,12 +256,9 @@ SJ_OPT_API int sj_toarrayornil_trim_len_r30(const uint8_t *is_nil_flags, int top
 ** ========================================================================= */
 static void *sj_op_new_fast_r34(size_t sz)
 {
-  if (__builtin_expect(sj_klei_malloc_can_fast_r34(
-          *(const uint8_t *)(g_opt_pie + DST_OFF_KLEI_MEM_TRACK_FLAG)), 1)) {
-    void *p = malloc(sz);
-    if (__builtin_expect(p != NULL || sz == 0u, 1))
-      return p;
-  }
+  void *p = malloc(sz);
+  if (__builtin_expect(p != NULL || sz == 0u, 1))
+    return p;
   {
     typedef void *(*klei_malloc_fn)(int heap, size_t size, int align, int flags,
                                     int tag, const char *file, int line);
@@ -273,15 +270,7 @@ static void *sj_op_new_fast_r34(size_t sz)
 static void sj_op_del_fast_r34(void *p)
 {
   if (!p) return;
-  if (__builtin_expect(sj_klei_malloc_can_fast_r34(
-          *(const uint8_t *)(g_opt_pie + DST_OFF_KLEI_MEM_TRACK_FLAG)), 1)) {
-    free(p);
-    return;
-  }
-  {
-    typedef void (*klei_free_fn)(int heap, void *ptr);
-    ((klei_free_fn)(g_opt_pie + DST_OFF_KLEI_FREE_FN))(0, p);
-  }
+  free(p);
 }
 
 static int install_opt_75a_r34(void)
@@ -347,7 +336,12 @@ static int install_opt_75d2_r34(void)
   static const uint8_t p_op_del[] = { SJ_LIN_SIG_OP_DELETE };
   int ok = 0;
   if (!opt_verify_bytes(DST_OFF_KLEI_MALLOC_FN, endbr64, 4, "klei_malloc_75d") ||
-      !opt_verify_bytes(DST_OFF_KLEI_FREE_FN, endbr64, 4, "klei_free_75d"))
+      !opt_verify_bytes(DST_OFF_KLEI_FREE_FN, endbr64, 4, "klei_free_75d") ||
+      !opt_verify_bytes(DST_OFF_OP_NEW, p_op_new, sizeof(p_op_new), "op_new_sig_75d") ||
+      !opt_verify_bytes(DST_OFF_OP_DELETE, p_op_del, sizeof(p_op_del), "op_del_sig_75d"))
+    return 0;
+  if (!sj_klei_malloc_can_fast_r34(
+          *(const uint8_t *)(g_opt_pie + DST_OFF_KLEI_MEM_TRACK_FLAG)))
     return 0;
   if (opt_install_dropin(DST_OFF_OP_NEW, p_op_new, sizeof(p_op_new),
                          (void *)sj_op_new_fast_r34, "op_new_fast_75d"))
@@ -359,6 +353,72 @@ static int install_opt_75d2_r34(void)
     g_kleimalloc_fast_ok_r34 = 1;
   return ok;
 }
+
+#ifdef STARVEJIT_OPT_UNIT_TEST
+SJ_OPT_API int sj_opt_ut_test_opt75d2_install_guard(void)
+{
+  static const uint8_t endbr64[4] = { 0xf3,0x0f,0x1e,0xfa };
+  static const uint8_t p_op_new[] = { SJ_LIN_SIG_OP_NEW };
+  static const uint8_t p_op_del[] = { SJ_LIN_SIG_OP_DELETE };
+  const size_t map_sz = 0x700000u;
+  uint8_t *buf = (uint8_t *)mmap(NULL, map_sz, PROT_READ | PROT_WRITE,
+                                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  uintptr_t old_pie = g_opt_pie;
+  uint8_t *old_tramp = g_opt_tramp;
+  size_t old_used = g_opt_tramp_used;
+  size_t old_cap = g_opt_tramp_cap;
+  int old_ok = g_kleimalloc_fast_ok_r34;
+  int pass = 1;
+
+  if (buf == MAP_FAILED)
+    return 0;
+  memcpy(buf + DST_OFF_KLEI_MALLOC_FN, endbr64, sizeof(endbr64));
+  memcpy(buf + DST_OFF_KLEI_FREE_FN, endbr64, sizeof(endbr64));
+  memcpy(buf + DST_OFF_OP_NEW, p_op_new, sizeof(p_op_new));
+  memcpy(buf + DST_OFF_OP_DELETE, p_op_del, sizeof(p_op_del));
+
+  g_opt_pie = (uintptr_t)buf;
+  g_opt_tramp = buf + 0x680000u;
+  g_opt_tramp_used = 0u;
+  g_opt_tramp_cap = 0x10000u;
+  g_kleimalloc_fast_ok_r34 = 0;
+
+  /* 1. Non-zero boot memory tracking flag -> must refuse to install detours */
+  buf[DST_OFF_KLEI_MEM_TRACK_FLAG] = 1u;
+  if (install_opt_75d2_r34() != 0 ||
+      g_kleimalloc_fast_ok_r34 != 0 ||
+      memcmp(buf + DST_OFF_OP_NEW, p_op_new, sizeof(p_op_new)) != 0 ||
+      memcmp(buf + DST_OFF_OP_DELETE, p_op_del, sizeof(p_op_del)) != 0)
+    pass = 0;
+
+  /* 2. Zero boot memory tracking flag -> installs both detours; subsequent
+        runtime flag mutation never splits new/delete across mismatched heaps */
+  buf[DST_OFF_KLEI_MEM_TRACK_FLAG] = 0u;
+  if (pass) {
+    if (install_opt_75d2_r34() != 3 || g_kleimalloc_fast_ok_r34 != 1) {
+      pass = 0;
+    } else {
+      void *p;
+      buf[DST_OFF_KLEI_MEM_TRACK_FLAG] = 1u;
+      p = sj_op_new_fast_r34(128u);
+      if (!p) {
+        pass = 0;
+      } else {
+        memset(p, 0x5a, 128u);
+        sj_op_del_fast_r34(p);
+      }
+    }
+  }
+
+  g_opt_pie = old_pie;
+  g_opt_tramp = old_tramp;
+  g_opt_tramp_used = old_used;
+  g_opt_tramp_cap = old_cap;
+  g_kleimalloc_fast_ok_r34 = old_ok;
+  munmap(buf, map_sz);
+  return pass;
+}
+#endif
 
 /* =========================================================================
 ** Critical lua_close() -> lua_newstate() Pointer-Reuse ABA Invalidation Hook

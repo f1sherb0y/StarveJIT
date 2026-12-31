@@ -154,14 +154,16 @@ typedef struct SJCFrame {
   uintptr_t pad_;            /* offset 72: 16B alignment pad */
 } __attribute__((aligned(16))) SJCFrame;
 
-#define CFRAME_OFS_MULTRES	0
-#define CFRAME_OFS_NRES		4
-#define CFRAME_OFS_ERRF		8
-#define CFRAME_OFS_L		16
-#define CFRAME_OFS_PC		24
-#define CFRAME_OFS_PREV		32
-#define CFRAME_SIZE		80
-#define CFRAME_SIZE_JIT		80
+LJ_STATIC_ASSERT((sizeof(SJCFrame) & 15) == 0);
+
+#define CFRAME_OFS_MULTRES	((int32_t)offsetof(SJCFrame, multres))
+#define CFRAME_OFS_NRES		((int32_t)offsetof(SJCFrame, nres))
+#define CFRAME_OFS_ERRF		((int32_t)offsetof(SJCFrame, errfunc))
+#define CFRAME_OFS_L		((int32_t)offsetof(SJCFrame, L))
+#define CFRAME_OFS_PC		((int32_t)offsetof(SJCFrame, pc))
+#define CFRAME_OFS_PREV		((int32_t)offsetof(SJCFrame, prev))
+#define CFRAME_SIZE		((int32_t)sizeof(SJCFrame))
+#define CFRAME_SIZE_JIT		CFRAME_SIZE
 #define CFRAME_SHIFT_MULTRES	0
 #elif LJ_ABI_WIN
 #if LJ_GC64

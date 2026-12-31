@@ -113,6 +113,21 @@ static void mcode_setprot(jit_State *J, void *p, size_t sz, DWORD prot)
 #elif LJ_TARGET_POSIX
 
 #include <sys/mman.h>
+#include <unistd.h>
+
+#ifdef SJ_VERIFIER
+static size_t sj_os_pagesize(void)
+{
+  static size_t cached_pgsz = 0;
+  size_t pgsz = __atomic_load_n(&cached_pgsz, __ATOMIC_RELAXED);
+  if (LJ_UNLIKELY(pgsz == 0)) {
+    long v = sysconf(_SC_PAGESIZE);
+    pgsz = (v > 0 && ((size_t)v & ((size_t)v - 1u)) == 0) ? (size_t)v : 4096u;
+    __atomic_store_n(&cached_pgsz, pgsz, __ATOMIC_RELAXED);
+  }
+  return pgsz;
+}
+#endif
 
 #ifndef MAP_ANONYMOUS
 #define MAP_ANONYMOUS	MAP_ANON
@@ -142,13 +157,15 @@ static void *mcode_alloc_at(uintptr_t hint, size_t sz, int prot)
 #ifdef SJ_VERIFIER
   /* Surround every MCode slab with PROT_NONE guard pages so any negative/OOB
   ** access immediately triggers hardware SIGSEGV. */
-  uintptr_t map_hint = (hint >= 4096u) ? (hint - 4096u) : 0u;
-  void *raw = mmap((void *)map_hint, sz + 8192u, PROT_NONE,
+  size_t pgsz = sj_os_pagesize();
+  size_t asz = (sz + (pgsz - 1u)) & ~(pgsz - 1u);
+  uintptr_t map_hint = (hint >= pgsz) ? (hint - pgsz) : 0u;
+  void *raw = mmap((void *)map_hint, asz + 2u * pgsz, PROT_NONE,
                    MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
   if (raw == MAP_FAILED) return NULL;
-  void *inner = (char *)raw + 4096u;
-  if (mprotect(inner, sz, prot|MCPROT_CREATE) != 0) {
-    munmap(raw, sz + 8192u);
+  void *inner = (char *)raw + pgsz;
+  if (mprotect(inner, asz, prot|MCPROT_CREATE) != 0) {
+    munmap(raw, asz + 2u * pgsz);
     return NULL;
   }
   return inner;
@@ -165,7 +182,9 @@ static void *mcode_alloc_at(uintptr_t hint, size_t sz, int prot)
 static void mcode_free(void *p, size_t sz)
 {
 #ifdef SJ_VERIFIER
-  munmap((char *)p - 4096u, sz + 8192u);
+  size_t pgsz = sj_os_pagesize();
+  size_t asz = (sz + (pgsz - 1u)) & ~(pgsz - 1u);
+  munmap((char *)p - pgsz, asz + 2u * pgsz);
 #else
   munmap(p, sz);
 #endif
@@ -340,11 +359,20 @@ static void *mcode_alloc(jit_State *J, size_t sz)
 #ifdef SJ_VERIFIER
   {
     if (sj_ver_force_high_va()) {
-      /* Force >2 GiB separation from PIE .text, heap, and libc (mirrors Win64 high ASLR). */
-      uintptr_t far_anchor = (uintptr_t)0x200000000000ULL;
+      /* Force >2 GiB separation from PIE .text, heap, and libc across the
+      ** entire [mcmin, mcmax] window while staying strictly inside LJ_GCVMASK. */
       uintptr_t vm_addr = (uintptr_t)(void *)lj_vm_exit_handler;
-      if (vm_addr >= 0x1f0000000000ULL && vm_addr <= 0x210000000000ULL)
-        far_anchor = (uintptr_t)0x300000000000ULL;
+      uintptr_t far_sep = (uintptr_t)INT32_MAX + (MCODE_RANGE64 >> 1) +
+                          (uintptr_t)(256ULL << 20);
+      uintptr_t va_lim =
+#if LJ_GC64
+        (uintptr_t)LJ_GCVMASK;
+#else
+        ~(uintptr_t)0xffffu;
+#endif
+      uintptr_t far_anchor = (vm_addr <= va_lim - far_sep - (MCODE_RANGE64 >> 1))
+                               ? (vm_addr + far_sep)
+                               : (vm_addr - far_sep);
       mcode_setrange(J, far_anchor);
     } else {
       mcode_setrange(J, (uintptr_t)(void *)lj_vm_exit_handler);
@@ -359,7 +387,12 @@ static void *mcode_alloc(jit_State *J, size_t sz)
     goto newrange;
   /* First try a contiguous area below the last one (if in range). */
 #if defined(SJ_VERIFIER) && LJ_TARGET_POSIX
-  hint = J->mcarea ? ((uintptr_t)J->mcarea - sz - 8192u) : 0u;
+  {
+    size_t pgsz = sj_os_pagesize();
+    size_t step = ((sz + (pgsz - 1u)) & ~(pgsz - 1u)) + 2u * pgsz;
+    hint = (J->mcarea && (uintptr_t)J->mcarea > step)
+             ? ((uintptr_t)J->mcarea - step) : 0u;
+  }
 #else
   hint = (uintptr_t)J->mcarea - sz;
 #endif
@@ -507,9 +540,17 @@ static LJ_AINLINE void mcode_bin_remove(jit_State *J, MCFreeBlock *blk)
 #ifndef MADV_POPULATE_WRITE
 #define MADV_POPULATE_WRITE 23
 #endif
-#define SJ_MCODE_HUGE_ALIGN	(2u * 1024u * 1024u)
-#define SJ_MCODE_HUGE_BOOT_SZ	(20u * 1024u * 1024u)
-#define SJ_MCODE_HUGE_WORDS	10u  /* Up to 640 slices (20 MB / 32 KB). */
+#define SJ_MCODE_HUGE_ALIGN		(2u * 1024u * 1024u)
+#define SJ_MCODE_HUGE_BOOT_SZ		(20u * 1024u * 1024u)
+#define SJ_MCODE_HUGE_MIN_SLICE		(32u * 1024u)
+#define SJ_MCODE_HUGE_MAX_BLOCKS	(SJ_MCODE_HUGE_BOOT_SZ / SJ_MCODE_HUGE_ALIGN)
+#define SJ_MCODE_HUGE_WORDS \
+  (((SJ_MCODE_HUGE_BOOT_SZ / SJ_MCODE_HUGE_MIN_SLICE) + 63u) / 64u)
+
+LJ_STATIC_ASSERT((SJ_MCODE_HUGE_ALIGN % SJ_MCODE_HUGE_MIN_SLICE) == 0);
+LJ_STATIC_ASSERT((SJ_MCODE_HUGE_BOOT_SZ % SJ_MCODE_HUGE_ALIGN) == 0);
+LJ_STATIC_ASSERT(SJ_MCODE_HUGE_WORDS * 64u >=
+                 (SJ_MCODE_HUGE_BOOT_SZ / SJ_MCODE_HUGE_MIN_SLICE));
 
 typedef struct MCHugeSuper {
   struct MCHugeSuper *next;
@@ -591,7 +632,7 @@ static MCode *mcode_huge_alloc_slice(jit_State *J, size_t sz)
 {
   GG_State *GG = J2GG(J);
   MCHugeSuper *hs;
-  if (sz < 32768u || sz > SJ_MCODE_HUGE_ALIGN || (SJ_MCODE_HUGE_ALIGN % sz) != 0)
+  if (sz < SJ_MCODE_HUGE_MIN_SLICE || sz > SJ_MCODE_HUGE_ALIGN || (SJ_MCODE_HUGE_ALIGN % sz) != 0)
     return NULL;
   for (hs = GG->sj_mchuge; hs != NULL; hs = hs->next) {
     uint32_t w, nwords;
@@ -629,7 +670,7 @@ static MCode *mcode_huge_alloc_slice(jit_State *J, size_t sz)
       target = maxmcode & ~(size_t)(SJ_MCODE_HUGE_ALIGN - 1u);
     nblocks = (uint32_t)(target / SJ_MCODE_HUGE_ALIGN);
     if (nblocks < 1u) nblocks = 1u;
-    if (nblocks > 10u) nblocks = 10u;
+    if (nblocks > SJ_MCODE_HUGE_MAX_BLOCKS) nblocks = SJ_MCODE_HUGE_MAX_BLOCKS;
     MCHugeSuper **tailp = &GG->sj_mchuge;
     MCode *last_base = NULL;
     while (*tailp) {

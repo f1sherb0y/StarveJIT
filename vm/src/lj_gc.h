@@ -183,12 +183,26 @@ LJ_FUNC int lj_gc_soft_collect(lua_State *L, int opt, int32_t data);
 #endif
 
 #ifdef SJ_USE_SLAB
-LJ_DATA const uint8_t sj_slab_sz2cls[(SJ_SLAB_MAX_SIZE >> 3) + 1];
+#define SJ_SLAB_QUANTUM		8u
+#define SJ_SLAB_QUANTUM_SHIFT	3u
+#define sj_slab_size_idx(sz) \
+  (((sz) + (SJ_SLAB_QUANTUM - 1u)) >> SJ_SLAB_QUANTUM_SHIFT)
+LJ_STATIC_ASSERT((1u << SJ_SLAB_QUANTUM_SHIFT) == SJ_SLAB_QUANTUM);
+
+enum {
+  SJ_SLAB_CLS_LFUNC0     = 3u,
+  SJ_SLAB_CLS_UPVAL      = 4u,
+  SJ_SLAB_CLS_TAB        = 6u,
+  SJ_SLAB_CLS_SHAPE0     = 8u,
+  SJ_SLAB_CLS_SHAPE_BASE = 9u
+};
+
+LJ_DATA const uint8_t sj_slab_sz2cls[(SJ_SLAB_MAX_SIZE >> SJ_SLAB_QUANTUM_SHIFT) + 1];
 LJ_DATA const uint16_t sj_slab_cls2sz[SJ_SLAB_NCLASSES];
 LJ_FUNC void *sj_slab_refill(global_State *g, uint32_t cls);
 static LJ_AINLINE void *sj_slab_alloc_fast(global_State *g, GCSize sz)
 {
-  uint32_t cls = sj_slab_sz2cls[(sz + 7u) >> 3];
+  uint32_t cls = sj_slab_sz2cls[sj_slab_size_idx(sz)];
   SJSlabBin *bin = &g->sj_slab.bins[cls];
   void *p = bin->freelist;
   lj_assertG(sz > 0 && sz <= SJ_SLAB_MAX_SIZE && sj_slab_cls2sz[cls] >= sz,
@@ -209,7 +223,7 @@ static LJ_AINLINE void *sj_slab_alloc_fast(global_State *g, GCSize sz)
 }
 static LJ_AINLINE void sj_slab_free_raw(global_State *g, void *p, GCSize sz)
 {
-  uint32_t cls = sj_slab_sz2cls[(sz + 7u) >> 3];
+  uint32_t cls = sj_slab_sz2cls[sj_slab_size_idx(sz)];
   SJSlabBin *bin = &g->sj_slab.bins[cls];
   lj_assertG(p != NULL && sz > 0 && sz <= SJ_SLAB_MAX_SIZE, "bad slab raw free");
   *(void **)p = bin->freelist;
@@ -233,7 +247,7 @@ static LJ_AINLINE void lj_mem_free(global_State *g, void *p, size_t osize)
   g->gc.total -= (GCSize)osize;
 #ifdef SJ_USE_SLAB
   if (LJ_LIKELY((GCSize)(osize - 1u) < (GCSize)SJ_SLAB_MAX_SIZE)) {
-    uint32_t cls = sj_slab_sz2cls[(osize + 7u) >> 3];
+    uint32_t cls = sj_slab_sz2cls[sj_slab_size_idx(osize)];
     SJSlabBin *bin = &g->sj_slab.bins[cls];
     lj_assertG(p != NULL, "slab free of NULL pointer");
     *(void **)p = bin->freelist;

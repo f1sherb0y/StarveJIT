@@ -144,9 +144,10 @@ _Static_assert(sizeof(SjHashedStr) == sizeof(SjDstHashedString) &&
 /* Opt 49: Pure HashString 2048-slot intern cache & inline 12-tag SBO/heap
    sorted insert kernels (unit-tested in r11). */
 SJ_OPT_API const char *sj_hs_intern_cache_lookup(const SjHsInternSlot *cache,
-                                                 uint32_t hash)
+                                                 uint32_t hash,
+                                                 const char *s)
 {
-  return sj_common_hs_intern_cache_lookup(cache, hash);
+  return sj_common_hs_intern_cache_lookup(cache, hash, s);
 }
 
 SJ_OPT_API void sj_hs_intern_cache_store(SjHsInternSlot *cache, uint32_t hash,
@@ -402,7 +403,7 @@ static const char *sj_hs_intern_cached(uint32_t h, const char *s)
 
   if (h == 0u)
     return *(const char *const *)(g_opt_pie + DST_OFF_DB_EMPTY_STR_PTR);
-  cached = sj_hs_intern_cache_lookup(g_hs_intern_cache, h);
+  cached = sj_hs_intern_cache_lookup(g_hs_intern_cache, h, s);
   if (cached)
     return cached;
   hs.hash = 0;

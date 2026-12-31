@@ -483,7 +483,8 @@ typedef struct SjHsInternSlot {
   const char *interned;
 } SjHsInternSlot;
 
-const char *sj_hs_intern_cache_lookup(const SjHsInternSlot *cache, uint32_t hash);
+const char *sj_hs_intern_cache_lookup(const SjHsInternSlot *cache, uint32_t hash,
+                                      const char *s);
 void sj_hs_intern_cache_store(SjHsInternSlot *cache, uint32_t hash,
                               const char *interned);
 int sj_tagset_try_insert_inline_u32(uint8_t *tagset, uint32_t hash);
@@ -871,9 +872,10 @@ int sj_pw_ro_chain_decide_step(int has_key, int has_mt, int idx_kind,
 /* Opt 62B-1: Exact ambient luminance computation matching cSimulation::0x19c6a0 */
 float sj_sim_ambient_lum_f32(uint8_t r, uint8_t g, uint8_t b);
 
-/* Opt 62B-3: GCstr-keyed 256-slot tag-hash cache (validated on ptr + lua_hash + len) */
+/* Opt 62B-3: GCstr-keyed 256-slot tag-hash cache (validated on ptr + lua_hash + len + bytes) */
 #define SJ_FE_STR_HASH_CACHE_SIZE 256u
 #define SJ_FE_STR_HASH_CACHE_MASK (SJ_FE_STR_HASH_CACHE_SIZE - 1u)
+#define SJ_FE_STR_HASH_KEY_MAX    44u
 
 typedef struct SjFeStrHashSlot {
   const void *str_ptr;
@@ -881,12 +883,15 @@ typedef struct SjFeStrHashSlot {
   uint32_t    len;
   uint32_t    tag_hash;
   uint8_t     valid;
+  char        key[SJ_FE_STR_HASH_KEY_MAX];
 } SjFeStrHashSlot;
 
 int  sj_fe_str_hash_lookup(const SjFeStrHashSlot *cache, const void *str_ptr,
-                           uint32_t lua_hash, uint32_t len, uint32_t *out_tag);
+                           uint32_t lua_hash, uint32_t len,
+                           const char *str_bytes, uint32_t *out_tag);
 void sj_fe_str_hash_store(SjFeStrHashSlot *cache, const void *str_ptr,
-                          uint32_t lua_hash, uint32_t len, uint32_t tag_hash);
+                          uint32_t lua_hash, uint32_t len,
+                          const char *str_bytes, uint32_t tag_hash);
 
 /* Opt 62C: ComponentList no-op skip & server-Transform WallUpdate skip kernels */
 int sj_em_complist_is_noop_vfn(void *const *beg, void *const *end,
@@ -1625,6 +1630,7 @@ uint32_t sj_rm3_preser_drain_r34(SjRm3PreSerDirtyR34 *st,
 double sj_sim_realtime_ms_r34(int64_t ticks);
 void sj_pf_tile_index_pack_r34(int32_t tx, int32_t tz, double out[2]);
 int sj_klei_malloc_can_fast_r34(uint8_t track_flag);
+int sj_opt_ut_test_opt75d2_install_guard(void);
 
 /* Round 36 / Round 6 DST Audit unit-test exports */
 int  sj_ent_cache_has_pending_events(const SjEntNetCache *c,

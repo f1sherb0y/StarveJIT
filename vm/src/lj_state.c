@@ -627,6 +627,299 @@ void sj_state_sync_and_relocate_deferred(lua_State *L)
   for (node = GG->sj_def_stack_ovf; node != NULL; node = node->next)
     sj_sync_one_deferred_entry(L, g, cur_st, cur_sz, &node->e, is_final);
 }
+
+/* -- Safe lua_setallocf bridge across internal dlmalloc / slab / high-VA - */
+
+#define SJ_FOREIGN_TOMB	((void *)(uintptr_t)1u)
+
+typedef struct SJForeignAllocEnt {
+  void *ptr;
+  lua_Alloc f;
+  void *ud;
+} SJForeignAllocEnt;
+
+typedef struct SJAllocBridge {
+  lua_Alloc boot_f;
+  void *boot_d;
+  lua_Alloc user_f;
+  void *user_ud;
+  SJForeignAllocEnt *tab;
+  uint32_t cap;
+  uint32_t cnt;
+  uint32_t tomb;
+} SJAllocBridge;
+
+typedef struct SJBootAllocNode {
+  struct SJBootAllocNode *next;
+  GG_State *gg;
+  lua_Alloc boot_f;
+  void *boot_d;
+  SJAllocBridge *bridge;
+} SJBootAllocNode;
+
+static volatile int sj_boot_alloc_lock = 0;
+static SJBootAllocNode *sj_boot_alloc_head = NULL;
+
+static LJ_AINLINE void sj_boot_lock(void)
+{
+  while (__sync_lock_test_and_set(&sj_boot_alloc_lock, 1)) { }
+}
+
+static LJ_AINLINE void sj_boot_unlock(void)
+{
+  __sync_lock_release(&sj_boot_alloc_lock);
+}
+
+static LJ_AINLINE uint32_t sj_foreign_hash(const void *p)
+{
+  uint64_t k = (uint64_t)(uintptr_t)p;
+  k = (k >> 4) ^ (k * U64x(bf58476d,1ce4e5b9));
+  return (uint32_t)(k ^ (k >> 32));
+}
+
+static int sj_foreign_ensure_slot(SJAllocBridge *br)
+{
+  uint32_t ncap, mask, i;
+  SJForeignAllocEnt *ntab;
+  if (br->cap > 0 &&
+      (uint64_t)(br->cnt + br->tomb + 1u) * 4ULL <= (uint64_t)br->cap * 3ULL)
+    return 1;
+  ncap = (br->cap == 0) ? 64u :
+         ((uint64_t)(br->cnt + 1u) * 2ULL > (uint64_t)br->cap ? (br->cap << 1) : br->cap);
+  if (ncap < 64u) return 0;
+  ntab = (SJForeignAllocEnt *)calloc(ncap, sizeof(SJForeignAllocEnt));
+  if (!ntab) return 0;
+  mask = ncap - 1u;
+  for (i = 0; i < br->cap; i++) {
+    void *p = br->tab[i].ptr;
+    if (p != NULL && p != SJ_FOREIGN_TOMB) {
+      uint32_t idx = sj_foreign_hash(p) & mask;
+      while (ntab[idx].ptr != NULL)
+        idx = (idx + 1u) & mask;
+      ntab[idx] = br->tab[i];
+    }
+  }
+  free(br->tab);
+  br->tab = ntab;
+  br->cap = ncap;
+  br->tomb = 0;
+  return 1;
+}
+
+static SJForeignAllocEnt *sj_foreign_find(SJAllocBridge *br, const void *p)
+{
+  uint32_t mask, idx, step;
+  if (!br->tab || br->cnt == 0 || !p)
+    return NULL;
+  mask = br->cap - 1u;
+  idx = sj_foreign_hash(p) & mask;
+  for (step = 0; step < br->cap; step++) {
+    SJForeignAllocEnt *e = &br->tab[(idx + step) & mask];
+    if (e->ptr == NULL)
+      return NULL;
+    if (e->ptr == p)
+      return e;
+  }
+  return NULL;
+}
+
+static void sj_foreign_insert(SJAllocBridge *br, void *p, lua_Alloc f, void *ud)
+{
+  uint32_t mask = br->cap - 1u;
+  uint32_t idx = sj_foreign_hash(p) & mask;
+  SJForeignAllocEnt *first_tomb = NULL;
+  for (;;) {
+    SJForeignAllocEnt *e = &br->tab[idx];
+    if (e->ptr == NULL) {
+      if (first_tomb) {
+        e = first_tomb;
+        br->tomb--;
+      }
+      e->ptr = p;
+      e->f = f;
+      e->ud = ud;
+      br->cnt++;
+      return;
+    }
+    if (e->ptr == p) {
+      e->f = f;
+      e->ud = ud;
+      return;
+    }
+    if (e->ptr == SJ_FOREIGN_TOMB && !first_tomb)
+      first_tomb = e;
+    idx = (idx + 1u) & mask;
+  }
+}
+
+static void sj_foreign_erase(SJAllocBridge *br, SJForeignAllocEnt *e)
+{
+  e->ptr = SJ_FOREIGN_TOMB;
+  e->f = NULL;
+  e->ud = NULL;
+  br->cnt--;
+  br->tomb++;
+}
+
+static void *sj_bridged_allocf(void *vud, void *ptr, size_t osize, size_t nsize)
+{
+  SJAllocBridge *br = (SJAllocBridge *)vud;
+  if (nsize == 0) {
+    SJForeignAllocEnt *e;
+    if (ptr == NULL)
+      return NULL;
+    e = sj_foreign_find(br, ptr);
+    if (e) {
+      lua_Alloc owner_f = e->f;
+      void *owner_ud = e->ud;
+      sj_foreign_erase(br, e);
+      return owner_f(owner_ud, ptr, osize, 0);
+    }
+    return br->boot_f(br->boot_d, ptr, osize, 0);
+  }
+  if (ptr == NULL) {
+    void *np;
+    if (br->user_f == br->boot_f && br->user_ud == br->boot_d)
+      return br->boot_f(br->boot_d, NULL, 0, nsize);
+    if (!sj_foreign_ensure_slot(br))
+      return NULL;
+    np = br->user_f(br->user_ud, NULL, 0, nsize);
+    if (np != NULL)
+      sj_foreign_insert(br, np, br->user_f, br->user_ud);
+    return np;
+  }
+  {
+    SJForeignAllocEnt *e = sj_foreign_find(br, ptr);
+    if (e && e->f == br->user_f && e->ud == br->user_ud) {
+      void *np;
+      if (!sj_foreign_ensure_slot(br))
+        return NULL;
+      np = br->user_f(br->user_ud, ptr, osize, nsize);
+      if (np == NULL)
+        return NULL;
+      if (np != ptr) {
+        e = sj_foreign_find(br, ptr);
+        if (e) sj_foreign_erase(br, e);
+        sj_foreign_insert(br, np, br->user_f, br->user_ud);
+      }
+      return np;
+    }
+    if (!e && br->user_f == br->boot_f && br->user_ud == br->boot_d)
+      return br->boot_f(br->boot_d, ptr, osize, nsize);
+    {
+      void *np = sj_bridged_allocf(br, NULL, 0, nsize);
+      if (np == NULL)
+        return NULL;
+      memcpy(np, ptr, osize < nsize ? osize : nsize);
+      (void)sj_bridged_allocf(br, ptr, osize, 0);
+      return np;
+    }
+  }
+}
+
+static void sj_boot_alloc_register(GG_State *gg, lua_Alloc f, void *d)
+{
+  SJBootAllocNode *node = (SJBootAllocNode *)calloc(1, sizeof(SJBootAllocNode));
+  if (!node) return;
+  node->gg = gg;
+  node->boot_f = f;
+  node->boot_d = d;
+  sj_boot_lock();
+  node->next = sj_boot_alloc_head;
+  sj_boot_alloc_head = node;
+  sj_boot_unlock();
+}
+
+static int sj_boot_alloc_take(GG_State *gg, lua_Alloc *out_f, void **out_d)
+{
+  SJBootAllocNode **pp, *cur;
+  sj_boot_lock();
+  pp = &sj_boot_alloc_head;
+  while ((cur = *pp) != NULL) {
+    if (cur->gg == gg) {
+      *pp = cur->next;
+      sj_boot_unlock();
+      *out_f = cur->boot_f;
+      *out_d = cur->boot_d;
+      if (cur->bridge) {
+        free(cur->bridge->tab);
+        free(cur->bridge);
+      }
+      free(cur);
+      return 1;
+    }
+    pp = &cur->next;
+  }
+  sj_boot_unlock();
+  return 0;
+}
+
+lua_Alloc sj_state_getallocf(global_State *g, void **ud)
+{
+  if (g->allocf == sj_bridged_allocf && g->allocd != NULL) {
+    SJAllocBridge *br = (SJAllocBridge *)g->allocd;
+    if (ud) *ud = br->user_ud;
+    return br->user_f;
+  }
+  if (ud) *ud = g->allocd;
+  return g->allocf;
+}
+
+void sj_state_setallocf(global_State *g, lua_Alloc f, void *ud)
+{
+  GG_State *gg = G2GG(g);
+  SJBootAllocNode *cur;
+  SJAllocBridge *br = NULL;
+  lua_Alloc boot_f = NULL;
+  void *boot_d = NULL;
+  int found = 0;
+
+  if (!f) return;
+
+  sj_boot_lock();
+  for (cur = sj_boot_alloc_head; cur != NULL; cur = cur->next) {
+    if (cur->gg == gg) {
+      found = 1;
+      boot_f = cur->boot_f;
+      boot_d = cur->boot_d;
+      br = cur->bridge;
+      if (!br && !(f == boot_f && ud == boot_d)) {
+        br = (SJAllocBridge *)calloc(1, sizeof(SJAllocBridge));
+        if (br) {
+          br->boot_f = boot_f;
+          br->boot_d = boot_d;
+          cur->bridge = br;
+        }
+      }
+      break;
+    }
+  }
+  sj_boot_unlock();
+
+  if (!found) {
+    g->allocd = ud;
+    g->allocf = f;
+    return;
+  }
+  if (!br) {
+    /* Either restoring (boot_f, boot_d) with no bridge, or bridge OOM. */
+    if (f == boot_f && ud == boot_d) {
+      g->allocd = boot_d;
+      g->allocf = boot_f;
+    }
+    return;
+  }
+  br->user_f = f;
+  br->user_ud = ud;
+  if (f == boot_f && ud == boot_d && br->cnt == 0) {
+    /* Fast-path restore when zero foreign allocations remain live. */
+    g->allocd = boot_d;
+    g->allocf = boot_f;
+    return;
+  }
+  g->allocd = br;
+  g->allocf = sj_bridged_allocf;
+}
 #endif
 
 static void close_state(lua_State *L)
@@ -725,12 +1018,26 @@ static void close_state(lua_State *L)
 #ifdef SJ_USE_SLAB
   sj_slab_destroy(g);
 #endif
+#ifdef STARVEJIT
+  {
+    lua_Alloc boot_f = g->allocf;
+    void *boot_d = g->allocd;
+    (void)sj_boot_alloc_take(G2GG(g), &boot_f, &boot_d);
+#ifndef LUAJIT_USE_SYSMALLOC
+    if (boot_f == lj_alloc_f)
+      lj_alloc_destroy(boot_d);
+    else
+#endif
+      boot_f(boot_d, G2GG(g), sizeof(GG_State), 0);
+  }
+#else
 #ifndef LUAJIT_USE_SYSMALLOC
   if (g->allocf == lj_alloc_f)
     lj_alloc_destroy(g->allocd);
   else
 #endif
     g->allocf(g->allocd, G2GG(g), sizeof(GG_State), 0);
+#endif
 }
 
 #if LJ_64 && !LJ_GC64 && !(defined(LUAJIT_USE_VALGRIND) && defined(LUAJIT_USE_SYSMALLOC))
@@ -763,6 +1070,9 @@ LUA_API lua_State *lua_newstate(lua_Alloc allocf, void *allocd)
     return NULL;
   }
   memset(GG, 0, sizeof(GG_State));
+#ifdef STARVEJIT
+  sj_boot_alloc_register(GG, allocf, allocd);
+#endif
   L = &GG->L;
   g = &GG->g;
   L->gct = ~LJ_TTHREAD;

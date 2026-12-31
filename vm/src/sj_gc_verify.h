@@ -455,7 +455,10 @@ static void sj_gc_verify_graph(global_State *g, int mode)
   g_sj_gcv_stats.checks++;
   strict_all_nonwhite = (mode == SJ_GCV_POST_ATOMIC || mode == SJ_GCV_POST_MINOR);
   check_black = strict_all_nonwhite ||
-                (g->gc.state == GCSpropagate || g->gc.state == GCStrmark ||
+                (g->gc.state == GCSpropagate ||
+#if defined(STARVEJIT) && LJ_HASJIT
+                 g->gc.state == GCStrmark ||
+#endif
                  g->gc.state == GCSseparate ||
                  (g->gc.state == GCSpause && (g->gc.genflags & LJ_GC_GEN_ACTIVE)));
 
@@ -744,7 +747,7 @@ static void sj_gc_verify_graph(global_State *g, int mode)
             if (lo_i > 0 && qa_ < all[lo_i - 1u].hi) \
               hit = (int32_t)(lo_i - 1u); \
             if (qsz_ <= SJ_SLAB_MAX_SIZE) { \
-              uint32_t ecls_ = sj_slab_sz2cls[(qsz_ + 7u) >> 3]; \
+              uint32_t ecls_ = sj_slab_sz2cls[sj_slab_size_idx(qsz_)]; \
               if (hit >= 0) { \
                 if (all[hit].cls != ecls_ || \
                     ((qa_ - all[hit].lo) % all[hit].slot_sz) != 0) { \
@@ -817,7 +820,7 @@ static void sj_gc_verify_graph(global_State *g, int mode)
           if (cgct_ == (uint8_t)~LJ_TTAB) { \
             GCtab *ct_ = gco2tab(co_); \
             if (ct_->colo & SJ_TAB_COLO_SHAPE) { \
-              SJ_GCV_CLAIM_SLAB(ct_, sizetabcoloshape((uint32_t)ct_->colo & 0x1fu), \
+              SJ_GCV_CLAIM_SLAB(ct_, sizetabcoloshape((uint32_t)ct_->colo & SJ_TAB_COLO_VAL_MASK), \
                                 co_, cgct_, cmark_, "tab.coloshape", 1); \
               if (sj_tab_is_shaped(ct_)) { \
                 if (ct_->colo < 0) \
@@ -841,7 +844,7 @@ static void sj_gc_verify_graph(global_State *g, int mode)
                   (size_t)sj_shape_caps[sj_tab_shape_capcls(ct_)] * sizeof(TValue), \
                   co_, cgct_, cmark_, "tab.shape_slots", 1); \
             } else if (ct_->colo & SJ_TAB_COLO_HASH) { \
-              SJ_GCV_CLAIM_SLAB(ct_, sizetabcolohash((uint32_t)ct_->colo & 0x3fu), \
+              SJ_GCV_CLAIM_SLAB(ct_, sizetabcolohash((uint32_t)ct_->colo & SJ_TAB_COLO_VAL_MASK), \
                                 co_, cgct_, cmark_, "tab.colohash", 1); \
               if (ct_->hmask > 0 && ct_->colo < 0) \
                 SJ_GCV_CLAIM_SLAB(noderef(ct_->node), \
@@ -853,7 +856,7 @@ static void sj_gc_verify_graph(global_State *g, int mode)
                   co_, cgct_, cmark_, "tab.array", 1); \
             } else { \
               size_t tsz_ = (LJ_MAX_COLOSIZE != 0 && ct_->colo) \
-                ? sizetabcolo((uint32_t)ct_->colo & 0x7fu) : sizeof(GCtab); \
+                ? sizetabcolo((uint32_t)ct_->colo & SJ_TAB_COLO_VAL_MASK) : sizeof(GCtab); \
               SJ_GCV_CLAIM_SLAB(ct_, tsz_, co_, cgct_, cmark_, "tab", 1); \
               if (ct_->hmask > 0) \
                 SJ_GCV_CLAIM_SLAB(noderef(ct_->node), \

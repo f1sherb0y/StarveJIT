@@ -93,32 +93,47 @@ static void test_ambient_lum_and_str_cache(void)
     SjFeStrHashSlot *cache = (SjFeStrHashSlot *)calloc(SJ_FE_STR_HASH_CACHE_SIZE,
                                                        sizeof(SjFeStrHashSlot));
     int s1 = 1, s2 = 2;
+    char slab_buf[64];
     uint32_t out = 0;
 
     assert(cache != NULL);
     /* NULL safety */
-    assert(sj_fe_str_hash_lookup(NULL, &s1, 1u, 2u, &out) == 0);
-    assert(sj_fe_str_hash_lookup(cache, NULL, 1u, 2u, &out) == 0);
-    assert(sj_fe_str_hash_lookup(cache, &s1, 1u, 2u, NULL) == 0);
+    assert(sj_fe_str_hash_lookup(NULL, &s1, 1u, 2u, "ab", &out) == 0);
+    assert(sj_fe_str_hash_lookup(cache, NULL, 1u, 2u, "ab", &out) == 0);
+    assert(sj_fe_str_hash_lookup(cache, &s1, 1u, 2u, NULL, &out) == 0);
+    assert(sj_fe_str_hash_lookup(cache, &s1, 1u, 2u, "ab", NULL) == 0);
 
     /* Miss on empty */
-    assert(sj_fe_str_hash_lookup(cache, &s1, 0x1111u, 7u, &out) == 0);
+    assert(sj_fe_str_hash_lookup(cache, &s1, 0x1111u, 7u, "hostile", &out) == 0);
 
     /* Store & exact hit */
-    sj_fe_str_hash_store(cache, &s1, 0x1111u, 7u, 0xdeadbeefu);
-    assert(sj_fe_str_hash_lookup(cache, &s1, 0x1111u, 7u, &out) == 1);
+    memcpy(slab_buf, "hostile", 8u);
+    sj_fe_str_hash_store(cache, &s1, 0x1111u, 7u, slab_buf, 0xdeadbeefu);
+    assert(sj_fe_str_hash_lookup(cache, &s1, 0x1111u, 7u, slab_buf, &out) == 1);
     assert(out == 0xdeadbeefu);
 
     /* GC-reuse safety: same ptr with different lua_hash or len MUST miss! */
-    assert(sj_fe_str_hash_lookup(cache, &s1, 0x2222u, 7u, &out) == 0);
-    assert(sj_fe_str_hash_lookup(cache, &s1, 0x1111u, 8u, &out) == 0);
-    assert(sj_fe_str_hash_lookup(cache, &s2, 0x1111u, 7u, &out) == 0);
+    assert(sj_fe_str_hash_lookup(cache, &s1, 0x2222u, 7u, slab_buf, &out) == 0);
+    assert(sj_fe_str_hash_lookup(cache, &s1, 0x1111u, 8u, "hostile!", &out) == 0);
+    assert(sj_fe_str_hash_lookup(cache, &s2, 0x1111u, 7u, slab_buf, &out) == 0);
+
+    /* GC slab reuse + 32-bit Lua hash collision: SAME str_ptr + SAME lua_hash +
+       SAME len=7 with mutated in-place bytes MUST miss! */
+    memcpy(slab_buf, "monster", 8u);
+    out = 0u;
+    assert(sj_fe_str_hash_lookup(cache, &s1, 0x1111u, 7u, slab_buf, &out) == 0);
+
+    /* Over-max length (> 44B) safely bypasses cache without out-of-bounds read/write */
+    memset(slab_buf, 'x', 50u);
+    slab_buf[50] = '\0';
+    sj_fe_str_hash_store(cache, &s2, 0x3333u, 50u, slab_buf, 0x12345678u);
+    assert(sj_fe_str_hash_lookup(cache, &s2, 0x3333u, 50u, slab_buf, &out) == 0);
 
     /* Update same pointer after GC reuse */
-    sj_fe_str_hash_store(cache, &s1, 0x2222u, 4u, 0xcafebabeu);
-    assert(sj_fe_str_hash_lookup(cache, &s1, 0x2222u, 4u, &out) == 1);
+    sj_fe_str_hash_store(cache, &s1, 0x2222u, 4u, "epic", 0xcafebabeu);
+    assert(sj_fe_str_hash_lookup(cache, &s1, 0x2222u, 4u, "epic", &out) == 1);
     assert(out == 0xcafebabeu);
-    assert(sj_fe_str_hash_lookup(cache, &s1, 0x1111u, 7u, &out) == 0);
+    assert(sj_fe_str_hash_lookup(cache, &s1, 0x1111u, 7u, "hostile", &out) == 0);
 
     free(cache);
   }

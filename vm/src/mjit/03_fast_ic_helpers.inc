@@ -106,6 +106,24 @@ static const BCIns *mjit_h_gget_ic(lua_State *L, TValue *base, uint32_t ra,
   return mjit_h_tgets(L, base, ra | (1u << 16), key, pc_next);
 }
 
+/* Verify that a `SJ_TAB_PROP_PROXY_BIT` metatable's live metamethod (`MM_index`
+** or `MM_newindex`) is still a Lua closure whose environment matches
+** `g->sj_prop_env` (with `g->sj_prop_builtins_ok` intact). Clear the cached bit
+** if `setfenv` / `debug.setfenv` or table mutation changed it.
+*/
+static LJ_AINLINE int sj_mjit_verify_prop_mm(global_State *g, GCtab *mt, MMS mm)
+{
+  cTValue *mo;
+  if (!g->sj_prop_builtins_ok || g->sj_prop_env == NULL)
+    return 0;
+  mo = lj_tab_getstr(mt, mmname_str(g, mm));
+  if (LJ_LIKELY(mo != NULL && tvisfunc(mo) && isluafunc(funcV(mo)) &&
+                tabref(funcV(mo)->l.env) == g->sj_prop_env))
+    return 1;
+  mt->nomm &= (uint8_t)~SJ_TAB_PROP_PROXY_BIT;
+  return 0;
+}
+
 /* `BC_TGETS` IC miss / shaped / 1-2-hop OOP method IC / prop-proxy fast path! */
 static const BCIns *mjit_h_tgets_ic(lua_State *L, TValue *base, uint32_t ra_rb,
                                     GCstr *key, const BCIns *pc_next, SJMjitIC *ic)
@@ -208,7 +226,8 @@ static const BCIns *mjit_h_tgets_ic(lua_State *L, TValue *base, uint32_t ra_rb,
     int prop_verified_absent = 0;
     if ((mt->nomm & SJ_TAB_PROP_PROXY_BIT) &&
         !(g->hookmask & (LUA_MASKCALL | LUA_MASKRET | LUA_MASKLINE | LUA_MASKCOUNT)) &&
-        g->sj_prop_builtins_ok && g->sj_prop_pkey != NULL && !sj_tab_is_shaped(t)) {
+        sj_mjit_verify_prop_mm(g, mt, MM_index) &&
+        g->sj_prop_pkey != NULL && !sj_tab_is_shaped(t)) {
       Node *pn = sj_mjit_probe_hash_str(t, g->sj_prop_pkey);
       if (pn != NULL && tvistab(&pn->val)) {
         GCtab *ptab = tabV(&pn->val);
@@ -350,7 +369,8 @@ static const BCIns *mjit_h_tsets_ic(lua_State *L, TValue *base, uint32_t ra_rb,
     int prop_ok = 0;
     if ((mt->nomm & SJ_TAB_PROP_PROXY_BIT) &&
         !(g->hookmask & (LUA_MASKCALL | LUA_MASKRET | LUA_MASKLINE | LUA_MASKCOUNT)) &&
-        g->sj_prop_builtins_ok && g->sj_prop_pkey != NULL && !sj_tab_is_shaped(t)) {
+        sj_mjit_verify_prop_mm(g, mt, MM_newindex) &&
+        g->sj_prop_pkey != NULL && !sj_tab_is_shaped(t)) {
       Node *pn = sj_mjit_probe_hash_str(t, g->sj_prop_pkey);
       if (pn != NULL && tvistab(&pn->val)) {
         GCtab *ptab = tabV(&pn->val);

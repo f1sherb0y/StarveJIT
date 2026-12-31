@@ -1,6 +1,61 @@
 #ifdef STARVEJIT
 /* -- Direct in-trace recording of proven leaf lua_CFunction calls -------- */
 
+/* Bitfield layout of the 32-bit `meta` word passed to `sj_jit_ccall`:
+**   bits  0..3 : nargs      (0..SJ_CCALL_MAXARGS)
+**   bits  4..7 : nwant      (0..SJ_CCALL_MAXRES)
+**   bits  8..15: cbase      (caller base register 0..255)
+**   bit  16    : is_multres (1 = variable result count)
+**   bit  17    : has_alt    (1 = single-result alternate IRT in type_sig[31:28])
+**   bits 18..29: safe_ofs   (safe stack offset 0..4095 in TValue slots)
+** Note: `cvm/05_jit_ffi_bridges.inc` (`lj_vm_jit_ccall_c`) decodes this same layout.
+*/
+#define SJ_CCALL_META_NARGS_SHIFT	0u
+#define SJ_CCALL_META_NARGS_MASK	0xfu
+#define SJ_CCALL_META_NWANT_SHIFT	4u
+#define SJ_CCALL_META_NWANT_MASK	0xfu
+#define SJ_CCALL_META_CBASE_SHIFT	8u
+#define SJ_CCALL_META_CBASE_MASK	0xffu
+#define SJ_CCALL_META_FLAGS_SHIFT	16u
+#define SJ_CCALL_META_MULTRES_SHIFT	16u
+#define SJ_CCALL_META_ALT_SHIFT		17u
+#define SJ_CCALL_META_SAFEOFS_SHIFT	18u
+#define SJ_CCALL_META_SAFEOFS_MASK	0xfffu
+#define SJ_CCALL_META_SAFEOFS_LIMIT	(SJ_CCALL_META_SAFEOFS_MASK + 1u)
+#define SJ_CCALL_TYPESIG_ALT_SHIFT	28u
+#define SJ_CCALL_TYPESIG_IRT_MASK	0xfu
+
+#define SJ_CCALL_META_NARGS(m) \
+  (((m) >> SJ_CCALL_META_NARGS_SHIFT) & SJ_CCALL_META_NARGS_MASK)
+#define SJ_CCALL_META_NWANT(m) \
+  (((m) >> SJ_CCALL_META_NWANT_SHIFT) & SJ_CCALL_META_NWANT_MASK)
+#define SJ_CCALL_META_CBASE(m) \
+  (((m) >> SJ_CCALL_META_CBASE_SHIFT) & SJ_CCALL_META_CBASE_MASK)
+#define SJ_CCALL_META_ISMULTRES(m) \
+  (((m) >> SJ_CCALL_META_MULTRES_SHIFT) & 1u)
+#define SJ_CCALL_META_HASALT(m) \
+  (((m) >> SJ_CCALL_META_ALT_SHIFT) & 1u)
+#define SJ_CCALL_META_SAFEOFS(m) \
+  (((m) >> SJ_CCALL_META_SAFEOFS_SHIFT) & SJ_CCALL_META_SAFEOFS_MASK)
+#define SJ_CCALL_META_PACK(nargs, nwant, cbase, is_multres, has_alt, safe_ofs) \
+  ((((uint32_t)(nargs) & SJ_CCALL_META_NARGS_MASK) << SJ_CCALL_META_NARGS_SHIFT) | \
+   (((uint32_t)(nwant) & SJ_CCALL_META_NWANT_MASK) << SJ_CCALL_META_NWANT_SHIFT) | \
+   (((uint32_t)(cbase) & SJ_CCALL_META_CBASE_MASK) << SJ_CCALL_META_CBASE_SHIFT) | \
+   (((uint32_t)(is_multres) & 1u) << SJ_CCALL_META_MULTRES_SHIFT) | \
+   (((uint32_t)(has_alt) & 1u) << SJ_CCALL_META_ALT_SHIFT) | \
+   (((uint32_t)(safe_ofs) & SJ_CCALL_META_SAFEOFS_MASK) << SJ_CCALL_META_SAFEOFS_SHIFT))
+
+LJ_STATIC_ASSERT((SJ_CCALL_HTSIZE & (SJ_CCALL_HTSIZE - 1)) == 0);
+LJ_STATIC_ASSERT(SJ_CCALL_MAXARGS <= SJ_CCALL_META_NARGS_MASK);
+LJ_STATIC_ASSERT(SJ_CCALL_MAXRES <= SJ_CCALL_META_NWANT_MASK);
+LJ_STATIC_ASSERT((SJ_CCALL_F_MULTRES << SJ_CCALL_META_FLAGS_SHIFT) ==
+                 (1u << SJ_CCALL_META_MULTRES_SHIFT));
+LJ_STATIC_ASSERT((SJ_CCALL_F_ALT << SJ_CCALL_META_FLAGS_SHIFT) ==
+                 (1u << SJ_CCALL_META_ALT_SHIFT));
+LJ_STATIC_ASSERT((SJ_CCALL_META_SAFEOFS_MASK << SJ_CCALL_META_SAFEOFS_SHIFT) <=
+                 0x7fffffffu);
+LJ_STATIC_ASSERT(SJ_CCALL_MAXRES * 4u <= SJ_CCALL_TYPESIG_ALT_SHIFT);
+
 static uint64_t sj_ccall_uv0_key(GCfunc *fn)
 {
   if (fn->c.nupvalues == 0) return 0;
@@ -16,13 +71,14 @@ static SJCCallEntry *sj_ccall_lookup(jit_State *J, GCfunc *fn, int create)
   uint64_t fkey = (uint64_t)(uintptr_t)fn->c.f;
   uint64_t uv0 = sj_ccall_uv0_key(fn);
   uint32_t h, mask = SJ_CCALL_HTSIZE - 1, step;
+  SJCCallEntry *victim = NULL;
   if (LJ_UNLIKELY(!J->sj_ccall_ht)) {
     if (!create) return NULL;
     J->sj_ccall_ht = lj_mem_newvec(J->L, SJ_CCALL_HTSIZE, SJCCallEntry);
     memset(J->sj_ccall_ht, 0, SJ_CCALL_HTSIZE * sizeof(SJCCallEntry));
   }
   h = (uint32_t)((fkey >> 4) ^ (fkey >> 16) ^ uv0 ^ (uv0 >> 32)) & mask;
-  for (step = 0; step < 64; step++) {
+  for (step = 0; step < (uint32_t)SJ_CCALL_HTSIZE; step++) {
     SJCCallEntry *e = &J->sj_ccall_ht[(h + step) & mask];
     if (e->f == fn->c.f && e->uv0 == uv0)
       return e;
@@ -34,8 +90,18 @@ static SJCCallEntry *sj_ccall_lookup(jit_State *J, GCfunc *fn, int create)
       e->flags = 0;
       return e;
     }
+    if (victim == NULL && !(e->flags & SJ_CCALL_BLACKLIST))
+      victim = e;
   }
-  return NULL;
+  if (!create)
+    return NULL;
+  if (victim == NULL)
+    victim = &J->sj_ccall_ht[h & mask];
+  victim->f = fn->c.f;
+  victim->uv0 = uv0;
+  victim->poly_exits = 0;
+  victim->flags = 0;
+  return victim;
 }
 
 void sj_ccall_blacklist(lua_State *L, GCfunc *fn)
@@ -341,7 +407,7 @@ int sj_ccall_recover_frames(lua_State *L, cTValue *syn_frame,
           IRIns *c1 = &T->ir[c2->op1];
           if (c1->o == IR_CARG && T->ir[c1->op2].o == IR_KINT) {
             uint32_t meta = (uint32_t)T->ir[c1->op2].i;
-            if (((meta >> 18) & 0xfffu) == live_safe_ofs) {
+            if (SJ_CCALL_META_SAFEOFS(meta) == live_safe_ofs) {
               match_ref = ref;
               break;
             }
@@ -526,10 +592,10 @@ int32_t sj_jit_ccall(lua_State *L, GCfunc *fn, uint32_t meta,
                      uint32_t type_sig, SJCcallArgSig arg_sig)
 {
   global_State *g = G(L);
-  uint32_t nargs = meta & 0xfu;
-  uint32_t nwant = (meta >> 4) & 0xfu;
-  uint32_t is_multres = (meta >> 16) & 1u;
-  uint32_t safe_ofs = (meta >> 18) & 0xfffu;
+  uint32_t nargs = SJ_CCALL_META_NARGS(meta);
+  uint32_t nwant = SJ_CCALL_META_NWANT(meta);
+  uint32_t is_multres = SJ_CCALL_META_ISMULTRES(meta);
+  uint32_t safe_ofs = SJ_CCALL_META_SAFEOFS(meta);
   TValue *jit_base = tvref(g->jit_base);
   TValue *cframe = jit_base + safe_ofs;
   TValue *saved_stack, *saved_base, *saved_top, *cur_stack, *res_top, *c_base;
@@ -673,7 +739,9 @@ int32_t sj_jit_ccall(lua_State *L, GCfunc *fn, uint32_t meta,
           uint32_t exp = sig & 0xfu;
           uint32_t got = ((int)i < nres) ? (uint32_t)itype2irt(&src[i]) : (uint32_t)IRT_NIL;
           if (LJ_UNLIKELY(got != exp)) {
-            if (nwant == 1 && ((meta >> 17) & 1u) && got == ((type_sig >> 28) & 0xfu))
+            if (nwant == 1 && SJ_CCALL_META_HASALT(meta) &&
+                got == ((type_sig >> SJ_CCALL_TYPESIG_ALT_SHIFT) &
+                        SJ_CCALL_TYPESIG_IRT_MASK))
               return 2;
             ok = 0;
             break;
@@ -799,7 +867,9 @@ int32_t sj_jit_ccall(lua_State *L, GCfunc *fn, uint32_t meta,
         uint32_t exp = sig & 0xfu;
         uint32_t got = ((int)i < nres) ? (uint32_t)itype2irt(&src[i]) : (uint32_t)IRT_NIL;
         if (LJ_UNLIKELY(got != exp)) {
-          if (nwant == 1 && ((meta >> 17) & 1u) && got == ((type_sig >> 28) & 0xfu))
+          if (nwant == 1 && SJ_CCALL_META_HASALT(meta) &&
+              got == ((type_sig >> SJ_CCALL_TYPESIG_ALT_SHIFT) &
+                      SJ_CCALL_TYPESIG_IRT_MASK))
             return 2;
           ok = 0;
           break;
@@ -859,7 +929,7 @@ poly_exit:
       e->flags |= SJ_CCALL_BLACKLIST;
   }
   g->sj_ccall_poly_nwant = copy_n;
-  g->sj_ccall_poly_cbase = (uint8_t)((meta >> 8) & 0xffu);
+  g->sj_ccall_poly_cbase = (uint8_t)SJ_CCALL_META_CBASE(meta);
   g->sj_ccall_poly_multres = (uint8_t)is_multres;
   g->sj_ccall_poly_flag = 1;
   return 1;
@@ -875,8 +945,8 @@ int32_t sj_jit_ccall_post_slow(lua_State *L, uint32_t meta, uint32_t type_sig,
   GCfunc *fn = g->sj_active_ccall_fn;
   TValue *res_top = L->top;
   TValue *src, *dst;
-  uint32_t nwant = (meta >> 4) & 0xfu;
-  uint32_t is_multres = (meta >> 16) & 1u;
+  uint32_t nwant = SJ_CCALL_META_NWANT(meta);
+  uint32_t is_multres = SJ_CCALL_META_ISMULTRES(meta);
   uint32_t i, copy_n;
   ptrdiff_t avail;
   uint8_t my_force_exit = 0;
@@ -939,7 +1009,7 @@ int32_t sj_jit_ccall_post_slow(lua_State *L, uint32_t meta, uint32_t type_sig,
       e->flags |= SJ_CCALL_BLACKLIST;
   }
   g->sj_ccall_poly_nwant = copy_n;
-  g->sj_ccall_poly_cbase = (uint8_t)((meta >> 8) & 0xffu);
+  g->sj_ccall_poly_cbase = (uint8_t)SJ_CCALL_META_CBASE(meta);
   g->sj_ccall_poly_multres = (uint8_t)is_multres;
   g->sj_ccall_poly_flag = 1;
   return 1;
@@ -1843,7 +1913,8 @@ void lj_ffrecord_post_ccall(jit_State *J)
       has_alt = 1; alt_irt = IRT_NIL;
     }
     if (has_alt)
-      type_sig |= (alt_irt & 0xfu) << 28;
+      type_sig |= (alt_irt & SJ_CCALL_TYPESIG_IRT_MASK) <<
+                  SJ_CCALL_TYPESIG_ALT_SHIFT;
   }
 
   /* Safe Lua stack offset above all trace-live slots, caller framesize,
@@ -1866,16 +1937,11 @@ void lj_ffrecord_post_ccall(jit_State *J)
   safe_ofs += 4u;
   if (safe_ofs <= (uint32_t)J->sj_ccall_last_safe_ofs)
     safe_ofs = (uint32_t)J->sj_ccall_last_safe_ofs + 1u;
-  if (safe_ofs >= 4096u)
+  if (safe_ofs >= SJ_CCALL_META_SAFEOFS_LIMIT)
     lj_trace_err(J, LJ_TRERR_STACKOV);
   J->sj_ccall_last_safe_ofs = (uint16_t)safe_ofs;
 
-  meta = (nargs & 0xfu) |
-         ((nwant & 0xfu) << 4) |
-         (((uint32_t)cbase & 0xffu) << 8) |
-         (is_multres << 16) |
-         (has_alt << 17) |
-         ((safe_ofs & 0xfffu) << 18);
+  meta = SJ_CCALL_META_PACK(nargs, nwant, cbase, is_multres, has_alt, safe_ofs);
 
   /* Store non-primitive arguments unboxed into g->sj_ccall_raw[] (zero TBAR/AREF!). */
   arg_sig = 0;

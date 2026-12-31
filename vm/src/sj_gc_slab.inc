@@ -1,12 +1,29 @@
 #ifdef SJ_USE_SLAB
 /* 25-class segregated slab allocator with intrusive freelists (<= 1600B).
 ** Includes exact 448B (hbits=4), 832B (hbits=5), and 1600B (hbits=6) colocated bins. */
-LJ_DATADEF const uint16_t sj_slab_cls2sz[SJ_SLAB_NCLASSES] = {
-  16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96,
-  112, 128, 160, 192, 256, 320, 384, 448, 512, 768, 832, 1024, 1536, 1600
+enum {
+  SJ_SLAB_SZ_CLS0  = 16,   SJ_SLAB_SZ_CLS1  = 24,   SJ_SLAB_SZ_CLS2  = 32,
+  SJ_SLAB_SZ_CLS3  = 40,   SJ_SLAB_SZ_CLS4  = 48,   SJ_SLAB_SZ_CLS5  = 56,
+  SJ_SLAB_SZ_CLS6  = 64,   SJ_SLAB_SZ_CLS7  = 72,   SJ_SLAB_SZ_CLS8  = 80,
+  SJ_SLAB_SZ_CLS9  = 88,   SJ_SLAB_SZ_CLS10 = 96,   SJ_SLAB_SZ_CLS11 = 112,
+  SJ_SLAB_SZ_CLS12 = 128,  SJ_SLAB_SZ_CLS13 = 160,  SJ_SLAB_SZ_CLS14 = 192,
+  SJ_SLAB_SZ_CLS15 = 256,  SJ_SLAB_SZ_CLS16 = 320,  SJ_SLAB_SZ_CLS17 = 384,
+  SJ_SLAB_SZ_CLS18 = 448,  SJ_SLAB_SZ_CLS19 = 512,  SJ_SLAB_SZ_CLS20 = 768,
+  SJ_SLAB_SZ_CLS21 = 832,  SJ_SLAB_SZ_CLS22 = 1024, SJ_SLAB_SZ_CLS23 = 1536,
+  SJ_SLAB_SZ_CLS24 = 1600
 };
 
-LJ_DATADEF const uint8_t sj_slab_sz2cls[(SJ_SLAB_MAX_SIZE >> 3) + 1] = {
+LJ_DATADEF const uint16_t sj_slab_cls2sz[SJ_SLAB_NCLASSES] = {
+  SJ_SLAB_SZ_CLS0,  SJ_SLAB_SZ_CLS1,  SJ_SLAB_SZ_CLS2,  SJ_SLAB_SZ_CLS3,
+  SJ_SLAB_SZ_CLS4,  SJ_SLAB_SZ_CLS5,  SJ_SLAB_SZ_CLS6,  SJ_SLAB_SZ_CLS7,
+  SJ_SLAB_SZ_CLS8,  SJ_SLAB_SZ_CLS9,  SJ_SLAB_SZ_CLS10,
+  SJ_SLAB_SZ_CLS11, SJ_SLAB_SZ_CLS12, SJ_SLAB_SZ_CLS13, SJ_SLAB_SZ_CLS14,
+  SJ_SLAB_SZ_CLS15, SJ_SLAB_SZ_CLS16, SJ_SLAB_SZ_CLS17, SJ_SLAB_SZ_CLS18,
+  SJ_SLAB_SZ_CLS19, SJ_SLAB_SZ_CLS20, SJ_SLAB_SZ_CLS21, SJ_SLAB_SZ_CLS22,
+  SJ_SLAB_SZ_CLS23, SJ_SLAB_SZ_CLS24
+};
+
+LJ_DATADEF const uint8_t sj_slab_sz2cls[(SJ_SLAB_MAX_SIZE >> SJ_SLAB_QUANTUM_SHIFT) + 1] = {
   /* 0..12 (0..96B) */
   0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
   /* 13..14 (97..112B) */
@@ -43,6 +60,28 @@ LJ_DATADEF const uint8_t sj_slab_sz2cls[(SJ_SLAB_MAX_SIZE >> 3) + 1] = {
   /* 193..200 (1537..1600B) */
   24, 24, 24, 24, 24, 24, 24, 24
 };
+
+#if LJ_GC64
+LJ_STATIC_ASSERT(SJ_SLAB_MAX_SIZE == SJ_SLAB_SZ_CLS24);
+LJ_STATIC_ASSERT(SJ_SLAB_MAX_SIZE ==
+                 sizeof(GCtab) + (1u << SJ_SLAB_MAX_HBITS) * sizeof(Node));
+LJ_STATIC_ASSERT(SJ_SLAB_CLS_LFUNC0 == 3u &&
+                 SJ_SLAB_SZ_CLS2 < sizeLfunc(0) &&
+                 sizeLfunc(0) <= SJ_SLAB_SZ_CLS3);
+LJ_STATIC_ASSERT(SJ_SLAB_SZ_CLS3 < sizeLfunc(1) &&
+                 sizeLfunc(1) <= SJ_SLAB_SZ_CLS4);
+LJ_STATIC_ASSERT(SJ_SLAB_SZ_CLS4 < sizeLfunc(2) &&
+                 sizeLfunc(2) <= SJ_SLAB_SZ_CLS5);
+LJ_STATIC_ASSERT(SJ_SLAB_CLS_UPVAL == 4u &&
+                 SJ_SLAB_SZ_CLS3 < sizeof(GCupval) &&
+                 sizeof(GCupval) <= SJ_SLAB_SZ_CLS4);
+LJ_STATIC_ASSERT(SJ_SLAB_CLS_TAB == 6u &&
+                 SJ_SLAB_SZ_CLS5 < sizeof(GCtab) &&
+                 sizeof(GCtab) <= SJ_SLAB_SZ_CLS6);
+LJ_STATIC_ASSERT(SJ_SLAB_CLS_SHAPE0 == 8u && SJ_SLAB_CLS_SHAPE_BASE == 9u &&
+                 SJ_SLAB_SZ_CLS8 == sizeof(GCtab) + 2u * sizeof(TValue) &&
+                 SJ_SLAB_SZ_CLS10 == sizeof(GCtab) + 4u * sizeof(TValue));
+#endif
 
 #if LJ_TARGET_LINUX || LJ_TARGET_WINDOWS
 void sj_slab_enable_reserve(global_State *g)

@@ -2236,21 +2236,29 @@ int LJ_FASTCALL lj_trace_exit(jit_State *J, void *exptr)
           esnap->sj_pic_reg != RID_ESP && esnap->sj_pic_reg != RID_DISPATCH) {
         uintptr_t rv = (uintptr_t)ex->gpr[esnap->sj_pic_reg - RID_MIN_GPR];
         if (rv != 0) {
+          global_State *g = J2G(J);
+          LJ_STATIC_ASSERT((sizeof(GCproto) & (sizeof(void *) - 1u)) == 0);
           if (esnap->sj_pic_kind == 1) {
-            lj_assertJ(rv >= 0x10000u && (rv & 7u) == 0,
-                       "bad GCfunc ptr in PIC exit reg");
-            if (LJ_LIKELY(rv >= 0x10000u && (rv & 7u) == 0)) {
+            int ok_fn = ((rv & ~(uintptr_t)LJ_GCVMASK) == 0 &&
+                         rv >= (uintptr_t)sizeof(GG_State) &&
+                         (rv & (sizeof(void *) - 1u)) == 0);
+            lj_assertJ(ok_fn, "bad GCfunc ptr in PIC exit reg");
+            if (LJ_LIKELY(ok_fn)) {
               GCfunc *fn = (GCfunc *)rv;
-              lj_assertJ(fn->c.gct == ~LJ_TFUNC, "bad GCfunc in PIC exit reg");
-              if (LJ_LIKELY(fn->c.gct == ~LJ_TFUNC)) {
+              lj_assertJ(fn->c.gct == ~LJ_TFUNC && !isdead(g, obj2gco(fn)),
+                         "bad GCfunc in PIC exit reg");
+              if (LJ_LIKELY(fn->c.gct == ~LJ_TFUNC && !isdead(g, obj2gco(fn)))) {
                 if (isluafunc(fn)) {
                   uintptr_t pc_u = (uintptr_t)mref(fn->l.pc, const BCIns);
-                  lj_assertJ(pc_u >= 0x10000u + sizeof(GCproto),
-                             "bad GCproto ptr in PIC func");
-                  if (LJ_LIKELY(pc_u >= 0x10000u + sizeof(GCproto))) {
+                  int ok_pt = (pc_u >= (uintptr_t)sizeof(GG_State) + sizeof(GCproto) &&
+                               ((pc_u - sizeof(GCproto)) & ~(uintptr_t)LJ_GCVMASK) == 0 &&
+                               ((pc_u - sizeof(GCproto)) & (sizeof(void *) - 1u)) == 0);
+                  lj_assertJ(ok_pt, "bad GCproto ptr in PIC func");
+                  if (LJ_LIKELY(ok_pt)) {
                     GCproto *pt = funcproto(fn);
-                    lj_assertJ(pt->gct == ~LJ_TPROTO, "bad GCproto in PIC func");
-                    if (LJ_LIKELY(pt->gct == ~LJ_TPROTO)) {
+                    lj_assertJ(pt->gct == ~LJ_TPROTO && !isdead(g, obj2gco(pt)),
+                               "bad GCproto in PIC func");
+                    if (LJ_LIKELY(pt->gct == ~LJ_TPROTO && !isdead(g, obj2gco(pt)))) {
                       J->sj_exit_pic_key = (uintptr_t)proto_bc(pt);
                       setgcref(J->sj_exit_pic_anchor, obj2gco(pt));
                       J->sj_exit_pic_is_lua = 1;
@@ -2267,14 +2275,17 @@ int LJ_FASTCALL lj_trace_exit(jit_State *J, void *exptr)
             const BCIns *bc = (const BCIns *)rv;
             const BCIns *bcff_lo = &J2GG(J)->bcff[0];
             const BCIns *bcff_hi = &J2GG(J)->bcff[GG_NUM_ASMFF];
-            if (bc != &J2G(J)->bc_cfunc_ext && bc != &J2G(J)->bc_cfunc_int &&
+            if (bc != &g->bc_cfunc_ext && bc != &g->bc_cfunc_int &&
                 !(bc >= bcff_lo && bc < bcff_hi)) {
-              lj_assertJ(rv >= 0x10000u + sizeof(GCproto) && (rv & 3u) == 0,
-                         "bad GCproto ptr in PIC exit reg");
-              if (LJ_LIKELY(rv >= 0x10000u + sizeof(GCproto) && (rv & 3u) == 0)) {
+              int ok_pt = (rv >= (uintptr_t)sizeof(GG_State) + sizeof(GCproto) &&
+                           ((rv - sizeof(GCproto)) & ~(uintptr_t)LJ_GCVMASK) == 0 &&
+                           ((rv - sizeof(GCproto)) & (sizeof(void *) - 1u)) == 0);
+              lj_assertJ(ok_pt, "bad GCproto ptr in PIC exit reg");
+              if (LJ_LIKELY(ok_pt)) {
                 GCproto *pt = (GCproto *)((char *)bc - sizeof(GCproto));
-                lj_assertJ(pt->gct == ~LJ_TPROTO, "bad GCproto in PIC exit reg");
-                if (LJ_LIKELY(pt->gct == ~LJ_TPROTO)) {
+                lj_assertJ(pt->gct == ~LJ_TPROTO && !isdead(g, obj2gco(pt)),
+                           "bad GCproto in PIC exit reg");
+                if (LJ_LIKELY(pt->gct == ~LJ_TPROTO && !isdead(g, obj2gco(pt)))) {
                   J->sj_exit_pic_key = rv;
                   setgcref(J->sj_exit_pic_anchor, obj2gco(pt));
                   J->sj_exit_pic_is_lua = 1;

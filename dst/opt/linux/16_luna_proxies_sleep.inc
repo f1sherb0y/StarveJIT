@@ -200,9 +200,10 @@ static inline int sj_ent_multitag_common(void *proxy, lua_State *L,
     uint32_t h;
     if (tvisstr(&base[i])) {
       const GCstr *gs = strV(&base[i]);
-      if (!sj_fe_str_hash_lookup(g_fe_str_hash_cache, gs, gs->hash, gs->len, &h)) {
-        h = sj_string_hash_fast_len(strdata(gs), (size_t)gs->len);
-        sj_fe_str_hash_store(g_fe_str_hash_cache, gs, gs->hash, gs->len, h);
+      const char *s = strdata(gs);
+      if (!sj_fe_str_hash_lookup(g_fe_str_hash_cache, gs, gs->hash, gs->len, s, &h)) {
+        h = sj_string_hash_fast_len(s, (size_t)gs->len);
+        sj_fe_str_hash_store(g_fe_str_hash_cache, gs, gs->hash, gs->len, s, h);
       }
     } else if (tvisnumber(&base[i])) {
       h = (uint32_t)(int64_t)numberVnum(&base[i]);

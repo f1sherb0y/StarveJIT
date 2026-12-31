@@ -252,9 +252,11 @@ static void test_opt75d_wave12_and_kleimalloc(void)
   sj_pf_tile_index_pack_r34(-42, 1024, out);
   CHECK(out[0] == -42.0 && out[1] == 1024.0, "pf tile index pack exact");
 
-  /* KleiMalloc fast-tail flag gate */
+  /* KleiMalloc fast-tail flag gate & install_opt_75d2_r34 boot-only guard */
   CHECK(sj_klei_malloc_can_fast_r34(0u) == 1, "tracker off -> fast malloc/free");
   CHECK(sj_klei_malloc_can_fast_r34(1u) == 0, "tracker on -> fallback KleiMalloc");
+  CHECK(sj_opt_ut_test_opt75d2_install_guard() == 1,
+        "Opt 75D-2 checks KLEI_MEM_TRACK_FLAG once at install time and never splits new/delete");
 }
 
 int main(void)

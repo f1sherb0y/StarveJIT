@@ -338,28 +338,78 @@ static int error_finalizer(lua_State *L)
 #error "Must use builtin allocator for 64 bit target"
 #endif
 
-#if defined(SJ_VERIFIER) && LJ_TARGET_POSIX
+#if defined(SJ_VERIFIER) && LJ_TARGET_POSIX && LJ_GC64
+#include <limits.h>
 #include <sys/mman.h>
-#include "lj_dispatch.h"
-static void *mem_alloc(void *ud, void *ptr, size_t osize, size_t nsize)
+#include <unistd.h>
+
+typedef struct SJVerAllocUD {
+  void *gg_ptr;
+  size_t gg_mapsz;
+  size_t pagesz;
+  int expect_gg;
+  int in_newstate;
+} SJVerAllocUD;
+
+static volatile uint32_t sj_ver_gg_seq = 0;
+
+static void *mem_alloc(void *vud, void *ptr, size_t osize, size_t nsize)
 {
-  (void)ud;
-  if (ptr && (uintptr_t)ptr >= (uintptr_t)0x0f0000000000ULL &&
-      (uintptr_t)ptr < (uintptr_t)0x120000000000ULL) {
+  SJVerAllocUD *ud = (SJVerAllocUD *)vud;
+  if (ud && ptr != NULL && ptr == ud->gg_ptr) {
     if (nsize == 0) {
-      size_t mapsz = (osize + 4095u) & ~(size_t)4095u;
-      munmap(ptr, mapsz);
+      if (ud->gg_mapsz > 0)
+        munmap(ud->gg_ptr, ud->gg_mapsz);
+      else
+        free(ud->gg_ptr);
+      ud->gg_ptr = NULL;
+      ud->gg_mapsz = 0;
+      if (!ud->in_newstate)
+        free(ud);
       return NULL;
+    } else if (ud->gg_mapsz > 0) {
+      void *np = malloc(nsize);
+      if (!np) return NULL;
+      memcpy(np, ud->gg_ptr, osize < nsize ? osize : nsize);
+      munmap(ud->gg_ptr, ud->gg_mapsz);
+      ud->gg_ptr = np;
+      ud->gg_mapsz = 0;
+      return np;
+    } else {
+      void *np = realloc(ud->gg_ptr, nsize);
+      if (np) ud->gg_ptr = np;
+      return np;
     }
-    return NULL;
   }
-  if (ptr == NULL && osize == 0 && nsize == sizeof(GG_State)) {
-    const char *e = getenv("SJ_FORCE_HIGH_VA");
-    if (!(e && e[0] == '0' && e[1] == '\0')) {
-      size_t mapsz = (nsize + 4095u) & ~(size_t)4095u;
-      void *p = mmap((void *)0x100000000000ULL, mapsz, PROT_READ|PROT_WRITE,
-                     MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
-      if (p != MAP_FAILED) return p;
+  if (ud && ud->expect_gg && ptr == NULL && osize == 0) {
+    const char *e;
+    ud->expect_gg = 0;
+    e = getenv("SJ_FORCE_HIGH_VA");
+    if (!(e && e[0] == '0' && e[1] == '\0') && nsize > 0) {
+      size_t pg = ud->pagesz ? ud->pagesz : 4096u;
+      size_t mapsz = (nsize + (pg - 1u)) & ~(pg - 1u);
+      uint32_t seq = __sync_fetch_and_add(&sj_ver_gg_seq, 1u);
+      uintptr_t anchor = ((uintptr_t)&luaL_newstate +
+                          (uintptr_t)INT32_MAX + (uintptr_t)(256ULL << 20)) &
+                         ~(uintptr_t)((16ULL << 20) - 1u);
+      uintptr_t hint = (anchor + (((uintptr_t)(seq & 0xffu)) << 24)) &
+                       (uintptr_t)(LJ_GCVMASK >> 1);
+      void *p = mmap((void *)hint, mapsz, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (p != MAP_FAILED) {
+        if (checkptrGC(p) && checkptrGC((char *)p + mapsz - 1u)) {
+          ud->gg_ptr = p;
+          ud->gg_mapsz = mapsz;
+          return p;
+        }
+        munmap(p, mapsz);
+      }
+    }
+    {
+      void *p = realloc(NULL, nsize);
+      ud->gg_ptr = p;
+      ud->gg_mapsz = 0;
+      return p;
     }
   }
   if (nsize == 0) {
@@ -385,7 +435,26 @@ static void *mem_alloc(void *ud, void *ptr, size_t osize, size_t nsize)
 
 LUALIB_API lua_State *luaL_newstate(void)
 {
+#if defined(SJ_VERIFIER) && LJ_TARGET_POSIX && LJ_GC64
+  SJVerAllocUD *ud = (SJVerAllocUD *)calloc(1, sizeof(SJVerAllocUD));
+  lua_State *L;
+  if (ud) {
+    long pg = sysconf(_SC_PAGESIZE);
+    ud->pagesz = (pg > 0 && ((size_t)pg & ((size_t)pg - 1u)) == 0)
+                   ? (size_t)pg : 4096u;
+    ud->expect_gg = 1;
+    ud->in_newstate = 1;
+  }
+  L = lua_newstate(mem_alloc, ud);
+  if (!L) {
+    free(ud);
+    return NULL;
+  }
+  if (ud)
+    ud->in_newstate = 0;
+#else
   lua_State *L = lua_newstate(mem_alloc, NULL);
+#endif
   if (L) {
 #if defined(SJ_USE_SLAB) && (LJ_TARGET_LINUX || LJ_TARGET_WINDOWS)
     sj_slab_enable_reserve(G(L));

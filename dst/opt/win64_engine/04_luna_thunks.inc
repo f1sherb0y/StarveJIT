@@ -99,6 +99,7 @@ static void sj_srv_init_luna_tables(void)
 static void sj_srv_rm3_preser_on_reset(void);
 static void sj_srv_pw_ro_reset(void);
 static void sj_srv_pw_ro_reset_if_g(global_State *g);
+SJ_SRV_API void sj_srv_tag_caches_reset(void);
 
 static void sj_srv_purge_lua_caches(void)
 {
@@ -235,6 +236,7 @@ void sj_dst_opt_win64_server_on_lua_close(lua_State *L)
 {
   if (g_srv_rvas && g_srv_rvas->is_client && g_srv_base && !sj_srv_is_pure_client())
     g_srv_opt2_host_dirty = 1;
+  sj_srv_tag_caches_reset();
   if (!L || G(L) == g_srv_lua_cache_g) {
     sj_srv_purge_lua_caches();
     return;

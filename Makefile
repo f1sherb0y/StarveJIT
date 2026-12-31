@@ -179,6 +179,10 @@ verify-vm: verify-vm-build
 		STARVEJIT_MJIT=1 "$$td/test_vm_r6_audit" >/dev/null; \
 		STARVEJIT_MJIT=0 "$$td/test_vm_r6_audit" >/dev/null; \
 		echo "[OK] verify-vm test_vm_r6_audit (MJIT=1,0) passed"; \
+		gcc -O2 -g -Wall -Wextra -Werror -DSTARVEJIT=1 -I"$(VERIFIER_DIR)/vm" -I"$(VM_DIR)" "$(ROOT)/tests/c_api/vm/test_upvaluejoin_and_direct_grow.c" "$(VERIFIER_A)" -lm -ldl -o "$$td/test_upvaluejoin_and_direct_grow"; \
+		STARVEJIT_MJIT=1 "$$td/test_upvaluejoin_and_direct_grow" >/dev/null; \
+		STARVEJIT_MJIT=0 "$$td/test_upvaluejoin_and_direct_grow" >/dev/null; \
+		echo "[OK] verify-vm test_upvaluejoin_and_direct_grow (MJIT=1,0) passed"; \
 		gcc -O2 -g -DSTARVEJIT=1 -I"$(VERIFIER_DIR)/vm" -I"$(VM_DIR)" -I"$(DST_SRC_DIR)/plugins" \
 			"$(DST_SRC_DIR)/plugins/sj_dst_plugins.c" "$(ROOT)/tests/c_api/plugins/test_dst_plugins.c" "$(VERIFIER_A)" -lm -ldl -o "$$td/test_dst_plugins"; \
 		STARVEJIT_MJIT=1 "$$td/test_dst_plugins" >/dev/null; \
@@ -206,7 +210,9 @@ verify-san: verify-san-build
 		cnt=0; \
 		for f in core/test_edge_cases.lua core/test_encrypted_mod_quirks.lua core/test_lua51_core.lua \
 		         core/test_dst_quirks.lua core/test_dst_engine_quirks.lua gc/test_gc_track_a.lua \
-		         gc/test_gc_generational.lua rounds/test_r34_vm_opt.lua; do \
+		         gc/test_gc_generational.lua gc/test_tab_bitmasks_and_slab_invariants.lua \
+		         jit/test_closure_audit_bugs.lua jit/test_dce_gfail_and_prop_setfenv.lua \
+		         rounds/test_r34_vm_opt.lua; do \
 			"$(SAN_BIN)" -joff "$(ROOT)/tests/conformance/$$f" >/dev/null; \
 			cnt=$$((cnt+1)); \
 		done; \
@@ -225,7 +231,7 @@ verify-san: verify-san-build
 			"$(ROOT)/tests/c_api/vm/test_embed.c" "$(SAN_A)" -lm -ldl -o "$$td/test_embed"; \
 		"$$td/test_embed" "$$td/sum10.luac" >/dev/null; \
 		c_cnt=1; \
-		for ctest in test_gc_track_a_c test_r1_vm_c test_r13_core_fast_c test_vm_direct_reentry test_vm_r6_audit test_r28_bridge_c test_r32_vm_c; do \
+		for ctest in test_gc_track_a_c test_r1_vm_c test_r13_core_fast_c test_vm_direct_reentry test_vm_r6_audit test_r28_bridge_c test_r32_vm_c test_upvaluejoin_and_direct_grow; do \
 			gcc $(SAN_C_CFLAGS) -DSTARVEJIT=1 -I"$(SAN_DIR)/vm" -I"$(VM_DIR)" \
 				"$(ROOT)/tests/c_api/vm/$$ctest.c" "$(SAN_A)" -lm -ldl -o "$$td/$$ctest"; \
 			"$$td/$$ctest" >/dev/null; \

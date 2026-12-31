@@ -4,7 +4,9 @@
 
 For mandatory compatibility and performance contracts, see [REQUIREMENTS.md](REQUIREMENTS.md).
 
-> **Core Compatibility Goal:** **Our goal is compatibility with the PUC-Rio Lua 5.1 engine shipped inside DST — NOT compatibility with upstream LuaJIT 2.1.** LuaJIT 2.1 is only our implementation base. Whenever upstream LuaJIT 2.1 diverges from DST's shipped Lua 5.1 behavior — even on subtle parser, runtime, or debug details probed by DST mods or obfuscators — **DST's Lua 5.1 behavior wins**. Never dismiss a divergence as "upstream LuaJIT 2.1 behavior" or "won't fix because LuaJIT does this".
+> **Core Compatibility Goal (100% Pure-Lua Mod Compatibility):**
+> 1. **Every pure-Lua DST mod MUST work out of the box:** StarveJIT is designed to be **100% compatible with any Lua-only DST mod** (including mods bundling standard Klei `.ksh` shaders, `.tex`/`.xml`/`.zip` assets, or encrypted/obfuscated `\x1bLuaQ` Lua 5.1 bytecode, without conflicting third-party native `.dll`/`.so` binary hooks). Whenever a pure-Lua mod crashes, errors, desyncs, or renders/animates differently under StarveJIT — whether caused by our VM or by our native C++/Bullet/OpenGL/AnimState/PostProcessor hooks — **treat it as a StarveJIT bug to fix**, never as an "incompatible mod".
+> 2. **DST's shipped PUC-Rio Lua 5.1 is the behavioral oracle — NOT upstream LuaJIT 2.1:** LuaJIT 2.1 is only our implementation base. Whenever upstream LuaJIT 2.1 diverges from DST's shipped Lua 5.1 behavior — even on subtle parser, limit, runtime, or debug details probed by DST mods or obfuscators — **DST's Lua 5.1 behavior wins**. Never dismiss a divergence as "upstream LuaJIT 2.1 behavior" or "won't fix because LuaJIT does this".
 
 ## 1. Repository & Architecture Map
 

@@ -100,6 +100,7 @@ typedef struct SjTagAddSlot {
 #define SJ_FE_STR_HASH_CACHE_SIZE 256u
 #endif
 #define SJ_FE_STR_HASH_CACHE_MASK (SJ_FE_STR_HASH_CACHE_SIZE - 1u)
+#define SJ_FE_STR_HASH_KEY_MAX    44u
 
 typedef struct SjFeStrHashSlot {
   const void *str_ptr;
@@ -107,6 +108,7 @@ typedef struct SjFeStrHashSlot {
   uint32_t    len;
   uint32_t    tag_hash;
   uint8_t     valid;
+  char        key[SJ_FE_STR_HASH_KEY_MAX];
 } SjFeStrHashSlot;
 #endif
 
@@ -754,17 +756,23 @@ SJ_OPT_UNUSED_INLINE int sj_common_fe_str_hash_lookup(const SjFeStrHashSlot *cac
                                                       const void *str_ptr,
                                                       uint32_t lua_hash,
                                                       uint32_t len,
+                                                      const char *str_bytes,
                                                       uint32_t *out_tag)
 {
-  uint32_t idx;
+  uint32_t idx, i;
   const SjFeStrHashSlot *sl;
-  if (!cache || !str_ptr || !out_tag)
+  if (!cache || !str_ptr || !str_bytes || !out_tag ||
+      len > SJ_FE_STR_HASH_KEY_MAX)
     return 0;
   idx = (uint32_t)(((uintptr_t)str_ptr >> 4) ^ ((uintptr_t)str_ptr >> 12)) &
         SJ_FE_STR_HASH_CACHE_MASK;
   sl = &cache[idx];
   if (sl->valid && sl->str_ptr == str_ptr && sl->lua_hash == lua_hash &&
       sl->len == len) {
+    for (i = 0u; i < len; i++) {
+      if (sl->key[i] != str_bytes[i])
+        return 0;
+    }
     *out_tag = sl->tag_hash;
     return 1;
   }
@@ -776,11 +784,12 @@ SJ_OPT_UNUSED_INLINE void sj_common_fe_str_hash_store(SjFeStrHashSlot *cache,
                                                       const void *str_ptr,
                                                       uint32_t lua_hash,
                                                       uint32_t len,
+                                                      const char *str_bytes,
                                                       uint32_t tag_hash)
 {
-  uint32_t idx;
+  uint32_t idx, i;
   SjFeStrHashSlot *sl;
-  if (!cache || !str_ptr)
+  if (!cache || !str_ptr || !str_bytes || len > SJ_FE_STR_HASH_KEY_MAX)
     return;
   idx = (uint32_t)(((uintptr_t)str_ptr >> 4) ^ ((uintptr_t)str_ptr >> 12)) &
         SJ_FE_STR_HASH_CACHE_MASK;
@@ -789,6 +798,8 @@ SJ_OPT_UNUSED_INLINE void sj_common_fe_str_hash_store(SjFeStrHashSlot *cache,
   sl->lua_hash = lua_hash;
   sl->len      = len;
   sl->tag_hash = tag_hash;
+  for (i = 0u; i < len; i++)
+    sl->key[i] = str_bytes[i];
   sl->valid    = 1u;
 }
 

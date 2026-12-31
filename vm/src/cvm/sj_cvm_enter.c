@@ -19,80 +19,148 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
-/* Lock-free TEB-keyed per-thread SJCFrame head table (zero MinGW runtime DLL
-** imports, zero TlsAlloc destructor leaks, safe across DLL attach/detach). */
-#define SJ_CVM_THR_SLOTS	256u
+/* Dedicated 16B stack slot [32(%rsp)..47(%rsp)] inside sj_cvm_enter_raw's
+** 216B .seh_stackalloc frame holds { SJ_CVM_WIN_CANARY ^ establisher_sp, cf }.
+** Gives lock-free O(1) EstablisherFrame -> SJCFrame* lookup in lj_err_unwind_win
+** with zero global table, zero 256-thread cap, and zero slot leaks across
+** arbitrary thread creation/termination or hardware SEH unwinds. */
+#define SJ_CVM_WIN_FRAME_SZ	216u
+#define SJ_CVM_WIN_CANARY_OFS	32u
+#define SJ_CVM_WIN_CFPTR_OFS	40u
+#define SJ_CVM_WIN_RET_OFS	208u
+#define SJ_CVM_WIN_CANARY	0x534a43564d534548ULL /* "SJCVMSEH" */
 
-typedef struct SJCvmThrSlot {
-  volatile uintptr_t teb;
-  SJCFrame *head;
-} SJCvmThrSlot;
-
-static SJCvmThrSlot sj_cvm_thr_map[SJ_CVM_THR_SLOTS];
-
-static LJ_AINLINE uintptr_t sj_cur_teb(void)
+static LJ_AINLINE void sj_win_stack_bounds(uintptr_t *out_lim, uintptr_t *out_base)
 {
-  uintptr_t teb;
-  __asm__("movq %%gs:0x30, %0" : "=r"(teb));
-  return teb;
+  const NT_TIB *tib = (const NT_TIB *)NtCurrentTeb();
+  *out_lim = (uintptr_t)tib->StackLimit;
+  *out_base = (uintptr_t)tib->StackBase;
 }
 
-static SJCvmThrSlot *sj_thr_slot(uintptr_t teb, int create)
+static LJ_AINLINE SJCFrame *sj_cvm_frame_from_sp_win(uintptr_t establisher_sp,
+                                                     uintptr_t stack_lim,
+                                                     uintptr_t stack_base)
 {
-  uint32_t h = (uint32_t)((teb >> 12) ^ (teb >> 20)) & (SJ_CVM_THR_SLOTS - 1u);
-  uint32_t i;
-  /* Pass 1: check the full probe ring for an existing slot owned by `teb`.
-  ** Only the owning thread ever inserts or clears its own `teb`, so this scan
-  ** is race-free and prevents duplicate TEB entries if an earlier probe slot
-  ** was freed by another colliding thread while `teb` still holds a frame. */
-  for (i = 0; i < SJ_CVM_THR_SLOTS; i++) {
-    SJCvmThrSlot *s = &sj_cvm_thr_map[(h + i) & (SJ_CVM_THR_SLOTS - 1u)];
-    if (__atomic_load_n(&s->teb, __ATOMIC_ACQUIRE) == teb)
-      return s;
-  }
-  if (!create)
+  uint64_t canary;
+  SJCFrame *cf;
+  if ((establisher_sp & 15u) != 0 || stack_base < SJ_CVM_WIN_FRAME_SZ ||
+      establisher_sp < stack_lim ||
+      establisher_sp > stack_base - SJ_CVM_WIN_FRAME_SZ)
     return NULL;
-  /* Pass 2: `teb` is absent from the entire table; CAS-claim an empty slot. */
-  for (i = 0; i < SJ_CVM_THR_SLOTS; i++) {
-    SJCvmThrSlot *s = &sj_cvm_thr_map[(h + i) & (SJ_CVM_THR_SLOTS - 1u)];
-    if (__atomic_load_n(&s->teb, __ATOMIC_RELAXED) == 0) {
-      uintptr_t expected = 0;
-      if (__atomic_compare_exchange_n(&s->teb, &expected, teb, 0,
-				      __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-	s->head = NULL;
-	return s;
-      }
-    }
-  }
-  return NULL;
+  canary = *(const uint64_t *)(establisher_sp + SJ_CVM_WIN_CANARY_OFS);
+  if (canary != (SJ_CVM_WIN_CANARY ^ (uint64_t)establisher_sp))
+    return NULL;
+  cf = *(SJCFrame *const *)(establisher_sp + SJ_CVM_WIN_CFPTR_OFS);
+  if (cf == NULL || ((uintptr_t)cf & 15u) != 0 ||
+      stack_base < sizeof(SJCFrame) ||
+      (uintptr_t)cf < stack_lim ||
+      (uintptr_t)cf > stack_base - sizeof(SJCFrame) ||
+      cf->uw_sp != establisher_sp)
+    return NULL;
+  return cf;
 }
 
-static LJ_AINLINE SJCFrame *sj_get_thr_cf(void)
+static LJ_AINLINE int sj_cvm_win_cf_alive(const SJCFrame *cf,
+                                          uintptr_t stack_lim,
+                                          uintptr_t stack_base)
 {
-  SJCvmThrSlot *s = sj_thr_slot(sj_cur_teb(), 0);
-  return s ? s->head : NULL;
+  if (cf == NULL || ((uintptr_t)cf & 15u) != 0 ||
+      stack_base < sizeof(SJCFrame) ||
+      (uintptr_t)cf < stack_lim ||
+      (uintptr_t)cf > stack_base - sizeof(SJCFrame))
+    return 0;
+  return sj_cvm_frame_from_sp_win(cf->uw_sp, stack_lim, stack_base) == cf;
+}
+
+static LJ_AINLINE void sj_cvm_win_clear_canary(SJCFrame *cf)
+{
+  uintptr_t stack_lim, stack_base;
+  sj_win_stack_bounds(&stack_lim, &stack_base);
+  if (sj_cvm_win_cf_alive(cf, stack_lim, stack_base)) {
+    *(uint64_t *)(cf->uw_sp + SJ_CVM_WIN_CANARY_OFS) = 0;
+    *(SJCFrame **)(cf->uw_sp + SJ_CVM_WIN_CFPTR_OFS) = NULL;
+  }
+}
+
+/* Native Win32 TLS slot (KERNEL32.dll only, zero MinGW runtime DLL imports,
+** zero per-thread heap allocations) for O(1) sj_cvm_top_cframe() across
+** unlimited OS threads, with stack-canary pruning of stale unwound frames. */
+static volatile LONG sj_cvm_tls_state = 0;
+static DWORD sj_cvm_tls_idx = TLS_OUT_OF_INDEXES;
+
+static DWORD sj_cvm_get_tls_idx(int alloc_if_needed)
+{
+  LONG st = InterlockedCompareExchange(&sj_cvm_tls_state, 0, 0);
+  if (LJ_LIKELY(st == 2))
+    return sj_cvm_tls_idx;
+  if (!alloc_if_needed)
+    return TLS_OUT_OF_INDEXES;
+  for (;;) {
+    st = InterlockedCompareExchange(&sj_cvm_tls_state, 1, 0);
+    if (st == 0) {
+      DWORD olderr = GetLastError();
+      DWORD idx = TlsAlloc();
+      SetLastError(olderr);
+      if (idx == TLS_OUT_OF_INDEXES) {
+        InterlockedExchange(&sj_cvm_tls_state, 0);
+        return TLS_OUT_OF_INDEXES;
+      }
+      sj_cvm_tls_idx = idx;
+      InterlockedExchange(&sj_cvm_tls_state, 2);
+      return idx;
+    }
+    if (st == 2)
+      return sj_cvm_tls_idx;
+    SwitchToThread();
+  }
+}
+
+static void __attribute__((destructor)) sj_cvm_tls_fini(void)
+{
+  if (InterlockedExchange(&sj_cvm_tls_state, 0) == 2 &&
+      sj_cvm_tls_idx != TLS_OUT_OF_INDEXES) {
+    TlsFree(sj_cvm_tls_idx);
+    sj_cvm_tls_idx = TLS_OUT_OF_INDEXES;
+  }
 }
 
 static LJ_AINLINE void sj_set_thr_cf(SJCFrame *cf)
 {
-  uintptr_t teb = sj_cur_teb();
-  SJCvmThrSlot *s = sj_thr_slot(teb, cf != NULL);
-  if (s) {
-    s->head = cf;
-    if (cf == NULL) {
-      __atomic_store_n(&s->teb, 0, __ATOMIC_RELEASE);
-    }
+  DWORD idx = sj_cvm_get_tls_idx(cf != NULL);
+  if (idx != TLS_OUT_OF_INDEXES) {
+    DWORD olderr = GetLastError();
+    TlsSetValue(idx, cf);
+    SetLastError(olderr);
   }
+}
+
+static LJ_AINLINE SJCFrame *sj_get_thr_cf(void)
+{
+  DWORD idx = sj_cvm_get_tls_idx(0);
+  DWORD olderr;
+  SJCFrame *raw_head, *cur;
+  uintptr_t stack_lim, stack_base;
+  if (idx == TLS_OUT_OF_INDEXES)
+    return NULL;
+  olderr = GetLastError();
+  raw_head = (SJCFrame *)TlsGetValue(idx);
+  SetLastError(olderr);
+  if (raw_head == NULL)
+    return NULL;
+  sj_win_stack_bounds(&stack_lim, &stack_base);
+  cur = raw_head;
+  while (cur != NULL && !sj_cvm_win_cf_alive(cur, stack_lim, stack_base))
+    cur = cur->thr_prev;
+  if (LJ_UNLIKELY(cur != raw_head))
+    sj_set_thr_cf(cur);
+  return cur;
 }
 
 SJCFrame *sj_cvm_find_cframe_win(uintptr_t establisher_sp)
 {
-  SJCFrame *c;
-  for (c = sj_get_thr_cf(); c != NULL; c = c->thr_prev) {
-    if (c->uw_sp == establisher_sp)
-      return c;
-  }
-  return NULL;
+  uintptr_t stack_lim, stack_base;
+  sj_win_stack_bounds(&stack_lim, &stack_base);
+  return sj_cvm_frame_from_sp_win(establisher_sp, stack_lim, stack_base);
 }
 
 #else
@@ -146,7 +214,12 @@ SJCFrame *sj_cvm_top_cframe(void)
 
 void sj_cvm_push_thr_cf(SJCFrame *cf)
 {
-  cf->thr_prev = sj_get_thr_cf();
+  SJCFrame *prev = sj_get_thr_cf();
+#if LJ_ABI_WIN
+  while (prev != NULL && prev != cf && prev->uw_sp <= cf->uw_sp)
+    prev = prev->thr_prev;
+#endif
+  cf->thr_prev = prev;
   sj_set_thr_cf(cf);
 }
 
@@ -155,11 +228,19 @@ void sj_cvm_pop_thr_cf(SJCFrame *cf)
   SJCFrame *cur = sj_get_thr_cf();
   while (cur != NULL) {
     if (cur == cf) {
-      sj_set_thr_cf(cf->thr_prev);
+      SJCFrame *next = cf->thr_prev;
+#if LJ_ABI_WIN
+      sj_cvm_win_clear_canary(cf);
+#endif
+      sj_set_thr_cf(next);
       return;
     }
     cur = cur->thr_prev;
   }
+#if LJ_ABI_WIN
+  if (cf != NULL)
+    sj_cvm_win_clear_canary(cf);
+#endif
 }
 
 #if LJ_ABI_WIN
@@ -214,20 +295,26 @@ __asm__(
   "movq %r8,  %r14\n\t"
   "movq %r9,  %r15\n\t"
   "movq 344(%rsp), %rbx\n\t"
-  "movq %rbx, %rcx\n\t"
-  "callq sj_cvm_push_thr_cf\n\t"
   "movq %rsp, 40(%rbx)\n\t"
   "leaq 1f(%rip), %rdx\n\t"
   "movq %rdx, 56(%rbx)\n\t"
+  "movabsq $0x534a43564d534548, %rax\n\t"
+  "xorq %rsp, %rax\n\t"
+  "movq %rax, 32(%rsp)\n\t"
+  "movq %rbx, 40(%rsp)\n\t"
+  "movq %rbx, %rcx\n\t"
+  "callq sj_cvm_push_thr_cf\n\t"
   "movq 320(%rsp), %rdi\n\t"
   "movl 328(%rsp), %esi\n\t"
   "movq 336(%rsp), %rax\n\t"
   "callq *%rax\n"
   "1:\n\t"
-  "movl %eax, 32(%rsp)\n\t"
+  "movl %eax, 208(%rsp)\n\t"
   "movq 344(%rsp), %rcx\n\t"
   "callq sj_cvm_pop_thr_cf\n\t"
-  "movl 32(%rsp), %eax\n\t"
+  "movq $0, 32(%rsp)\n\t"
+  "movq $0, 40(%rsp)\n\t"
+  "movl 208(%rsp), %eax\n\t"
   "movaps  48(%rsp), %xmm6\n\t"
   "movaps  64(%rsp), %xmm7\n\t"
   "movaps  80(%rsp), %xmm8\n\t"

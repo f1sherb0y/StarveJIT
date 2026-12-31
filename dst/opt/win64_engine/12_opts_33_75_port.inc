@@ -339,7 +339,7 @@ static void sj_srv_resolve_tag_hs_nosse(const char *s, SjMsvcHashedString *out_h
   }
   h = sj_srv_strptr_klei_hash(s);
   if (h != 0u) {
-    interned = sj_common_hs_intern_cache_lookup(g_srv_hs_intern_cache, h);
+    interned = sj_common_hs_intern_cache_lookup(g_srv_hs_intern_cache, h, s);
     if (interned != NULL) {
       out_hs->hash  = h;
       out_hs->pad04 = 0u;
@@ -367,12 +367,14 @@ static void sj_srv_resolve_tag_hs_nosse(const char *s, SjMsvcHashedString *out_h
 static inline uint32_t sj_srv_fe_gcstr_tag_hash(const GCstr *s)
 {
   uint32_t h = 0u;
+  const char *bytes;
   if (!s)
     return 0u;
-  if (sj_common_fe_str_hash_lookup(g_srv_fe_str_hcache, s, s->hash, s->len, &h))
+  bytes = strdata(s);
+  if (sj_common_fe_str_hash_lookup(g_srv_fe_str_hcache, s, s->hash, s->len, bytes, &h))
     return h;
   h = sj_srv_gcstr_klei_hash(s);
-  sj_common_fe_str_hash_store(g_srv_fe_str_hcache, s, s->hash, s->len, h);
+  sj_common_fe_str_hash_store(g_srv_fe_str_hcache, s, s->hash, s->len, bytes, h);
   return h;
 }
 
@@ -2724,6 +2726,42 @@ static void sj_srv_bt_lazy_bind_world_mt(void *world)
 }
 
 #ifdef STARVEJIT_WIN64_SRV_UNIT_TEST
+SJ_SRV_API int sj_srv_ut_tag_caches_nonempty_mask(void)
+{
+  size_t i;
+  int mask = 0;
+  for (i = 0u; i < SJ_TAG_ADD_CACHE_SIZE; i++) {
+    if (g_srv_tag_add_cache[i].ptr != NULL) { mask |= 1; break; }
+  }
+  for (i = 0u; i < SJ_HS_INTERN_CACHE_SIZE; i++) {
+    if (g_srv_hs_intern_cache[i].hash != 0u ||
+        g_srv_hs_intern_cache[i].interned != NULL) { mask |= 2; break; }
+  }
+  for (i = 0u; i < SJ_FE_STR_HASH_CACHE_SIZE; i++) {
+    if (g_srv_fe_str_hcache[i].valid != 0u ||
+        g_srv_fe_str_hcache[i].str_ptr != NULL) { mask |= 4; break; }
+  }
+  for (i = 0u; i < SJ_SRV_FE_TAG_QCACHE_SLOTS; i++) {
+    if (g_srv_fe_tag_qcache[i].tab != NULL) { mask |= 8; break; }
+  }
+  return mask;
+}
+
+SJ_SRV_API void sj_srv_ut_seed_tag_caches(const char *tag_str,
+                                          const char *interned_str)
+{
+  uint32_t h = sj_srv_strptr_klei_hash(tag_str);
+  if (h != 0u && interned_str != NULL) {
+    sj_common_hs_intern_cache_store(g_srv_hs_intern_cache, h, interned_str);
+    sj_srv_tag_add_cache_store_nosse(tag_str, h, interned_str);
+  }
+}
+
+SJ_SRV_API const void *sj_srv_ut_get_lua_cache_g(void)
+{
+  return (const void *)g_srv_lua_cache_g;
+}
+
 SJ_SRV_API int sj_srv_ut_fe_parse_tag_tv_v6(lua_State *L, int idx,
                                             uint32_t *out, int max_n)
 {
