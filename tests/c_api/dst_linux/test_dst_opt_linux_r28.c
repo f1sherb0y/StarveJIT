@@ -8,8 +8,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #include "sj_dst_opt_linux.h"
+#include "builds/active_meta.inc"
+#include "builds/active_linux_rvas.inc"
+#include "common/sj_opt_caches_rm3.h"
 
 /* =========================================================================
 ** 71B: Hoisted ServerSleepPred::operator() (0x2747c0) client snapshot eval
@@ -484,13 +488,27 @@ static void ref_write_u32(uint8_t *buf, uint32_t *bp, uint32_t v, int is_net_ord
 
 static void test_71e_rm3_full_pipeline(void)
 {
-  /* 71E-1: Clean PostSerialize skip */
-  assert(sj_netcomp_postser_can_skip_clean_r28(2u, 0u, 0u, 0u) == 1);
-  assert(sj_netcomp_postser_can_skip_clean_r28(1u, 0u, 0u, 0u) == 0); /* initial sync */
+  /* 71E-1: Clean PostSerialize skip requires SJ_RM3_BS_CLEAN_SKIP_COOKIE
+     in bs->readOffset; legacy cookie-less wrapper MUST return 0! */
+  assert(sj_netcomp_postser_can_skip_clean_r28(2u, 0u, 0u, 0u) == 0);
+  assert(sj_netcomp_postser_can_skip_clean_r28(1u, 0u, 0u, 0u) == 0);
   assert(sj_netcomp_postser_can_skip_clean_r28(0u, 0u, 0u, 0u) == 0);
-  assert(sj_netcomp_postser_can_skip_clean_r28(2u, 16u, 0u, 0u) == 0); /* wrote bits */
-  assert(sj_netcomp_postser_can_skip_clean_r28(2u, 0u, 1u, 0u) == 0);  /* tag dirty */
-  assert(sj_netcomp_postser_can_skip_clean_r28(2u, 0u, 0u, 1u) == 0);  /* nv dirty */
+  assert(sj_common_rm3_postser_can_skip_clean_cookie(
+             2u, 0u, SJ_RM3_BS_CLEAN_SKIP_COOKIE, 0u, 0u) == 1);
+  assert(sj_common_rm3_postser_can_skip_clean_cookie(
+             2u, 0u, 0u, 0u, 0u) == 0); /* 0-bit Serialize (no cookie) -> MUST NOT skip! */
+  assert(sj_common_rm3_postser_can_skip_clean_cookie(
+             2u, 0u, 0xdeadbeefu, 0u, 0u) == 0);
+  assert(sj_common_rm3_postser_can_skip_clean_cookie(
+             1u, 0u, SJ_RM3_BS_CLEAN_SKIP_COOKIE, 0u, 0u) == 0); /* initial sync */
+  assert(sj_common_rm3_postser_can_skip_clean_cookie(
+             0u, 0u, SJ_RM3_BS_CLEAN_SKIP_COOKIE, 0u, 0u) == 0);
+  assert(sj_common_rm3_postser_can_skip_clean_cookie(
+             2u, 16u, SJ_RM3_BS_CLEAN_SKIP_COOKIE, 0u, 0u) == 0); /* wrote bits */
+  assert(sj_common_rm3_postser_can_skip_clean_cookie(
+             2u, 0u, SJ_RM3_BS_CLEAN_SKIP_COOKIE, 1u, 0u) == 0);  /* tag dirty */
+  assert(sj_common_rm3_postser_can_skip_clean_cookie(
+             2u, 0u, SJ_RM3_BS_CLEAN_SKIP_COOKIE, 0u, 1u) == 0);  /* nv dirty */
 
   /* 71E-3: Bit-exact SerializeTags verification across all branches, unaligned
      starting bit offsets (0..7), and both endianness modes (is_net_order 0/1). */
@@ -671,6 +689,446 @@ static void test_71f_phys_mask_and_aba(void)
   printf("  [PASS] 71F phys_pack_coll_mask + lua_close ABA reset\n");
 }
 
+/* =========================================================================
+** RM3 Cookie & 11-Component End-to-End Hook Regression Tests:
+**   1. Multi-tick ShardClient lifecycle (xiaoweigod auto-pause repro)
+**   2. Same-tick dec==2 clean-skip + BitStream::Reset() mode-switch
+**   3. Muted SoundEmitter (0-bit Serialize) & Transform+Follower rollback/clean
+** ========================================================================= */
+typedef struct SjLinUtRm3Env {
+  uintptr_t pie_base;
+  int (*orig_send_ser)(void *conn, void *lsr, void *sp,
+                       uint64_t a4, int a5, void *rm3, uint64_t a7);
+  int (*orig_nc_ser)(void *net, void *sp);
+  void (*orig_nc_postser)(void *rep);
+} SjLinUtRm3Env;
+
+extern int sj_opt_ut_rm3_send_serialize(const SjLinUtRm3Env *env,
+                                        void *conn, void *lsr, void *sp,
+                                        uint64_t a4, int a5, void *rm3,
+                                        uint64_t a7);
+extern int sj_opt_ut_rm3_netcomp_serialize(const SjLinUtRm3Env *env,
+                                           void *net_ptr, void *sp_ptr);
+extern void sj_opt_ut_rm3_netcomp_postser(const SjLinUtRm3Env *env,
+                                          void *rep_ptr);
+
+static const SjLinUtRm3Env *g_lin_rm3_active_env = NULL;
+
+typedef struct MockLinShardCliState {
+  int pending_players;
+  int merged_players;
+  int player_wire_dirty;
+  int ser_calls;
+  int postser_calls;
+} MockLinShardCliState;
+
+static MockLinShardCliState g_mock_lin_sc;
+
+typedef struct MockLinTrFollState {
+  int tr_ser_calls;
+  int tr_postser_calls;
+  int foll_dirty;
+  int foll_ser_bits;
+} MockLinTrFollState;
+
+static MockLinTrFollState g_mock_lin_tf;
+static int g_mock_lin_snd_ser_calls = 0;
+
+/* Exact mirror of Linux ShardClient::Serialize (0xf5b20..0xf5c68):
+   - When +0x41 != 0, skips Merge() even if +0x40 != 0!
+   - When +0x41 == 0 and +0x40 == 0 (quiet tick), mutates +0x41 = 1 and writes 0 bits.
+   - When +0x41 == 0 and +0x40 != 0, runs Merge() (+0x40 = 0, +0x41 = 1, merges pending). */
+static void mock_lin_shardcli_serialize(void *net_if, void *bs_ptr, uint8_t full_sync)
+{
+  uint8_t *sc = (uint8_t *)net_if;
+  uint8_t *bs = (uint8_t *)bs_ptr;
+  g_mock_lin_sc.ser_calls++;
+  if (sc[0x41] == 0u) {
+    if (sc[0x40] == 0u) {
+      sc[0x41] = 1u;
+      if (!full_sync)
+        return; /* Quiet incremental tick: +0x41 mutated to 1, 0 bits emitted! */
+    } else {
+      /* Merge() (0xf51f0): consumes pending players into active map & sets +0x41=1 */
+      sc[0x40] = 0u;
+      sc[0x41] = 1u;
+      if (g_mock_lin_sc.pending_players > 0) {
+        g_mock_lin_sc.merged_players += g_mock_lin_sc.pending_players;
+        g_mock_lin_sc.pending_players = 0;
+        g_mock_lin_sc.player_wire_dirty = 1;
+      }
+    }
+  }
+  if (full_sync || g_mock_lin_sc.player_wire_dirty) {
+    uint32_t bits = *(uint32_t *)(bs + 0x00);
+    uint8_t *data = *(uint8_t **)(bs + 0x10);
+    data[bits >> 3] = (uint8_t)g_mock_lin_sc.merged_players;
+    *(uint32_t *)(bs + 0x00) = bits + 8u;
+  }
+}
+
+/* Exact mirror of Linux ShardClient::PostSerialize (0xf5dd0..0xf5e2a):
+   clears per-player wire dirty flags and executes `mov WORD PTR [+0x40], 0`. */
+static void mock_lin_shardcli_postser(void *net_if)
+{
+  uint8_t *sc = (uint8_t *)net_if;
+  g_mock_lin_sc.postser_calls++;
+  g_mock_lin_sc.player_wire_dirty = 0;
+  sc[0x40] = 0u;
+  sc[0x41] = 0u;
+}
+
+/* Muted SoundEmitter::Serialize: emits 0 bits when muted & dirty == 0x01. */
+static void mock_lin_sound_serialize(void *net_if, void *bs_ptr, uint8_t full_sync)
+{
+  uint8_t *snd = (uint8_t *)net_if;
+  uint8_t *bs = (uint8_t *)bs_ptr;
+  g_mock_lin_snd_ser_calls++;
+  if (snd[SJ_SOUND_LIN_OFF_MUTED] != 0u && !full_sync)
+    return; /* 0 bits written while dirty_rep_flags (+0x83) == 0x01! */
+  *(uint32_t *)(bs + 0x00) += 8u;
+}
+
+/* Transform::Serialize with active Follower (mirrors 0x153300):
+   - Masks dirty flags with 0xef9e when follower->target_ent != NULL.
+   - If masked tr flags == 0 and follower is clean, rolls back BitStream (0 bits)!
+   - If follower is dirty, emits follower payload bits. */
+static void mock_lin_transform_serialize(void *net_if, void *bs_ptr, uint8_t full_sync)
+{
+  uint8_t *tr = (uint8_t *)net_if;
+  uint8_t *bs = (uint8_t *)bs_ptr;
+  uint32_t saved_bits = *(uint32_t *)(bs + 0x00);
+  uint16_t flags = *(uint16_t *)(tr + SJ_TR_LIN_OFF_DIRTY_REP_FLAGS);
+  const uint8_t *foll = *(const uint8_t **)(tr + SJ_TR_LIN_OFF_FOLLOWER_COMP);
+  if (full_sync)
+    flags |= *(uint16_t *)(tr + SJ_TR_LIN_OFF_PRIOR_REP_FLAGS);
+  g_mock_lin_tf.tr_ser_calls++;
+  if (foll != NULL && *(void *const *)(foll + SJ_FOLLOWER_LIN_OFF_TARGET_ENT) != NULL) {
+    flags &= 0xef9eu;
+    if (flags == 0u && !full_sync && !g_mock_lin_tf.foll_dirty) {
+      /* SetWriteOffset(saved_bits) 0-bit rollback while tr->dirty == 0x0001! */
+      *(uint32_t *)(bs + 0x00) = saved_bits;
+      return;
+    }
+    if (full_sync || g_mock_lin_tf.foll_dirty) {
+      *(uint32_t *)(bs + 0x00) = saved_bits + (uint32_t)g_mock_lin_tf.foll_ser_bits;
+      return;
+    }
+  }
+  if (flags != 0u)
+    *(uint32_t *)(bs + 0x00) = saved_bits + 16u;
+}
+
+static void mock_lin_transform_postser(void *net_if)
+{
+  uint8_t *tr = (uint8_t *)net_if;
+  uint16_t d = *(uint16_t *)(tr + SJ_TR_LIN_OFF_DIRTY_REP_FLAGS);
+  g_mock_lin_tf.tr_postser_calls++;
+  g_mock_lin_tf.foll_dirty = 0;
+  *(uint16_t *)(tr + SJ_TR_LIN_OFF_PRIOR_REP_FLAGS) |= (uint16_t)(d & 0xef9fu);
+  *(uint16_t *)(tr + SJ_TR_LIN_OFF_DIRTY_REP_FLAGS) = 0u;
+}
+
+static void mock_lin_anim_serialize(void *net_if, void *bs_ptr, uint8_t full_sync)
+{
+  uint8_t *as = (uint8_t *)net_if;
+  uint8_t *bs = (uint8_t *)bs_ptr;
+  uint32_t fl = *(uint32_t *)(as + SJ_ANIM_LIN_OFF_DIRTY_REP_FLAGS);
+  if (full_sync)
+    fl |= *(uint32_t *)(as + SJ_ANIM_LIN_OFF_PRIOR_REP_FLAGS);
+  if (fl != 0u)
+    *(uint32_t *)(bs + 0x00) += 16u;
+}
+
+/* Mock stock cNetworkComponent::Serialize fallback (0xe6000):
+   handles mode-mismatch BitStream::Reset() (0xe6610) zeroing readOffset = 0,
+   then re-enters sj_netcomp_serialize_hook with last_mode == 0! */
+static int mock_lin_orig_nc_serialize(void *net_ptr, void *sp_ptr)
+{
+  uint8_t *net = (uint8_t *)net_ptr;
+  uint8_t *sp = (uint8_t *)sp_ptr;
+  uint8_t *bs = net + SJ_NETCOMP_LIN_OFF_BITSTREAM;
+  int is_init = (*(uint64_t *)(sp + 0x150) == 0ULL) ? 1 : 0;
+  uint32_t opp_mode = is_init ? 2u : 1u;
+  uint32_t cur_mode = *(uint32_t *)(net + SJ_NETCOMP_LIN_OFF_LAST_SER_MODE);
+  if (cur_mode == opp_mode) {
+    /* Exact 0xe6610: last_mode = 0; BitStream::Reset() (bitsUsed=0, readOffset=0)! */
+    *(uint32_t *)(net + SJ_NETCOMP_LIN_OFF_LAST_SER_MODE) = 0u;
+    *(uint32_t *)(bs + 0x00) = 0u;
+    *(uint32_t *)(bs + 0x08) = 0u;
+    return sj_opt_ut_rm3_netcomp_serialize(g_lin_rm3_active_env, net_ptr, sp_ptr);
+  }
+  if (cur_mode != 0u)
+    return (*(uint32_t *)(bs + 0x00) != 0u) ? 1 : 5;
+  return sj_opt_ut_rm3_netcomp_serialize(g_lin_rm3_active_env, net_ptr, sp_ptr);
+}
+
+static int mock_lin_orig_send_serialize(void *conn, void *lsr, void *sp,
+                                        uint64_t a4, int a5, void *rm3, uint64_t a7)
+{
+  uint8_t *rep = *(uint8_t **)lsr;
+  uint8_t *net = rep - SJ_NETCOMP_LIN_OFF_REPLICA_SUBOBJ;
+  (void)conn; (void)a4; (void)a5; (void)rm3; (void)a7;
+  return sj_opt_ut_rm3_netcomp_serialize(g_lin_rm3_active_env, net, sp);
+}
+
+static void test_rm3_cookie_and_shardclient_regressions(void)
+{
+  const size_t pie_sz = 0x680000UL;
+  uint8_t *pie = (uint8_t *)mmap(NULL, pie_sz,
+                                 PROT_READ | PROT_WRITE | PROT_EXEC,
+                                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  uintptr_t base;
+  uint8_t mock_nm[0x320];
+  uint8_t net[0x340], ent[0x240], bs_data[256], sp_inc[0x180], sp_init[0x180];
+  uint8_t comp_tr[0x200], comp_foll[0x90], comp_shd[0x60], comp_snd[0x100], comp_as[0x120];
+  uint8_t p88_vec[0x18];
+  void *comps[3];
+  void *lsr_slot = NULL;
+  uint8_t *rep, *bs;
+  SjLinUtRm3Env env;
+
+  assert(pie != MAP_FAILED);
+  base = (uintptr_t)pie;
+
+  /* Place tiny valid x86-64 SysV stubs at stock C++ helper RVAs in our RWX mock PIE */
+  pie[DST_OFF_BS_WRITE_BITS]      = 0xc3u; /* ret */
+  pie[DST_OFF_ENT_SERIALIZE_FN]   = 0xc3u; /* ret */
+  pie[DST_OFF_ENT_POST_SERIALIZE] = 0xc3u; /* ret */
+  /* GetNetworkInterface_Self: mov rax, rdi; ret */
+  pie[DST_OFF_COMP_GETNET_SELF + 0] = 0x48u;
+  pie[DST_OFF_COMP_GETNET_SELF + 1] = 0x89u;
+  pie[DST_OFF_COMP_GETNET_SELF + 2] = 0xf8u;
+  pie[DST_OFF_COMP_GETNET_SELF + 3] = 0xc3u;
+  /* GetNetworkInterface_Null & Uses32BitSize_False: xor eax, eax; ret */
+  pie[DST_OFF_COMP_GETNET_NULL + 0]  = 0x31u;
+  pie[DST_OFF_COMP_GETNET_NULL + 1]  = 0xc0u;
+  pie[DST_OFF_COMP_GETNET_NULL + 2]  = 0xc3u;
+  pie[DST_OFF_COMP_USES32_FALSE + 0] = 0x31u;
+  pie[DST_OFF_COMP_USES32_FALSE + 1] = 0xc0u;
+  pie[DST_OFF_COMP_USES32_FALSE + 2] = 0xc3u;
+
+  memset(mock_nm, 0, sizeof(mock_nm));
+  *(uint8_t **)(pie + DST_OFF_NM_GLOBAL_PTR) = mock_nm;
+  pie[DST_OFF_BS_NETORDER_GUARD] = 1u;
+  pie[DST_OFF_BS_NETORDER_FLAG]  = 1u;
+
+  /* Populate component vtables (GetNetworkInterface @ +0x88, Uses32BitSize @ +0x98,
+     Serialize @ +0xa0, PostSerialize @ +0xb0) */
+  {
+    void **vt_tr  = (void **)(pie + DST_OFF_VTBL_COMP_TRANSFORM);
+    void **vt_shd = (void **)(pie + DST_OFF_VTBL_COMP_SHARDCLIENT);
+    void **vt_snd = (void **)(pie + DST_OFF_VTBL_COMP_SOUNDEMITTER);
+    void **vt_as  = (void **)(pie + DST_OFF_VTBL_COMP_ANIMSTATE);
+
+    vt_tr[17]  = (void *)(base + DST_OFF_COMP_GETNET_SELF);
+    vt_tr[19]  = (void *)(base + DST_OFF_COMP_USES32_FALSE);
+    vt_tr[20]  = (void *)(uintptr_t)mock_lin_transform_serialize;
+    vt_tr[22]  = (void *)(uintptr_t)mock_lin_transform_postser;
+
+    vt_shd[17] = (void *)(base + DST_OFF_COMP_GETNET_SELF);
+    vt_shd[19] = (void *)(base + DST_OFF_COMP_USES32_FALSE);
+    vt_shd[20] = (void *)(uintptr_t)mock_lin_shardcli_serialize;
+    vt_shd[22] = (void *)(uintptr_t)mock_lin_shardcli_postser;
+
+    vt_snd[17] = (void *)(base + DST_OFF_COMP_GETNET_SELF);
+    vt_snd[19] = (void *)(base + DST_OFF_COMP_USES32_FALSE);
+    vt_snd[20] = (void *)(uintptr_t)mock_lin_sound_serialize;
+
+    vt_as[17]  = (void *)(base + DST_OFF_COMP_GETNET_SELF);
+    vt_as[19]  = (void *)(base + DST_OFF_COMP_USES32_FALSE);
+    vt_as[20]  = (void *)(uintptr_t)mock_lin_anim_serialize;
+  }
+
+  memset(&env, 0, sizeof(env));
+  env.pie_base = base;
+  env.orig_send_ser = mock_lin_orig_send_serialize;
+  env.orig_nc_ser = mock_lin_orig_nc_serialize;
+  g_lin_rm3_active_env = &env;
+
+  memset(sp_inc, 0, sizeof(sp_inc));
+  *(uint64_t *)(sp_inc + 0x150) = 100ULL; /* incremental (whenLastSerialized != 0) */
+  memset(sp_init, 0, sizeof(sp_init));
+  *(uint64_t *)(sp_init + 0x150) = 0ULL;  /* initial fullSync */
+
+  /* -----------------------------------------------------------------------
+   * Regression 1: Multi-tick ShardClient lifecycle (xiaoweigod auto-pause bug)
+   *   Tick 0: Player 1 joins (+0x40=1) -> Serialize merges -> PostSerialize resets +0x41=0
+   *   Tick 1: Quiet tick (+0x40=0, +0x41=0) -> ShardClient::Serialize mutates +0x41=1
+   *           and writes 0 bits -> PostSerialize MUST NOT skip, resetting +0x41=0!
+   *   Tick 2: Player 2 joins (+0x40=1) -> Merge() runs cleanly & merges Player 2!
+   * ----------------------------------------------------------------------- */
+  memset(net, 0, sizeof(net));
+  memset(ent, 0, sizeof(ent));
+  memset(bs_data, 0, sizeof(bs_data));
+  memset(comp_tr, 0, sizeof(comp_tr));
+  memset(comp_shd, 0, sizeof(comp_shd));
+  memset(&g_mock_lin_sc, 0, sizeof(g_mock_lin_sc));
+  memset(&g_mock_lin_tf, 0, sizeof(g_mock_lin_tf));
+
+  *(void **)comp_tr  = (void *)(pie + DST_OFF_VTBL_COMP_TRANSFORM);
+  *(void **)comp_shd = (void *)(pie + DST_OFF_VTBL_COMP_SHARDCLIENT);
+  comps[0] = comp_tr;
+  comps[1] = comp_shd;
+  *(void ***)(ent + SJ_ENT_LIN_OFF_COMPS_BEGIN) = &comps[0];
+  *(void ***)(ent + SJ_ENT_LIN_OFF_COMPS_END)   = &comps[2];
+  *(void **)(ent + SJ_ENT_LIN_OFF_NET_COMP)     = net;
+  ent[SJ_ENT_LIN_OFF_NV_DIRTY_REARM]            = SJ_ENT_NV_REARM_CLEAN_VAL;
+
+  rep = net + SJ_NETCOMP_LIN_OFF_REPLICA_SUBOBJ;
+  bs  = net + SJ_NETCOMP_LIN_OFF_BITSTREAM;
+  *(void **)rep = (void *)(pie + DST_OFF_NETCOMP_VTBL + 0x150UL);
+  *(uint64_t *)(rep + 0x08) = 42ULL; /* valid NetworkID */
+  *(void **)(net + SJ_NETCOMP_LIN_OFF_OWNER_ENT) = ent;
+  *(uint32_t *)(bs + 0x04) = (uint32_t)(sizeof(bs_data) * 8u);
+  *(uint8_t **)(bs + 0x10) = bs_data;
+  lsr_slot = rep;
+
+  /* Tick 0: Player 1 joins */
+  g_mock_lin_sc.pending_players = 1;
+  comp_shd[0x40] = 1u;
+  assert(sj_opt_ut_rm3_send_serialize(&env, NULL, &lsr_slot, sp_init, 0, 0, NULL, 1) == 1);
+  assert(g_mock_lin_sc.merged_players == 1);
+  assert(comp_shd[0x41] == 1u);
+  sj_opt_ut_rm3_netcomp_postser(&env, rep);
+  assert(comp_shd[0x40] == 0u && comp_shd[0x41] == 0u);
+  assert(ent[SJ_ENT_LIN_OFF_NV_DIRTY_REARM] == SJ_ENT_NV_REARM_CLEAN_VAL);
+
+  /* Tick 1: Quiet incremental tick (+0x40 == 0, +0x41 == 0) -> 0 bits emitted, +0x41 set to 1 */
+  assert(sj_opt_ut_rm3_send_serialize(&env, NULL, &lsr_slot, sp_inc, 0, 0, NULL, 2) == 5);
+  assert(g_mock_lin_sc.ser_calls == 2);
+  assert(comp_shd[0x41] == 1u); /* mutated by ShardClient::Serialize! */
+  assert(*(uint32_t *)(net + SJ_NETCOMP_LIN_OFF_LAST_SER_MODE) == 2u);
+  assert(*(uint32_t *)(bs + 0x00) == 0u);
+  assert(*(uint32_t *)(bs + 0x08) == 0u); /* NO clean-skip cookie because Serialize ran! */
+  sj_opt_ut_rm3_netcomp_postser(&env, rep);
+  assert(g_mock_lin_sc.postser_calls == 2);
+  assert(comp_shd[0x41] == 0u && comp_shd[0x40] == 0u); /* MUST be reset to 0! */
+
+  /* Tick 2: Player 2 joins (+0x40 == 1) -> Merge() MUST run and merge Player 2! */
+  g_mock_lin_sc.pending_players = 1;
+  comp_shd[0x40] = 1u;
+  assert(sj_opt_ut_rm3_send_serialize(&env, NULL, &lsr_slot, sp_inc, 0, 0, NULL, 3) == 1);
+  assert(g_mock_lin_sc.merged_players == 2);
+  assert(g_mock_lin_sc.pending_players == 0);
+  sj_opt_ut_rm3_netcomp_postser(&env, rep);
+  assert(comp_shd[0x41] == 0u && comp_shd[0x40] == 0u);
+
+  /* Defense-in-depth: even if ShardClient starts a tick with +0x41 == 1 and +0x40 == 0,
+     comp_is_clean_r20 returns 0 so dec==2 is NEVER taken and PostSerialize heals +0x41=0! */
+  comp_shd[0x41] = 1u;
+  comp_shd[0x40] = 0u;
+  assert(sj_opt_ut_rm3_send_serialize(&env, NULL, &lsr_slot, sp_inc, 0, 0, NULL, 4) == 5);
+  assert(*(uint32_t *)(bs + 0x08) == 0u);
+  sj_opt_ut_rm3_netcomp_postser(&env, rep);
+  assert(comp_shd[0x41] == 0u);
+
+  /* -----------------------------------------------------------------------
+   * Regression 2: Same-tick dec == 2 clean-skip followed by BitStream::Reset()
+   *               mode-switch for a newly joined client -> full PostSerialize!
+   * ----------------------------------------------------------------------- */
+  memset(comp_as, 0, sizeof(comp_as));
+  *(void **)comp_as = (void *)(pie + DST_OFF_VTBL_COMP_ANIMSTATE);
+  *(uint32_t *)(comp_as + SJ_ANIM_LIN_OFF_PLAY_MODE) = 1u; /* playing -> PostSer sets bit 0x04 */
+  comps[0] = comp_tr;
+  comps[1] = comp_as;
+
+  /* 2A: Pure all-clean tick across 2 incremental clients -> stamps COOKIE & O(1)-skips PostSer */
+  *(uint32_t *)(comp_as + SJ_ANIM_LIN_OFF_PRIOR_REP_FLAGS) = 0u;
+  assert(sj_opt_ut_rm3_send_serialize(&env, NULL, &lsr_slot, sp_inc, 0, 0, NULL, 5) == 1);
+  assert(*(uint32_t *)(net + SJ_NETCOMP_LIN_OFF_LAST_SER_MODE) == 2u);
+  assert(*(uint32_t *)(bs + 0x08) == SJ_RM3_BS_CLEAN_SKIP_COOKIE);
+  /* 2nd incremental client hits dec == 1 and preserves COOKIE */
+  assert(sj_opt_ut_rm3_send_serialize(&env, NULL, &lsr_slot, sp_inc, 0, 0, NULL, 5) == 1);
+  assert(*(uint32_t *)(bs + 0x08) == SJ_RM3_BS_CLEAN_SKIP_COOKIE);
+  sj_opt_ut_rm3_netcomp_postser(&env, rep);
+  /* O(1) skipped component PostSerialize loop (AnimState prior_rep_flags untouched == 0),
+     reset mode & cookie to 0, and preserved entity 0x02 NetVar re-arm! */
+  assert(*(uint32_t *)(comp_as + SJ_ANIM_LIN_OFF_PRIOR_REP_FLAGS) == 0u);
+  assert(*(uint32_t *)(net + SJ_NETCOMP_LIN_OFF_LAST_SER_MODE) == 0u);
+  assert(*(uint32_t *)(bs + 0x08) == 0u);
+  assert(ent[SJ_ENT_LIN_OFF_NV_DIRTY_REARM] == SJ_ENT_NV_REARM_CLEAN_VAL);
+
+  /* 2B: Same-tick Client 1 dec==2 (stamps COOKIE) -> Client 2 newly joined (is_initial=1,
+         BitStream::Reset zeroes readOffset=0) -> Client 3 incremental (mode-switches back
+         to last_mode=2, 0 bits, readOffset=0) -> PostSerialize MUST run full loop! */
+  assert(sj_opt_ut_rm3_send_serialize(&env, NULL, &lsr_slot, sp_inc, 0, 0, NULL, 6) == 1);
+  assert(*(uint32_t *)(bs + 0x08) == SJ_RM3_BS_CLEAN_SKIP_COOKIE);
+  /* Client 2: newly joined initial sync -> mode mismatch zeroes cookie! */
+  assert(sj_opt_ut_rm3_send_serialize(&env, NULL, &lsr_slot, sp_init, 0, 0, NULL, 6) == 5);
+  assert(*(uint32_t *)(net + SJ_NETCOMP_LIN_OFF_LAST_SER_MODE) == 1u);
+  assert(*(uint32_t *)(bs + 0x08) == 0u);
+  /* Client 3: incremental sync -> mode-switches back to last_mode == 2 with 0 bits & readOffset == 0 */
+  assert(sj_opt_ut_rm3_send_serialize(&env, NULL, &lsr_slot, sp_inc, 0, 0, NULL, 6) == 5);
+  assert(*(uint32_t *)(net + SJ_NETCOMP_LIN_OFF_LAST_SER_MODE) == 2u);
+  assert(*(uint32_t *)(bs + 0x00) == 0u && *(uint32_t *)(bs + 0x08) == 0u);
+  sj_opt_ut_rm3_netcomp_postser(&env, rep);
+  /* Proof full component PostSerialize loop executed: AnimState prior_rep_flags got bit 0x04! */
+  assert((*(uint32_t *)(comp_as + SJ_ANIM_LIN_OFF_PRIOR_REP_FLAGS) & 4u) == 4u);
+
+  /* -----------------------------------------------------------------------
+   * Regression 3A: Muted SoundEmitter (mMuted=1, dirty=0x01, 0 bits written)
+   * ----------------------------------------------------------------------- */
+  memset(comp_snd, 0, sizeof(comp_snd));
+  memset(p88_vec, 0, sizeof(p88_vec));
+  *(void **)comp_snd = (void *)(pie + DST_OFF_VTBL_COMP_SOUNDEMITTER);
+  *(void **)(p88_vec + 0x00) = (void *)0x1000UL;
+  *(void **)(p88_vec + 0x08) = (void *)0x1000UL; /* empty param_sounds */
+  *(void **)(comp_snd + SJ_SOUND_LIN_OFF_PARAM_SOUNDS) = p88_vec;
+  comp_snd[SJ_SOUND_LIN_OFF_MUTED] = 1u;
+  comp_snd[SJ_SOUND_LIN_OFF_DIRTY_REP_FLAGS] = 0x01u;
+  comps[0] = comp_snd;
+  *(void ***)(ent + SJ_ENT_LIN_OFF_COMPS_END) = &comps[1];
+  g_mock_lin_snd_ser_calls = 0;
+
+  assert(sj_opt_ut_rm3_send_serialize(&env, NULL, &lsr_slot, sp_inc, 0, 0, NULL, 7) == 5);
+  assert(g_mock_lin_snd_ser_calls == 1);
+  assert(*(uint32_t *)(bs + 0x00) == 0u && *(uint32_t *)(bs + 0x08) == 0u);
+  sj_opt_ut_rm3_netcomp_postser(&env, rep);
+  /* PostSerialize MUST have cleared dirty_rep_flags so next tick clean-skips! */
+  assert(comp_snd[SJ_SOUND_LIN_OFF_DIRTY_REP_FLAGS] == 0u);
+  assert(sj_opt_ut_rm3_send_serialize(&env, NULL, &lsr_slot, sp_inc, 0, 0, NULL, 8) == 1);
+  assert(g_mock_lin_snd_ser_calls == 1); /* dec == 2 clean-skipped on next tick! */
+  assert(*(uint32_t *)(bs + 0x08) == SJ_RM3_BS_CLEAN_SKIP_COOKIE);
+  sj_opt_ut_rm3_netcomp_postser(&env, rep);
+
+  /* -----------------------------------------------------------------------
+   * Regression 3B & 3C: Transform + Follower 0-bit rollback (tr->dirty=0x0001)
+   *                     AND tr->dirty=0 with active Follower target
+   * ----------------------------------------------------------------------- */
+  memset(comp_tr, 0, sizeof(comp_tr));
+  memset(comp_foll, 0, sizeof(comp_foll));
+  *(void **)comp_tr = (void *)(pie + DST_OFF_VTBL_COMP_TRANSFORM);
+  *(void **)(comp_tr + SJ_TR_LIN_OFF_FOLLOWER_COMP) = comp_foll;
+  *(void **)(comp_foll + SJ_FOLLOWER_LIN_OFF_TARGET_ENT) = ent; /* active follower target */
+  comps[0] = comp_tr;
+  *(void ***)(ent + SJ_ENT_LIN_OFF_COMPS_END) = &comps[1];
+  memset(&g_mock_lin_tf, 0, sizeof(g_mock_lin_tf));
+
+  /* 3B: tr->dirty = 0x0001, follower clean -> 0-bit SetWriteOffset(0) rollback -> PostSer clears tr->dirty! */
+  *(uint16_t *)(comp_tr + SJ_TR_LIN_OFF_DIRTY_REP_FLAGS) = 0x0001u;
+  g_mock_lin_tf.foll_dirty = 0;
+  assert(sj_opt_ut_rm3_send_serialize(&env, NULL, &lsr_slot, sp_inc, 0, 0, NULL, 9) == 5);
+  assert(g_mock_lin_tf.tr_ser_calls == 1);
+  assert(*(uint32_t *)(bs + 0x00) == 0u && *(uint32_t *)(bs + 0x08) == 0u);
+  sj_opt_ut_rm3_netcomp_postser(&env, rep);
+  assert(g_mock_lin_tf.tr_postser_calls == 1);
+  assert(*(uint16_t *)(comp_tr + SJ_TR_LIN_OFF_DIRTY_REP_FLAGS) == 0u);
+
+  /* 3C: tr->dirty = 0, follower target active & foll_dirty = 1 -> MUST NOT clean-skip! */
+  g_mock_lin_tf.foll_dirty = 1;
+  g_mock_lin_tf.foll_ser_bits = 24;
+  assert(sj_netcomp_comp_is_clean_r20(comp_tr, base) == 0);
+  assert(sj_opt_ut_rm3_send_serialize(&env, NULL, &lsr_slot, sp_inc, 0, 0, NULL, 10) == 1);
+  assert(g_mock_lin_tf.tr_ser_calls == 2);
+  sj_opt_ut_rm3_netcomp_postser(&env, rep);
+  assert(g_mock_lin_tf.tr_postser_calls == 2 && g_mock_lin_tf.foll_dirty == 0);
+
+  g_lin_rm3_active_env = NULL;
+  munmap(pie, pie_sz);
+  printf("  [PASS] RM3 cookie + ShardClient multi-tick + mode-switch + muted SoundEmitter + Transform/Follower\n");
+}
+
 int main(void)
 {
   printf("Running StarveJIT Round 28B Linux Server Engine Opt unit tests...\n");
@@ -681,6 +1139,7 @@ int main(void)
   test_71d_nv_evstr_slab_and_cstr_len();
   test_71e_rm3_full_pipeline();
   test_71f_phys_mask_and_aba();
+  test_rm3_cookie_and_shardclient_regressions();
   printf("ALL Round 28B unit tests PASSED!\n");
   return 0;
 }

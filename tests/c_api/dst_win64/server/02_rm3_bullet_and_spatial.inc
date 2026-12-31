@@ -536,6 +536,432 @@ static void test_wave5_luna_and_db_guards(void)
 /* =========================================================================
 ** [20] Opt 14 v4: RM3 Full Pipeline (PostSer Clean Skip, SerializeTags, BS Copy)
 ** ========================================================================= */
+typedef struct SjWin64UtRm3Env {
+  uintptr_t exe_base;
+  int (*orig_sendser)(void *conn, void *lsr, void *sp, uint64_t cur_time,
+                      uint8_t force_send, void *world, uint64_t cur_tick);
+  int (*orig_nc_ser)(void *rep, void *sp);
+  void (*orig_nc_postser)(void *rep);
+} SjWin64UtRm3Env;
+
+extern int sj_srv_ut_rm3_sendser(const SjWin64UtRm3Env *env,
+                                 void *conn, void *lsr, void *sp,
+                                 uint64_t cur_time, uint8_t force_send,
+                                 void *world, uint64_t cur_tick);
+extern int sj_srv_ut_rm3_netcomp_serialize(const SjWin64UtRm3Env *env,
+                                           void *rep_ptr, void *sp_ptr);
+extern void sj_srv_ut_rm3_netcomp_postser(const SjWin64UtRm3Env *env,
+                                          void *rep_ptr);
+
+static const SjWin64UtRm3Env *g_win64_rm3_active_env = NULL;
+
+typedef struct MockWin64ShardCliState {
+  int pending_players;
+  int merged_players;
+  int player_wire_dirty;
+  int ser_calls;
+  int postser_calls;
+} MockWin64ShardCliState;
+
+static MockWin64ShardCliState g_mock_w64_sc;
+
+typedef struct MockWin64TrFollState {
+  int tr_ser_calls;
+  int tr_postser_calls;
+  int foll_dirty;
+  int foll_ser_bits;
+} MockWin64TrFollState;
+
+static MockWin64TrFollState g_mock_w64_tf;
+static int g_mock_w64_snd_ser_calls = 0;
+
+static void mock_w64_shardcli_serialize(void *net_if, void *bs_ptr, uint8_t full_sync)
+{
+  uint8_t *sc = (uint8_t *)net_if;
+  uint8_t *bs = (uint8_t *)bs_ptr;
+  g_mock_w64_sc.ser_calls++;
+  /* Exact mirror of Win64 0x1400a5880 + 0x1400a5c80:
+     when +0x41 == 0, mutates +0x41 = 1 (and runs Merge() iff +0x40 != 0);
+     when +0x41 != 0, skips Merge() even if +0x40 != 0! */
+  if (sc[0x41] == 0u) {
+    if (sc[0x40] == 0u) {
+      sc[0x41] = 1u;
+      if (!full_sync)
+        return; /* Quiet tick: +0x41 = 1, 0 bits written! */
+    } else {
+      sc[0x40] = 0u;
+      sc[0x41] = 1u;
+      if (g_mock_w64_sc.pending_players > 0) {
+        g_mock_w64_sc.merged_players += g_mock_w64_sc.pending_players;
+        g_mock_w64_sc.pending_players = 0;
+        g_mock_w64_sc.player_wire_dirty = 1;
+      }
+    }
+  }
+  if (full_sync || g_mock_w64_sc.player_wire_dirty) {
+    uint32_t bits = *(uint32_t *)(bs + 0x00);
+    uint8_t *data = *(uint8_t **)(bs + 0x10);
+    data[bits >> 3] = (uint8_t)g_mock_w64_sc.merged_players;
+    *(uint32_t *)(bs + 0x00) = bits + 8u;
+  }
+}
+
+static void mock_w64_shardcli_postser(void *net_if)
+{
+  uint8_t *sc = (uint8_t *)net_if;
+  g_mock_w64_sc.postser_calls++;
+  g_mock_w64_sc.player_wire_dirty = 0;
+  sc[0x40] = 0u;
+  sc[0x41] = 0u;
+}
+
+static void mock_w64_sound_serialize(void *net_if, void *bs_ptr, uint8_t full_sync)
+{
+  uint8_t *snd = (uint8_t *)net_if;
+  uint8_t *bs = (uint8_t *)bs_ptr;
+  g_mock_w64_snd_ser_calls++;
+  if (snd[SJ_SOUND_WIN_OFF_MUTED] != 0u && !full_sync)
+    return; /* Muted dirty SoundEmitter emits 0 bits! */
+  *(uint32_t *)(bs + 0x00) += 8u;
+}
+
+static void mock_w64_transform_serialize(void *net_if, void *bs_ptr, uint8_t full_sync)
+{
+  uint8_t *tr = (uint8_t *)net_if;
+  uint8_t *bs = (uint8_t *)bs_ptr;
+  uint32_t saved_bits = *(uint32_t *)(bs + 0x00);
+  uint16_t flags = *(uint16_t *)(tr + SJ_TR_WIN_OFF_DIRTY_REP_FLAGS);
+  const uint8_t *foll = *(const uint8_t **)(tr + SJ_TR_WIN_OFF_FOLLOWER_COMP);
+  if (full_sync)
+    flags |= *(uint16_t *)(tr + SJ_TR_WIN_OFF_PRIOR_REP_FLAGS);
+  g_mock_w64_tf.tr_ser_calls++;
+  if (foll != NULL && *(void *const *)(foll + SJ_FOLLOWER_WIN_OFF_TARGET_ENT) != NULL) {
+    flags &= 0xef9eu;
+    if (flags == 0u && !full_sync && !g_mock_w64_tf.foll_dirty) {
+      *(uint32_t *)(bs + 0x00) = saved_bits; /* 0-bit rollback while tr->dirty == 0x0001 */
+      return;
+    }
+    if (full_sync || g_mock_w64_tf.foll_dirty) {
+      *(uint32_t *)(bs + 0x00) = saved_bits + (uint32_t)g_mock_w64_tf.foll_ser_bits;
+      return;
+    }
+  }
+  if (flags != 0u)
+    *(uint32_t *)(bs + 0x00) = saved_bits + 16u;
+}
+
+static void mock_w64_transform_postser(void *net_if)
+{
+  uint8_t *tr = (uint8_t *)net_if;
+  uint16_t d = *(uint16_t *)(tr + SJ_TR_WIN_OFF_DIRTY_REP_FLAGS);
+  g_mock_w64_tf.tr_postser_calls++;
+  g_mock_w64_tf.foll_dirty = 0;
+  *(uint16_t *)(tr + SJ_TR_WIN_OFF_PRIOR_REP_FLAGS) |= (uint16_t)(d & 0xef9fu);
+  *(uint16_t *)(tr + SJ_TR_WIN_OFF_DIRTY_REP_FLAGS) = 0u;
+}
+
+static void mock_w64_anim_serialize(void *net_if, void *bs_ptr, uint8_t full_sync)
+{
+  uint8_t *as = (uint8_t *)net_if;
+  uint8_t *bs = (uint8_t *)bs_ptr;
+  uint32_t fl = *(uint32_t *)(as + SJ_ANIM_WIN_OFF_DIRTY_REP_FLAGS);
+  if (full_sync)
+    fl |= *(uint32_t *)(as + SJ_ANIM_WIN_OFF_PRIOR_REP_FLAGS);
+  if (fl != 0u)
+    *(uint32_t *)(bs + 0x00) += 16u;
+}
+
+static int mock_w64_orig_nc_serialize(void *rep_ptr, void *sp_ptr)
+{
+  uint8_t *rep = (uint8_t *)rep_ptr;
+  uint8_t *sp = (uint8_t *)sp_ptr;
+  uint8_t *nc = rep - SJ_NETCOMP_WIN_OFF_REPLICA_SUBOBJ;
+  uint8_t *bs = nc + SJ_NETCOMP_WIN_OFF_BITSTREAM;
+  int is_init = (*(uint64_t *)(sp + 0x150) == 0ULL) ? 1 : 0;
+  uint32_t opp_mode = is_init ? 2u : 1u;
+  uint32_t cur_mode = *(uint32_t *)(nc + SJ_NETCOMP_WIN_OFF_LAST_SER_MODE);
+  if (cur_mode == opp_mode) {
+    /* Exact 0x1400a2a2f..0x1400a2a3d: last_mode = 0; BitStream::Reset() */
+    *(uint32_t *)(nc + SJ_NETCOMP_WIN_OFF_LAST_SER_MODE) = 0u;
+    *(uint32_t *)(bs + 0x00) = 0u;
+    *(uint32_t *)(bs + 0x08) = 0u;
+    return sj_srv_ut_rm3_netcomp_serialize(g_win64_rm3_active_env, rep_ptr, sp_ptr);
+  }
+  if (cur_mode != 0u)
+    return (*(uint32_t *)(bs + 0x00) != 0u) ? 1 : 5;
+  return sj_srv_ut_rm3_netcomp_serialize(g_win64_rm3_active_env, rep_ptr, sp_ptr);
+}
+
+static int mock_w64_orig_sendser(void *conn, void *lsr, void *sp,
+                                 uint64_t cur_time, uint8_t force_send,
+                                 void *world, uint64_t cur_tick)
+{
+  uint8_t *rep = *(uint8_t **)lsr;
+  (void)conn; (void)cur_time; (void)force_send; (void)world; (void)cur_tick;
+  return sj_srv_ut_rm3_netcomp_serialize(g_win64_rm3_active_env, rep, sp);
+}
+
+static void test_win64_rm3_cookie_and_follower_regressions(void)
+{
+  const size_t img_sz = 0x680000UL;
+  uint8_t *fake_img = (uint8_t *)VirtualAlloc(
+      NULL, img_sz, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+  uintptr_t base;
+  const SjWin64EngineRvas *rv = &g_sj_win64_rvas_srv_active;
+  const SjWin64Rvas_Rm3 *rm3 = &rv->rm3;
+  uint8_t mock_nm[0x340];
+  uint8_t nc[0x340], ent[0x240], bs_data[256], sp_inc[0x180], sp_init[0x180];
+  uint8_t lsr_inc[0x30], lsr_init[0x30];
+  uint8_t comp_tr[0x200], comp_foll[0x90], comp_shd[0x60], comp_snd[0x100], comp_as[0x120];
+  SjMsvcProxyVec snd_pvec;
+  void *comps[3];
+  uint8_t *rep, *bs;
+  SjWin64UtRm3Env env;
+
+  CHECK(fake_img != NULL, "VirtualAlloc RWX image for Win64 RM3 lifecycle regressions");
+  if (!fake_img)
+    return;
+  base = (uintptr_t)fake_img;
+
+  /* Tiny valid Win64 x64 stubs at stock C++ helper RVAs */
+  fake_img[rm3->bs_write_bits]    = 0xc3u; /* ret */
+  fake_img[rm3->ent_serialize_fn] = 0xc3u; /* ret */
+  fake_img[rm3->ent_postser_fn]   = 0xc3u; /* ret */
+  /* GetNetworkInterface_This: mov rax, rcx; ret */
+  fake_img[rm3->comp_getnet_this + 0] = 0x48u;
+  fake_img[rm3->comp_getnet_this + 1] = 0x89u;
+  fake_img[rm3->comp_getnet_this + 2] = 0xc8u;
+  fake_img[rm3->comp_getnet_this + 3] = 0xc3u;
+  /* GetNetworkInterface_Null & Uses32BitSize_False: xor eax, eax; ret */
+  fake_img[rm3->comp_getnet_null + 0]  = 0x31u;
+  fake_img[rm3->comp_getnet_null + 1]  = 0xc0u;
+  fake_img[rm3->comp_getnet_null + 2]  = 0xc3u;
+  fake_img[rm3->comp_uses32_false + 0] = 0x31u;
+  fake_img[rm3->comp_uses32_false + 1] = 0xc0u;
+  fake_img[rm3->comp_uses32_false + 2] = 0xc3u;
+
+  memset(mock_nm, 0, sizeof(mock_nm)); /* mock_nm[0x308] == 0 (server) */
+  *(uint8_t **)(fake_img + rv->g_netmgr) = mock_nm;
+  *(uint32_t *)(fake_img + rm3->bs_netorder_guard) = 1u;
+  fake_img[rm3->bs_netorder_flag] = 1u;
+
+  /* Populate Win64 component vtables (GetNet @ +0x80 [16], Uses32 @ +0x90 [18],
+     Serialize @ +0x98 [19], PostSerialize @ +0xa8 [21]) */
+  {
+    void **vt_tr  = (void **)(fake_img + rm3->vtbl_comp_transform);
+    void **vt_shd = (void **)(fake_img + rm3->vtbl_comp_shardcli);
+    void **vt_snd = (void **)(fake_img + rm3->vtbl_comp_soundemit);
+    void **vt_as  = (void **)(fake_img + rm3->vtbl_comp_animstate);
+
+    vt_tr[16]  = (void *)(base + rm3->comp_getnet_this);
+    vt_tr[18]  = (void *)(base + rm3->comp_uses32_false);
+    vt_tr[19]  = (void *)(uintptr_t)mock_w64_transform_serialize;
+    vt_tr[21]  = (void *)(uintptr_t)mock_w64_transform_postser;
+
+    vt_shd[16] = (void *)(base + rm3->comp_getnet_this);
+    vt_shd[18] = (void *)(base + rm3->comp_uses32_false);
+    vt_shd[19] = (void *)(uintptr_t)mock_w64_shardcli_serialize;
+    vt_shd[21] = (void *)(uintptr_t)mock_w64_shardcli_postser;
+
+    vt_snd[16] = (void *)(base + rm3->comp_getnet_this);
+    vt_snd[18] = (void *)(base + rm3->comp_uses32_false);
+    vt_snd[19] = (void *)(uintptr_t)mock_w64_sound_serialize;
+
+    vt_as[16]  = (void *)(base + rm3->comp_getnet_this);
+    vt_as[18]  = (void *)(base + rm3->comp_uses32_false);
+    vt_as[19]  = (void *)(uintptr_t)mock_w64_anim_serialize;
+  }
+
+  /* Verify Part C directly on sj_srv_rm3_comp_is_clean:
+     Transform with clean +0x1ba==0 and Follower target == NULL -> clean (1),
+     Transform with clean +0x1ba==0 and Follower target != NULL -> dirty (0)! */
+  memset(comp_tr, 0, sizeof(comp_tr));
+  memset(comp_foll, 0, sizeof(comp_foll));
+  *(void **)comp_tr = (void *)(base + rm3->vtbl_comp_transform);
+  *(void **)(comp_tr + SJ_TR_WIN_OFF_FOLLOWER_COMP) = comp_foll;
+  CHECK(sj_srv_rm3_comp_is_clean(comp_tr, base) == 1,
+        "Win64 RM3 Transform with Follower target==NULL is clean");
+  *(void **)(comp_foll + SJ_FOLLOWER_WIN_OFF_TARGET_ENT) = ent;
+  CHECK(sj_srv_rm3_comp_is_clean(comp_tr, base) == 0,
+        "Win64 RM3 Transform with active Follower target!=NULL MUST return 0");
+
+  memset(&env, 0, sizeof(env));
+  env.exe_base = base;
+  env.orig_sendser = mock_w64_orig_sendser;
+  env.orig_nc_ser = mock_w64_orig_nc_serialize;
+  g_win64_rm3_active_env = &env;
+
+  memset(sp_inc, 0, sizeof(sp_inc));
+  *(uint64_t *)(sp_inc + 0x150) = 100ULL;
+  memset(sp_init, 0, sizeof(sp_init));
+  *(uint64_t *)(sp_init + 0x150) = 0ULL;
+
+  /* -----------------------------------------------------------------------
+   * Regression 1: Multi-tick ShardClient lifecycle (xiaoweigod auto-pause bug)
+   * ----------------------------------------------------------------------- */
+  memset(nc, 0, sizeof(nc));
+  memset(ent, 0, sizeof(ent));
+  memset(bs_data, 0, sizeof(bs_data));
+  memset(comp_tr, 0, sizeof(comp_tr));
+  memset(comp_shd, 0, sizeof(comp_shd));
+  memset(&g_mock_w64_sc, 0, sizeof(g_mock_w64_sc));
+  memset(&g_mock_w64_tf, 0, sizeof(g_mock_w64_tf));
+
+  *(void **)comp_tr  = (void *)(base + rm3->vtbl_comp_transform);
+  *(void **)comp_shd = (void *)(base + rm3->vtbl_comp_shardcli);
+  comps[0] = comp_tr;
+  comps[1] = comp_shd;
+  *(void ***)(ent + SJ_ENT_WIN_OFF_COMPS_BEGIN) = &comps[0];
+  *(void ***)(ent + SJ_ENT_WIN_OFF_COMPS_END)   = &comps[2];
+  ent[SJ_ENT_WIN_OFF_NV_DIRTY_REARM]            = SJ_ENT_NV_REARM_CLEAN_VAL;
+
+  rep = nc + SJ_NETCOMP_WIN_OFF_REPLICA_SUBOBJ;
+  bs  = nc + SJ_NETCOMP_WIN_OFF_BITSTREAM;
+  *(void **)rep = (void *)(base + rm3->vtbl_netcomp_rm3);
+  *(uint64_t *)(nc + 0x28) = 42ULL; /* valid NetworkID */
+  *(void **)(nc + SJ_NETCOMP_WIN_OFF_OWNER_ENT) = ent;
+  *(uint32_t *)(bs + 0x04) = (uint32_t)(sizeof(bs_data) * 8u);
+  *(uint8_t **)(bs + 0x10) = bs_data;
+
+  memset(lsr_inc, 0, sizeof(lsr_inc));
+  *(void **)(lsr_inc + 0x00) = rep;
+  *(void **)(lsr_inc + 0x10) = bs; /* non-NULL lastSentBS -> incremental */
+  memset(lsr_init, 0, sizeof(lsr_init));
+  *(void **)(lsr_init + 0x00) = rep;
+  *(void **)(lsr_init + 0x10) = NULL; /* NULL lastSentBS -> initial */
+
+  /* Tick 0: Player 1 joins */
+  g_mock_w64_sc.pending_players = 1;
+  comp_shd[0x40] = 1u;
+  CHECK(sj_srv_ut_rm3_sendser(&env, NULL, lsr_init, sp_init, 100, 0, NULL, 1) == 1,
+        "Win64 ShardClient Tick 0 join serializes Player 1");
+  CHECK(g_mock_w64_sc.merged_players == 1 && comp_shd[0x41] == 1u,
+        "Win64 ShardClient Tick 0 merged Player 1");
+  sj_srv_ut_rm3_netcomp_postser(&env, rep);
+  CHECK(comp_shd[0x40] == 0u && comp_shd[0x41] == 0u,
+        "Win64 ShardClient Tick 0 PostSerialize resets +0x40/+0x41");
+
+  /* Tick 1: Quiet tick (+0x40 == 0) -> ShardClient::Serialize sets +0x41 = 1 and writes 0 bits */
+  CHECK(sj_srv_ut_rm3_sendser(&env, NULL, lsr_inc, sp_inc, 200, 0, NULL, 2) == 5,
+        "Win64 ShardClient Tick 1 quiet 0-bit serialize");
+  CHECK(comp_shd[0x41] == 1u && *(uint32_t *)(bs + 0x00) == 0u &&
+        *(uint32_t *)(bs + 0x08) == 0u,
+        "Win64 ShardClient Tick 1 +0x41==1 with 0 bits and NO skip cookie");
+  sj_srv_ut_rm3_netcomp_postser(&env, rep);
+  CHECK(g_mock_w64_sc.postser_calls == 2 && comp_shd[0x41] == 0u,
+        "Win64 ShardClient Tick 1 PostSerialize MUST run and reset +0x41 = 0");
+
+  /* Tick 2: Player 2 joins (+0x40 == 1) -> Merge() runs cleanly! */
+  g_mock_w64_sc.pending_players = 1;
+  comp_shd[0x40] = 1u;
+  CHECK(sj_srv_ut_rm3_sendser(&env, NULL, lsr_inc, sp_inc, 300, 0, NULL, 3) == 1 &&
+        g_mock_w64_sc.merged_players == 2,
+        "Win64 ShardClient Tick 2 Player 2 merges cleanly");
+  sj_srv_ut_rm3_netcomp_postser(&env, rep);
+  CHECK(comp_shd[0x40] == 0u && comp_shd[0x41] == 0u,
+        "Win64 ShardClient Tick 2 PostSerialize resets +0x40/+0x41");
+
+  /* -----------------------------------------------------------------------
+   * Regression 2: Same-tick dec == 2 clean-skip + BitStream::Reset() mode-switch
+   * ----------------------------------------------------------------------- */
+  memset(comp_as, 0, sizeof(comp_as));
+  *(void **)comp_as = (void *)(base + rm3->vtbl_comp_animstate);
+  *(uint32_t *)(comp_as + SJ_ANIM_WIN_OFF_PLAY_MODE) = 1u;
+  comps[0] = comp_tr;
+  comps[1] = comp_as;
+
+  /* 2A: Pure all-clean tick -> stamps COOKIE & O(1)-skips PostSerialize */
+  *(uint32_t *)(comp_as + SJ_ANIM_WIN_OFF_PRIOR_REP_FLAGS) = 0u;
+  CHECK(sj_srv_ut_rm3_sendser(&env, NULL, lsr_inc, sp_inc, 400, 0, NULL, 4) == 1 &&
+        *(uint32_t *)(bs + 0x08) == SJ_RM3_BS_CLEAN_SKIP_COOKIE,
+        "Win64 RM3 dec==2 stamps SJ_RM3_BS_CLEAN_SKIP_COOKIE");
+  CHECK(sj_srv_ut_rm3_sendser(&env, NULL, lsr_inc, sp_inc, 400, 0, NULL, 4) == 1 &&
+        *(uint32_t *)(bs + 0x08) == SJ_RM3_BS_CLEAN_SKIP_COOKIE,
+        "Win64 RM3 2nd client dec==1 preserves cookie");
+  sj_srv_ut_rm3_netcomp_postser(&env, rep);
+  CHECK(*(uint32_t *)(comp_as + SJ_ANIM_WIN_OFF_PRIOR_REP_FLAGS) == 0u &&
+        *(uint32_t *)(bs + 0x08) == 0u &&
+        ent[SJ_ENT_WIN_OFF_NV_DIRTY_REARM] == SJ_ENT_NV_REARM_CLEAN_VAL,
+        "Win64 RM3 cookie clean-skips PostSerialize, clears cookie, and re-arms 0x1c1=0x02");
+
+  /* 2B: Client 1 dec==2 (cookie) -> Client 2 initial (BitStream::Reset zeroes cookie)
+         -> Client 3 incremental (mode-switch back to mode 2, 0 bits, readOffset=0) */
+  CHECK(sj_srv_ut_rm3_sendser(&env, NULL, lsr_inc, sp_inc, 500, 0, NULL, 5) == 1 &&
+        *(uint32_t *)(bs + 0x08) == SJ_RM3_BS_CLEAN_SKIP_COOKIE,
+        "Win64 RM3 Client 1 stamps cookie");
+  CHECK(sj_srv_ut_rm3_sendser(&env, NULL, lsr_init, sp_init, 500, 0, NULL, 5) == 5 &&
+        *(uint32_t *)(bs + 0x08) == 0u,
+        "Win64 RM3 Client 2 initial sync zeroes cookie via BitStream::Reset");
+  CHECK(sj_srv_ut_rm3_sendser(&env, NULL, lsr_inc, sp_inc, 500, 0, NULL, 5) == 5 &&
+        *(uint32_t *)(nc + SJ_NETCOMP_WIN_OFF_LAST_SER_MODE) == 2u &&
+        *(uint32_t *)(bs + 0x08) == 0u,
+        "Win64 RM3 Client 3 mode-switch back to mode 2 keeps readOffset==0");
+  sj_srv_ut_rm3_netcomp_postser(&env, rep);
+  CHECK((*(uint32_t *)(comp_as + SJ_ANIM_WIN_OFF_PRIOR_REP_FLAGS) & 4u) == 4u,
+        "Win64 RM3 PostSerialize runs full component loop after mode-switch");
+
+  /* -----------------------------------------------------------------------
+   * Regression 3A: Muted SoundEmitter (mMuted=1, dirty=0x01, 0 bits written)
+   * ----------------------------------------------------------------------- */
+  memset(comp_snd, 0, sizeof(comp_snd));
+  memset(&snd_pvec, 0, sizeof(snd_pvec));
+  *(void **)comp_snd = (void *)(base + rm3->vtbl_comp_soundemit);
+  *(SjMsvcProxyVec **)(comp_snd + SJ_SOUND_WIN_OFF_PARAM_SOUNDS) = &snd_pvec;
+  comp_snd[SJ_SOUND_WIN_OFF_MUTED] = 1u;
+  comp_snd[SJ_SOUND_WIN_OFF_DIRTY_REP_FLAGS] = 0x01u;
+  comps[0] = comp_snd;
+  *(void ***)(ent + SJ_ENT_WIN_OFF_COMPS_END) = &comps[1];
+  g_mock_w64_snd_ser_calls = 0;
+
+  CHECK(sj_srv_ut_rm3_sendser(&env, NULL, lsr_inc, sp_inc, 600, 0, NULL, 6) == 5 &&
+        g_mock_w64_snd_ser_calls == 1 && *(uint32_t *)(bs + 0x08) == 0u,
+        "Win64 muted dirty SoundEmitter runs 0-bit Serialize without cookie");
+  sj_srv_ut_rm3_netcomp_postser(&env, rep);
+  CHECK(comp_snd[SJ_SOUND_WIN_OFF_DIRTY_REP_FLAGS] == 0u,
+        "Win64 muted SoundEmitter PostSerialize clears dirty_rep_flags (+0x7b)");
+  CHECK(sj_srv_ut_rm3_sendser(&env, NULL, lsr_inc, sp_inc, 700, 0, NULL, 7) == 1 &&
+        g_mock_w64_snd_ser_calls == 1 &&
+        *(uint32_t *)(bs + 0x08) == SJ_RM3_BS_CLEAN_SKIP_COOKIE,
+        "Win64 muted SoundEmitter clean-skips on subsequent tick");
+  sj_srv_ut_rm3_netcomp_postser(&env, rep);
+
+  /* -----------------------------------------------------------------------
+   * Regression 3B & 3C: Transform + Follower 0-bit rollback & active target
+   * ----------------------------------------------------------------------- */
+  memset(comp_tr, 0, sizeof(comp_tr));
+  memset(comp_foll, 0, sizeof(comp_foll));
+  *(void **)comp_tr = (void *)(base + rm3->vtbl_comp_transform);
+  *(void **)(comp_tr + SJ_TR_WIN_OFF_FOLLOWER_COMP) = comp_foll;
+  *(void **)(comp_foll + SJ_FOLLOWER_WIN_OFF_TARGET_ENT) = ent;
+  comps[0] = comp_tr;
+  *(void ***)(ent + SJ_ENT_WIN_OFF_COMPS_END) = &comps[1];
+  memset(&g_mock_w64_tf, 0, sizeof(g_mock_w64_tf));
+
+  /* 3B: tr->dirty = 0x0001, follower clean -> 0-bit rollback -> PostSer clears +0x1ba! */
+  *(uint16_t *)(comp_tr + SJ_TR_WIN_OFF_DIRTY_REP_FLAGS) = 0x0001u;
+  g_mock_w64_tf.foll_dirty = 0;
+  CHECK(sj_srv_ut_rm3_sendser(&env, NULL, lsr_inc, sp_inc, 800, 0, NULL, 8) == 5 &&
+        g_mock_w64_tf.tr_ser_calls == 1 && *(uint32_t *)(bs + 0x08) == 0u,
+        "Win64 Transform+Follower 0-bit rollback runs without skip cookie");
+  sj_srv_ut_rm3_netcomp_postser(&env, rep);
+  CHECK(g_mock_w64_tf.tr_postser_calls == 1 &&
+        *(uint16_t *)(comp_tr + SJ_TR_WIN_OFF_DIRTY_REP_FLAGS) == 0u,
+        "Win64 Transform+Follower PostSerialize clears tr->dirty_rep_flags (+0x1ba)");
+
+  /* 3C: tr->dirty = 0, active Follower target with dirty offset/symbol -> replicates! */
+  g_mock_w64_tf.foll_dirty = 1;
+  g_mock_w64_tf.foll_ser_bits = 24;
+  CHECK(sj_srv_ut_rm3_sendser(&env, NULL, lsr_inc, sp_inc, 900, 0, NULL, 9) == 1 &&
+        g_mock_w64_tf.tr_ser_calls == 2,
+        "Win64 Transform with tr->dirty==0 and active Follower target replicates");
+  sj_srv_ut_rm3_netcomp_postser(&env, rep);
+  CHECK(g_mock_w64_tf.tr_postser_calls == 2 && g_mock_w64_tf.foll_dirty == 0,
+        "Win64 Transform+Follower PostSerialize clears Follower dirty state");
+
+  g_win64_rm3_active_env = NULL;
+  VirtualFree(fake_img, 0, MEM_RELEASE);
+}
+
 static void test_rm3_v4_full_pipeline_kernels(void)
 {
   uint8_t buf[128], src[32], dst[32];
@@ -545,12 +971,30 @@ static void test_rm3_v4_full_pipeline_kernels(void)
 
   printf("[20] Testing Opt 14 v4 RM3 Full Pipeline (PostSer skip, SerializeTags, BS copy)...\n");
 
-  /* 14D: PostSerialize clean-skip + Win64 NetVar 0x1c1=0x02 re-arm guards */
-  CHECK(sj_srv_rm3_postser_can_skip_clean(2u, 0u, 0u, 0u) == 1, "RM3 v4 clean PostSer skip");
+  /* 14D: PostSerialize clean-skip requires SJ_RM3_BS_CLEAN_SKIP_COOKIE in
+     bs->readOffset; legacy cookie-less wrapper MUST return 0! */
+  CHECK(sj_srv_rm3_postser_can_skip_clean(2u, 0u, 0u, 0u) == 0,
+        "RM3 v4 cookie-less PostSer wrapper always returns 0");
   CHECK(sj_srv_rm3_postser_can_skip_clean(1u, 0u, 0u, 0u) == 0, "RM3 v4 initial mode no skip");
-  CHECK(sj_srv_rm3_postser_can_skip_clean(2u, 16u, 0u, 0u) == 0, "RM3 v4 non-zero bits no skip");
-  CHECK(sj_srv_rm3_postser_can_skip_clean(2u, 0u, 1u, 0u) == 0, "RM3 v4 dirty tags no skip");
-  CHECK(sj_srv_rm3_postser_can_skip_clean(2u, 0u, 0u, 1u) == 0, "RM3 v4 dirty netvars no skip");
+  CHECK(sj_common_rm3_postser_can_skip_clean_cookie(
+            2u, 0u, SJ_RM3_BS_CLEAN_SKIP_COOKIE, 0u, 0u) == 1,
+        "RM3 v4 clean PostSer skip with cookie");
+  CHECK(sj_common_rm3_postser_can_skip_clean_cookie(2u, 0u, 0u, 0u, 0u) == 0,
+        "RM3 v4 0-bit Serialize without cookie MUST NOT skip PostSer");
+  CHECK(sj_common_rm3_postser_can_skip_clean_cookie(2u, 0u, 0xdeadbeefu, 0u, 0u) == 0,
+        "RM3 v4 wrong cookie no skip");
+  CHECK(sj_common_rm3_postser_can_skip_clean_cookie(
+            1u, 0u, SJ_RM3_BS_CLEAN_SKIP_COOKIE, 0u, 0u) == 0,
+        "RM3 v4 initial mode with cookie no skip");
+  CHECK(sj_common_rm3_postser_can_skip_clean_cookie(
+            2u, 16u, SJ_RM3_BS_CLEAN_SKIP_COOKIE, 0u, 0u) == 0,
+        "RM3 v4 non-zero bits no skip");
+  CHECK(sj_common_rm3_postser_can_skip_clean_cookie(
+            2u, 0u, SJ_RM3_BS_CLEAN_SKIP_COOKIE, 1u, 0u) == 0,
+        "RM3 v4 dirty tags no skip");
+  CHECK(sj_common_rm3_postser_can_skip_clean_cookie(
+            2u, 0u, SJ_RM3_BS_CLEAN_SKIP_COOKIE, 0u, 1u) == 0,
+        "RM3 v4 dirty netvars no skip");
 
   /* Regression: Win64 stock cEntity keeps ent[0x1c1]=0x02 armed; entities with
      nv_count > 0 must NOT skip Serialize or PostSerialize while bit 0x02 is set,
@@ -623,6 +1067,8 @@ static void test_rm3_v4_full_pipeline_kernels(void)
   CHECK(sj_srv_bs_fast_copy_reset(dst, sizeof(dst)*8u, &d_used, &d_roff,
                                   src, 19u, &s_roff) == 0,
         "RM3 v4 BitStream fast copy rejects non-zero dst/src offsets");
+
+  test_win64_rm3_cookie_and_follower_regressions();
 }
 
 extern void sj_srv_bt_dbvt_cleanup_midjmp_entry(uint8_t *bp, void *disp,

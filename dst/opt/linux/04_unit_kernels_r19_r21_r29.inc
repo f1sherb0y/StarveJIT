@@ -475,9 +475,11 @@ SJ_OPT_API int sj_netcomp_comp_is_clean_r20(const uint8_t *comp, uintptr_t pie_b
     return 0;
   }
   if (v_rva == DST_OFF_VTBL_COMP_SHARDCLIENT) {
-    /* 0xf2f9e..0xf3080: when fullSync==0, ready!=0 && dirty==0 -> ret (0 mutation). */
-    return (SJ_ABI_RD(uint8_t, comp, SJ_LA_SHARDCLI_OFF_READY) != 0u &&
-            SJ_ABI_RD(uint8_t, comp, SJ_LA_SHARDCLI_OFF_DIRTY) == 0u) ? 1 : 0;
+    /* Defense-in-depth: ShardClient::Serialize mutates +0x41 = 1 on quiet ticks
+       and skips Merge() when +0x41 != 0; always return 0 (matching Win64
+       sj_srv_rm3_comp_is_clean) so SendSerializeIfChanged never takes dec == 2
+       on world_network and PostSerialize always resets WORD PTR [+0x40] = 0. */
+    return 0;
   }
   return 0;
 }
