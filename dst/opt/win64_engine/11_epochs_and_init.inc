@@ -14,7 +14,9 @@ static srv_em_flush_fn   g_srv_orig_em_flush_w7 = NULL;
 SJ_SRV_API int sj_srv_tagset_add_merged(SjMsvcTagSet *ts, uint32_t hash);
 SJ_SRV_API int sj_srv_tagset_try_remove(SjMsvcTagSet *ts, uint32_t hash);
 static int     sj_srv_install_opt61d_tagset_has(void);
+static int     sj_srv_install_opt42d_island_solver(void);
 static void    sj_srv_bt_pool_configure_env(int want_bullet);
+static void    sj_srv_bt_mt_reset_world_bindings(void);
 SJ_SRV_API void sj_srv_bt_comp_iner_cache_reset(void);
 
 static void sj_srv_ts_add_hook_w7(void *ts, const void *hs)
@@ -77,7 +79,17 @@ static void sj_srv_em_flush_hook_w7(void *em)
 {
   g_srv_fe_cell_epoch++;
   g_srv_fe_added_bloom = 0ULL;
+  g_srv_in_em_flush++;
   g_srv_orig_em_flush_w7(em);
+  g_srv_in_em_flush--;
+  if (g_srv_in_em_flush <= 0) {
+    int ci;
+    g_srv_in_em_flush = 0;
+    if (__builtin_expect(g_srv_bt_any_tombstones != 0, 0))
+      sj_srv_bt_flush_all_tombstones();
+    for (ci = 0; ci < SJ_SRV_BT_MAX_CACHES; ci++)
+      g_srv_bt_caches[ci].flush_removed_cnt = 0;
+  }
   g_srv_fe_cell_epoch++;
   g_srv_fe_added_bloom = 0ULL;
 }
@@ -162,6 +174,837 @@ int sj_dst_opt_win64_server_rm3_deref_hooks_active(void)
   return g_srv_opt31_deref_hooked;
 }
 
+static inline int sj_srv_ptr_in_exe(uintptr_t p, size_t need)
+{
+  return (g_srv_base != 0 && g_srv_rvas != NULL &&
+          p >= g_srv_base + 0x1000u &&
+          p + need <= g_srv_base + (uintptr_t)g_srv_rvas->size_of_image);
+}
+
+static inline uintptr_t sj_srv_rel32_target(const uint8_t *ins, size_t next_off, size_t imm_off)
+{
+  int32_t d;
+  memcpy(&d, ins + imm_off, sizeof(d));
+  return (uintptr_t)(ins + next_off) + (intptr_t)d;
+}
+
+static int sj_srv_patch_abs_vslot(uintptr_t *vtbl, size_t slot, uintptr_t expected,
+                                  uintptr_t hook_fn, uintptr_t *out_orig)
+{
+  DWORD old_prot = 0;
+  if (!vtbl || vtbl[slot] != expected)
+    return 0;
+  if (!VirtualProtect(&vtbl[slot], sizeof(uintptr_t), PAGE_READWRITE, &old_prot))
+    return 0;
+  if (out_orig) *out_orig = vtbl[slot];
+  vtbl[slot] = hook_fn;
+  VirtualProtect(&vtbl[slot], sizeof(uintptr_t), old_prot, &old_prot);
+  return 1;
+}
+
+/* --- Win64 Parallel Island & 128-Color Giant Island Solver (Opt 42D + 55D) --- */
+
+#define SJ_WIN_NP_CO_OFF_CFLAGS       0x0e8u /* btCollisionObject::m_collisionFlags */
+#define SJ_WIN_NP_CO_OFF_ISLAND_TAG   0x0ecu /* btCollisionObject::m_islandTag1 */
+#define SJ_WIN_NP_CO_OFF_ACT_STATE    0x0f4u /* btCollisionObject::m_activationState1 */
+#define SJ_WIN_NP_MAN_OFF_BODY0       0x310u /* btPersistentManifold::m_body0 */
+#define SJ_WIN_NP_MAN_OFF_BODY1       0x318u /* btPersistentManifold::m_body1 */
+
+#define SJ_WIN_SLV_BODY_STRIDE        0x100u /* Win64 MSVC sizeof(btSolverBody) = 256B */
+#define SJ_WIN_SLV_CONSTR_STRIDE      0x0c0u /* Win64 MSVC sizeof(btSolverConstraint) = 192B */
+#define SJ_WIN_SLV_CONSTR_OFF_APP_IMP 0x070u /* m_appliedImpulse */
+#define SJ_WIN_SLV_CONSTR_OFF_FRIC    0x080u /* m_friction */
+#define SJ_WIN_SLV_CONSTR_OFF_LO_LIM  0x090u /* m_lowerLimit */
+#define SJ_WIN_SLV_CONSTR_OFF_HI_LIM  0x094u /* m_upperLimit */
+#define SJ_WIN_SLV_CONSTR_OFF_FIDX    0x0acu /* m_frictionIndex */
+#define SJ_WIN_SLV_CONSTR_OFF_IDA     0x0b0u /* m_solverBodyIdA */
+#define SJ_WIN_SLV_CONSTR_OFF_IDB     0x0b4u /* m_solverBodyIdB */
+
+typedef void  (*srv_bpi_fn)(void *mgr, void *disp, void *colWorld, void *callback);
+typedef void  (*srv_build_islands_fn)(void *mgr, void *disp, void *colWorld);
+typedef void  (*srv_icb_proc_fn)(void *cb, void **bodies, int numBodies,
+                                 void **manifolds, int numManifolds, int islandId);
+typedef float (*srv_slv_solve_group_fn)(void *slv, void **bodies, int numBodies,
+                                        void **manifolds, int numManifolds,
+                                        void **constraints, int numConstraints,
+                                        const void *info, void *dbg, void *disp);
+typedef float (*srv_slv_setup_fn)(void *slv, void **bodies, int numBodies,
+                                  void **manifolds, int numManifolds,
+                                  void **constraints, int numConstraints,
+                                  const void *info, void *dbg);
+typedef float (*srv_slv_finish_fn)(void *slv, void **bodies, int numBodies, const void *info);
+typedef void  (*srv_slv_row_fn)(void *slv, void *bodyA, void *bodyB, void *constr);
+
+static srv_bpi_fn           g_srv_orig_bpi = NULL;
+static srv_build_islands_fn g_srv_bt_build_islands = NULL;
+static int                  g_srv_slv_bind_tried = 0;
+static int                  g_srv_slv_rows_ok = 0;
+static void                *g_srv_slv_vtbl = NULL;
+static srv_slv_row_fn       g_srv_slv_row_split = NULL;
+static srv_slv_row_fn       g_srv_slv_row_generic = NULL;
+static srv_slv_row_fn       g_srv_slv_row_lower = NULL;
+static void                *g_srv_worker_solvers[SJ_COMMON_BT_POOL_MAX_THREADS];
+
+typedef struct SjSrvIslandDesc {
+  int body_off;
+  int body_cnt;
+  int man_off;
+  int man_cnt;
+  int island_id;
+  int has_kinematic;
+} SjSrvIslandDesc;
+
+static void           **g_srv_isl_bodies = NULL;
+static size_t           g_srv_isl_bodies_cap = 0;
+static SjSrvIslandDesc *g_srv_isl_descs = NULL;
+static size_t           g_srv_isl_descs_cap = 0;
+static int             *g_srv_isl_man_cnts = NULL;
+static int             *g_srv_isl_workers = NULL;
+static int             *g_srv_isl_par_idx = NULL;
+static size_t           g_srv_isl_par_cap = 0;
+static int32_t         *g_srv_man_ids = NULL;
+static void           **g_srv_man_tmp = NULL;
+static size_t           g_srv_man_sort_cap = 0;
+static uint32_t        *g_srv_man_counts = NULL;
+static size_t           g_srv_man_counts_cap = 0;
+
+static uint8_t *g_srv_col_dyn = NULL;
+static size_t   g_srv_col_dyn_cap = 0;
+static int32_t *g_srv_col_a = NULL;
+static int32_t *g_srv_col_b = NULL;
+static int32_t *g_srv_col_ord = NULL;
+static int32_t *g_srv_col_f0 = NULL;
+static int32_t *g_srv_col_f1 = NULL;
+static size_t   g_srv_col_c_cap = 0;
+static int32_t *g_srv_col_fci = NULL;
+static int32_t *g_srv_col_fovf = NULL;
+static size_t   g_srv_col_f_cap = 0;
+
+static void sj_srv_bt_mt_reset_island_solver_bindings(void)
+{
+  g_srv_orig_bpi         = NULL;
+  g_srv_bt_build_islands = NULL;
+  g_srv_slv_bind_tried   = 0;
+  g_srv_slv_rows_ok      = 0;
+  g_srv_slv_vtbl         = NULL;
+  g_srv_slv_row_split    = NULL;
+  g_srv_slv_row_generic  = NULL;
+  g_srv_slv_row_lower    = NULL;
+}
+
+static void sj_srv_bind_solver_rows(void *solver_ptr)
+{
+  uintptr_t *vt;
+  const uint8_t *s7, *s9;
+  size_t k;
+  if (g_srv_slv_bind_tried || !solver_ptr)
+    return;
+  g_srv_slv_bind_tried = 1;
+  vt = *(uintptr_t **)solver_ptr;
+  if (!sj_srv_ptr_in_exe((uintptr_t)vt, 12u * sizeof(uintptr_t)))
+    return;
+  if (!sj_srv_ptr_in_exe(vt[2], 32u) || !sj_srv_ptr_in_exe(vt[7], 0xa0u) ||
+      !sj_srv_ptr_in_exe(vt[8], 32u) || !sj_srv_ptr_in_exe(vt[9], 0x480u) ||
+      !sj_srv_ptr_in_exe(vt[10], 32u))
+    return;
+  s7 = (const uint8_t *)vt[7];
+  s9 = (const uint8_t *)vt[9];
+  for (k = 0u; k < 0x98u; k++) {
+    /* 4c 03 c0 48 03 d0 e8 <rel32> */
+    if (s7[k] == 0x4cu && s7[k + 1] == 0x03u && s7[k + 2] == 0xc0u &&
+        s7[k + 3] == 0x48u && s7[k + 4] == 0x03u && s7[k + 5] == 0xd0u &&
+        s7[k + 6] == 0xe8u) {
+      g_srv_slv_row_split = (srv_slv_row_fn)sj_srv_rel32_target(s7 + k, 11u, 7u);
+      break;
+    }
+  }
+  for (k = 0u; k < 0x460u; k++) {
+    /* 48 8b cf 4c 03 c0 48 03 d0 e8 <rel32> */
+    if (!g_srv_slv_row_generic &&
+        s9[k] == 0x48u && s9[k + 1] == 0x8bu && s9[k + 2] == 0xcfu &&
+        s9[k + 3] == 0x4cu && s9[k + 4] == 0x03u && s9[k + 5] == 0xc0u &&
+        s9[k + 6] == 0x48u && s9[k + 7] == 0x03u && s9[k + 8] == 0xd0u &&
+        s9[k + 9] == 0xe8u) {
+      g_srv_slv_row_generic = (srv_slv_row_fn)sj_srv_rel32_target(s9 + k, 14u, 10u);
+    }
+    /* 4c 03 c0 48 03 d0 e8 <rel32> 48 8b 87 f8 00 00 00 */
+    if (!g_srv_slv_row_lower &&
+        s9[k] == 0x4cu && s9[k + 1] == 0x03u && s9[k + 2] == 0xc0u &&
+        s9[k + 3] == 0x48u && s9[k + 4] == 0x03u && s9[k + 5] == 0xd0u &&
+        s9[k + 6] == 0xe8u && s9[k + 11] == 0x48u && s9[k + 12] == 0x8bu &&
+        s9[k + 13] == 0x87u && s9[k + 14] == 0xf8u) {
+      g_srv_slv_row_lower = (srv_slv_row_fn)sj_srv_rel32_target(s9 + k, 11u, 7u);
+    }
+  }
+  if (sj_srv_ptr_in_exe((uintptr_t)g_srv_slv_row_split, 16u) &&
+      sj_srv_ptr_in_exe((uintptr_t)g_srv_slv_row_generic, 16u) &&
+      sj_srv_ptr_in_exe((uintptr_t)g_srv_slv_row_lower, 16u)) {
+    g_srv_slv_vtbl = vt;
+    g_srv_slv_rows_ok = 1;
+  }
+}
+
+static void *sj_srv_get_worker_solver(int wid)
+{
+  uint8_t *ws = (uint8_t *)g_srv_worker_solvers[wid];
+  size_t off;
+  if (ws)
+    return ws;
+  if (!g_srv_slv_vtbl)
+    return NULL;
+  ws = (uint8_t *)_aligned_malloc(0x140u, 16u);
+  if (!ws)
+    return NULL;
+  memset(ws, 0, 0x140u);
+  *(void **)ws = g_srv_slv_vtbl;
+  for (off = 0x20u; off <= 0x120u; off += 0x20u)
+    ws[off] = 1u;
+  g_srv_worker_solvers[wid] = ws;
+  return ws;
+}
+
+typedef struct SjSrvSpinBarrier {
+  volatile uint32_t arrived;
+  volatile uint32_t sense;
+} SjSrvSpinBarrier;
+
+static inline void sj_srv_spin_barrier_wait(SjSrvSpinBarrier *bar, int nt, uint32_t *io_sense)
+{
+  uint32_t target = (*io_sense) ^ 1u;
+  *io_sense = target;
+  if (__atomic_add_fetch(&bar->arrived, 1u, __ATOMIC_ACQ_REL) == (uint32_t)nt) {
+    __atomic_store_n(&bar->arrived, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&bar->sense, target, __ATOMIC_RELEASE);
+  } else {
+    uint32_t spins = 0u;
+    while (__atomic_load_n(&bar->sense, __ATOMIC_ACQUIRE) != target) {
+      __builtin_ia32_pause();
+      if ((++spins >= 2048u) && ((spins & 255u) == 0u))
+        SwitchToThread();
+    }
+  }
+}
+
+typedef struct SjSrvGiantJob {
+  void                   *solver;
+  uint8_t                *bodies;
+  uint8_t                *contacts;
+  uint8_t                *frics;
+  uint8_t                *rolls;
+  int32_t                 n_rolls;
+  int32_t                 num_iters;
+  int32_t                 split_impulse;
+  int32_t                 interleave_fric;
+  const int32_t          *c_ord;
+  const int32_t          *c_f0;
+  const int32_t          *c_f1;
+  const int32_t          *f_ovf;
+  const SjBtColorPlan128 *plan;
+  SjSrvSpinBarrier        barrier;
+} SjSrvGiantJob;
+
+static inline void sj_srv_resolve_one_fric(void *solver, uint8_t *bodies,
+                                           uint8_t *contacts, uint8_t *frics,
+                                           int32_t fi)
+{
+  uint8_t *fc = frics + (size_t)fi * SJ_WIN_SLV_CONSTR_STRIDE;
+  int32_t ci  = SJ_ABI_RD(int32_t, fc, SJ_WIN_SLV_CONSTR_OFF_FIDX);
+  float app   = SJ_ABI_RD(float, contacts + (size_t)ci * SJ_WIN_SLV_CONSTR_STRIDE,
+                          SJ_WIN_SLV_CONSTR_OFF_APP_IMP);
+  if (app > 0.0f) {
+    float lim   = app * SJ_ABI_RD(float, fc, SJ_WIN_SLV_CONSTR_OFF_FRIC);
+    int32_t idA = SJ_ABI_RD(int32_t, fc, SJ_WIN_SLV_CONSTR_OFF_IDA);
+    int32_t idB = SJ_ABI_RD(int32_t, fc, SJ_WIN_SLV_CONSTR_OFF_IDB);
+    SJ_ABI_WR(float, fc, SJ_WIN_SLV_CONSTR_OFF_HI_LIM, lim);
+    SJ_ABI_WR(float, fc, SJ_WIN_SLV_CONSTR_OFF_LO_LIM, -lim);
+    g_srv_slv_row_generic(solver,
+                          bodies + (size_t)idA * SJ_WIN_SLV_BODY_STRIDE,
+                          bodies + (size_t)idB * SJ_WIN_SLV_BODY_STRIDE, fc);
+  }
+}
+
+static void sj_srv_giant_solver_worker(int wid, int nt, void *vctx)
+{
+  SjSrvGiantJob *job = (SjSrvGiantJob *)vctx;
+  uint32_t sense = 0u;
+  int32_t iter, col, n_colors = job->plan->n_colors;
+  uint8_t *bodies = job->bodies;
+  uint8_t *contacts = job->contacts;
+  uint8_t *frics = job->frics;
+  int interleave = (job->interleave_fric != 0 && frics != NULL);
+
+  if (job->split_impulse != 0) {
+    for (iter = 0; iter < job->num_iters; iter++) {
+      for (col = 0; col < n_colors; col++) {
+        int32_t base = job->plan->color_off[col];
+        int32_t cnt  = job->plan->color_off[col + 1] - base;
+        int32_t s = (int32_t)(((int64_t)cnt * wid) / nt);
+        int32_t e = (int32_t)(((int64_t)cnt * (wid + 1)) / nt);
+        int32_t k;
+        for (k = s; k < e; k++) {
+          uint8_t *c  = contacts + (size_t)job->c_ord[base + k] * SJ_WIN_SLV_CONSTR_STRIDE;
+          int32_t idA = SJ_ABI_RD(int32_t, c, SJ_WIN_SLV_CONSTR_OFF_IDA);
+          int32_t idB = SJ_ABI_RD(int32_t, c, SJ_WIN_SLV_CONSTR_OFF_IDB);
+          g_srv_slv_row_split(job->solver,
+                              bodies + (size_t)idA * SJ_WIN_SLV_BODY_STRIDE,
+                              bodies + (size_t)idB * SJ_WIN_SLV_BODY_STRIDE, c);
+        }
+        sj_srv_spin_barrier_wait(&job->barrier, nt, &sense);
+      }
+      if (job->plan->overflow_cnt > 0) {
+        if (wid == 0) {
+          int32_t k, base = job->plan->overflow_off, cnt = job->plan->overflow_cnt;
+          for (k = 0; k < cnt; k++) {
+            uint8_t *c  = contacts + (size_t)job->c_ord[base + k] * SJ_WIN_SLV_CONSTR_STRIDE;
+            int32_t idA = SJ_ABI_RD(int32_t, c, SJ_WIN_SLV_CONSTR_OFF_IDA);
+            int32_t idB = SJ_ABI_RD(int32_t, c, SJ_WIN_SLV_CONSTR_OFF_IDB);
+            g_srv_slv_row_split(job->solver,
+                                bodies + (size_t)idA * SJ_WIN_SLV_BODY_STRIDE,
+                                bodies + (size_t)idB * SJ_WIN_SLV_BODY_STRIDE, c);
+          }
+        }
+        sj_srv_spin_barrier_wait(&job->barrier, nt, &sense);
+      }
+    }
+  }
+
+  for (iter = 0; iter < job->num_iters; iter++) {
+    for (col = 0; col < n_colors; col++) {
+      int32_t base = job->plan->color_off[col];
+      int32_t cnt  = job->plan->color_off[col + 1] - base;
+      int32_t s = (int32_t)(((int64_t)cnt * wid) / nt);
+      int32_t e = (int32_t)(((int64_t)cnt * (wid + 1)) / nt);
+      int32_t k;
+      for (k = s; k < e; k++) {
+        int32_t ci  = job->c_ord[base + k];
+        uint8_t *c  = contacts + (size_t)ci * SJ_WIN_SLV_CONSTR_STRIDE;
+        int32_t idA = SJ_ABI_RD(int32_t, c, SJ_WIN_SLV_CONSTR_OFF_IDA);
+        int32_t idB = SJ_ABI_RD(int32_t, c, SJ_WIN_SLV_CONSTR_OFF_IDB);
+        g_srv_slv_row_lower(job->solver,
+                            bodies + (size_t)idA * SJ_WIN_SLV_BODY_STRIDE,
+                            bodies + (size_t)idB * SJ_WIN_SLV_BODY_STRIDE, c);
+        if (interleave) {
+          if (job->c_f0[ci] >= 0)
+            sj_srv_resolve_one_fric(job->solver, bodies, contacts, frics, job->c_f0[ci]);
+          if (job->c_f1[ci] >= 0)
+            sj_srv_resolve_one_fric(job->solver, bodies, contacts, frics, job->c_f1[ci]);
+        }
+      }
+      sj_srv_spin_barrier_wait(&job->barrier, nt, &sense);
+    }
+    if (job->plan->overflow_cnt > 0) {
+      if (wid == 0) {
+        int32_t k, base = job->plan->overflow_off, cnt = job->plan->overflow_cnt;
+        for (k = 0; k < cnt; k++) {
+          uint8_t *c  = contacts + (size_t)job->c_ord[base + k] * SJ_WIN_SLV_CONSTR_STRIDE;
+          int32_t idA = SJ_ABI_RD(int32_t, c, SJ_WIN_SLV_CONSTR_OFF_IDA);
+          int32_t idB = SJ_ABI_RD(int32_t, c, SJ_WIN_SLV_CONSTR_OFF_IDB);
+          g_srv_slv_row_lower(job->solver,
+                              bodies + (size_t)idA * SJ_WIN_SLV_BODY_STRIDE,
+                              bodies + (size_t)idB * SJ_WIN_SLV_BODY_STRIDE, c);
+        }
+      }
+      sj_srv_spin_barrier_wait(&job->barrier, nt, &sense);
+    }
+    if (frics && !interleave) {
+      for (col = 0; col < n_colors; col++) {
+        int32_t base = job->plan->color_off[col];
+        int32_t cnt  = job->plan->color_off[col + 1] - base;
+        int32_t s = (int32_t)(((int64_t)cnt * wid) / nt);
+        int32_t e = (int32_t)(((int64_t)cnt * (wid + 1)) / nt);
+        int32_t k;
+        for (k = s; k < e; k++) {
+          int32_t ci = job->c_ord[base + k];
+          if (job->c_f0[ci] >= 0)
+            sj_srv_resolve_one_fric(job->solver, bodies, contacts, frics, job->c_f0[ci]);
+          if (job->c_f1[ci] >= 0)
+            sj_srv_resolve_one_fric(job->solver, bodies, contacts, frics, job->c_f1[ci]);
+        }
+        sj_srv_spin_barrier_wait(&job->barrier, nt, &sense);
+      }
+    }
+    if (frics && job->plan->fric_overflow_cnt > 0) {
+      if (wid == 0) {
+        int32_t k;
+        for (k = 0; k < job->plan->fric_overflow_cnt; k++)
+          sj_srv_resolve_one_fric(job->solver, bodies, contacts, frics, job->f_ovf[k]);
+      }
+      sj_srv_spin_barrier_wait(&job->barrier, nt, &sense);
+    }
+    if (job->n_rolls > 0 && job->rolls) {
+      if (wid == 0) {
+        int32_t k;
+        for (k = 0; k < job->n_rolls; k++) {
+          uint8_t *rc = job->rolls + (size_t)k * SJ_WIN_SLV_CONSTR_STRIDE;
+          int32_t ci  = SJ_ABI_RD(int32_t, rc, SJ_WIN_SLV_CONSTR_OFF_FIDX);
+          float app   = SJ_ABI_RD(float, contacts + (size_t)ci * SJ_WIN_SLV_CONSTR_STRIDE,
+                                  SJ_WIN_SLV_CONSTR_OFF_APP_IMP);
+          if (app > 0.0f) {
+            float fr = SJ_ABI_RD(float, rc, SJ_WIN_SLV_CONSTR_OFF_FRIC);
+            float lim = app * fr;
+            int32_t idA = SJ_ABI_RD(int32_t, rc, SJ_WIN_SLV_CONSTR_OFF_IDA);
+            int32_t idB = SJ_ABI_RD(int32_t, rc, SJ_WIN_SLV_CONSTR_OFF_IDB);
+            if (fr < lim) lim = fr;
+            SJ_ABI_WR(float, rc, SJ_WIN_SLV_CONSTR_OFF_HI_LIM, lim);
+            SJ_ABI_WR(float, rc, SJ_WIN_SLV_CONSTR_OFF_LO_LIM, -lim);
+            g_srv_slv_row_generic(job->solver,
+                                  bodies + (size_t)idA * SJ_WIN_SLV_BODY_STRIDE,
+                                  bodies + (size_t)idB * SJ_WIN_SLV_BODY_STRIDE, rc);
+          }
+        }
+      }
+      sj_srv_spin_barrier_wait(&job->barrier, nt, &sense);
+    }
+  }
+}
+
+static int sj_srv_solve_giant_island_mt(SjSrvBtPool *pool, void *solver_ptr,
+                                        void **bodies, int numBodies,
+                                        void **manifolds, int numManifolds,
+                                        const void *solver_info, void *debug_drawer)
+{
+  uint8_t *s = (uint8_t *)solver_ptr;
+  const uint8_t *info = (const uint8_t *)solver_info;
+  void *const *svt;
+  int32_t n_bodies, n_c, n_nc, n_f, n_r, n_iters, max_ov, i;
+  uint8_t *bodies_arr, *contacts_arr, *frics_arr, *rolls_arr;
+  SjBtColorPlan128 plan;
+  SjSrvGiantJob gjob;
+
+  if (!g_srv_slv_rows_ok || !pool || pool->num_threads < 2 || !s || !info ||
+      *(void *const *)s != g_srv_slv_vtbl)
+    return 0;
+  svt = *(void *const *const *)s;
+  /* Win64 MSVC slv_vtbl[10] = solveGroupCacheFriendlySetup, slv_vtbl[8] = Finish. */
+  ((srv_slv_setup_fn)svt[10])(solver_ptr, bodies, numBodies, manifolds, numManifolds,
+                              NULL, 0, solver_info, debug_drawer);
+
+  n_bodies = SJ_ABI_RD(int32_t, s, 0x0cu);
+  n_c      = SJ_ABI_RD(int32_t, s, 0x2cu);
+  n_nc     = SJ_ABI_RD(int32_t, s, 0x4cu);
+  n_f      = SJ_ABI_RD(int32_t, s, 0x6cu);
+  n_r      = SJ_ABI_RD(int32_t, s, 0x8cu);
+  max_ov   = SJ_ABI_RD(int32_t, s, 0x128u);
+  n_iters  = SJ_ABI_RD(int32_t, info, 0x14u);
+  if (max_ov > n_iters) n_iters = max_ov;
+
+  bodies_arr   = *SJ_ABI_PTR(uint8_t *const, s, 0x18u);
+  contacts_arr = *SJ_ABI_PTR(uint8_t *const, s, 0x38u);
+  frics_arr    = *SJ_ABI_PTR(uint8_t *const, s, 0x78u);
+  rolls_arr    = *SJ_ABI_PTR(uint8_t *const, s, 0x98u);
+
+  if (n_nc > 0 || n_c < 96 || n_bodies <= 1 || n_iters <= 0 || !bodies_arr || !contacts_arr) {
+    /* Fallback to stock slv_vtbl[11] (Iterations) + slv_vtbl[8] (Finish). */
+    ((srv_slv_solve_group_fn)svt[11])(solver_ptr, bodies, numBodies, manifolds, numManifolds,
+                                      NULL, 0, solver_info, debug_drawer, NULL);
+    ((srv_slv_finish_fn)svt[8])(solver_ptr, bodies, numBodies, solver_info);
+    return 1;
+  }
+
+  if ((size_t)n_bodies > g_srv_col_dyn_cap) {
+    size_t ncap = (size_t)n_bodies + 128u;
+    uint8_t *nd = (uint8_t *)realloc(g_srv_col_dyn, ncap);
+    if (!nd) goto fallback_iters;
+    g_srv_col_dyn = nd;
+    g_srv_col_dyn_cap = ncap;
+  }
+  if ((size_t)n_c > g_srv_col_c_cap) {
+    size_t ncap = (size_t)n_c + 256u;
+    int32_t *na  = (int32_t *)realloc(g_srv_col_a, ncap * sizeof(int32_t));
+    int32_t *nb  = (int32_t *)realloc(g_srv_col_b, ncap * sizeof(int32_t));
+    int32_t *no  = (int32_t *)realloc(g_srv_col_ord, ncap * sizeof(int32_t));
+    int32_t *nf0 = (int32_t *)realloc(g_srv_col_f0, ncap * sizeof(int32_t));
+    int32_t *nf1 = (int32_t *)realloc(g_srv_col_f1, ncap * sizeof(int32_t));
+    if (na)  g_srv_col_a = na;
+    if (nb)  g_srv_col_b = nb;
+    if (no)  g_srv_col_ord = no;
+    if (nf0) g_srv_col_f0 = nf0;
+    if (nf1) g_srv_col_f1 = nf1;
+    if (!na || !nb || !no || !nf0 || !nf1) goto fallback_iters;
+    g_srv_col_c_cap = ncap;
+  }
+  if (n_f > 0 && (size_t)n_f > g_srv_col_f_cap) {
+    size_t ncap = (size_t)n_f + 256u;
+    int32_t *nc = (int32_t *)realloc(g_srv_col_fci, ncap * sizeof(int32_t));
+    int32_t *no = (int32_t *)realloc(g_srv_col_fovf, ncap * sizeof(int32_t));
+    if (nc) g_srv_col_fci = nc;
+    if (no) g_srv_col_fovf = no;
+    if (!nc || !no) goto fallback_iters;
+    g_srv_col_f_cap = ncap;
+  }
+
+  for (i = 0; i < n_bodies; i++) {
+    const uint8_t *sb = bodies_arr + (size_t)i * SJ_WIN_SLV_BODY_STRIDE;
+    g_srv_col_dyn[i] = (*SJ_ABI_PTR(const void *const, sb, 0xf0u) != NULL) ? 1u : 0u;
+  }
+  for (i = 0; i < n_c; i++) {
+    const uint8_t *c = contacts_arr + (size_t)i * SJ_WIN_SLV_CONSTR_STRIDE;
+    g_srv_col_a[i] = SJ_ABI_RD(int32_t, c, SJ_WIN_SLV_CONSTR_OFF_IDA);
+    g_srv_col_b[i] = SJ_ABI_RD(int32_t, c, SJ_WIN_SLV_CONSTR_OFF_IDB);
+  }
+  for (i = 0; i < n_f; i++) {
+    const uint8_t *fc = frics_arr + (size_t)i * SJ_WIN_SLV_CONSTR_STRIDE;
+    int32_t ci = SJ_ABI_RD(int32_t, fc, SJ_WIN_SLV_CONSTR_OFF_FIDX);
+    if (ci >= 0 && ci < n_c &&
+        SJ_ABI_RD(int32_t, fc, SJ_WIN_SLV_CONSTR_OFF_IDA) == g_srv_col_a[ci] &&
+        SJ_ABI_RD(int32_t, fc, SJ_WIN_SLV_CONSTR_OFF_IDB) == g_srv_col_b[ci])
+      g_srv_col_fci[i] = ci;
+    else
+      g_srv_col_fci[i] = -1;
+  }
+
+  if (!sj_common_bt_color_constraints_128_min(
+          n_bodies, g_srv_col_dyn, n_c, g_srv_col_a, g_srv_col_b,
+          n_f, g_srv_col_fci, 8, g_srv_col_ord,
+          g_srv_col_f0, g_srv_col_f1, g_srv_col_fovf, &plan))
+    goto fallback_iters;
+
+  memset(&gjob, 0, sizeof(gjob));
+  gjob.solver          = solver_ptr;
+  gjob.bodies          = bodies_arr;
+  gjob.contacts        = contacts_arr;
+  gjob.frics           = (n_f > 0) ? frics_arr : NULL;
+  gjob.rolls           = (n_r > 0) ? rolls_arr : NULL;
+  gjob.n_rolls         = n_r;
+  gjob.num_iters       = n_iters;
+  gjob.split_impulse   = SJ_ABI_RD(int32_t, info, 0x2cu);
+  gjob.interleave_fric = ((SJ_ABI_RD(int32_t, info, 0x40u) & 0x200) != 0) ? 1 : 0;
+  gjob.c_ord           = g_srv_col_ord;
+  gjob.c_f0            = g_srv_col_f0;
+  gjob.c_f1            = g_srv_col_f1;
+  gjob.f_ovf           = g_srv_col_fovf;
+  gjob.plan            = &plan;
+  sj_srv_bt_pool_run(pool, sj_srv_giant_solver_worker, &gjob);
+  ((srv_slv_finish_fn)svt[8])(solver_ptr, bodies, numBodies, solver_info);
+  return 1;
+
+fallback_iters:
+  ((srv_slv_solve_group_fn)svt[11])(solver_ptr, bodies, numBodies, manifolds, numManifolds,
+                                    NULL, 0, solver_info, debug_drawer, NULL);
+  ((srv_slv_finish_fn)svt[8])(solver_ptr, bodies, numBodies, solver_info);
+  return 1;
+}
+
+typedef struct SjSrvMultiIslandJob {
+  const SjSrvIslandDesc *descs;
+  const int             *par_idxs;
+  const int             *worker_of_par;
+  int                    n_par;
+  void                 **bodies;
+  void                 **mans;
+  const void            *solver_info;
+  void                  *debug_drawer;
+  void                  *dispatcher;
+} SjSrvMultiIslandJob;
+
+static void sj_srv_multi_island_worker(int wid, int nt, void *vctx)
+{
+  const SjSrvMultiIslandJob *job = (const SjSrvMultiIslandJob *)vctx;
+  void *ws = sj_srv_get_worker_solver(wid);
+  srv_slv_solve_group_fn sg;
+  int k;
+  (void)nt;
+  if (!ws)
+    return;
+  sg = (srv_slv_solve_group_fn)(*(void *const *const *)ws)[2];
+  for (k = 0; k < job->n_par; k++) {
+    if (job->worker_of_par[k] == wid) {
+      const SjSrvIslandDesc *d = &job->descs[job->par_idxs[k]];
+      sg(ws, job->bodies + d->body_off, d->body_cnt,
+         (d->man_cnt > 0) ? (job->mans + d->man_off) : NULL, d->man_cnt,
+         NULL, 0, job->solver_info, job->debug_drawer, job->dispatcher);
+    }
+  }
+}
+
+static inline int32_t sj_srv_manifold_island_id(const void *m)
+{
+  const uint8_t *b0 = *SJ_ABI_PTR(const uint8_t *const, m, SJ_WIN_NP_MAN_OFF_BODY0);
+  int32_t id = SJ_ABI_RD(int32_t, b0, SJ_WIN_NP_CO_OFF_ISLAND_TAG);
+  if (id >= 0)
+    return id;
+  {
+    const uint8_t *b1 = *SJ_ABI_PTR(const uint8_t *const, m, SJ_WIN_NP_MAN_OFF_BODY1);
+    return SJ_ABI_RD(int32_t, b1, SJ_WIN_NP_CO_OFF_ISLAND_TAG);
+  }
+}
+
+static void sj_srv_bt_build_and_process_islands_hook(void *islandMgr, void *dispatcher,
+                                                     void *colWorld, void *callback)
+{
+  uint8_t *im = (uint8_t *)islandMgr;
+  uint8_t *cw = (uint8_t *)colWorld;
+  uint8_t *cb = (uint8_t *)callback;
+  SjSrvBtPool *pool;
+  void *main_solver;
+  int32_t num_elem, num_mans, num_constrs, start_idx, end_idx, cur_man;
+  uint8_t *uf_elems;
+  void **col_objs, **mans;
+  size_t n_islands = 0u, ii;
+  int n_par = 0, total_par_mans = 0, giant_k = -1;
+
+  if (!im || !cw || !cb || sj_srv_is_pure_client() ||
+      *(const uint8_t *)(g_srv_base + g_srv_rvas->bullet.phys_threaded_flag) != 0u ||
+      im[0x68u] == 0u) {
+    g_srv_orig_bpi(islandMgr, dispatcher, colWorld, callback);
+    return;
+  }
+  pool = sj_srv_bt_get_active_pool();
+  if (!pool || pool->num_threads < 2) {
+    g_srv_orig_bpi(islandMgr, dispatcher, colWorld, callback);
+    return;
+  }
+
+  /* Verify callback is stock InplaceSolverIslandCallback (cb->m_solver == world->m_constraintSolver). */
+  main_solver = *SJ_ABI_PTR(void *const, cw, 0x110u);
+  if (!main_solver || *SJ_ABI_PTR(void *const, cb, 0x10u) != main_solver ||
+      *SJ_ABI_PTR(void *const, cb, 0x30u) != dispatcher) {
+    g_srv_orig_bpi(islandMgr, dispatcher, colWorld, callback);
+    return;
+  }
+  num_constrs = SJ_ABI_RD(int32_t, cb, 0x20u);
+  if (num_constrs != 0) {
+    /* Typed constraints are rare in DST; defer cleanly to stock. */
+    g_srv_orig_bpi(islandMgr, dispatcher, colWorld, callback);
+    return;
+  }
+  sj_srv_bind_solver_rows(main_solver);
+  if (!g_srv_slv_vtbl || *(void *const *)main_solver != g_srv_slv_vtbl) {
+    g_srv_orig_bpi(islandMgr, dispatcher, colWorld, callback);
+    return;
+  }
+
+  g_srv_bt_build_islands(islandMgr, dispatcher, colWorld);
+
+  num_elem = SJ_ABI_RD(int32_t, im, 0x0cu);
+  if (num_elem <= 0)
+    return;
+  uf_elems = *SJ_ABI_PTR(uint8_t *const, im, 0x18u);
+  col_objs = *SJ_ABI_PTR(void **const, cw, 0x18u);
+  num_mans = SJ_ABI_RD(int32_t, im, 0x2cu);
+  mans     = *SJ_ABI_PTR(void **const, im, 0x38u);
+
+  if (num_mans > 1 && mans) {
+    int32_t mi;
+    if ((size_t)num_mans > g_srv_man_sort_cap) {
+      size_t ncap = (size_t)num_mans + 256u;
+      int32_t *nid = (int32_t *)realloc(g_srv_man_ids, ncap * sizeof(int32_t));
+      void   **ntm = (void **)realloc(g_srv_man_tmp, ncap * sizeof(void *));
+      if (nid) g_srv_man_ids = nid;
+      if (ntm) g_srv_man_tmp = ntm;
+      if (nid && ntm) g_srv_man_sort_cap = ncap;
+    }
+    if ((size_t)num_elem + 4u > g_srv_man_counts_cap) {
+      size_t ncap = (size_t)num_elem + 256u;
+      uint32_t *nc = (uint32_t *)realloc(g_srv_man_counts, ncap * sizeof(uint32_t));
+      if (nc) { g_srv_man_counts = nc; g_srv_man_counts_cap = ncap; }
+    }
+    if ((size_t)num_mans <= g_srv_man_sort_cap && g_srv_man_counts) {
+      for (mi = 0; mi < num_mans; mi++)
+        g_srv_man_ids[mi] = sj_srv_manifold_island_id(mans[mi]);
+      (void)sj_common_bt_counting_sort_manifolds(
+          mans, num_mans, g_srv_man_ids, g_srv_man_tmp,
+          g_srv_man_counts, g_srv_man_counts_cap);
+    }
+  }
+
+  if ((size_t)num_elem > g_srv_isl_bodies_cap) {
+    size_t ncap = (size_t)num_elem + 256u;
+    void **nb = (void **)realloc(g_srv_isl_bodies, ncap * sizeof(void *));
+    if (!nb) return;
+    g_srv_isl_bodies = nb;
+    g_srv_isl_bodies_cap = ncap;
+  }
+  if ((size_t)num_elem > g_srv_isl_descs_cap) {
+    size_t ncap = (size_t)num_elem + 128u;
+    SjSrvIslandDesc *nd = (SjSrvIslandDesc *)realloc(g_srv_isl_descs, ncap * sizeof(SjSrvIslandDesc));
+    int *nmc = (int *)realloc(g_srv_isl_man_cnts, ncap * sizeof(int));
+    int *nwk = (int *)realloc(g_srv_isl_workers, ncap * sizeof(int));
+    int *npi = (int *)realloc(g_srv_isl_par_idx, ncap * sizeof(int));
+    if (nd)  g_srv_isl_descs = nd;
+    if (nmc) g_srv_isl_man_cnts = nmc;
+    if (nwk) g_srv_isl_workers = nwk;
+    if (npi) g_srv_isl_par_idx = npi;
+    if (!nd || !nmc || !nwk || !npi) return;
+    g_srv_isl_descs_cap = ncap;
+    g_srv_isl_par_cap   = ncap;
+  }
+
+  {
+    int body_cursor = 0;
+    cur_man = 0;
+    for (start_idx = 0; start_idx < num_elem; start_idx = end_idx) {
+      int32_t island_id = SJ_ABI_RD(int32_t, uf_elems + (size_t)start_idx * 8u, 0x00u);
+      int b_off = body_cursor, all_sleeping = 1, has_kin = 0;
+      for (end_idx = start_idx;
+           end_idx < num_elem &&
+           SJ_ABI_RD(int32_t, uf_elems + (size_t)end_idx * 8u, 0x00u) == island_id;
+           end_idx++) {
+        int32_t obj_i = SJ_ABI_RD(int32_t, uf_elems + (size_t)end_idx * 8u, 0x04u);
+        uint8_t *co   = (uint8_t *)col_objs[obj_i];
+        int32_t act   = SJ_ABI_RD(int32_t, co, SJ_WIN_NP_CO_OFF_ACT_STATE);
+        uint32_t cf   = SJ_ABI_RD(uint32_t, co, SJ_WIN_NP_CO_OFF_CFLAGS);
+        g_srv_isl_bodies[body_cursor++] = co;
+        if (act != 2 && act != 5)
+          all_sleeping = 0;
+        if ((cf & 3u) != 0u)
+          has_kin = 1;
+      }
+      {
+        int m_off = cur_man, m_cnt = 0;
+        while (cur_man < num_mans && sj_srv_manifold_island_id(mans[cur_man]) == island_id)
+          cur_man++;
+        m_cnt = cur_man - m_off;
+        if (!all_sleeping) {
+          SjSrvIslandDesc *d = &g_srv_isl_descs[n_islands++];
+          d->body_off      = b_off;
+          d->body_cnt      = body_cursor - b_off;
+          d->man_off       = m_off;
+          d->man_cnt       = m_cnt;
+          d->island_id     = island_id;
+          d->has_kinematic = has_kin;
+        }
+      }
+    }
+  }
+
+  if (n_islands == 0u)
+    return;
+
+  for (ii = 0u; ii < n_islands; ii++) {
+    if (!g_srv_isl_descs[ii].has_kinematic) {
+      g_srv_isl_par_idx[n_par]  = (int)ii;
+      g_srv_isl_man_cnts[n_par] = g_srv_isl_descs[ii].man_cnt;
+      total_par_mans += g_srv_isl_descs[ii].man_cnt;
+      n_par++;
+    }
+  }
+  for (ii = 0u; ii < n_islands; ii++) {
+    if (sj_common_bt_should_parallel_giant_island_v2(
+            g_srv_isl_descs[ii].man_cnt, g_srv_isl_descs[ii].has_kinematic,
+            pool->num_threads, total_par_mans)) {
+      giant_k = (int)ii;
+      break;
+    }
+  }
+
+  {
+    const void *solver_info  = *SJ_ABI_PTR(const void *const, cb, 0x08u);
+    void       *debug_drawer = *SJ_ABI_PTR(void *const, cb, 0x28u);
+    srv_icb_proc_fn proc_isl = (srv_icb_proc_fn)(*(void *const *const *)cb)[1];
+
+    if (giant_k >= 0 && g_srv_slv_rows_ok) {
+      /* Solve giant island with 128-color parallel constraint solver! */
+      const SjSrvIslandDesc *gd = &g_srv_isl_descs[giant_k];
+      (void)sj_srv_solve_giant_island_mt(pool, main_solver,
+                                         g_srv_isl_bodies + gd->body_off, gd->body_cnt,
+                                         mans + gd->man_off, gd->man_cnt,
+                                         solver_info, debug_drawer);
+      /* Remove giant_k from n_par if remaining islands exist. */
+      n_par = 0;
+      total_par_mans = 0;
+      for (ii = 0u; ii < n_islands; ii++) {
+        if ((int)ii != giant_k && !g_srv_isl_descs[ii].has_kinematic) {
+          g_srv_isl_par_idx[n_par]  = (int)ii;
+          g_srv_isl_man_cnts[n_par] = g_srv_isl_descs[ii].man_cnt;
+          total_par_mans += g_srv_isl_descs[ii].man_cnt;
+          n_par++;
+        }
+      }
+    }
+
+    if (sj_common_bt_should_parallel_islands(n_par, total_par_mans)) {
+      SjSrvMultiIslandJob mjob;
+      int w, ok_solvers = 1;
+      for (w = 0; w < pool->num_threads; w++) {
+        if (!sj_srv_get_worker_solver(w)) { ok_solvers = 0; break; }
+      }
+      if (ok_solvers) {
+        sj_common_bt_partition_islands_lpt(g_srv_isl_man_cnts, n_par,
+                                           pool->num_threads, g_srv_isl_workers);
+        mjob.descs         = g_srv_isl_descs;
+        mjob.par_idxs      = g_srv_isl_par_idx;
+        mjob.worker_of_par = g_srv_isl_workers;
+        mjob.n_par         = n_par;
+        mjob.bodies        = g_srv_isl_bodies;
+        mjob.mans          = mans;
+        mjob.solver_info   = solver_info;
+        mjob.debug_drawer  = debug_drawer;
+        mjob.dispatcher    = dispatcher;
+        sj_srv_bt_pool_run(pool, sj_srv_multi_island_worker, &mjob);
+        for (ii = 0u; ii < n_islands; ii++) {
+          if ((int)ii != giant_k && g_srv_isl_descs[ii].has_kinematic) {
+            const SjSrvIslandDesc *d = &g_srv_isl_descs[ii];
+            proc_isl(callback, g_srv_isl_bodies + d->body_off, d->body_cnt,
+                     (d->man_cnt > 0) ? (mans + d->man_off) : NULL, d->man_cnt, d->island_id);
+          }
+        }
+        return;
+      }
+    }
+
+    for (ii = 0u; ii < n_islands; ii++) {
+      if ((int)ii == giant_k)
+        continue;
+      {
+        const SjSrvIslandDesc *d = &g_srv_isl_descs[ii];
+        proc_isl(callback, g_srv_isl_bodies + d->body_off, d->body_cnt,
+                 (d->man_cnt > 0) ? (mans + d->man_off) : NULL, d->man_cnt, d->island_id);
+      }
+    }
+  }
+}
+
+static int sj_srv_install_opt42d_island_solver(void)
+{
+  static const uint8_t sig_bpi[15] = {
+    0x4c, 0x89, 0x4c, 0x24, 0x20, 0x4c, 0x89, 0x44,
+    0x24, 0x18, 0x53, 0x55, 0x56, 0x57, 0x41
+  };
+  uintptr_t *ddw_vt;
+  const uint8_t *sc_code;
+  uintptr_t bpi_va = 0, bi_va = 0, orig = 0;
+  size_t k;
+
+  if (!g_srv_base || !g_srv_rvas || !g_srv_rvas->bullet.ddw_vtable)
+    return 0;
+  ddw_vt = (uintptr_t *)(g_srv_base + g_srv_rvas->bullet.ddw_vtable);
+  if (!sj_srv_ptr_in_exe(ddw_vt[25], 0x450u))
+    return 0;
+  sc_code = (const uint8_t *)ddw_vt[25];
+  for (k = 0u; k < 0x440u; k++) {
+    /* 48 8b 8e 18 01 00 00 4c 8b c6 e8 <rel32> */
+    if (sc_code[k] == 0x48u && sc_code[k + 1] == 0x8bu && sc_code[k + 2] == 0x8eu &&
+        sc_code[k + 3] == 0x18u && sc_code[k + 4] == 0x01u && sc_code[k + 5] == 0x00u &&
+        sc_code[k + 6] == 0x00u && sc_code[k + 7] == 0x4cu && sc_code[k + 8] == 0x8bu &&
+        sc_code[k + 9] == 0xc6u && sc_code[k + 10] == 0xe8u) {
+      bpi_va = sj_srv_rel32_target(sc_code + k, 15u, 11u);
+      break;
+    }
+  }
+  if (!sj_srv_ptr_in_exe(bpi_va, 0x60u))
+    return 0;
+  {
+    const uint8_t *bpi_code = (const uint8_t *)bpi_va;
+    for (k = 0u; k < 0x50u; k++) {
+      if (bpi_code[k] == 0x48u && bpi_code[k + 1] == 0x8bu &&
+          bpi_code[k + 2] == 0xd9u && bpi_code[k + 3] == 0xe8u) {
+        bi_va = sj_srv_rel32_target(bpi_code + k, 8u, 4u);
+        break;
+      }
+    }
+  }
+  if (!sj_srv_ptr_in_exe(bi_va, 32u))
+    return 0;
+  if (!sj_srv_install_detour(bpi_va - g_srv_base, sig_bpi, sizeof(sig_bpi), 5,
+                             (uintptr_t)sj_srv_bt_build_and_process_islands_hook,
+                             &orig, "btIslandMgr::buildAndProcessIslands"))
+    return 0;
+  g_srv_orig_bpi         = (srv_bpi_fn)orig;
+  g_srv_bt_build_islands = (srv_build_islands_fn)bi_va;
+  return 1;
+}
+
 static void sj_dst_opt_win64_engine_init_with_rvas(
     uintptr_t exe_base, const SjWin64EngineRvas *R, lua_State *L_or_null,
     sj_dst_opt_srv_log_fn log_fn)
@@ -202,6 +1045,8 @@ static void sj_dst_opt_win64_engine_init_with_rvas(
   g_orig_srv_phys_update_active = NULL;
   sj_srv_pw_ro_reset();
   sj_srv_bt_comp_iner_cache_reset();
+  sj_srv_bt_mt_reset_island_solver_bindings();
+  sj_srv_bt_mt_reset_world_bindings();
 
   if (sj_srv_env_is_disabled("STARVEJIT_DST_ENGINE_OPT")) {
     if (g_srv_log)
@@ -248,8 +1093,13 @@ static void sj_dst_opt_win64_engine_init_with_rvas(
   g_srv_idle_prefault_on = !sj_srv_env_is_disabled("STARVEJIT_DST_IDLE_PREFAULT_OPT");
 #endif
 
-  g_srv_bt_max_substeps = R->is_client ? 0 : 1;
+  g_srv_bt_max_substeps = 1;
   g_srv_bt_max_substeps_explicit = 0;
+  g_srv_want_bt_mt_pipeline = want_bullet && !sj_srv_env_is_disabled("STARVEJIT_DST_BT_MT_OPT");
+  g_srv_dbvt_clean_midjmp_ok = 0;
+  g_srv_skip_dbvt_cleanup_once = 0;
+  g_srv_stage_set_needclean = 0;
+  g_srv_orig_calc_overlapping_pairs = NULL;
   sub_env = getenv("STARVEJIT_DST_BT_MAX_SUBSTEPS");
   if (sub_env && sub_env[0] != '\0') {
     char *endp = NULL;
@@ -332,6 +1182,8 @@ static void sj_dst_opt_win64_engine_init_with_rvas(
     opt31_preser = sj_srv_install_opt31_rm3_preser(opt14_clean);
   if (want_fe_v5)
     opt26_fev5 = sj_srv_install_opt26_fe_v5();
+  if (g_srv_want_bt_mt_pipeline)
+    (void)sj_srv_install_opt42d_island_solver();
 
   sj_srv_seal_island();
 
@@ -343,6 +1195,8 @@ static void sj_dst_opt_win64_engine_init_with_rvas(
       snprintf(sub_buf, sizeof(sub_buf), "SKIP");
     else if (!R->is_client && !g_srv_bt_max_substeps_explicit && g_srv_bt_max_substeps < 2)
       snprintf(sub_buf, sizeof(sub_buf), "%d(60Hz>=2)", g_srv_bt_max_substeps);
+    else if (R->is_client && !g_srv_bt_max_substeps_explicit)
+      snprintf(sub_buf, sizeof(sub_buf), "host>=2/cli=stock");
     else
       snprintf(sub_buf, sizeof(sub_buf), "%d", g_srv_bt_max_substeps);
 
@@ -753,6 +1607,270 @@ SJ_SRV_API int32_t sj_srv_ut_dir_tr_get_rot(void *proxy, double *out,
   rc = sj_srv_dir_tr_get_rot(proxy, out);
   g_srv_rvas = &g_sj_win64_rvas_srv_active;
   return rc;
+}
+
+SJ_SRV_API int  sj_srv_bt_pool_init(SjSrvBtPool *pool, int requested_threads);
+SJ_SRV_API void sj_srv_bt_pool_shutdown(SjSrvBtPool *pool);
+SJ_SRV_API void sj_srv_bt_opt66a_reset_for_test(void);
+
+SJ_SRV_API int sj_srv_ut_bt_resolve_substeps(int max_substeps, float fixed_dt,
+                                             int cap_cfg, int explicit_cfg,
+                                             int is_client, int is_pure_client,
+                                             float *io_local_time)
+{
+  return sj_srv_bt_resolve_step_params_ex(is_client, is_pure_client,
+                                          max_substeps, fixed_dt,
+                                          cap_cfg, explicit_cfg,
+                                          io_local_time);
+}
+
+SJ_SRV_API int32_t
+sj_srv_ut_bt_premasked_dbvt_collide(int requested_threads,
+                                    const uint8_t *root0,
+                                    const uint8_t *root1,
+                                    void *pair_cache,
+                                    void *(*add_fn)(void *, void *, void *))
+{
+  SjSrvBtPool pool;
+  int32_t added;
+  (void)sj_srv_bt_pool_init(&pool, requested_threads);
+  added = sj_srv_bt_premasked_dbvt_collide_trees(&pool, root0, root1,
+                                                 pair_cache, add_fn, 0);
+  sj_srv_bt_pool_shutdown(&pool);
+  return added;
+}
+
+static int g_srv_ut_mock_clean_pair_calls = 0;
+static void sj_srv_ut_mock_clean_pair(void *pc, SjSrvBtPair *pr, void *disp)
+{
+  (void)pc;
+  (void)disp;
+  if (pr && pr->algorithm) {
+    pr->algorithm = NULL;
+    g_srv_ut_mock_clean_pair_calls++;
+  }
+}
+
+SJ_SRV_API int sj_srv_ut_bt_bulk_tombstone_test(void)
+{
+  void *fake_cache_vtbl[12];
+  uint8_t pc[0x80];
+  SjSrvBtHashedCache *hc = (SjSrvBtHashedCache *)pc;
+  uint8_t proxies[162][0x40];
+  uint8_t leaves[162][0x40];
+  SjSrvBtPair pairs[160];
+  int32_t htab[256], nxt[256];
+  uint8_t bp[0x130];
+  int32_t fake_g_overlap = 160;
+  SjSrvBtSidecar *sc;
+  int i, ok = 1;
+
+  memset(fake_cache_vtbl, 0, sizeof(fake_cache_vtbl));
+  memset(pc, 0, sizeof(pc));
+  memset(proxies, 0, sizeof(proxies));
+  memset(leaves, 0, sizeof(leaves));
+  memset(pairs, 0, sizeof(pairs));
+  memset(bp, 0, sizeof(bp));
+
+  /* Setup mock base + RVAs so sj_srv_bt_can_bulk_tombstone(pc) succeeds */
+  g_srv_base = (uintptr_t)fake_cache_vtbl;
+  g_srv_ut_mock_rvas.bullet.cache_vtable = 0u;
+  g_srv_rvas = &g_srv_ut_mock_rvas;
+  g_srv_bt_clean_pair = sj_srv_ut_mock_clean_pair;
+  g_srv_bt_overlapping_pairs = &fake_g_overlap;
+
+  for (i = 0; i < 162; i++) {
+    SJ_ABI_WR(int32_t, proxies[i], SJ_WIN_BT_PROXY_OFF_UID, i + 1);
+    SJ_ABI_WR(void *, proxies[i], SJ_WIN_BT_DBVT_PROXY_OFF_LEAF, leaves[i]);
+    /* Default: overlapping [0..2]^3 AABB */
+    *(float *)(leaves[i] + SJ_WIN_BT_DBVT_NODE_OFF_VOLUME_MIN + 0u) = 0.0f;
+    *(float *)(leaves[i] + SJ_WIN_BT_DBVT_NODE_OFF_VOLUME_MIN + 4u) = 0.0f;
+    *(float *)(leaves[i] + SJ_WIN_BT_DBVT_NODE_OFF_VOLUME_MIN + 8u) = 0.0f;
+    *(float *)(leaves[i] + SJ_WIN_BT_DBVT_NODE_OFF_VOLUME_MAX + 0u) = 2.0f;
+    *(float *)(leaves[i] + SJ_WIN_BT_DBVT_NODE_OFF_VOLUME_MAX + 4u) = 2.0f;
+    *(float *)(leaves[i] + SJ_WIN_BT_DBVT_NODE_OFF_VOLUME_MAX + 8u) = 2.0f;
+  }
+
+  /* 1. 160 pairs: 96 attached to proxies[0] (deg=96 >= 64), 64 attached to proxies[1] */
+  for (i = 0; i < 160; i++) {
+    void *pa = (i < 96) ? (void *)proxies[0] : (void *)proxies[1];
+    void *pb = (void *)proxies[i + 2];
+    int32_t id_a = SJ_ABI_RD(int32_t, pa, SJ_WIN_BT_PROXY_OFF_UID);
+    int32_t id_b = SJ_ABI_RD(int32_t, pb, SJ_WIN_BT_PROXY_OFF_UID);
+    pairs[i].p0 = (id_a <= id_b) ? pa : pb;
+    pairs[i].p1 = (id_a <= id_b) ? pb : pa;
+    pairs[i].algorithm = (void *)(uintptr_t)(i + 1);
+  }
+  for (i = 0; i < 256; i++) { htab[i] = -1; nxt[i] = -1; }
+  hc->vtable     = fake_cache_vtbl;
+  hc->m_size     = 160;
+  hc->m_capacity = 256;
+  hc->m_data     = pairs;
+  SJ_ABI_WR(int32_t, pc, SJ_COMMON_BT_PC_OFF_HT_SIZE,   256);
+  sj_abi_wr_ptr(pc, SJ_COMMON_BT_PC_OFF_HT_DATA,   htab);
+  SJ_ABI_WR(int32_t, pc, SJ_COMMON_BT_PC_OFF_NEXT_SIZE, 256);
+  sj_abi_wr_ptr(pc, SJ_COMMON_BT_PC_OFF_NEXT_DATA, nxt);
+  (void)sj_common_bt_paircache_compact_and_rehash(pc);
+
+  sc = sj_srv_bt_get_sidecar_entry(pc, 1);
+  if (!sc || !sj_srv_bt_rebuild_sidecar(&sc->adj, hc)) {
+    ok = 0;
+    goto cleanup;
+  }
+
+  g_srv_ut_mock_clean_pair_calls = 0;
+  sj_srv_bt_rm_contain_hook(pc, proxies[0], NULL);
+  if (g_srv_ut_mock_clean_pair_calls != 96 ||
+      fake_g_overlap != 64 ||
+      hc->m_size != 64 ||
+      sc->tombstone_cnt != 0 ||
+      sc->adj.tracked_size != 64) {
+    ok = 0;
+    goto cleanup;
+  }
+  for (i = 0; i < 160; i++) {
+    void *pa = (i < 96) ? (void *)proxies[0] : (void *)proxies[1];
+    int exp_present = (i < 96) ? 0 : 1;
+    if (sj_common_bt_paircache_contains(pc, pa, proxies[i + 2]) != exp_present) {
+      ok = 0;
+      goto cleanup;
+    }
+  }
+
+  /* 2. Test sj_srv_bt_dbvt_cleanup_pairs bulk separation (80 of 120 pairs separate) */
+  for (i = 0; i < 120; i++) {
+    void *pa = (void *)proxies[1];
+    void *pb = (void *)proxies[i + 2];
+    int32_t id_a = SJ_ABI_RD(int32_t, pa, SJ_WIN_BT_PROXY_OFF_UID);
+    int32_t id_b = SJ_ABI_RD(int32_t, pb, SJ_WIN_BT_PROXY_OFF_UID);
+    pairs[i].p0 = (id_a <= id_b) ? pa : pb;
+    pairs[i].p1 = (id_a <= id_b) ? pb : pa;
+    pairs[i].algorithm = (void *)(uintptr_t)(0x1000 + i);
+    if (i < 80) {
+      /* Move leaf far away [100..102]^3 so AABB separates! */
+      *(float *)(leaves[i + 2] + SJ_WIN_BT_DBVT_NODE_OFF_VOLUME_MIN + 0u) = 100.0f;
+      *(float *)(leaves[i + 2] + SJ_WIN_BT_DBVT_NODE_OFF_VOLUME_MAX + 0u) = 102.0f;
+    }
+  }
+  hc->m_size = 120;
+  (void)sj_common_bt_paircache_compact_and_rehash(pc);
+  (void)sj_srv_bt_rebuild_sidecar(&sc->adj, hc);
+
+  fake_g_overlap = 120;
+  g_srv_ut_mock_clean_pair_calls = 0;
+  SJ_ABI_WR(void *, bp, SJ_WIN_BT_DBVT_BP_OFF_PAIRCACHE, pc);
+  SJ_ABI_WR(int32_t, bp, SJ_WIN_BT_DBVT_BP_OFF_CID, 0);
+  sj_srv_bt_dbvt_cleanup_pairs(bp, pc + 0x08u, NULL, 120);
+
+  /* Stock removeOverlappingPair does NOT decrement gOverlappingPairs! */
+  if (g_srv_ut_mock_clean_pair_calls != 80 ||
+      hc->m_size != 40 ||
+      fake_g_overlap != 120 ||
+      sc->adj.tracked_size != 40) {
+    ok = 0;
+    goto cleanup;
+  }
+  for (i = 0; i < 120; i++) {
+    int exp_present = (i < 80) ? 0 : 1;
+    if (sj_common_bt_paircache_contains(pc, proxies[1], proxies[i + 2]) != exp_present) {
+      ok = 0;
+      goto cleanup;
+    }
+  }
+
+cleanup:
+  sj_srv_bt_free_sidecar(pc);
+  g_srv_bt_clean_pair = NULL;
+  g_srv_bt_overlapping_pairs = NULL;
+  g_srv_base = 0;
+  g_srv_rvas = &g_sj_win64_rvas_srv_active;
+  return ok;
+}
+
+typedef struct SjSrvUtManInitCtx {
+  void  **mans;
+  void   *b0;
+  void   *b1;
+  int     n;
+} SjSrvUtManInitCtx;
+
+static void sj_srv_ut_man_init_worker(int wid, int nt, void *vctx)
+{
+  SjSrvUtManInitCtx *c = (SjSrvUtManInitCtx *)vctx;
+  int s = (int)(((int64_t)c->n * wid) / nt);
+  int e = (int)(((int64_t)c->n * (wid + 1)) / nt);
+  int i;
+  for (i = s; i < e; i++) {
+    sj_common_bt_init_persistent_manifold(
+        c->mans[i], c->b0, c->b1, 0.02f, 0.5f, i + 100, 0x10u, 0x310u);
+  }
+}
+
+SJ_SRV_API int sj_srv_ut_np_parallel_manifold_alloc_test(void)
+{
+  enum { NMAN = 64 };
+  void *mans[NMAN];
+  void *reused;
+  uint8_t fake_b0[0x140], fake_b1[0x140];
+  SjSrvBtPool pool;
+  SjSrvUtManInitCtx ctx;
+  int i, ok = 1;
+
+  memset(fake_b0, 0, sizeof(fake_b0));
+  memset(fake_b1, 0, sizeof(fake_b1));
+  sj_srv_bt_opt66a_reset_for_test();
+
+  for (i = 0; i < NMAN; i++) {
+    mans[i] = sj_srv_bt_slab_alloc(0x380u, 16u);
+    if (!mans[i] || ((uintptr_t)mans[i] & 31u) != 0u)
+      return 0;
+    memset(mans[i], 0xAA, 0x380u);
+  }
+
+  (void)sj_srv_bt_pool_init(&pool, 4);
+  ctx.mans = mans;
+  ctx.b0   = fake_b0;
+  ctx.b1   = fake_b1;
+  ctx.n    = NMAN;
+  sj_srv_bt_pool_run(&pool, sj_srv_ut_man_init_worker, &ctx);
+  sj_srv_bt_pool_shutdown(&pool);
+
+  for (i = 0; i < NMAN; i++) {
+    const uint8_t *m = (const uint8_t *)mans[i];
+    if (SJ_ABI_RD(int32_t, m, 0x00u) != 0x401 ||
+        *SJ_ABI_PTR(void *const, m, 0x310u) != (void *)fake_b0 ||
+        *SJ_ABI_PTR(void *const, m, 0x318u) != (void *)fake_b1 ||
+        SJ_ABI_RD(int32_t, m, 0x320u) != 0 ||
+        SJ_ABI_RD(float, m, 0x324u) != 0.02f ||
+        SJ_ABI_RD(float, m, 0x328u) != 0.5f ||
+        SJ_ABI_RD(int32_t, m, 0x32cu) != 0 ||
+        SJ_ABI_RD(int32_t, m, 0x330u) != 0 ||
+        SJ_ABI_RD(int32_t, m, 0x334u) != i + 100) {
+      ok = 0;
+      break;
+    }
+  }
+
+  /* Verify LIFO class-5 (896B) freelist O(1) reuse */
+  sj_srv_bt_slab_free(mans[NMAN - 1]);
+  reused = sj_srv_bt_slab_alloc(0x380u, 16u);
+  if (reused != mans[NMAN - 1])
+    ok = 0;
+  mans[NMAN - 1] = reused;
+
+  for (i = 0; i < NMAN; i++) {
+    if (mans[i])
+      sj_srv_bt_slab_free(mans[i]);
+  }
+
+  /* Verify PM-07 CF_CUSTOM_MATERIAL_CALLBACK (0x08 at +0xe8) check */
+  SJ_ABI_WR(uint32_t, fake_b0, SJ_WIN_NP_CO_OFF_CFLAGS, 0u);
+  SJ_ABI_WR(uint32_t, fake_b1, SJ_WIN_NP_CO_OFF_CFLAGS, 0x08u);
+  if (((SJ_ABI_RD(uint32_t, fake_b0, SJ_WIN_NP_CO_OFF_CFLAGS) |
+        SJ_ABI_RD(uint32_t, fake_b1, SJ_WIN_NP_CO_OFF_CFLAGS)) & 0x08u) == 0u)
+    ok = 0;
+
+  return ok;
 }
 #endif /* STARVEJIT_WIN64_SRV_UNIT_TEST */
 

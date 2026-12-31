@@ -25,6 +25,7 @@ extern int sj_dir_ent_retire_is_nonreentrant_v2(const void *netcomp,
                                                 const void *fl_beg,
                                                 const void *fl_end,
                                                 int has_phys_waker);
+extern int sj_opt_ut_bt_track3_chop_tests(void);
 extern int sj_dir_setpos_is_leaf_safe_v2(int ent_registered, int em_sleep_on,
                                          int has_parent, int has_platform_children,
                                          float dx, float dy, float dz,
@@ -2941,6 +2942,8 @@ static void test_round6_dst_audit_linux(void)
   lua_close(L);
   g_r6_L = NULL;
   CHECK(actx.used == 0u, "R6: bounded <=16 MiB lua_Alloc freed 100% of VM bytes on lua_close");
+  CHECK(sj_opt_ut_bt_track3_chop_tests() == 1,
+        "Track3: 6-class 896B manifold slab + single-pass bulk pair compaction + 816B manifold init");
 }
 
 int main(void)
