@@ -1121,7 +1121,7 @@ static void sj_dst_opt_win64_install_with_rvas(uintptr_t exe_base,
     if (!opt9_fps)
       snprintf(fps_buf, sizeof(fps_buf), "SKIP");
     else if (fmode == SJ_FPS_MODE_AUTO)
-      snprintf(fps_buf, sizeof(fps_buf), "AUTO(%dHz)", g_fps_monitor_hz);
+      snprintf(fps_buf, sizeof(fps_buf), "AUTO(%dHz)", (int)sj_load_control(&g_fps_monitor_hz));
     else if (fmode == SJ_FPS_MODE_UNCAPPED)
       snprintf(fps_buf, sizeof(fps_buf), "UNCAPPED");
     else

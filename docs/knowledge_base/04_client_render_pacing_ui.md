@@ -536,3 +536,27 @@ Every regression test path cited in Field 5 below has been verified to exist on 
      - Checks both semantic version ordering (`installed_semver < expected_semver`, never prompting downgrades when `installed_semver > expected_semver`) **and** live C-bridge capability (`type(sj.set_target_fps) == "function"` / `type(sj.set_anim_tween) == "function"`), automatically displaying an actionable `"Update"` prompt when high-refresh/tween mod settings are enabled against an older `dbghelp.dll`, and directing uninstall instructions strictly to `uninstall_windows.bat` / `uninstall_proton.sh` (never blanket directory deletion).
 5. **Verified Existing Regression Test File Path(s):**
    - `tests/dst/test_workshop_status.lua`
+
+---
+
+### CLI-22: Unlocked-FPS 1%-Low Frame-Spike Eliminations — Adaptive Client JIT Budget, Async Auto-Hz `EnumDisplaySettingsW` Worker, `cSimulation::Update` Catch-Up Pacer, Telemetry `500 ms` Rate-Limit, & Co-Located FMOD One-Shot Coalescer
+1. **ID / User or Mod Report:**
+   - Community unlocked-FPS (`120 / 144 / 240 FPS` & `Auto` Hz) 1%-low frame-spike reports on Build `770015`.
+2. **Exact Symptom:**
+   - Periodic `15–95 ms` 1%-low frame drops every `1.5 s` on high-refresh clients, `50–133 ms` multi-tick cascade hitches after any momentary stall, cold UI/prefab JIT compilation spikes, `MapViewOfFile` page-dirtying spikes during mod `lua_gc(LUA_GCCOUNT)`, and `20–45 ms` audio stalls when 100+ co-located entities emitted identical one-shot FMOD sounds in one frame.
+3. **Root Cause (Client Mechanism):**
+   - **(a)** `J->sj_frame_budget_ns` defaulted to `0` (unlimited per-frame trace compilation budget) during active client gameplay.
+   - **(b)** `sj_fps_poll_window_state` synchronously invoked `GetMonitorInfoW` + `EnumDisplaySettingsW` on the simulation thread every `1.5 s` even in fixed FPS modes (`60/120/144/240/0`), acquiring the Win32 kernel display driver lock.
+   - **(c)** After any single `>33 ms` stall, Klei's `cSimulation::Update` ran up to `4` back-to-back `30 Hz` simulation ticks in the very next render frame (`dt` clamped to `4/30 s`), multiplying a 1-frame hiccup into a 4× cascade stall.
+   - **(d)** `hook_lua_gc` ran `sj_telemetry_on_gc_tick` on every `LUA_GCCOUNT` query and dirtied the file-backed `4 KB` telemetry page without `FILE_ATTRIBUTE_TEMPORARY` or wall-clock rate limiting.
+   - **(e)** Simultaneous unnamed one-shot sounds (e.g., 125 stacked `tree_rock` chop/collapse sounds at the same tile) synchronously created 125 redundant FMOD voices on the main thread.
+4. **Invariant / Fix (exact files):**
+   - `dst/opt/win64_client/sj_fps_tween_kernels.h`, `dst/opt/win64_client/sj_fps_tween_win64.h`, `dst/inject/sj_dst_inject_win64.c`, `dst/telemetry/sj_telemetry_vm.h`, `dst/telemetry/sj_reporter_win64.h`:
+     - **Adaptive Client JIT Frame Budget & Gameplay Soft-Collect**: Sets `J->sj_frame_budget_ns` to `0` (unlimited) during loading/worldgen (`done_loading_map == 0`) and adapts to `750 µs` (`>= 180 FPS`), `1200 µs` (`100–179 FPS`), or `2000 µs` (`< 100 FPS`) in active gameplay alongside `starvejit_gc_set_soft_collect(L, in_gameplay)`.
+     - **Fixed-Mode Skip + Off-Thread Async `Auto`-Hz Worker**: Fixed/uncapped FPS modes skip `MonitorFromWindow`/`GetMonitorInfoW`/`EnumDisplaySettingsW` completely (`0` calls); `SJ_FPS_MODE_AUTO` (`-1`) delegates all post-bootstrap `GetMonitorInfoW` + `EnumDisplaySettingsW` queries to a sleeping `THREAD_PRIORITY_BELOW_NORMAL` Win32 worker thread (`INFINITE` sleep outside `AUTO` or when minimized; woken immediately on monitor/popup/surface changes and polling every `2.0 s` off-thread to catch live AC/battery in-place Hz transitions with `0.00 ms` main-thread stall).
+     - **`cSimulation::Update` 1-Tick/Frame Catch-Up Pacer**: Detours `cSimulation::Update` during active unpaused gameplay (`eff_fps > 45`), holding back excess `dt` + `[sim + 0x238]`/`[sim + 0x23c]` accumulator debt in `carry_dt` so each rendered frame executes at most `1` `30 Hz` simulation tick while conserving exact simulation time (`<= 0.5 s` cap).
+     - **Telemetry `500 ms` Rate-Limit & `FILE_ATTRIBUTE_TEMPORARY`**: Restricts `hook_lua_gc` telemetry ticks to `LUA_GCSTEP`/`LUA_GCCOLLECT`, rate-limits `sj_telemetry_sync_vm` to once per `500 ms` (panics bypass with `force = 1`), and opens the Win64 `4 KB` telemetry backing file with `FILE_ATTRIBUTE_TEMPORARY`.
+     - **Unnamed One-Shot FMOD Coalescer (`K = 4`/cell/frame)**: Detours `cSoundEmitterComponent::PlaySoundLocal1` and `PlaySoundLocal2` (after server network sound replication), capping identical unnamed one-shot sound paths within the same `1 m × 1 m` `(qx, qz)` cell and frame epoch to `K = 4` voices while **never** coalescing named sounds (`KillSound`/`PlayingSound`/`SetParameter` 100% preserved).
+5. **Verified Existing Regression Test File Path(s):**
+   - `tests/c_api/dst_win64/test_dst_opt_win64_client.c`
+   - `tests/c_api/dst_win64/test_dst_opt_win64_r12.c`

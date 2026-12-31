@@ -482,3 +482,39 @@ Every regression test path cited in field **5** below has been verified to exist
    - `tests/c_api/dst_win64/server/06_wave2_opts_33_75.inc`
    - `tests/dst/test_verify_bin_cfg.py`
    - `tests/dst/win64_engine_matrix.py`
+
+---
+
+### PM-23: RM3 `ShardClient+0x41` False Multi-Player Auto-Pause, BitStream Clean-Skip Cookie, & Win64 `Transform->mFollower` Parity
+1. **ID / Reporter or Mod Context**: Steam Workshop Bug Report (`xiaoweigod`, Build `770015`: dedicated/hosted multiplayer server showed `#TheNet:GetClientTable() == 1` with 2 connected players and falsely entered *"Server Auto-Paused"* whenever the host pressed `Esc`).
+2. **Exact Symptom**: On multi-shard (Master + Caves) servers once a second player joined, connected `ShardClient` replicas stopped replicating their active player/connection state across shards or clients, leaving `TheNet:GetClientTable()` missing players and allowing single-player auto-pause to freeze the live multiplayer server when one player opened the pause menu.
+3. **Root Cause (Game/Engine Mechanism)**:
+   - **(a) `ShardClient::Serialize` (`+0x41` dirty byte, zero NetVars)**: `ShardClient` is not an `Entity` (`ent == NULL`); its replica carries its own dirty flag at `[replica + 0x41]` with no `NetworkComponent` NetVars. Our RM3 clean-skip pre-check treated `ent == NULL` replicas with no dirty NetVars as `comp_is_clean = 1`, skipping `ShardClient::Serialize` indefinitely after initial spawn.
+   - **(b) Stock `SendSerializeIfChanged` `dec == 1` with 0 Bits Written**: When `Replica::Serialize` returned `RM3SR_BROADCAST_IDENTICALLY (1)` while writing `0` payload bits, `bs->numberOfBitsUsed == 0` collided with our skipped-clean sentinel (`bits_used == 0`), causing `SendSerializeIfChanged` to skip comparing against `lastSentData` even when clearing a previously non-empty payload back to empty.
+   - **(c) Win64 `Transform->mFollower` Offset**: On Win64, `[Transform + 0x30]` points to the owned `cTransformFollower` helper object (`!= NULL` whenever allocated), while the actual followed target entity pointer lives at `[mFollower + 0x50]`.
+4. **Invariant / Fix (exact files)**:
+   - `dst/opt/common/sj_opt_caches_rm3.h`, `dst/opt/linux/17a_wake_pacing.inc`, `dst/opt/linux/04_unit_kernels_r19_r21_r29.inc`, `dst/opt/win64_engine/09_rm3_and_netvars.inc`:
+     - Audited all 11 RM3 replica vtables across all 5 builds (`765779..770015`): `ShardClient` (`ent == NULL`) now explicitly forces `comp_is_clean = 0` (`ShardClient+0x41` is always evaluated by stock `ShardClient::Serialize`).
+     - Stamped `SJ_RM3_BS_CLEAN_SKIP_COOKIE` (`0x534a434cu`) into `bs->readOffset` **only** when `Serialize` is genuinely skipped via `dec == 2` (`RM3SR_DO_NOT_SERIALIZE`), distinguishing clean skips from legitimate `dec == 1` 0-bit serializations.
+     - Fixed Win64 `Transform` clean check to dereference `mFollower (+0x30) -> mTarget (+0x50)` before declaring a follower inactive.
+5. **Verified Existing Regression Test File Path(s)**:
+   - `tests/c_api/dst_linux/test_dst_opt_linux_r20.c`
+   - `tests/c_api/dst_linux/test_dst_opt_linux_r28.c`
+   - `tests/c_api/dst_win64/server/02_rm3_bullet_and_spatial.inc`
+
+---
+
+### PM-24: Co-Located Loot-Burst / Chop-Fell-Mine Spikes (`O(P)` Bulk Pair Tombstones, Parallel Phase 3B `896 B` Manifold Slab, & Win64/DSA Parallel Bullet Parity)
+1. **ID / Reporter or Mod Context**: Bilibili Community Report (`咕噜咕噜O_p`, Build `770015`: chopping/felling/mining 120+ stacked `"巨石枝"` = `tree_rock` boulders with *Don't Starve Alone* / self-hosted / dedicated server still caused a noticeable hitch on simultaneous impact).
+2. **Exact Symptom**: Felling or mining 125 co-located `tree_rock` boulders (`~750` spawned loot spheres, `95,257` `ITEMS`-vs-`OBSTACLES` pairs / `191,616` manifolds across 2 substeps) caused:
+   - `28.7 ms` in `ProcessDeletedEntities` (`~cPhysicsComponent` × 125 removing `29,500` pairs one-by-one) and `9.8 ms` in `btDbvtBroadphase::collide` separated-pair cleanup (`52,164` pairs).
+   - `27.38 ms` in single-threaded Narrowphase Phase 3 (`43,000+` OS `posix_memalign`/`_aligned_malloc` calls after overflowing Bullet's 4,096-slot `btPoolAllocator`, plus serial `816 B`/`896 B` `btPersistentManifold` initialization on thread 0).
+   - `201.6 ms` peak / `55–79 ms/tick` resting on Win64 & *Don't Starve Alone* (`DSA`), where Win64 lacked pre-masked parallel `btDbvt` broadphase (`Opt 55A`), live detours for parallel narrowphase/solver (`Opt 21A/B + 42C/D + 55D`), and `stepSimulation` substep clamping on `dontstarve_steam_x64.exe` (`maxSubSteps = 10` spiral).
+3. **Invariant / Fix (exact files)**:
+   - `dst/opt/common/sj_opt_bullet_pipeline.h`, `dst/opt/common/sj_opt_bullet_empu.h`, `dst/opt/linux/05_entity_postupdate_btadj.inc`, `dst/opt/linux/17b_bt_step_st.inc`, `dst/opt/linux/18_bullet_mt_narrowphase.inc`, `dst/opt/linux/19b_bullet_mt_broadphase.inc`, `dst/opt/win64_engine/02_bullet_core_and_math.inc`, `dst/opt/win64_engine/10_bullet_pipeline_and_vismask.inc`, `dst/opt/win64_engine/11_epochs_and_init.inc`, `dst/opt/win64_engine/12_opts_33_75_port.inc`:
+     - **Single-Pass Bulk Pair Tombstone Compaction (`>= 64` pairs)**: Releases `m_algorithm` via stock `cleanOverlappingPair` (decrementing `gOverlappingPairs` **only** in `removeOverlappingPairsContainingProxy`, **never** in `dbvt` separated-pair cleanup), tombstones `p0 = p1 = NULL`, compacts `m_overlappingPairArray` in one `O(P)` pass preserving relative pair order, and rebuilds `m_hashTable`, `m_next`, and `SjBtAdjIndex`/`SjSrvBtAdj` in one `O(P_rem)` pass.
+     - **6-Class `896 B` Manifold Slab + Deterministic Phase 3A / Parallel Phase 3B**: Expanded `SjBtAlignedSlab` (`Opt 66A`) to `{64, 80, 128, 256, 672, 896 B}`; Phase 3A pops raw manifold pointers on thread 0 in strictly ascending `pair_idx` order without touching cold cache lines, while Phase 3B initializes manifolds and emits contacts in parallel across workers whenever `((co0->m_collisionFlags | co1->m_collisionFlags) & 0x08) == 0` (`PM-07`) and `phys_threaded_flag == 0`.
+     - **Win64 / DSA Parallel Pipeline & Dual-Profile Substep Gate**: Hooked `dbvt_bp_vtbl[7]` (`Opt 55A` leaf-level `(g0 & m1) && (g1 & m0)` filter + ascending `(uid0, uid1)` sort), lazy-bound Win64 parallel narrowphase and `ddw_vtable[25]` (`buildAndProcessIslands`) parallel island/128-color giant solver whenever `!sj_srv_is_pure_client()`, and resolved substeps via `sj_srv_bt_resolve_step_params_ex` (`PM-02` uncapped `maxSubSteps = 4` on pure remote clients; `PM-01` `maxSubSteps = 10 -> 2` floor on 60 Hz Dedicated/Self-Hosted/DSA worlds).
+4. **Verified Existing Regression Test File Path(s)**:
+   - `tests/c_api/dst_linux/test_dst_opt_linux_r36.c`
+   - `tests/c_api/dst_win64/server/06_wave2_opts_33_75.inc`

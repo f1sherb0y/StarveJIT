@@ -12,6 +12,7 @@
 
 #include "../sj_dst_win64_rvas.h"
 #if defined(STARVEJIT)
+#include "luajit.h"
 #include "lj_obj.h"
 #include "lj_jit.h"
 #include "lj_dispatch.h"
@@ -47,7 +48,17 @@ static RECT    g_fps_last_win_rect = { 0, 0, 0, 0 };
 static int     g_fps_last_is_popup = -1;
 static int     g_fps_hz_queried = 0;
 static int64_t g_fps_last_win_poll_qpc = 0;
-static int     g_fps_monitor_hz = 60;
+static volatile LONG g_fps_monitor_hz = 60;
+static HANDLE           g_fps_hz_worker_thread = NULL;
+static HANDLE           g_fps_hz_wake_event = NULL;
+static volatile uintptr_t g_fps_hz_req_hmon = 0;
+static volatile LONG    g_fps_hz_req_seq = 0;
+static volatile LONG    g_fps_hz_done_seq = 0;
+static volatile LONG    g_fps_hz_sample_epoch = 0;
+static volatile LONG    g_fps_hz_minimized = 0;
+static volatile LONG    g_fps_hz_worker_stop = 0;
+static volatile LONG    g_fps_hz_worker_init_lock = 0;
+static DWORD            g_fps_hz_async_poll_ms = 2000U;
 static int     g_fps_is_netbook = 0;
 static int     g_fps_is_minimized = 0;
 static int     g_fps_ever_overridden = 0;
@@ -118,9 +129,10 @@ static RECT     g_sj_test_disp_rect = { 0, 0, 1920, 1080 };
 static int      g_sj_test_disp_is_popup = 0;
 static int      g_sj_test_disp_iconic = 0;
 static int      g_sj_test_disp_hz = 144;
-static int      g_sj_test_mon_from_wnd_calls = 0;
-static int      g_sj_test_mon_info_calls = 0;
-static int      g_sj_test_enum_disp_calls = 0;
+static volatile LONG g_sj_test_mon_from_wnd_calls = 0;
+static volatile LONG g_sj_test_mon_info_calls = 0;
+static volatile LONG g_sj_test_enum_disp_calls = 0;
+static volatile DWORD g_sj_test_enum_disp_last_tid = 0;
 #endif
 
 /* The render thread only reads these controls. Avoid a locked compare and
@@ -199,7 +211,7 @@ static inline HMONITOR sj_fps_win_monitor_from_window(HWND hwnd)
 {
 #ifdef STARVEJIT_WIN64_CLI_UNIT_TEST
   if (g_sj_test_disp_mock) {
-    g_sj_test_mon_from_wnd_calls++;
+    __atomic_add_fetch(&g_sj_test_mon_from_wnd_calls, 1, __ATOMIC_RELAXED);
     return hwnd ? g_sj_test_disp_hmon : NULL;
   }
 #endif
@@ -226,7 +238,7 @@ static inline BOOL sj_fps_win_get_monitor_info(HMONITOR mon, MONITORINFOEXW *mi)
 {
 #ifdef STARVEJIT_WIN64_CLI_UNIT_TEST
   if (g_sj_test_disp_mock) {
-    g_sj_test_mon_info_calls++;
+    __atomic_add_fetch(&g_sj_test_mon_info_calls, 1, __ATOMIC_RELAXED);
     if (!mon || !mi)
       return FALSE;
     wcscpy(mi->szDevice, L"\\\\.\\DISPLAY1");
@@ -241,29 +253,166 @@ static inline BOOL sj_fps_win_enum_display_settings(const wchar_t *dev, DEVMODEW
 #ifdef STARVEJIT_WIN64_CLI_UNIT_TEST
   if (g_sj_test_disp_mock) {
     (void)dev;
-    g_sj_test_enum_disp_calls++;
+    __atomic_store_n(&g_sj_test_enum_disp_last_tid, GetCurrentThreadId(), __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_sj_test_enum_disp_calls, 1, __ATOMIC_RELAXED);
     if (!dm)
       return FALSE;
-    dm->dmDisplayFrequency = (DWORD)g_sj_test_disp_hz;
+    dm->dmDisplayFrequency = (DWORD)__atomic_load_n(&g_sj_test_disp_hz, __ATOMIC_ACQUIRE);
     return TRUE;
   }
 #endif
   return EnumDisplaySettingsW(dev, ENUM_CURRENT_SETTINGS, dm);
 }
 
+static int sj_fps_query_monitor_hz_for_hmon(HMONITOR mon)
+{
+  DEVMODEW dm;
+  memset(&dm, 0, sizeof(dm));
+  dm.dmSize = sizeof(dm);
+  if (mon) {
+    MONITORINFOEXW mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (sj_fps_win_get_monitor_info(mon, &mi)) {
+      if (sj_fps_win_enum_display_settings(mi.szDevice, &dm) &&
+          dm.dmDisplayFrequency >= 30U &&
+          dm.dmDisplayFrequency <= (DWORD)SJ_FPS_MAX_EXPLICIT) {
+        return (int)dm.dmDisplayFrequency;
+      }
+    }
+  }
+  memset(&dm, 0, sizeof(dm));
+  dm.dmSize = sizeof(dm);
+  if (sj_fps_win_enum_display_settings(NULL, &dm) &&
+      dm.dmDisplayFrequency >= 30U &&
+      dm.dmDisplayFrequency <= (DWORD)SJ_FPS_MAX_EXPLICIT) {
+    return (int)dm.dmDisplayFrequency;
+  }
+  return 0;
+}
+
+/* Off-thread display refresh-rate poller for SJ_FPS_MODE_AUTO (-1).
+   Eliminates 15-95 ms main-thread EnumDisplaySettingsW kernel display lock
+   stalls while still catching live in-place refresh-rate transitions (e.g.,
+   gaming laptop AC/battery 165 Hz <-> 60 Hz switch or Windows Display Settings
+   Hz change on the same monitor and resolution). Sleeps INFINITE (0% CPU) in
+   fixed/uncapped FPS modes or while minimized. */
+static DWORD WINAPI sj_fps_hz_worker_proc(LPVOID arg)
+{
+  (void)arg;
+  for (;;) {
+    int mode, minz, has_req, timed_out = 0;
+    LONG rseq, dseq;
+    if (sj_load_control(&g_fps_hz_worker_stop) != 0)
+      break;
+    mode = (int)sj_load_control(&g_fps_target_mode);
+    minz = (int)sj_load_control(&g_fps_hz_minimized);
+    rseq = sj_load_control(&g_fps_hz_req_seq);
+    dseq = sj_load_control(&g_fps_hz_done_seq);
+    has_req = (rseq != dseq);
+    if (!has_req) {
+      DWORD wait_ms = (g_fps_installed && mode == SJ_FPS_MODE_AUTO && !minz)
+                        ? __atomic_load_n(&g_fps_hz_async_poll_ms, __ATOMIC_RELAXED)
+                        : INFINITE;
+      DWORD wrc = WaitForSingleObject(g_fps_hz_wake_event, wait_ms);
+      timed_out = (wrc == WAIT_TIMEOUT);
+    } else if (g_fps_hz_wake_event != NULL) {
+      (void)WaitForSingleObject(g_fps_hz_wake_event, 0U);
+    }
+    if (sj_load_control(&g_fps_hz_worker_stop) != 0)
+      break;
+    mode = (int)sj_load_control(&g_fps_target_mode);
+    minz = (int)sj_load_control(&g_fps_hz_minimized);
+    rseq = sj_load_control(&g_fps_hz_req_seq);
+    dseq = sj_load_control(&g_fps_hz_done_seq);
+    has_req = (rseq != dseq);
+    if (!g_fps_installed) {
+      __atomic_store_n(&g_fps_hz_done_seq, rseq, __ATOMIC_RELEASE);
+      continue;
+    }
+    /* Query ONLY on an unsatisfied explicit request (rseq != dseq) or a genuine
+       periodic WAIT_TIMEOUT while visible in SJ_FPS_MODE_AUTO — coalesced
+       duplicate SetEvent wakes never cause back-to-back EnumDisplaySettingsW! */
+    if (!has_req && !(timed_out && mode == SJ_FPS_MODE_AUTO && !minz))
+      continue;
+    {
+      HMONITOR mon = (HMONITOR)__atomic_load_n(&g_fps_hz_req_hmon, __ATOMIC_ACQUIRE);
+      int hz = sj_fps_query_monitor_hz_for_hmon(mon);
+      if (hz > 0)
+        __atomic_store_n(&g_fps_monitor_hz, (LONG)hz, __ATOMIC_RELEASE);
+      __atomic_store_n(&g_fps_hz_done_seq, rseq, __ATOMIC_RELEASE);
+      (void)InterlockedIncrement(&g_fps_hz_sample_epoch);
+    }
+  }
+  return 0;
+}
+
+static int sj_fps_ensure_hz_worker(void)
+{
+  if (g_fps_hz_worker_thread != NULL)
+    return 1;
+  while (InterlockedCompareExchange(&g_fps_hz_worker_init_lock, 1, 0) != 0)
+    Sleep(0);
+  if (g_fps_hz_worker_thread == NULL) {
+    __atomic_store_n(&g_fps_hz_worker_stop, 0, __ATOMIC_RELEASE);
+    if (g_fps_hz_wake_event == NULL)
+      g_fps_hz_wake_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (g_fps_hz_wake_event != NULL) {
+      g_fps_hz_worker_thread = CreateThread(NULL, 65536U, sj_fps_hz_worker_proc,
+                                            NULL, 0, NULL);
+      if (g_fps_hz_worker_thread != NULL)
+        (void)SetThreadPriority(g_fps_hz_worker_thread, THREAD_PRIORITY_BELOW_NORMAL);
+    }
+  }
+  InterlockedExchange(&g_fps_hz_worker_init_lock, 0);
+  return (g_fps_hz_worker_thread != NULL) ? 1 : 0;
+}
+
+static void sj_fps_wake_hz_worker(int request_now)
+{
+  if (!sj_fps_ensure_hz_worker())
+    return;
+  if (request_now)
+    (void)InterlockedIncrement(&g_fps_hz_req_seq);
+  if (g_fps_hz_wake_event != NULL)
+    (void)SetEvent(g_fps_hz_wake_event);
+}
+
+#ifdef STARVEJIT_WIN64_CLI_UNIT_TEST
+static void sj_fps_stop_hz_worker_for_test(void)
+{
+  if (g_fps_hz_worker_thread != NULL) {
+    __atomic_store_n(&g_fps_hz_worker_stop, 1, __ATOMIC_RELEASE);
+    if (g_fps_hz_wake_event != NULL)
+      (void)SetEvent(g_fps_hz_wake_event);
+    (void)WaitForSingleObject(g_fps_hz_worker_thread, 2000U);
+    CloseHandle(g_fps_hz_worker_thread);
+    g_fps_hz_worker_thread = NULL;
+  }
+  if (g_fps_hz_wake_event != NULL) {
+    CloseHandle(g_fps_hz_wake_event);
+    g_fps_hz_wake_event = NULL;
+  }
+  __atomic_store_n(&g_fps_hz_worker_stop, 0, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_fps_hz_req_seq, 0, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_fps_hz_done_seq, 0, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_fps_hz_sample_epoch, 0, __ATOMIC_RELEASE);
+}
+#endif
+
 static void sj_fps_poll_window_state(int force)
 {
   int64_t now;
-  DEVMODEW dm;
-  int got_hz = 0;
   int surface_forced;
   int mode;
 
 #ifdef STARVEJIT_WIN64_CLI_UNIT_TEST
   if (g_sj_test_win_override) {
-    g_fps_monitor_hz = (g_sj_test_monitor_hz >= 30 && g_sj_test_monitor_hz <= 1000)
-                         ? g_sj_test_monitor_hz : 60;
+    int mock_hz = (g_sj_test_monitor_hz >= 30 && g_sj_test_monitor_hz <= 1000)
+                    ? g_sj_test_monitor_hz : 60;
+    __atomic_store_n(&g_fps_monitor_hz, (LONG)mock_hz, __ATOMIC_RELEASE);
     g_fps_is_minimized = g_sj_test_is_minimized ? 1 : 0;
+    __atomic_store_n(&g_fps_hz_minimized, (LONG)g_fps_is_minimized, __ATOMIC_RELEASE);
     return;
   }
 #endif
@@ -274,8 +423,15 @@ static void sj_fps_poll_window_state(int force)
       g_fps_last_win_poll_qpc != 0 &&
       g_qpc_freq > 0 &&
       (now - g_fps_last_win_poll_qpc) < (g_qpc_freq + (g_qpc_freq >> 1))) {
-    if (g_fps_hwnd && sj_fps_win_is_window(g_fps_hwnd))
-      g_fps_is_minimized = sj_fps_win_is_iconic(g_fps_hwnd) ? 1 : 0;
+    if (g_fps_hwnd && sj_fps_win_is_window(g_fps_hwnd)) {
+      int min_now = sj_fps_win_is_iconic(g_fps_hwnd) ? 1 : 0;
+      if (min_now != g_fps_is_minimized) {
+        g_fps_is_minimized = min_now;
+        __atomic_store_n(&g_fps_hz_minimized, (LONG)min_now, __ATOMIC_RELEASE);
+        if (!min_now && sj_load_control(&g_fps_target_mode) == SJ_FPS_MODE_AUTO)
+          sj_fps_wake_hz_worker(1);
+      }
+    }
     return;
   }
   g_fps_last_win_poll_qpc = now;
@@ -289,10 +445,18 @@ static void sj_fps_poll_window_state(int force)
     }
   }
 
-  g_fps_is_minimized = (g_fps_hwnd && sj_fps_win_is_iconic(g_fps_hwnd)) ? 1 : 0;
+  {
+    int prev_min = g_fps_is_minimized;
+    g_fps_is_minimized = (g_fps_hwnd && sj_fps_win_is_iconic(g_fps_hwnd)) ? 1 : 0;
+    __atomic_store_n(&g_fps_hz_minimized, (LONG)g_fps_is_minimized, __ATOMIC_RELEASE);
+    if (prev_min && !g_fps_is_minimized &&
+        sj_load_control(&g_fps_target_mode) == SJ_FPS_MODE_AUTO) {
+      surface_forced = 1;
+    }
+  }
   if (surface_forced) {
-    /* EGL surface recreation (fullscreen/resolution switch): invalidate cached
-       monitor state so AUTO mode refreshes Hz immediately or lazily on switch. */
+    /* EGL surface recreation (fullscreen/resolution switch) or restore from
+       minimize: invalidate cached monitor state so AUTO refreshes Hz async. */
     g_fps_last_hmon = NULL;
     g_fps_last_is_popup = -1;
   }
@@ -300,17 +464,18 @@ static void sj_fps_poll_window_state(int force)
   mode = (int)sj_load_control(&g_fps_target_mode);
   /* (1) Fixed FPS modes (g_fps_target_mode > 0: 60/120/144/240) and uncapped
      (0) do not use g_fps_monitor_hz: skip MonitorFromWindow / GetMonitorInfoW /
-     EnumDisplaySettingsW completely on periodic polls so the simulation thread
-     never blocks on the Win32 kernel display driver lock every 1.5s! */
+     EnumDisplaySettingsW completely and keep the async worker asleep. */
   if (!force && mode != SJ_FPS_MODE_AUTO)
     return;
 
   if (!force && g_fps_is_minimized && g_fps_hz_queried)
     return;
 
-  /* (2) Even in SJ_FPS_MODE_AUTO (-1), cache HMONITOR + fullscreen popup/rect
-     state and only invoke GetMonitorInfoW + EnumDisplaySettingsW on startup
-     (force != 0), monitor change, or fullscreen mode/size transition. */
+  /* (2) Cold one-time bootstrap (!g_fps_hz_queried) seeds g_fps_monitor_hz at
+     startup; every subsequent SJ_FPS_MODE_AUTO refresh runs off-thread on
+     g_fps_hz_worker_thread (woken immediately on force/surface/monitor/popup
+     transitions, plus periodic 2.0s off-thread polling for in-place AC/battery
+     or Display Settings refresh-rate switches). */
   {
     HMONITOR mon = g_fps_hwnd ? sj_fps_win_monitor_from_window(g_fps_hwnd) : NULL;
     RECT rc = { 0, 0, 0, 0 };
@@ -322,39 +487,37 @@ static void sj_fps_poll_window_state(int force)
     int mode_switch = (is_popup != g_fps_last_is_popup) ||
                       (is_popup && (win_w != prev_w || win_h != prev_h));
 
-    if (!force && g_fps_hz_queried && mon != NULL &&
-        mon == g_fps_last_hmon && !mode_switch) {
+    __atomic_store_n(&g_fps_hz_req_hmon, (uintptr_t)mon, __ATOMIC_RELEASE);
+
+    if (!g_fps_hz_queried) {
+      int hz = sj_fps_query_monitor_hz_for_hmon(mon);
+      if (hz > 0)
+        __atomic_store_n(&g_fps_monitor_hz, (LONG)hz, __ATOMIC_RELEASE);
+      g_fps_last_hmon = mon;
+      g_fps_last_win_rect = rc;
+      g_fps_last_is_popup = is_popup;
+      g_fps_hz_queried = 1;
+      if (mode == SJ_FPS_MODE_AUTO)
+        (void)sj_fps_ensure_hz_worker();
       return;
     }
 
-    memset(&dm, 0, sizeof(dm));
-    dm.dmSize = sizeof(dm);
-    if (mon) {
-      MONITORINFOEXW mi;
-      memset(&mi, 0, sizeof(mi));
-      mi.cbSize = sizeof(mi);
-      if (sj_fps_win_get_monitor_info(mon, &mi)) {
-        if (sj_fps_win_enum_display_settings(mi.szDevice, &dm) &&
-            dm.dmDisplayFrequency >= 30U &&
-            dm.dmDisplayFrequency <= (DWORD)SJ_FPS_MAX_EXPLICIT) {
-          g_fps_monitor_hz = (int)dm.dmDisplayFrequency;
-          got_hz = 1;
-        }
+    if (mode == SJ_FPS_MODE_AUTO) {
+      int need_wake = force || surface_forced ||
+                      (mon != NULL && mon != g_fps_last_hmon) || mode_switch;
+      g_fps_last_hmon = mon;
+      g_fps_last_win_rect = rc;
+      g_fps_last_is_popup = is_popup;
+      if (sj_fps_ensure_hz_worker()) {
+        if (need_wake)
+          sj_fps_wake_hz_worker(1);
+      } else if (need_wake) {
+        /* Fallback only if OS denied CreateThread */
+        int hz = sj_fps_query_monitor_hz_for_hmon(mon);
+        if (hz > 0)
+          __atomic_store_n(&g_fps_monitor_hz, (LONG)hz, __ATOMIC_RELEASE);
       }
     }
-    if (!got_hz) {
-      memset(&dm, 0, sizeof(dm));
-      dm.dmSize = sizeof(dm);
-      if (sj_fps_win_enum_display_settings(NULL, &dm) &&
-          dm.dmDisplayFrequency >= 30U &&
-          dm.dmDisplayFrequency <= (DWORD)SJ_FPS_MAX_EXPLICIT) {
-        g_fps_monitor_hz = (int)dm.dmDisplayFrequency;
-      }
-    }
-    g_fps_last_hmon = mon;
-    g_fps_last_win_rect = rc;
-    g_fps_last_is_popup = is_popup;
-    g_fps_hz_queried = 1;
   }
 }
 
@@ -373,7 +536,7 @@ static void sj_fps_sync_pacing(void *game_ptr, int explicit_request)
     g_fps_is_netbook =
       (SJ_ABI_RD(uint8_t, g_fps_game_ptr, SJ_WCLI_WIN_OFF_GAME_NETBOOK_MODE) != 0) ? 1 : 0;
 
-  active = sj_fps_compute_pacing(mode, g_fps_monitor_hz,
+  active = sj_fps_compute_pacing(mode, (int)sj_load_control(&g_fps_monitor_hz),
                                  g_fps_is_netbook, g_fps_is_minimized,
                                  &interval, &swap_iv, &eff_fps);
 
@@ -882,7 +1045,9 @@ static int sj_install_opt9_fps_unlock(void)
   g_fps_last_is_popup = -1;
   g_fps_hz_queried = 0;
   g_fps_last_win_poll_qpc = 0;
-  g_fps_monitor_hz = 60;
+  __atomic_store_n(&g_fps_monitor_hz, 60L, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_fps_hz_minimized, 0L, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_fps_hz_req_hmon, 0UL, __ATOMIC_RELEASE);
   g_fps_is_netbook = 0;
   g_fps_is_minimized = 0;
   g_fps_ever_overridden = 0;
@@ -1526,6 +1691,11 @@ int sj_dst_opt_win64_set_target_fps(int mode, int from_lua)
   prev = (int)InterlockedExchange(&g_fps_target_mode, (LONG)norm);
   if (prev != norm && g_fps_ever_overridden)
     g_fps_game_was_overridden = 1;
+  if (prev == SJ_FPS_MODE_AUTO && norm != SJ_FPS_MODE_AUTO &&
+      g_fps_hz_wake_event != NULL) {
+    /* Wake worker once so it drops from 2.0s AUTO polling into INFINITE sleep. */
+    (void)SetEvent(g_fps_hz_wake_event);
+  }
   sj_fps_poll_window_state((norm == SJ_FPS_MODE_AUTO || !g_fps_hz_queried) ? 1 : 0);
   sj_fps_sync_pacing(NULL, 1);
   return 1;
@@ -1571,7 +1741,7 @@ void sj_dst_opt_win64_get_fps_status(SjWin64ClientFpsStatus *out)
   out->fps_installed   = g_fps_installed;
   out->fps_env_locked  = g_fps_env_locked;
   out->target_fps_mode = fmode;
-  out->monitor_hz      = g_fps_monitor_hz;
+  out->monitor_hz      = (int)sj_load_control(&g_fps_monitor_hz);
   LONG request = sj_load_control(&g_fps_swap_request);
   out->swap_interval   = request & SJ_EGL_MODE_MASK;
   if (out->swap_interval == SJ_EGL_STOCK) out->swap_interval = 1;
