@@ -20,8 +20,14 @@ SJ_SRV_API int sj_srv_rm3_comp_is_clean(const uint8_t *comp, uintptr_t exe_base)
 
   {
     const SjWin64Rvas_Rm3 *rm3 = &g_srv_rvas->rm3;
-    if (v_rva == rm3->vtbl_comp_transform)
-      return (SJ_ABI_RD(uint16_t, comp, SJ_TR_WIN_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
+    if (v_rva == rm3->vtbl_comp_transform) {
+      const uint8_t *foll = *SJ_ABI_PTR(const uint8_t *const, comp, SJ_TR_WIN_OFF_FOLLOWER_COMP);
+      if (SJ_ABI_RD(uint16_t, comp, SJ_TR_WIN_OFF_DIRTY_REP_FLAGS) != 0u)
+        return 0;
+      if (foll != NULL && *SJ_ABI_PTR(void *const, foll, SJ_FOLLOWER_OFF_TARGET_ENT) != NULL)
+        return 0;
+      return 1;
+    }
     if (v_rva == rm3->vtbl_comp_animstate)
       return (SJ_ABI_RD(uint32_t, comp, SJ_ANIM_WIN_OFF_DIRTY_REP_FLAGS) == 0u) ? 1 : 0;
     if (v_rva == rm3->vtbl_comp_physics)
@@ -365,11 +371,21 @@ static int sj_srv_netcomp_serialize_hook(void *rep_ptr, void *sp_ptr)
   uint32_t n_pending = 0u;
   void **cbeg, **cend;
 
-  if (sj_srv_is_pure_client() || !rep || !sp)
+  if (sj_srv_is_pure_client() || !rep || !sp) {
+    if (rep && !sj_srv_is_pure_client()) {
+      uint8_t *nc0 = rep - SJ_NETCOMP_WIN_OFF_REPLICA_SUBOBJ;
+      if (SJ_ABI_RD(uint32_t, nc0, SJ_NETCOMP_WIN_OFF_LAST_SER_MODE) == 0u) {
+        SJ_ABI_WR(uint32_t, nc0,
+                  SJ_NETCOMP_WIN_OFF_BITSTREAM + SJ_WIN_BS_OFF_READ_OFFSET, 0u);
+      }
+    }
     return g_srv_orig_nc_serialize(rep_ptr, sp_ptr);
+  }
 
   nc = rep - SJ_NETCOMP_WIN_OFF_REPLICA_SUBOBJ;
   bs = SJ_ABI_PTR(uint8_t, nc, SJ_NETCOMP_WIN_OFF_BITSTREAM);
+  if (SJ_ABI_RD(uint32_t, nc, SJ_NETCOMP_WIN_OFF_LAST_SER_MODE) == 0u)
+    SJ_ABI_WR(uint32_t, bs, SJ_WIN_BS_OFF_READ_OFFSET, 0u);
 
   /* Opt 14 v4: Accelerate BOTH incremental sync AND initial full-sync (whenLastSerialized == 0). */
   is_initial = (SJ_ABI_RD(uint64_t, sp, SJ_WIN_RM3_SP_OFF_WHEN_LAST_SER) == 0ULL) ? 1 : 0;
@@ -390,6 +406,7 @@ static int sj_srv_netcomp_serialize_hook(void *rep_ptr, void *sp_ptr)
 
   is_net_order = (*(const uint8_t *)(g_srv_base + g_srv_rvas->rm3.bs_netorder_flag) != 0u) ? 1 : 0;
   SJ_ABI_WR(uint32_t, nc, SJ_NETCOMP_WIN_OFF_LAST_SER_MODE, is_initial ? 1u : 2u);
+  SJ_ABI_WR(uint32_t, bs, SJ_WIN_BS_OFF_READ_OFFSET, 0u);
 
   /* 1. Entity tags & NetVars section (16-bit header). */
   if (!is_initial &&
@@ -522,10 +539,12 @@ static void sj_srv_netcomp_postser_hook(void *rep_ptr)
         ent[SJ_ENT_WIN_OFF_TAGS_DIRTY], ent[SJ_ENT_WIN_OFF_NV_DIRTY_REARM],
         SJ_ABI_RD(uint64_t, ent, SJ_WIN_ENT_OFF_NETVARS_COUNT));
     if (g_srv_rm3_full_enabled &&
-        sj_srv_rm3_postser_can_skip_clean(SJ_ABI_RD(uint32_t, nc, SJ_NETCOMP_WIN_OFF_LAST_SER_MODE),
-                                          SJ_ABI_RD(uint32_t, bs, SJ_WIN_BS_OFF_BITS_USED),
-                                          ent[SJ_ENT_WIN_OFF_TAGS_DIRTY],
-                                          ent_rearm_only ? 0u : 1u)) {
+        sj_common_rm3_postser_can_skip_clean_cookie(
+            SJ_ABI_RD(uint32_t, nc, SJ_NETCOMP_WIN_OFF_LAST_SER_MODE),
+            SJ_ABI_RD(uint32_t, bs, SJ_WIN_BS_OFF_BITS_USED),
+            SJ_ABI_RD(uint32_t, bs, SJ_WIN_BS_OFF_READ_OFFSET),
+            ent[SJ_ENT_WIN_OFF_TAGS_DIRTY],
+            ent_rearm_only ? 0u : 1u)) {
       sj_common_rm3_postser_finish_clean(ent, nc, bs);
       return;
     }
@@ -556,6 +575,9 @@ static void sj_srv_netcomp_postser_hook(void *rep_ptr)
     SJ_ABI_WR(uint32_t, nc, SJ_NETCOMP_WIN_OFF_LAST_SER_MODE, 0u);
     /* Inline BitStream::Reset: numberOfBitsUsed=0, readOffset=0 */
     SJ_ABI_WR(uint32_t, bs, SJ_WIN_BS_OFF_BITS_USED, 0u);
+    SJ_ABI_WR(uint32_t, bs, SJ_WIN_BS_OFF_READ_OFFSET, 0u);
+  } else if (SJ_ABI_RD(uint32_t, bs, SJ_WIN_BS_OFF_READ_OFFSET) ==
+             SJ_RM3_BS_CLEAN_SKIP_COOKIE) {
     SJ_ABI_WR(uint32_t, bs, SJ_WIN_BS_OFF_READ_OFFSET, 0u);
   }
 }
@@ -788,7 +810,7 @@ static int sj_srv_rm3_sendser_hook(void *conn, void *lsr, void *sp, uint64_t cur
     int is_nc = (*(void *const *)replica == (const void *)(g_srv_base + g_srv_rvas->rm3.vtbl_netcomp_rm3));
     if (is_nc) {
       uint8_t *nc = replica - SJ_NETCOMP_WIN_OFF_REPLICA_SUBOBJ;
-      const uint8_t *bs = SJ_ABI_CPTR(uint8_t, nc, SJ_NETCOMP_WIN_OFF_BITSTREAM);
+      uint8_t *bs = SJ_ABI_PTR(uint8_t, nc, SJ_NETCOMP_WIN_OFF_BITSTREAM);
       uint64_t net_id = SJ_ABI_RD(uint64_t, nc, SJ_WIN_NETCOMP_OFF_NET_ID);
       int has_nid = (net_id != UINT64_MAX);
       int is_init = (*SJ_ABI_PTR(void *const, lsr, SJ_WIN_RM3_LSR_OFF_LAST_BS) == NULL);
@@ -825,8 +847,11 @@ static int sj_srv_rm3_sendser_hook(void *conn, void *lsr, void *sp, uint64_t cur
         return 1;
       if (dec == 2) {
         SJ_ABI_WR(uint32_t, nc, SJ_NETCOMP_WIN_OFF_LAST_SER_MODE, 2u);
+        SJ_ABI_WR(uint32_t, bs, SJ_WIN_BS_OFF_READ_OFFSET, SJ_RM3_BS_CLEAN_SKIP_COOKIE);
         return 1;
       }
+      if (last_mode == 0u)
+        SJ_ABI_WR(uint32_t, bs, SJ_WIN_BS_OFF_READ_OFFSET, 0u);
     }
   }
   {
@@ -837,6 +862,82 @@ static int sj_srv_rm3_sendser_hook(void *conn, void *lsr, void *sp, uint64_t cur
     return rc;
   }
 }
+
+#ifdef STARVEJIT_WIN64_SRV_UNIT_TEST
+typedef struct SjWin64UtRm3Env {
+  uintptr_t exe_base;
+  int (*orig_sendser)(void *conn, void *lsr, void *sp, uint64_t cur_time,
+                      uint8_t force_send, void *world, uint64_t cur_tick);
+  int (*orig_nc_ser)(void *rep, void *sp);
+  void (*orig_nc_postser)(void *rep);
+} SjWin64UtRm3Env;
+
+SJ_SRV_API int sj_srv_ut_rm3_sendser(const SjWin64UtRm3Env *env,
+                                     void *conn, void *lsr, void *sp,
+                                     uint64_t cur_time, uint8_t force_send,
+                                     void *world, uint64_t cur_tick)
+{
+  uintptr_t saved_base = g_srv_base;
+  const SjWin64EngineRvas *saved_rvas = g_srv_rvas;
+  int saved_full = g_srv_rm3_full_enabled;
+  srv_rm3_sendser_fn saved_ss = g_srv_orig_rm3_sendser;
+  srv_netcomp_ser_fn saved_ser = g_srv_orig_nc_serialize;
+  int rc;
+
+  g_srv_base = env->exe_base;
+  g_srv_rvas = &g_sj_win64_rvas_srv_active;
+  g_srv_rm3_full_enabled = 1;
+  g_srv_orig_rm3_sendser = env->orig_sendser;
+  g_srv_orig_nc_serialize = env->orig_nc_ser;
+  rc = sj_srv_rm3_sendser_hook(conn, lsr, sp, cur_time, force_send, world, cur_tick);
+  g_srv_base = saved_base;
+  g_srv_rvas = saved_rvas;
+  g_srv_rm3_full_enabled = saved_full;
+  g_srv_orig_rm3_sendser = saved_ss;
+  g_srv_orig_nc_serialize = saved_ser;
+  return rc;
+}
+
+SJ_SRV_API int sj_srv_ut_rm3_netcomp_serialize(const SjWin64UtRm3Env *env,
+                                               void *rep_ptr, void *sp_ptr)
+{
+  uintptr_t saved_base = g_srv_base;
+  const SjWin64EngineRvas *saved_rvas = g_srv_rvas;
+  int saved_full = g_srv_rm3_full_enabled;
+  srv_netcomp_ser_fn saved_ser = g_srv_orig_nc_serialize;
+  int rc;
+
+  g_srv_base = env->exe_base;
+  g_srv_rvas = &g_sj_win64_rvas_srv_active;
+  g_srv_rm3_full_enabled = 1;
+  g_srv_orig_nc_serialize = env->orig_nc_ser;
+  rc = sj_srv_netcomp_serialize_hook(rep_ptr, sp_ptr);
+  g_srv_base = saved_base;
+  g_srv_rvas = saved_rvas;
+  g_srv_rm3_full_enabled = saved_full;
+  g_srv_orig_nc_serialize = saved_ser;
+  return rc;
+}
+
+SJ_SRV_API void sj_srv_ut_rm3_netcomp_postser(const SjWin64UtRm3Env *env,
+                                              void *rep_ptr)
+{
+  uintptr_t saved_base = g_srv_base;
+  const SjWin64EngineRvas *saved_rvas = g_srv_rvas;
+  int saved_full = g_srv_rm3_full_enabled;
+  srv_netcomp_postser_fn saved_post = g_srv_orig_nc_postser;
+
+  g_srv_base = env->exe_base;
+  g_srv_rvas = &g_sj_win64_rvas_srv_active;
+  g_srv_rm3_full_enabled = 1;
+  g_srv_orig_nc_postser = env->orig_nc_postser;
+  sj_srv_netcomp_postser_hook(rep_ptr);
+  g_srv_base = saved_base;
+  g_srv_rvas = saved_rvas;
+  g_srv_rm3_full_enabled = saved_full;
+  g_srv_orig_nc_postser = saved_post;
+}
+#endif
 
 static int sj_srv_install_opt14_rm3(int want_v3, int want_full,
                                     int *out_clean, int *out_ser, int *out_post,

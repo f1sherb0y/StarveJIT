@@ -679,7 +679,7 @@ static void sj_dst_openlibs(lua_State *L)
   starvejit_set_direct_reentry_cb(L, sj_direct_reentry_cb_win64);
 #endif
   sj_telemetry_set_lua_state_win64(L);
-  sj_telemetry_sync_lua(L);
+  sj_telemetry_sync_lua_ex(L, 1);
 
   if (g_dst_debug)
     sj_log("sj_dst_openlibs done");
@@ -802,7 +802,8 @@ static __attribute__((noinline)) int sj_dst_gc(lua_State *L, int what, int data)
 {
   uintptr_t ret_addr = (uintptr_t)__builtin_return_address(0);
   int rc;
-  sj_telemetry_on_gc_tick(L);
+  if (what == LUA_GCSTEP || what == LUA_GCCOLLECT)
+    sj_telemetry_on_gc_tick(L);
   /* Klei extension: what == 8 toggles persistent automatic GC gate (L+0xc0). */
   if (what == 8) {
     starvejit_gc_set_auto(L, data ? 1 : 0);

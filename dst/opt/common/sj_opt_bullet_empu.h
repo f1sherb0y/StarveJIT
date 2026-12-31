@@ -28,7 +28,7 @@
 ** ========================================================================= */
 
 #if defined(_WIN32) || !defined(STARVEJIT_OPT_UNIT_TEST)
-#define SJ_BT_SLAB_NUM_CLASSES 5u
+#define SJ_BT_SLAB_NUM_CLASSES 6u
 #define SJ_BT_SLAB_MAX_CHUNKS  64u
 
 typedef struct SjBtSlabChunk {
@@ -59,18 +59,31 @@ typedef struct SjBtAlignedSlab {
 typedef void *(*sj_bt_slab_chunk_alloc_fn)(size_t align_bytes, size_t total_bytes);
 typedef void  (*sj_bt_slab_chunk_free_fn)(void *chunk_ptr);
 
-/* Opt 66A 5-class mapping (64/80/128/256/672B, alignment <= 16; covers btRigidBody 664B). */
+/* Opt 66A 6-class mapping (64/80/128/256/672/896B, alignment <= 16; covers
+   btRigidBody 664B AND btPersistentManifold 816B Linux / 896B Win64). */
 SJ_OPT_NO_SSE
-SJ_OPT_UNUSED_INLINE int sj_common_bt_slab_class_opt66a(size_t size, int alignment)
+SJ_OPT_UNUSED_INLINE int sj_common_bt_slab_class_manifold6(size_t size, int alignment)
 {
   if (size == 0u || alignment <= 0 || alignment > 16)
     return -1;
   if (size <= 64u)  return 0; /* btDbvtNode (48B), btDbvtProxy (56B), small arrays */
   if (size <= 80u)  return 1; /* btCapsuleShape (72B), btSphereShape, btCylinderShape */
-  if (size <= 128u) return 2; /* btCompoundShape (120B), child arrays */
+  if (size <= 128u) return 2; /* btCompoundShape (120B), btHashedSimplePairCache (112B) */
   if (size <= 256u) return 3; /* collision algorithms */
   if (size <= 672u) return 4; /* btRigidBody (664B = 0x298) */
+  if (size <= 896u) return 5; /* btPersistentManifold (816B = 0x330 Linux / 896B = 0x380 Win64) */
   return -1;
+}
+
+SJ_OPT_NO_SSE
+SJ_OPT_UNUSED_INLINE int sj_common_bt_slab_class_opt66a(size_t size, int alignment)
+{
+  int ci = sj_common_bt_slab_class_manifold6(size, alignment);
+#if SJ_BT_SLAB_NUM_CLASSES < 6u
+  if (ci >= (int)SJ_BT_SLAB_NUM_CLASSES)
+    return -1;
+#endif
+  return ci;
 }
 
 /* Contiguous-arena 4-class power-of-two mapping (64/128/256/512B, alignment <= 64 pow2). */
@@ -104,8 +117,8 @@ SJ_OPT_UNUSED_INLINE void sj_common_bt_slab_spin_unlock(volatile int *lk)
 
 SJ_OPT_UNUSED_INLINE void sj_common_bt_slab_init(SjBtAlignedSlab *s)
 {
-  static const size_t k_slot_sizes[SJ_BT_SLAB_NUM_CLASSES]  = { 64u, 80u, 128u, 256u, 672u };
-  static const size_t k_chunk_slots[SJ_BT_SLAB_NUM_CLASSES] = { 4096u, 2048u, 2048u, 1024u, 2048u };
+  static const size_t k_slot_sizes[6]  = { 64u, 80u, 128u, 256u, 672u, 896u };
+  static const size_t k_chunk_slots[6] = { 4096u, 2048u, 2048u, 1024u, 2048u, 2048u };
   uint32_t i;
   if (!s)
     return;
@@ -118,8 +131,8 @@ SJ_OPT_UNUSED_INLINE void sj_common_bt_slab_init(SjBtAlignedSlab *s)
 
 SJ_OPT_NO_SSE
 SJ_OPT_UNUSED_INLINE void *
-sj_common_bt_slab_alloc_ex(SjBtAlignedSlab *s, size_t size, int alignment,
-                           sj_bt_slab_chunk_alloc_fn alloc_chunk)
+sj_common_bt_slab_alloc_unlocked_ex(SjBtAlignedSlab *s, size_t size, int alignment,
+                                    sj_bt_slab_chunk_alloc_fn alloc_chunk)
 {
   int ci;
   SjBtSlabClass *c;
@@ -131,32 +144,25 @@ sj_common_bt_slab_alloc_ex(SjBtAlignedSlab *s, size_t size, int alignment,
   if (ci < 0)
     return NULL;
 
-  sj_common_bt_slab_spin_lock(&s->lock);
   c = &s->cls[ci];
   slot = c->freelist;
   if (slot) {
     c->freelist = *(void **)slot;
-    sj_common_bt_slab_spin_unlock(&s->lock);
     return slot;
   }
   if (c->bump < c->bump_end) {
     uint8_t *r = c->bump;
     c->bump += c->slot_size;
-    sj_common_bt_slab_spin_unlock(&s->lock);
     return (void *)r;
   }
-  if (c->nchunks >= SJ_BT_SLAB_MAX_CHUNKS) {
-    sj_common_bt_slab_spin_unlock(&s->lock);
+  if (c->nchunks >= SJ_BT_SLAB_MAX_CHUNKS)
     return NULL;
-  }
   {
     size_t bytes = c->slot_size * c->chunk_slots;
     void *mem = alloc_chunk(64u, bytes);
     uintptr_t b, e;
-    if (!mem) {
-      sj_common_bt_slab_spin_unlock(&s->lock);
+    if (!mem)
       return NULL;
-    }
     b = (uintptr_t)mem;
     e = b + bytes;
     c->chunks[c->nchunks].base = b;
@@ -168,9 +174,24 @@ sj_common_bt_slab_alloc_ex(SjBtAlignedSlab *s, size_t size, int alignment,
     if (e > s->global_max) s->global_max = e;
     c->bump = (uint8_t *)mem + c->slot_size;
     c->bump_end = (uint8_t *)mem + bytes;
-    sj_common_bt_slab_spin_unlock(&s->lock);
     return mem;
   }
+}
+
+SJ_OPT_NO_SSE
+SJ_OPT_UNUSED_INLINE void *
+sj_common_bt_slab_alloc_ex(SjBtAlignedSlab *s, size_t size, int alignment,
+                           sj_bt_slab_chunk_alloc_fn alloc_chunk)
+{
+  void *ret;
+  if (!s || !alloc_chunk)
+    return NULL;
+  if (sj_common_bt_slab_class_opt66a(size, alignment) < 0)
+    return NULL;
+  sj_common_bt_slab_spin_lock(&s->lock);
+  ret = sj_common_bt_slab_alloc_unlocked_ex(s, size, alignment, alloc_chunk);
+  sj_common_bt_slab_spin_unlock(&s->lock);
+  return ret;
 }
 
 SJ_OPT_NO_SSE

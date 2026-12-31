@@ -345,10 +345,13 @@ typedef struct SjBtStagedContact {
   uint32_t pair_idx;
   uint8_t  kind;
   uint8_t  swapped;
-  uint16_t pad;
+  uint8_t  init_man;
+  uint8_t  pad;
   uint8_t *algo;
   uint8_t *co0;
   uint8_t *co1;
+  void    *bound_man;
+  int32_t  man_index1a;
   float normalOnB[3];
   float pointOnB[3];
   float depth;
@@ -735,10 +738,13 @@ static void sj_bt_narrow_worker_fn(int tid, int nthreads, void *ctx)
         sc->pair_idx = pp->pair_idx;
         sc->kind = pp->kind;
         sc->swapped = pp->swapped;
+        sc->init_man = 0;
         sc->pad = 0;
         sc->algo = NULL;
         sc->co0 = co0;
         sc->co1 = co1;
+        sc->bound_man = NULL;
+        sc->man_index1a = 0;
         sc->normalOnB[0] = 0.0f; sc->normalOnB[1] = 0.0f; sc->normalOnB[2] = 0.0f;
         sc->pointOnB[0] = 0.0f;  sc->pointOnB[1] = 0.0f;  sc->pointOnB[2] = 0.0f;
         sc->depth = 0.0f;
@@ -813,10 +819,13 @@ static void sj_bt_narrow_worker_fn(int tid, int nthreads, void *ctx)
           sc->pair_idx = pp->pair_idx;
           sc->kind = pp->kind;
           sc->swapped = pp->swapped;
+          sc->init_man = 0;
           sc->pad = 0;
           sc->algo = algo;
           sc->co0 = co0;
           sc->co1 = co1;
+          sc->bound_man = NULL;
+          sc->man_index1a = 0;
           sc->normalOnB[0] = normalOnB[0];
           sc->normalOnB[1] = normalOnB[1];
           sc->normalOnB[2] = normalOnB[2];
@@ -885,10 +894,13 @@ static inline void sj_bt_stage_push_r27(SjBtWorkerStage *st, uint32_t pair_idx,
     sc->pair_idx = pair_idx;
     sc->kind = kind;
     sc->swapped = swapped;
+    sc->init_man = 0;
     sc->pad = 0;
     sc->algo = algo;
     sc->co0 = co0;
     sc->co1 = co1;
+    sc->bound_man = NULL;
+    sc->man_index1a = 0;
     sc->normalOnB[0] = nB[0]; sc->normalOnB[1] = nB[1]; sc->normalOnB[2] = nB[2];
     sc->pointOnB[0]  = pB[0]; sc->pointOnB[1]  = pB[1]; sc->pointOnB[2]  = pB[2];
     sc->depth = depth;
@@ -1134,6 +1146,94 @@ static void sj_bt_dispatch_fused_worker_fn(int tid, int nthreads, void *ctx)
   }
 }
 
+typedef struct SjBtPhase3EmitJob {
+  const uint8_t *disp;
+  float          default_brk_thresh;
+  int            use_rel_brk;
+} SjBtPhase3EmitJob;
+
+static void sj_bt_phase3_emit_worker_fn(int tid, int nthreads, void *ctx)
+{
+  typedef float (*shape_brk_fn)(const void *shape, float def_factor);
+  const SjBtPhase3EmitJob *job = (const SjBtPhase3EmitJob *)ctx;
+  SjBtWorkerStage *st = &g_bt_stages[tid];
+  size_t k, cnt = st->cnt;
+  (void)nthreads;
+
+  for (k = 0; k < cnt; k++) {
+    SjBtStagedContact *sc = &st->items[k];
+    void *m = sc->bound_man;
+    if (!m || !sc->algo)
+      continue;
+    if (k + 2u < cnt && st->items[k + 2u].bound_man)
+      __builtin_prefetch(st->items[k + 2u].bound_man, 1, 1);
+    if (sc->init_man) {
+      float brk = job->default_brk_thresh;
+      float p0_t = SJ_ABI_RD(float, sc->co0, 0xbcu);
+      float p1_t = SJ_ABI_RD(float, sc->co1, 0xbcu);
+      float proc = (p1_t < p0_t) ? p1_t : p0_t;
+      if (job->use_rel_brk) {
+        const void *s0 = sj_abi_rd_ptr(sc->co0, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+        const void *s1 = sj_abi_rd_ptr(sc->co1, SJ_BT_BODY_OFF_COLLISION_SHAPE);
+        float b1 = ((shape_brk_fn)(*(void *const *const *)s1)[5])(s1, brk);
+        float b0 = ((shape_brk_fn)(*(void *const *const *)s0)[5])(s0, brk);
+        brk = (b0 < b1) ? b0 : b1;
+      }
+      /* Linux GCC btPersistentManifold (0x330 = 816B): pt_base=0x08, body0=0x308. */
+      sj_common_bt_init_persistent_manifold(m, sc->co0, sc->co1, brk, proc,
+                                            sc->man_index1a, 0x08u, 0x308u);
+    }
+    sj_bt_emit_existing_manifold_worker(sc->algo, sc->co0, sc->co1, m,
+                                        sc->normalOnB, sc->pointOnB, sc->depth);
+  }
+}
+
+static int32_t *sj_bt_resolve_linux_g_num_manifold(void)
+{
+  static int      s_checked = 0;
+  static int32_t *s_ptr = NULL;
+  if (!s_checked && g_opt_pie) {
+    const uint8_t *fn = (const uint8_t *)(g_opt_pie + DST_OFF_BT_DISP_NEW_MANIFOLD);
+    /* 0x392af7 (+0x17): 83 05 <disp32> 01 -> addl $1, gNumManifold(%rip) */
+    if (fn[0x17] == 0x83u && fn[0x18] == 0x05u && fn[0x1d] == 0x01u) {
+      int32_t disp32;
+      memcpy(&disp32, fn + 0x19, sizeof(disp32));
+      s_ptr = (int32_t *)((uintptr_t)(fn + 0x1e) + (intptr_t)disp32);
+    }
+    s_checked = 1;
+  }
+  return s_ptr;
+}
+
+static int sj_bt_disp_push_raw_manifold_lin(uint8_t *disp, void *m,
+                                            int32_t *out_idx1a)
+{
+  typedef void *(*bt_alloc_fn)(size_t sz, int align);
+  typedef void  (*bt_free_fn)(void *ptr);
+  int32_t m_sz  = SJ_ABI_RD(int32_t, disp, SJ_BT_NP_DISP_OFF_MAN_SIZE);
+  int32_t m_cap = SJ_ABI_RD(int32_t, disp, SJ_BT_NP_DISP_OFF_MAN_CAP);
+  void  **data  = (void **)sj_abi_rd_ptr(disp, SJ_BT_NP_DISP_OFF_MAN_DATA);
+  if (m_sz >= m_cap) {
+    int32_t ncap = (m_cap > 0) ? (m_cap * 2) : 1;
+    void **na = (void **)((bt_alloc_fn)(g_opt_pie + DST_OFF_BT_ALIGNED_ALLOC))(
+        (size_t)ncap * sizeof(void *), 16);
+    if (!na)
+      return 0;
+    if (m_sz > 0 && data)
+      memcpy(na, data, (size_t)m_sz * sizeof(void *));
+    if (data && SJ_ABI_RD(uint8_t, disp, SJ_BT_NP_DISP_OFF_MAN_OWNS) != 0u)
+      ((bt_free_fn)(g_opt_pie + DST_OFF_BT_ALIGNED_FREE))(data);
+    SJ_ABI_WR(uint8_t, disp, SJ_BT_NP_DISP_OFF_MAN_OWNS, 1u);
+    SJ_ABI_WR(void **, disp, SJ_BT_NP_DISP_OFF_MAN_DATA, na);
+    SJ_ABI_WR(int32_t, disp, SJ_BT_NP_DISP_OFF_MAN_CAP, ncap);
+    data = na;
+  }
+  data[m_sz] = m;
+  SJ_ABI_WR(int32_t, disp, SJ_BT_NP_DISP_OFF_MAN_SIZE, m_sz + 1);
+  *out_idx1a = m_sz;
+  return 1;
+}
+
 /* Opt 42C: Deterministic parallel btCollisionDispatcher::dispatchAllCollisionPairs (0x38d830). */
 static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
                                           const void *dispatchInfo, void *dispArg)
@@ -1150,6 +1250,9 @@ static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
   void *cc_vtbl, *comp_vtbl;
   size_t n_par = 0, n_ser = 0;
   int i;
+
+  if (__builtin_expect(g_bt_any_tombstones != 0, 0))
+    sj_bt_flush_all_tombstones();
 
   if (!g_bt_mt_narrow_on || !g_bt_mt_pool || g_bt_mt_pool->num_threads < 2 ||
       !pc || !disp || !dispatchInfo ||
@@ -1513,53 +1616,60 @@ static void sj_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
   disp_t2 = __builtin_expect(disp_t0 != 0, 0) ? sj_prof_now_ns() : 0;
 
 dispatch_phase3:
-  /* Phase 3 (Main thread): Deterministic ascending pair_idx commit of new manifolds
-     interleaved in exact pair_idx order with serial pairs -> bit-identical m_manifoldsPtr! */
+  /* Phase 3A (Main thread): Deterministic ascending pair_idx allocation & m_manifoldsPtr
+     commit interleaved in exact pair_idx order with serial pairs -> bit-identical
+     m_manifoldsPtr! Heavy 816B manifold initialization & contact point math are
+     deferred to Phase 3B across all worker threads when tot_staged >= 64! */
   {
-    near_cb_fn near_cb = (near_cb_fn)(g_opt_pie + DST_OFF_BT_DEFAULT_NEAR_CB);
+    typedef void *(*bt_alloc_fn)(size_t sz, int align);
+    typedef void  (*bt_free_fn)(void *ptr);
     typedef void *(*disp_find_algo_fn_t)(void *d, const void *w0, const void *w1, void *sm);
+    near_cb_fn near_cb = (near_cb_fn)(g_opt_pie + DST_OFF_BT_DEFAULT_NEAR_CB);
     void *const *hoisted_dvtbl = *(void *const *const *)dispatcher;
     disp_find_algo_fn_t hoisted_find_algo =
         (disp_find_algo_fn_t)hoisted_dvtbl[SJ_BT_NP_DISP_VSLOT_FIND_ALGO];
     disp_new_manifold_fn hoisted_new_man =
         (disp_new_manifold_fn)hoisted_dvtbl[SJ_BT_NP_DISP_VSLOT_NEW_MANIFOLD];
+    bt_alloc_fn raw_bt_alloc =
+        (bt_alloc_fn)(g_opt_pie + DST_OFF_BT_ALIGNED_ALLOC);
     int disp_step_is_discrete =
         (SJ_ABI_RD(int, dispatchInfo, SJ_BT_NP_DINFO_OFF_DISPATCH_FUNC) == 1);
+    int is_stock_disp =
+        (*(void *const *)dispatcher == (void *)(g_opt_pie + DST_OFF_BT_DISP_VTBL));
+    int32_t *g_num_man = is_stock_disp ? sj_bt_resolve_linux_g_num_manifold() : NULL;
     int nw = g_bt_mt_pool->num_threads;
-    int w = 0;
+    size_t tot_staged = 0u;
+    int can_par_p3b = 0;
+    int wi, w = 0;
     size_t sw = 0, iser = 0;
     uint32_t null_staged = 0;
 
+    for (wi = 0; wi < nw; wi++) tot_staged += g_bt_stages[wi].cnt;
+    if (g_opt_bt_sync_slab_r31 && is_stock_disp && disp_step_is_discrete &&
+        g_num_man != NULL && tot_staged >= 64u && nw >= 2) {
+      can_par_p3b = 1;
+    }
+
     /* Opt 74B-3: Pre-reserve btCollisionDispatcher::m_manifoldsPtr once before
-       Pass 3 so Spawn's ~2,500 new manifolds don't realloc+copy repeatedly. */
-    if (g_opt_bt_sync_slab_r31 &&
-        *(void *const *)dispatcher == (void *)(g_opt_pie + DST_OFF_BT_DISP_VTBL)) {
-      typedef void *(*bt_alloc_fn)(size_t sz, int align);
-      typedef void (*bt_free_fn)(void *ptr);
-      uint8_t *disp = (uint8_t *)dispatcher;
-      size_t tot_staged = 0u;
-      int wi;
-      for (wi = 0; wi < nw; wi++) tot_staged += g_bt_stages[wi].cnt;
-      if (tot_staged >= 64u) {
-        int32_t m_sz  = SJ_ABI_RD(int32_t, disp, SJ_BT_NP_DISP_OFF_MAN_SIZE);
-        int32_t m_cap = SJ_ABI_RD(int32_t, disp, SJ_BT_NP_DISP_OFF_MAN_CAP);
-        int64_t want  = (int64_t)m_sz + (int64_t)tot_staged;
-        if (m_sz >= 0 && want > m_cap && want <= 131072) {
-          int32_t ncap = (m_cap > 0) ? m_cap : 64;
-          while ((int64_t)ncap < want) ncap *= 2;
-          {
-            void **na = (void **)((bt_alloc_fn)(g_opt_pie + DST_OFF_BT_ALIGNED_ALLOC))(
-                (size_t)ncap * sizeof(void *), 16);
-            if (na) {
-              void **old = (void **)sj_abi_rd_ptr(disp, SJ_BT_NP_DISP_OFF_MAN_DATA);
-              if (m_sz > 0 && old)
-                memcpy(na, old, (size_t)m_sz * sizeof(void *));
-              if (old && SJ_ABI_RD(uint8_t, disp, SJ_BT_NP_DISP_OFF_MAN_OWNS) != 0u)
-                ((bt_free_fn)(g_opt_pie + DST_OFF_BT_ALIGNED_FREE))(old);
-              SJ_ABI_WR(uint8_t, disp, SJ_BT_NP_DISP_OFF_MAN_OWNS, 1u);
-              SJ_ABI_WR(void **, disp, SJ_BT_NP_DISP_OFF_MAN_DATA, na);
-              SJ_ABI_WR(int32_t, disp, SJ_BT_NP_DISP_OFF_MAN_CAP, ncap);
-            }
+       Phase 3A so 94,503 new manifolds don't realloc+copy repeatedly. */
+    if (g_opt_bt_sync_slab_r31 && is_stock_disp && tot_staged >= 64u) {
+      int32_t m_sz  = SJ_ABI_RD(int32_t, disp, SJ_BT_NP_DISP_OFF_MAN_SIZE);
+      int32_t m_cap = SJ_ABI_RD(int32_t, disp, SJ_BT_NP_DISP_OFF_MAN_CAP);
+      int64_t want  = (int64_t)m_sz + (int64_t)tot_staged;
+      if (m_sz >= 0 && want > m_cap && want <= 1048576) {
+        int32_t ncap = (m_cap > 0) ? m_cap : 64;
+        while ((int64_t)ncap < want) ncap *= 2;
+        {
+          void **na = (void **)raw_bt_alloc((size_t)ncap * sizeof(void *), 16);
+          if (na) {
+            void **old = (void **)sj_abi_rd_ptr(disp, SJ_BT_NP_DISP_OFF_MAN_DATA);
+            if (m_sz > 0 && old)
+              memcpy(na, old, (size_t)m_sz * sizeof(void *));
+            if (old && SJ_ABI_RD(uint8_t, disp, SJ_BT_NP_DISP_OFF_MAN_OWNS) != 0u)
+              ((bt_free_fn)(g_opt_pie + DST_OFF_BT_ALIGNED_FREE))(old);
+            SJ_ABI_WR(uint8_t, disp, SJ_BT_NP_DISP_OFF_MAN_OWNS, 1u);
+            SJ_ABI_WR(void **, disp, SJ_BT_NP_DISP_OFF_MAN_DATA, na);
+            SJ_ABI_WR(int32_t, disp, SJ_BT_NP_DISP_OFF_MAN_CAP, ncap);
           }
         }
       }
@@ -1577,9 +1687,10 @@ dispatch_phase3:
       }
 
       if (take_staged) {
-        const SjBtStagedContact *sc = &g_bt_stages[w].items[sw];
+        SjBtStagedContact *sc = &g_bt_stages[w].items[sw];
         uint8_t *algo = sc->algo;
-        /* Opt 72A-3: Software prefetch upcoming staged pair + bodies + shapes. */
+        sc->bound_man = NULL;
+        sc->init_man  = 0;
         if (g_opt_bt_phys_r29 && sw + 4u < g_bt_stages[w].cnt) {
           const SjBtStagedContact *sc4 = &g_bt_stages[w].items[sw + 4u];
           __builtin_prefetch(pairs_base + (size_t)sc4->pair_idx * SJ_BT_NP_PAIR_STRIDE, 1, 1);
@@ -1588,10 +1699,6 @@ dispatch_phase3:
           if (sc4->algo) __builtin_prefetch(sc4->algo, 1, 1);
         }
         if (!algo) {
-          /* Opt 55B + Opt 60B-3 + Opt 72A-3: For penetrating brand-new Capsule-Capsule
-             (kind=3) or Capsule-Plane (kind=4) pairs, workers ALREADY computed exact
-             contact (normalOnB, pointOnB, depth) in Phase 2! Call hoisted findAlgorithm
-             directly and emit the already-computed contact. */
           uint8_t *pair = pairs_base + (size_t)sc->pair_idx * SJ_BT_NP_PAIR_STRIDE;
           int committed = 0;
           null_staged++;
@@ -1633,22 +1740,48 @@ dispatch_phase3:
                 void *adisp = sj_abi_rd_ptr(new_algo, SJ_BT_NP_ALGO_OFF_DISPATCHER);
                 void *m = sj_abi_rd_ptr(new_algo, SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD);
                 if (!m) {
-                  if (adisp == dispatcher) {
-                    m = hoisted_new_man(adisp, sc->co0, sc->co1);
+                  if (can_par_p3b && adisp == dispatcher) {
+                    int32_t idx1a = 0;
+                    *g_num_man += 1;
+                    m = sj_common_bt_pop_raw_manifold(disp, 0x330u, raw_bt_alloc);
+                    if (m && sj_bt_disp_push_raw_manifold_lin(disp, m, &idx1a)) {
+                      SJ_ABI_WR(void *, new_algo, SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD, m);
+                      SJ_ABI_WR(uint8_t, new_algo, SJ_BT_NP_ALGO_OFF_OWNS_MANIFOLD, 1u);
+                      sc->algo        = new_algo;
+                      sc->bound_man   = m;
+                      sc->man_index1a = idx1a;
+                      sc->init_man    = 1u;
+                      committed       = 1;
+                    } else if (m) {
+                      /* Fallback if m_manifoldsPtr realloc failed: init inline. */
+                      ((bt_free_fn)(g_opt_pie + DST_OFF_BT_ALIGNED_FREE))(m);
+                      m = NULL;
+                    } else {
+                      committed = 1;
+                    }
                   } else {
-                    void *const *advtbl = *(void *const *const *)adisp;
-                    m = ((disp_new_manifold_fn)advtbl[SJ_BT_NP_DISP_VSLOT_NEW_MANIFOLD])(
-                        adisp, sc->co0, sc->co1);
-                  }
-                  if (m) {
-                    SJ_ABI_WR(void *, new_algo, SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD, m);
-                    SJ_ABI_WR(uint8_t, new_algo, SJ_BT_NP_ALGO_OFF_OWNS_MANIFOLD, 1u);
+                    if (adisp == dispatcher) {
+                      m = hoisted_new_man(adisp, sc->co0, sc->co1);
+                    } else {
+                      void *const *advtbl = *(void *const *const *)adisp;
+                      m = ((disp_new_manifold_fn)advtbl[SJ_BT_NP_DISP_VSLOT_NEW_MANIFOLD])(
+                          adisp, sc->co0, sc->co1);
+                    }
+                    if (m) {
+                      SJ_ABI_WR(void *, new_algo, SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD, m);
+                      SJ_ABI_WR(uint8_t, new_algo, SJ_BT_NP_ALGO_OFF_OWNS_MANIFOLD, 1u);
+                    }
                   }
                 }
-                if (m) {
-                  sj_bt_emit_existing_manifold_worker(new_algo, sc->co0, sc->co1, m,
-                                                      sc->normalOnB, sc->pointOnB,
-                                                      sc->depth);
+                if (!committed && m) {
+                  if (can_par_p3b) {
+                    sc->algo      = new_algo;
+                    sc->bound_man = m;
+                  } else {
+                    sj_bt_emit_existing_manifold_worker(new_algo, sc->co0, sc->co1, m,
+                                                        sc->normalOnB, sc->pointOnB,
+                                                        sc->depth);
+                  }
                   committed = 1;
                 }
               }
@@ -1660,24 +1793,48 @@ dispatch_phase3:
             near_cb(pair, dispatcher, dispatchInfo);
         } else {
           void *m = sj_abi_rd_ptr(algo, SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD);
+          int deferred = 0;
           if (!m) {
             void *adisp = sj_abi_rd_ptr(algo, SJ_BT_NP_ALGO_OFF_DISPATCHER);
-            if (adisp == dispatcher) {
-              m = hoisted_new_man(adisp, sc->co0, sc->co1);
+            if (can_par_p3b && adisp == dispatcher) {
+              int32_t idx1a = 0;
+              *g_num_man += 1;
+              m = sj_common_bt_pop_raw_manifold(disp, 0x330u, raw_bt_alloc);
+              if (m && sj_bt_disp_push_raw_manifold_lin(disp, m, &idx1a)) {
+                SJ_ABI_WR(void *, algo, SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD, m);
+                SJ_ABI_WR(uint8_t, algo, SJ_BT_NP_ALGO_OFF_OWNS_MANIFOLD, 1u);
+                sc->bound_man   = m;
+                sc->man_index1a = idx1a;
+                sc->init_man    = 1u;
+                deferred        = 1;
+              } else if (m) {
+                ((bt_free_fn)(g_opt_pie + DST_OFF_BT_ALIGNED_FREE))(m);
+                m = NULL;
+              } else {
+                deferred = 1;
+              }
             } else {
-              void *const *dvtbl = *(void *const *const *)adisp;
-              m = ((disp_new_manifold_fn)dvtbl[SJ_BT_NP_DISP_VSLOT_NEW_MANIFOLD])(
-                  adisp, sc->co0, sc->co1);
-            }
-            if (m) {
-              SJ_ABI_WR(void *, algo, SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD, m);
-              SJ_ABI_WR(uint8_t, algo, SJ_BT_NP_ALGO_OFF_OWNS_MANIFOLD, 1u);
+              if (adisp == dispatcher) {
+                m = hoisted_new_man(adisp, sc->co0, sc->co1);
+              } else {
+                void *const *dvtbl = *(void *const *const *)adisp;
+                m = ((disp_new_manifold_fn)dvtbl[SJ_BT_NP_DISP_VSLOT_NEW_MANIFOLD])(
+                    adisp, sc->co0, sc->co1);
+              }
+              if (m) {
+                SJ_ABI_WR(void *, algo, SJ_BT_NP_ALGO_OFF_SHARED_MANIFOLD, m);
+                SJ_ABI_WR(uint8_t, algo, SJ_BT_NP_ALGO_OFF_OWNS_MANIFOLD, 1u);
+              }
             }
           }
-          if (m) {
-            sj_bt_emit_existing_manifold_worker(algo, sc->co0, sc->co1, m,
-                                                sc->normalOnB, sc->pointOnB,
-                                                sc->depth);
+          if (!deferred && m) {
+            if (can_par_p3b) {
+              sc->bound_man = m;
+            } else {
+              sj_bt_emit_existing_manifold_worker(algo, sc->co0, sc->co1, m,
+                                                  sc->normalOnB, sc->pointOnB,
+                                                  sc->depth);
+            }
           }
         }
         sw++;
@@ -1693,6 +1850,16 @@ dispatch_phase3:
         }
         near_cb(pair, dispatcher, dispatchInfo);
       }
+    }
+
+    /* Phase 3B (Parallel across workers): Initialize newly popped 816B manifolds
+       and emit contact points in hot per-core L1 cache! */
+    if (can_par_p3b) {
+      SjBtPhase3EmitJob ejob;
+      ejob.disp = disp;
+      ejob.default_brk_thresh = *(const float *)(g_opt_pie + DST_OFF_BT_CONTACT_THRESH_F32);
+      ejob.use_rel_brk = ((SJ_ABI_RD(int32_t, disp, 0x08u) & 0x02) != 0) ? 1 : 0;
+      sj_bt_pool_run(g_bt_mt_pool, sj_bt_phase3_emit_worker_fn, &ejob);
     }
     if (__builtin_expect(disp_t0 != 0, 0)) {
       uint64_t disp_t3 = sj_prof_now_ns();

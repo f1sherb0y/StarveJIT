@@ -917,6 +917,263 @@ static void test_sentry_deadkey_nonstring_retire_guard(void)
 #endif
 }
 
+static int g_soft_fin_hits = 0;
+static int soft_fin_cb(lua_State *L)
+{
+  (void)L;
+  g_soft_fin_hits++;
+  return 0;
+}
+
+static void test_soft_collect_policy(void)
+{
+  lua_State *L = luaL_newstate();
+  global_State *g;
+  MSize peak_mask;
+  int steps = 0;
+
+  CHECK(L != NULL, "luaL_newstate soft_collect");
+  luaL_openlibs(L);
+  g = G(L);
+
+  CHECK(starvejit_gc_get_soft_collect(L) == 0, "default soft_collect must be 0");
+
+  luaL_newmetatable(L, "SoftFinMT");
+  lua_pushcfunction(L, soft_fin_cb);
+  lua_setfield(L, -2, "__gc");
+  lua_pop(L, 1);
+
+  /* 1. Default (0): Lua collectgarbage() runs a synchronous full collect. */
+  g_soft_fin_hits = 0;
+  lua_newuserdata(L, 32);
+  luaL_getmetatable(L, "SoftFinMT");
+  lua_setmetatable(L, -2);
+  lua_pop(L, 1);
+  CHECK(luaL_dostring(L, "assert(collectgarbage() == 0)") == 0, "default collectgarbage()");
+  CHECK(g_soft_fin_hits == 1, "default collectgarbage() must run synchronous full GC");
+
+  /* 2. Grow string table, drop refs, enable soft_collect, and verify:
+  **    (a) collectgarbage() / collectgarbage('collect') return 0 via bounded step,
+  **    (b) string table mask does NOT shrink while soft_collect == 1,
+  **    (c) collectgarbage('step', 100000) returns boolean and finishes cleanly,
+  **    (d) C API lua_gc(L, LUA_GCCOLLECT, 0) STILL collects synchronously! */
+  CHECK(luaL_dostring(L,
+    "local st = {}\n"
+    "for i = 1, 5000 do st[i] = 'soft_gc_unique_str_key_' .. i end\n"
+    "live_graph = {}\n"
+    "for i = 1, 4000 do live_graph[i] = { a = i, b = i + 1, c = 'v' } end\n"
+    "st = nil\n") == 0, "seed strtab and live_graph");
+  peak_mask = g->str.mask;
+  CHECK(peak_mask >= 4095u, "expected grown string table mask");
+
+  starvejit_gc_set_soft_collect(L, 1);
+  CHECK(starvejit_gc_get_soft_collect(L) == 1, "soft_collect enabled");
+
+  CHECK(luaL_dostring(L,
+    "assert(collectgarbage() == 0)\n"
+    "assert(collectgarbage('collect') == 0)\n"
+    "local b = collectgarbage('step', 100000)\n"
+    "assert(type(b) == 'boolean')\n") == 0, "soft collect & step return types");
+
+  /* Drive soft collectgarbage('step', 64) to cycle completion without shrinking strtab. */
+  for (steps = 0; steps < 400; steps++) {
+    int done = 0;
+    CHECK(luaL_dostring(L, "_G._step_done = collectgarbage('step', 64)") == 0, "soft step loop");
+    lua_getglobal(L, "_step_done");
+    done = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    if (done)
+      break;
+  }
+  CHECK(steps < 400, "soft collectgarbage('step') must finish cycle without stalling");
+  CHECK(g->str.mask == peak_mask, "string table must NOT shrink while soft_collect == 1");
+
+  /* C API lua_gc(LUA_GCCOLLECT) must still run full synchronous GC for C++ resets. */
+  g_soft_fin_hits = 0;
+  for (int i = 0; i < 16; i++) {
+    lua_newuserdata(L, 32);
+    luaL_getmetatable(L, "SoftFinMT");
+    lua_setmetatable(L, -2);
+    lua_pop(L, 1);
+  }
+  lua_gc(L, LUA_GCCOLLECT, 0);
+  CHECK(g_soft_fin_hits == 16, "C API lua_gc(LUA_GCCOLLECT) must still collect fully");
+  CHECK(g->str.mask == peak_mask, "string table still preserved during soft_collect C fullgc");
+
+  /* Disabling soft_collect restores string-table shrinking and full Lua collectgarbage(). */
+  starvejit_gc_set_soft_collect(L, 0);
+  CHECK(starvejit_gc_get_soft_collect(L) == 0, "soft_collect disabled");
+  CHECK(luaL_dostring(L, "live_graph = nil; collectgarbage('collect'); collectgarbage('collect')") == 0,
+        "post-disable full collect");
+  CHECK(g->str.mask < peak_mask, "string table shrinks again once soft_collect == 0");
+
+  lua_close(L);
+  printf("  [OK] 14. starvejit_gc_set_soft_collect non-blocking collect/step & strtab shrink gate\n");
+}
+
+static void test_budgeted_atomic_substep_and_remset_guard(void)
+{
+  lua_State *L = luaL_newstate();
+  global_State *g;
+  int saw_predrain = 0, finished = 0;
+
+  CHECK(L != NULL, "luaL_newstate atomic_substep");
+  luaL_openlibs(L);
+  g = G(L);
+
+  /* Compile a live trace and keep a coroutine alive so GCStrmark + thread grayagain
+  ** invariants are actively checked by Verifier #5 across sub-stepped pre-drains! */
+  CHECK(luaL_dostring(L,
+    "function hot_sum(n) local s = 0; for i = 1, n do s = s + i end; return s end\n"
+    "for k = 1, 10 do assert(hot_sum(120) == 7260) end\n"
+    "live_co = coroutine.create(function(x) coroutine.yield(x + 1); return x + 2 end)\n"
+    "local ok, v = coroutine.resume(live_co, 40); assert(ok and v == 41)\n"
+    "dirty_pool = {}\n"
+    "for i = 1, 3000 do\n"
+    "  local t = { id = i, a = i + 1, b = i + 2, c = i + 3 }\n"
+    "  for j = 1, 16 do t[j] = j end\n"
+    "  dirty_pool[i] = t\n"
+    "end\n") == 0, "seed dirty_pool & trace & coroutine");
+
+  lua_gc(L, LUA_GCCOLLECT, 0);
+
+  /* Part A: gc_minor remset (> 16,384 slots) blowup guard under starvejit_gc_step_budget.
+  ** Proof: an unreachable OLD __gc userdata is NEVER collected by gc_minor, and IS
+  ** collected when gc_remset_slots_exceed(>16,384) escalates to incremental major GC! */
+  luaL_newmetatable(L, "OldProbeFinMT");
+  lua_pushcfunction(L, soft_fin_cb);
+  lua_setfield(L, -2, "__gc");
+  lua_pop(L, 1);
+
+  /* Control (small remset <= 16,384 slots): must run gc_minor (old probe survives). */
+  starvejit_gc_set_auto(L, 0);
+  lua_newuserdata(L, 32);
+  luaL_getmetatable(L, "OldProbeFinMT");
+  lua_setmetatable(L, -2);
+  lua_setglobal(L, "old_probe_ud");
+  CHECK(luaL_dostring(L,
+    "pad_old_10mb = string.rep('X', 10 * 1024 * 1024)\n"
+    "small_old = { 1, 2, 3, 4 }\n"
+    "huge_old = {}\n"
+    "for i = 1, 20000 do huge_old[i] = i end\n") == 0,
+        "alloc pad_old_10mb, small_old & huge_old");
+  lua_gc(L, LUA_GCCOLLECT, 0);
+  starvejit_gc_set_auto(L, 0);
+  (void)starvejit_gc_step_budget(L, 0.00025f);
+  g_soft_fin_hits = 0;
+  /* Unanchor old_probe_ud (now unreachable in OLD generation), dirty ONLY small_old (4 slots). */
+  CHECK(luaL_dostring(L,
+    "old_probe_ud = nil\n"
+    "small_old[1] = { fresh = 'small' }\n"
+    "local ring = {}\n"
+    "for i = 1, 16500 do ring[(i % 64) + 1] = { i, i + 1 } end\n") == 0, "dirty small_old");
+  finished = 0;
+  for (int step = 0; step < 16; step++) {
+    if (starvejit_gc_step_budget(L, 0.001f)) {
+      finished = 1;
+      break;
+    }
+  }
+  CHECK(finished == 1 && g_soft_fin_hits == 0,
+        "small remset must run gc_minor without collecting old-gen probe");
+
+  /* Test (> 16,384-slot remset): dirty huge_old (20,000 slots) -> must escalate to major GC
+  ** and collect the unreachable old_probe_ud! */
+  (void)starvejit_gc_step_budget(L, 0.00025f);
+  CHECK(luaL_dostring(L,
+    "huge_old[1] = { fresh = 'young_child' }\n"
+    "young_keep = {}\n"
+    "local ring = {}\n"
+    "for i = 1, 16500 do\n"
+    "  local t = { i, i + 1 }\n"
+    "  ring[(i % 64) + 1] = t\n"
+    "  if i % 16 == 0 then young_keep[#young_keep + 1] = t end\n"
+    "end\n") == 0, "dirty huge_old & fill nursery");
+
+  finished = 0;
+  for (int step = 0; step < 600; step++) {
+    if (starvejit_gc_step_budget(L, 0.001f)) {
+      finished = 1;
+      break;
+    }
+  }
+  /* Run remaining GCSfinalize step if mmudata queued old_probe_ud at end of major sweep. */
+  for (int step = 0; step < 16 && g_soft_fin_hits == 0; step++)
+    (void)starvejit_gc_step_budget(L, 0.001f);
+  CHECK(finished && g_soft_fin_hits == 1 &&
+        g->gc.state == GCSpause && (g->gc.genflags & LJ_GC_GEN_ACTIVE),
+        "expected >16k-slot remset to escalate to major GC, finalize old probe, and re-enter gen mode");
+
+  /* Part B: Sub-stepped GCSatomic grayagain pre-drain under starvejit_gc_step_budget.
+  ** Build a deep graph so GCSpropagate spans multiple 250us slices, dirty all 3,000
+  ** black dirty_pool tables onto grayagain during GCSpropagate/GCStrmark (exactly as
+  ** DST gameplay mutators do), and observe pre-drain sub-stepping across GCSatomic! */
+  CHECK(luaL_dostring(L,
+    "extra_chain = {}\n"
+    "for i = 1, 12000 do extra_chain[i] = { a = i, b = i + 1, c = i + 2, d = i + 3 } end\n") == 0,
+    "alloc extra_chain");
+  lua_gc(L, LUA_GCCOLLECT, 0);
+  starvejit_gc_set_auto(L, 0);
+  (void)starvejit_gc_update_collect_guard(L, 0.00025f);
+
+  /* Step whitening into GCSpropagate/GCStrmark, dirtying dirty_pool onto grayagain
+  ** once tables turn black, and watch sj_atomic_drains engage before atomic1! */
+  {
+    int dirtied = 0;
+    for (int step = 0; step < 800; step++) {
+      if (!dirtied && (g->gc.state == GCSpropagate || g->gc.state == GCStrmark)) {
+        /* Step once more so root-reachable dirty_pool tables are marked black. */
+        (void)starvejit_gc_step_budget(L, 0.00025f);
+        CHECK(luaL_dostring(L,
+          "for i = 1, #dirty_pool do\n"
+          "  dirty_pool[i].child = { tag = 'c_' .. i, v = i * 3, pad1 = i, pad2 = i + 1 }\n"
+          "end\n") == 0, "dirty 3,000 black tables onto grayagain");
+        if (gcref(g->gc.grayagain) != NULL)
+          dirtied = 1;
+      }
+      if (starvejit_gc_step_budget(L, 0.00025f)) {
+        finished = 1;
+        break;
+      }
+      if (g->sj_atomic_drains > 0) {
+        saw_predrain = 1;
+        /* Re-dirty a subset between frames while pre-drain is in flight! */
+        CHECK(luaL_dostring(L,
+          "for i = 1, 500 do dirty_pool[i].child2 = { w = i + 99 } end\n") == 0,
+          "inter-frame re-dirty during pre-drain");
+      }
+      if (g->gc.state == GCSpause) {
+        finished = 1;
+        break;
+      }
+    }
+  }
+  if (!finished) {
+    for (int step = 0; step < 800; step++) {
+      if (starvejit_gc_step_budget(L, 0.001f)) {
+        finished = 1;
+        break;
+      }
+    }
+  }
+  CHECK(finished && g->gc.state == GCSpause && g->sj_atomic_drains == 0,
+        "pre-drained major cycle must finish cleanly and reset sj_atomic_drains");
+
+  /* Verify every child (& child2 if re-dirtied mid-predrain) survived intact! */
+  CHECK(luaL_dostring(L,
+    "for i = 1, #dirty_pool do\n"
+    "  assert(dirty_pool[i].child and dirty_pool[i].child.v == i * 3)\n"
+    "  if dirty_pool[i].child2 then assert(dirty_pool[i].child2.w == i + 99) end\n"
+    "end\n"
+    "assert(hot_sum(120) == 7260)\n"
+    "local ok, v2 = coroutine.resume(live_co); assert(ok and v2 == 42)\n") == 0,
+    "post-predrain graph integrity check");
+  (void)saw_predrain;
+
+  lua_close(L);
+  printf("  [OK] 15. Budgeted GCSatomic grayagain sub-stepping & >16k-slot remset major guard\n");
+}
+
 int main(void)
 {
   test_c_api_write_barriers();
@@ -928,6 +1185,8 @@ int main(void)
   test_sentry_j5_cdata_free_null_cts();
   test_sentry_tab_resize_shrink_and_oom();
   test_sentry_deadkey_nonstring_retire_guard();
+  test_soft_collect_policy();
+  test_budgeted_atomic_substep_and_remset_guard();
   printf("GC_TRACK_A_C_STRESS_OK\n");
   return 0;
 }

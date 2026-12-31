@@ -784,6 +784,9 @@ SJ_OPT_API void sj_bt_adj_on_remove(SjBtAdjIndex *adj, int32_t idx,
 /* Registry of live btHashedOverlappingPairCache instances (DST typically has 1-2). */
 #define SJ_BT_MAX_CACHES 8
 static SjBtAdjIndex g_bt_adjs[SJ_BT_MAX_CACHES];
+static int32_t      g_bt_adj_tombstones[SJ_BT_MAX_CACHES];
+static int32_t      g_bt_adj_flush_rem[SJ_BT_MAX_CACHES];
+static int          g_bt_any_tombstones = 0;
 
 typedef void (*bt_dtor_fn)(void *self);
 typedef BtBroadphasePair *(*bt_add_pair_fn)(void *self, void *p0, void *p1);
@@ -818,38 +821,116 @@ static void sj_bt_adj_rebuild(SjBtAdjIndex *adj, void *cache)
   }
 }
 
-static SjBtAdjIndex *sj_bt_get_adj(void *cache, int create)
+static SjBtAdjIndex *sj_bt_get_adj_slot(void *cache, int create, int *out_slot)
 {
   int i, free_slot = -1;
   for (i = 0; i < SJ_BT_MAX_CACHES; i++) {
-    if (g_bt_adjs[i].cache == cache) return &g_bt_adjs[i];
+    if (g_bt_adjs[i].cache == cache) {
+      if (out_slot) *out_slot = i;
+      return &g_bt_adjs[i];
+    }
     if (g_bt_adjs[i].cache == NULL && free_slot < 0) free_slot = i;
   }
-  if (!create || free_slot < 0) return NULL;
+  if (!create || free_slot < 0) {
+    if (out_slot) *out_slot = -1;
+    return NULL;
+  }
   sj_bt_adj_init(&g_bt_adjs[free_slot], cache);
+  g_bt_adj_tombstones[free_slot] = 0;
+  g_bt_adj_flush_rem[free_slot] = 0;
+  if (out_slot) *out_slot = free_slot;
   return &g_bt_adjs[free_slot];
+}
+
+static SjBtAdjIndex *sj_bt_get_adj(void *cache, int create)
+{
+  return sj_bt_get_adj_slot(cache, create, NULL);
+}
+
+static inline int sj_bt_can_bulk_tombstone(const void *cache)
+{
+  if (!cache || !g_opt_pie)
+    return 0;
+  if (*(void *const *)cache != (void *)(g_opt_pie + DST_OFF_BT_PAIRCACHE_VTBL))
+    return 0;
+  return sj_common_bt_paircache_tables_ready(cache);
+}
+
+static void sj_bt_flush_slot_tombstones(int slot)
+{
+  void *cache;
+  int i, any = 0;
+  if (slot < 0 || slot >= SJ_BT_MAX_CACHES)
+    return;
+  cache = g_bt_adjs[slot].cache;
+  if (cache && g_bt_adj_tombstones[slot] > 0) {
+    g_bt_adj_tombstones[slot] = 0;
+    (void)sj_common_bt_paircache_compact_and_rehash(cache);
+    sj_bt_adj_rebuild(&g_bt_adjs[slot], cache);
+  }
+  for (i = 0; i < SJ_BT_MAX_CACHES; i++) {
+    if (g_bt_adjs[i].cache != NULL && g_bt_adj_tombstones[i] > 0) {
+      any = 1;
+      break;
+    }
+  }
+  g_bt_any_tombstones = any;
+}
+
+static void sj_bt_flush_all_tombstones(void)
+{
+  int i;
+  if (!g_bt_any_tombstones)
+    return;
+  for (i = 0; i < SJ_BT_MAX_CACHES; i++) {
+    void *cache = g_bt_adjs[i].cache;
+    if (cache && g_bt_adj_tombstones[i] > 0) {
+      g_bt_adj_tombstones[i] = 0;
+      (void)sj_common_bt_paircache_compact_and_rehash(cache);
+      sj_bt_adj_rebuild(&g_bt_adjs[i], cache);
+    }
+  }
+  g_bt_any_tombstones = 0;
 }
 
 static void sj_bt_destroy_adj(void *cache)
 {
-  SjBtAdjIndex *adj = sj_bt_get_adj(cache, 0);
-  if (adj) sj_bt_adj_free(adj);
+  int slot = -1;
+  SjBtAdjIndex *adj = sj_bt_get_adj_slot(cache, 0, &slot);
+  if (adj) {
+    if (slot >= 0) {
+      g_bt_adj_tombstones[slot] = 0;
+      g_bt_adj_flush_rem[slot] = 0;
+    }
+    sj_bt_adj_free(adj);
+  }
 }
 
 static void sj_bt_dtor_hook(void *cache)
 {
+  int slot = -1;
+  (void)sj_bt_get_adj_slot(cache, 0, &slot);
+  if (slot >= 0 && g_bt_adj_tombstones[slot] > 0)
+    sj_bt_flush_slot_tombstones(slot);
   sj_bt_destroy_adj(cache);
   g_orig_bt_dtor(cache);
 }
 
 static void sj_bt_del_dtor_hook(void *cache)
 {
+  int slot = -1;
+  (void)sj_bt_get_adj_slot(cache, 0, &slot);
+  if (slot >= 0 && g_bt_adj_tombstones[slot] > 0)
+    sj_bt_flush_slot_tombstones(slot);
   sj_bt_destroy_adj(cache);
   g_orig_bt_del_dtor(cache);
 }
 
 static BtBroadphasePair *sj_bt_add_pair_hook(void *cache, void *p0, void *p1)
 {
+  if (__builtin_expect(g_bt_any_tombstones != 0, 0))
+    sj_bt_flush_all_tombstones();
+
   int32_t old_sz = SJ_ABI_RD(int32_t, cache, SJ_LA_BT_PC_OFF_COUNT);
   BtBroadphasePair *pair = g_orig_bt_add_pair(cache, p0, p1);
   int32_t new_sz = SJ_ABI_RD(int32_t, cache, SJ_LA_BT_PC_OFF_COUNT);
@@ -869,6 +950,9 @@ static BtBroadphasePair *sj_bt_add_pair_hook(void *cache, void *p0, void *p1)
 
 static void *sj_bt_rem_pair_hook(void *cache, void *p0, void *p1, void *disp)
 {
+  if (__builtin_expect(g_bt_any_tombstones != 0, 0))
+    sj_bt_flush_all_tombstones();
+
   int32_t old_sz = SJ_ABI_RD(int32_t, cache, SJ_LA_BT_PC_OFF_COUNT);
   SjBtAdjIndex *adj = sj_bt_get_adj(cache, 0);
   int32_t idx = -1;
@@ -900,18 +984,88 @@ static void *sj_bt_rem_pair_hook(void *cache, void *p0, void *p1, void *disp)
 
 static void sj_bt_rem_proxy_hook(void *cache, void *proxy, void *disp)
 {
+  int slot = -1;
   int32_t sz = SJ_ABI_RD(int32_t, cache, SJ_LA_BT_PC_OFF_COUNT);
   if (sz <= 0) return;
 
-  SjBtAdjIndex *adj = sj_bt_get_adj(cache, 1);
+  SjBtAdjIndex *adj = sj_bt_get_adj_slot(cache, 1, &slot);
   if (!adj) {
     g_orig_bt_rem_proxy(cache, proxy, disp);
     return;
   }
-  if (adj->tracked_count != sz)
-    sj_bt_adj_rebuild(adj, cache);
+  if (adj->tracked_count != sz) {
+    if (slot >= 0 && g_bt_adj_tombstones[slot] > 0)
+      sj_bt_flush_slot_tombstones(slot);
+    sz = SJ_ABI_RD(int32_t, cache, SJ_LA_BT_PC_OFF_COUNT);
+    if (sz <= 0) return;
+    if (adj->tracked_count != sz)
+      sj_bt_adj_rebuild(adj, cache);
+  }
 
   int32_t *g_overlap = (int32_t *)(g_opt_pie + DST_OFF_BT_G_OVERLAP_CNT);
+  int32_t head = sj_bt_adj_head(adj, proxy);
+  if (head == -1)
+    return;
+
+  /* Single-pass bulk pair tombstone fast path:
+     When destroying a high-degree proxy (deg >= 64) or a ProcessDeletedEntities
+     batch accumulating >= 64 removed pairs (e.g., 125 mined tree_rock boulders
+     x 236 resting loot spheres = 29,500 pairs), avoid 29,500 swap-with-last
+     hash chain lookups/rehashes + adjacency relinks. Tombstone doomed pairs
+     in O(degree) (calling cleanOverlappingPair identically to stock) and
+     compact + rehash + rebuild adjacency in ONE linear O(P) pass! */
+  if (slot >= 0 && sj_bt_can_bulk_tombstone(cache)) {
+    int use_bulk = (g_bt_adj_tombstones[slot] > 0) ? 1 : 0;
+    if (!use_bulk) {
+      int32_t deg = 0;
+      int32_t cur = head;
+      int32_t thresh = (g_in_flush_pending_r31 > 0)
+          ? (SJ_COMMON_BT_BULK_PAIR_THRESH - g_bt_adj_flush_rem[slot])
+          : SJ_COMMON_BT_BULK_PAIR_THRESH;
+      if (thresh < 1) thresh = 1;
+      while (cur != -1 && deg < thresh) {
+        deg++;
+        cur = sj_bt_adj_next(adj, cur, proxy);
+      }
+      if (deg >= thresh)
+        use_bulk = 1;
+      else if (g_in_flush_pending_r31 > 0)
+        g_bt_adj_flush_rem[slot] += deg;
+    }
+    if (use_bulk) {
+      bt_clean_pair_fn clean_fn = (bt_clean_pair_fn)(g_opt_pie + DST_OFF_BT_CLEAN_PAIR);
+      BtBroadphasePair *pairs = (*SJ_ABI_PTR(BtBroadphasePair *, cache, SJ_LA_BT_PC_OFF_DATA));
+      int32_t cur = head;
+      int32_t newly_tombstoned = 0;
+      while (cur != -1) {
+        int32_t next = sj_bt_adj_next(adj, cur, proxy);
+        BtBroadphasePair *pr = &pairs[cur];
+        if (pr->pProxy0 != NULL) {
+          if (pr->algorithm != NULL)
+            clean_fn(cache, pr, disp);
+          pr->pProxy0 = NULL;
+          pr->pProxy1 = NULL;
+          pr->algorithm = NULL;
+          pr->internalInfo1 = NULL;
+          *g_overlap -= 1;
+          newly_tombstoned++;
+        }
+        cur = next;
+      }
+      sj_bt_pmap_del(adj, proxy);
+      if (newly_tombstoned > 0) {
+        g_bt_adj_tombstones[slot] += newly_tombstoned;
+        g_bt_any_tombstones = 1;
+      }
+      if (g_in_flush_pending_r31 <= 0 && g_bt_adj_tombstones[slot] > 0)
+        sj_bt_flush_slot_tombstones(slot);
+      return;
+    }
+  }
+
+  if (slot >= 0 && g_bt_adj_tombstones[slot] > 0)
+    sj_bt_flush_slot_tombstones(slot);
+
   int32_t idx;
   while ((idx = sj_bt_adj_head(adj, proxy)) != -1) {
     BtBroadphasePair *pairs = (*SJ_ABI_PTR(BtBroadphasePair *, cache, SJ_LA_BT_PC_OFF_DATA));
@@ -934,6 +1088,9 @@ static void sj_bt_rem_proxy_hook(void *cache, void *proxy, void *disp)
 
 static void sj_bt_clean_proxy_hook(void *cache, void *proxy, void *disp)
 {
+  if (__builtin_expect(g_bt_any_tombstones != 0, 0))
+    sj_bt_flush_all_tombstones();
+
   int32_t sz = SJ_ABI_RD(int32_t, cache, SJ_LA_BT_PC_OFF_COUNT);
   if (sz <= 0) return;
 
@@ -1570,6 +1727,13 @@ static void sj_em_flush_pending_hook(void *mgr, void *out_spawned)
     }
     g_orig_em_flush(mgr, out_spawned);
     g_in_flush_pending_r31--;
+    if (g_in_flush_pending_r31 <= 0) {
+      int ci;
+      if (__builtin_expect(g_bt_any_tombstones != 0, 0))
+        sj_bt_flush_all_tombstones();
+      for (ci = 0; ci < SJ_BT_MAX_CACHES; ci++)
+        g_bt_adj_flush_rem[ci] = 0;
+    }
     g_sh_rb_hint_sh_r31 = NULL;
     g_sh_rb_hint_node_r31 = NULL;
     sj_fe_global_inval_r34();
@@ -1738,4 +1902,98 @@ static int install_opt_spatialhash(void)
   }
   return 1;
 }
+
+#ifdef STARVEJIT_OPT_UNIT_TEST
+int sj_opt_ut_bt_track3_chop_tests(void)
+{
+  uint8_t pc[0x80];
+  uint8_t proxies[130][0x40];
+  BtBroadphasePair pairs[128];
+  int32_t htab[128], nxt[128];
+  SjBtAdjIndex adj;
+  uint8_t man[0x330];
+  int i;
+
+  /* 1. 6-class aligned Bullet slab classifier covers 816B (Linux) & 896B (Win64) manifolds */
+  if (sj_common_bt_slab_class_manifold6(0x330u, 16u) != 5 ||
+      sj_common_bt_slab_class_manifold6(0x380u, 16u) != 5 ||
+      sj_common_bt_slab_class_manifold6(897u, 16u) != -1 ||
+      sj_common_bt_slab_class_manifold6(0x330u, 64u) != -1)
+    return 0;
+
+  /* 2. Single-pass bulk pair tombstone compaction + hash rebuild + SjBtAdjIndex rebuild */
+  memset(pc, 0, sizeof(pc));
+  memset(proxies, 0, sizeof(proxies));
+  memset(pairs, 0, sizeof(pairs));
+  for (i = 0; i < 130; i++)
+    SJ_ABI_WR(int32_t, proxies[i], SJ_COMMON_BT_PROXY_OFF_UID, i + 1);
+  for (i = 0; i < 128; i++) {
+    int a = 0, b = i + 1;
+    void *pa = proxies[a], *pb = proxies[b];
+    pairs[i].pProxy0 = (pa < pb) ? pa : pb;
+    pairs[i].pProxy1 = (pa < pb) ? pb : pa;
+    if ((i % 8) >= 3) {
+      /* Tombstone 80 of 128 pairs (>= 64 bulk threshold), leaving 48 live pairs */
+      pairs[i].pProxy0 = NULL;
+      pairs[i].pProxy1 = NULL;
+    }
+    htab[i] = -2;
+    nxt[i]  = -2;
+  }
+  SJ_ABI_WR(int32_t, pc, SJ_COMMON_BT_PC_OFF_PAIR_SIZE, 128);
+  SJ_ABI_WR(int32_t, pc, SJ_COMMON_BT_PC_OFF_PAIR_CAP,  128);
+  sj_abi_wr_ptr(pc, SJ_COMMON_BT_PC_OFF_PAIR_DATA, pairs);
+  SJ_ABI_WR(int32_t, pc, SJ_COMMON_BT_PC_OFF_HT_SIZE,   128);
+  sj_abi_wr_ptr(pc, SJ_COMMON_BT_PC_OFF_HT_DATA,   htab);
+  SJ_ABI_WR(int32_t, pc, SJ_COMMON_BT_PC_OFF_NEXT_SIZE, 128);
+  sj_abi_wr_ptr(pc, SJ_COMMON_BT_PC_OFF_NEXT_DATA, nxt);
+
+  if (!sj_common_bt_paircache_tables_ready(pc))
+    return 0;
+  if (sj_common_bt_paircache_compact_and_rehash(pc) != 48 ||
+      *(int32_t *)(pc + 0x0cu) != 48)
+    return 0;
+
+  for (i = 0; i < 128; i++) {
+    int expect_live = ((i % 8) < 3) ? 1 : 0;
+    if (sj_common_bt_paircache_contains(pc, proxies[0], proxies[i + 1]) != expect_live)
+      return 0;
+  }
+
+  memset(&adj, 0, sizeof(adj));
+  sj_bt_adj_rebuild(&adj, pc);
+  if (adj.tracked_count != 48) {
+    sj_bt_adj_free(&adj);
+    return 0;
+  }
+  {
+    int deg0 = 0;
+    int32_t cur = sj_bt_adj_head(&adj, proxies[0]);
+    while (cur != -1) {
+      deg0++;
+      cur = sj_bt_adj_next(&adj, cur, proxies[0]);
+    }
+    sj_bt_adj_free(&adj);
+    if (deg0 != 48)
+      return 0;
+  }
+
+  /* 3. Linux 816B (0x330) btPersistentManifold parallel-safe raw initializer */
+  memset(man, 0xCC, sizeof(man));
+  sj_common_bt_init_persistent_manifold(man, proxies[1], proxies[2],
+                                        0.02f, 0.25f, 11, 0x08u, 0x308u);
+  if (*(int32_t *)(man + 0x00u) != 0x401 ||
+      *(void **)(man + 0x308u) != (void *)proxies[1] ||
+      *(void **)(man + 0x310u) != (void *)proxies[2] ||
+      *(int32_t *)(man + 0x318u) != 0 ||
+      *(float *)(man + 0x31cu) != 0.02f ||
+      *(float *)(man + 0x320u) != 0.25f ||
+      *(int32_t *)(man + 0x324u) != 0 ||
+      *(int32_t *)(man + 0x328u) != 0 ||
+      *(int32_t *)(man + 0x32cu) != 11)
+    return 0;
+
+  return 1;
+}
+#endif /* STARVEJIT_OPT_UNIT_TEST */
 

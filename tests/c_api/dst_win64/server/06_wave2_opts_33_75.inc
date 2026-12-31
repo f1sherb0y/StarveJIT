@@ -15,6 +15,42 @@
 **         LPT / counting-sort / 128-color kernels & 3-mode dual-profile gate
 ** ========================================================================= */
 
+/* Track 3 Win64 Bullet Pipeline & Chop-Spike Unit Test Shims */
+extern int     sj_srv_ut_bt_resolve_substeps(int max_substeps, float fixed_dt,
+                                             int cap_cfg, int explicit_cfg,
+                                             int is_client, int is_pure_client,
+                                             float *io_local_time);
+extern int32_t sj_srv_ut_bt_premasked_dbvt_collide(int requested_threads,
+                                                   const uint8_t *root0,
+                                                   const uint8_t *root1,
+                                                   void *pair_cache,
+                                                   void *(*add_fn)(void *, void *, void *));
+extern int     sj_srv_ut_bt_bulk_tombstone_test(void);
+extern int     sj_srv_ut_np_parallel_manifold_alloc_test(void);
+
+typedef struct W2BpPairRec {
+  int32_t uid0;
+  int32_t uid1;
+} W2BpPairRec;
+
+typedef struct W2BpCapture {
+  W2BpPairRec pairs[1200];
+  int32_t     cnt;
+} W2BpCapture;
+
+static W2BpCapture *g_w2_bp_active_cap = NULL;
+
+static void *w2_mock_bp_add_pair(void *pc_ctx, void *p0, void *p1)
+{
+  W2BpCapture *cap = g_w2_bp_active_cap ? g_w2_bp_active_cap : (W2BpCapture *)pc_ctx;
+  if (cap && cap->cnt < 1200) {
+    cap->pairs[cap->cnt].uid0 = SJ_ABI_RD(int32_t, (const uint8_t *)p0, 0x18u);
+    cap->pairs[cap->cnt].uid1 = SJ_ABI_RD(int32_t, (const uint8_t *)p1, 0x18u);
+    cap->cnt++;
+  }
+  return NULL;
+}
+
 static int g_w2_tr_upd_calls = 0;
 static int g_w2_other_upd_calls = 0;
 static int g_w2_em_flush_calls = 0;
@@ -130,38 +166,44 @@ static void test_wave2_opts_33_75_win64(void)
 {
   printf("\n--- [44] Testing Wave 2 Win64 Opts 33–75D Parity & Parallel Bullet Pool ---\n");
 
-  /* 1. Opt 66A: 5-class {64, 80, 128, 256, 672B} aligned Bullet slab */
+  /* 1. Opt 66A: 6-class {64, 80, 128, 256, 672, 896B} aligned Bullet slab */
   {
-    void *p64, *p72, *p128, *p256, *p664, *p1024, *p664_reused;
+    void *p64, *p72, *p128, *p256, *p664, *p896, *p1024, *p664_reused, *p896_reused;
     sj_srv_bt_opt66a_reset_for_test();
     CHECK(sj_srv_bt_slab_class_opt66a(64, 16) == 0 &&
           sj_srv_bt_slab_class_opt66a(72, 16) == 1 &&
           sj_srv_bt_slab_class_opt66a(128, 16) == 2 &&
           sj_srv_bt_slab_class_opt66a(256, 16) == 3 &&
           sj_srv_bt_slab_class_opt66a(664, 16) == 4 &&
-          sj_srv_bt_slab_class_opt66a(673, 16) == -1 &&
+          sj_srv_bt_slab_class_opt66a(0x380, 16) == 5 &&
+          sj_srv_bt_slab_class_opt66a(897, 16) == -1 &&
           sj_srv_bt_slab_class_opt66a(128, 32) == -1,
-          "Opt 66A: 5-class size mapping covers btCapsuleShape (72B) & btRigidBody (664B)");
+          "Opt 66A: 6-class size mapping covers btCapsuleShape (72B), btRigidBody (664B) & btPersistentManifold (896B)");
 
     p64   = sj_srv_bt_slab_alloc(48, 64);
     p72   = sj_srv_bt_slab_alloc(72, 16);
     p128  = sj_srv_bt_slab_alloc(120, 64);
     p256  = sj_srv_bt_slab_alloc(200, 64);
     p664  = sj_srv_bt_slab_alloc(664, 32);
+    p896  = sj_srv_bt_slab_alloc(0x380, 32);
     p1024 = sj_srv_bt_slab_alloc(1024, 64);
     CHECK(p64 && ((uintptr_t)p64 & 63u) == 0u &&
           p72 && ((uintptr_t)p72 & 63u) == 0u &&
           p128 && ((uintptr_t)p128 & 63u) == 0u &&
           p256 && ((uintptr_t)p256 & 63u) == 0u &&
           p664 && ((uintptr_t)p664 & 31u) == 0u &&
+          p896 && ((uintptr_t)p896 & 31u) == 0u &&
           p1024 && ((uintptr_t)p1024 & 63u) == 0u,
-          "Opt 66A: 64..512B arena preserves 64B cache-line alignment & 664B btRigidBody hits 32B-aligned class-4 slab");
+          "Opt 66A: 64..512B arena preserves 64B alignment & 664B/896B hit 32B-aligned class-4/5 slabs");
 
     sj_srv_bt_slab_free(p664);
     p664_reused = sj_srv_bt_slab_alloc(664, 16);
-    CHECK(p664_reused == p664,
-          "Opt 66A: class-4 (672B btRigidBody) LIFO freelist reuses freed block in O(1)");
+    sj_srv_bt_slab_free(p896);
+    p896_reused = sj_srv_bt_slab_alloc(0x380, 16);
+    CHECK(p664_reused == p664 && p896_reused == p896,
+          "Opt 66A: class-4 (672B) & class-5 (896B btPersistentManifold) LIFO freelists reuse freed blocks in O(1)");
     sj_srv_bt_slab_free(p664_reused);
+    sj_srv_bt_slab_free(p896_reused);
     sj_srv_bt_slab_free(p64);
     sj_srv_bt_slab_free(p72);
     sj_srv_bt_slab_free(p128);
@@ -672,6 +714,86 @@ static void test_wave2_opts_33_75_win64(void)
       sj_srv_ut_set_client_profile_mock(1, &nm_slot, 4);
       CHECK(sj_srv_ut_bt_is_pool_active_for_profile() == 0,
             "Opt 42 Dual-Profile: Pure Remote Win64 Client (is_server=0) keeps Bullet pool OFF");
+    }
+
+    /* 6. Track 3: Pre-Masked btDbvt Broadphase (Opt 55A Win64) ITEMS-vs-ITEMS Filter & 1T/4T Determinism */
+    {
+      uint8_t nodes[128][0x38];
+      uint8_t proxies[64][0x40];
+      W2BpCapture cap_items, cap_1t, cap_4t;
+      int idx, sorted_asc = 1;
+
+      memset(nodes, 0, sizeof(nodes));
+      memset(proxies, 0, sizeof(proxies));
+      /* Build balanced 64-leaf binary btDbvt tree (1..63 internal, 64..127 leaves), all overlapping [0..4]^3 */
+      for (idx = 1; idx <= 127; idx++) {
+        *(float *)(nodes[idx] + 0x10u) = 4.0f;
+        *(float *)(nodes[idx] + 0x14u) = 4.0f;
+        *(float *)(nodes[idx] + 0x18u) = 4.0f;
+        if (idx < 64) {
+          *(uint8_t **)(nodes[idx] + 0x28u) = nodes[idx * 2];
+          *(uint8_t **)(nodes[idx] + 0x30u) = nodes[idx * 2 + 1];
+        } else {
+          int li = idx - 64;
+          /* All 64 leaves are ITEMS (group=0x40, mask=0x03 -> ITEMS & ITEMS == 0) */
+          SJ_ABI_WR(int16_t, proxies[li], SJ_BT_PROXY_WIN_OFF_COLLISION_FILTER_GROUP, 0x40);
+          SJ_ABI_WR(int16_t, proxies[li], SJ_BT_PROXY_WIN_OFF_COLLISION_FILTER_MASK,  0x03);
+          SJ_ABI_WR(int32_t, proxies[li], 0x18u, 100 + li);
+          *(uint8_t **)(nodes[idx] + 0x28u) = proxies[li];
+          *(uint8_t **)(nodes[idx] + 0x30u) = NULL;
+        }
+      }
+      memset(&cap_items, 0, sizeof(cap_items));
+      g_w2_bp_active_cap = &cap_items;
+      CHECK(sj_srv_ut_bt_premasked_dbvt_collide(4, nodes[1], NULL, NULL, w2_mock_bp_add_pair) == 0 &&
+            cap_items.cnt == 0,
+            "Track3 Opt 55A: 64 overlapping ITEMS leaves produce ZERO addOverlappingPair calls");
+
+      /* Make leaves 32..63 OBSTACLES (group=0x02, mask=0x40 -> 32x32 = 1024 ITEMS-vs-OBSTACLES pairs) */
+      for (idx = 32; idx < 64; idx++) {
+        SJ_ABI_WR(int16_t, proxies[idx], SJ_BT_PROXY_WIN_OFF_COLLISION_FILTER_GROUP, 0x02);
+        SJ_ABI_WR(int16_t, proxies[idx], SJ_BT_PROXY_WIN_OFF_COLLISION_FILTER_MASK,  0x40);
+      }
+      memset(&cap_1t, 0, sizeof(cap_1t));
+      memset(&cap_4t, 0, sizeof(cap_4t));
+      g_w2_bp_active_cap = &cap_1t;
+      CHECK(sj_srv_ut_bt_premasked_dbvt_collide(1, nodes[1], NULL, NULL, w2_mock_bp_add_pair) == 1024,
+            "Track3 Opt 55A: 1-thread btDbvt collide commits 1,024 ITEMS-vs-OBSTACLES pairs");
+      g_w2_bp_active_cap = &cap_4t;
+      CHECK(sj_srv_ut_bt_premasked_dbvt_collide(4, nodes[1], NULL, NULL, w2_mock_bp_add_pair) == 1024 &&
+            cap_1t.cnt == 1024 && cap_4t.cnt == 1024 &&
+            memcmp(cap_1t.pairs, cap_4t.pairs, 1024u * sizeof(W2BpPairRec)) == 0,
+            "Track3 Opt 55A: 4-thread parallel btDbvt collide is 100% bit-identical to 1-thread across 1,024 pairs");
+      g_w2_bp_active_cap = NULL;
+      for (idx = 1; idx < cap_4t.cnt; idx++) {
+        uint64_t prev_k = ((uint64_t)(uint32_t)cap_4t.pairs[idx - 1].uid0 << 32) |
+                          (uint32_t)cap_4t.pairs[idx - 1].uid1;
+        uint64_t cur_k  = ((uint64_t)(uint32_t)cap_4t.pairs[idx].uid0 << 32) |
+                          (uint32_t)cap_4t.pairs[idx].uid1;
+        if (cur_k <= prev_k) { sorted_asc = 0; break; }
+      }
+      CHECK(sorted_asc == 1,
+            "Track3 Opt 55A: new pairs committed in strictly ascending deterministic (uid0, uid1) order");
+    }
+
+    /* 7. Track 3: Single-Pass Bulk Pair Tombstone Compaction & Parallel 896B Manifold Allocation */
+    CHECK(sj_srv_ut_bt_bulk_tombstone_test() == 1,
+          "Track3 Bulk Tombstones: single-pass rm_contain (96/160) & dbvt_cleanup (80/120) compact/rehash/rebuild cleanly");
+    CHECK(sj_srv_ut_np_parallel_manifold_alloc_test() == 1,
+          "Track3 Narrowphase Phase 3B: 64x 896B btPersistentManifolds hit class-5 slab & init concurrently across 4 workers");
+
+    /* 8. Track 3: Dedicated Server, Self-Hosted/DSA Client & Pure Client Substep Resolution (PM-01 & PM-02) */
+    {
+      float lt_srv = 0.25f, lt_dsa = 0.25f, lt_cli = 0.25f;
+      int s_srv = sj_srv_ut_bt_resolve_substeps(10, 1.0f / 60.0f, 1, 0, 0, 0, &lt_srv);
+      int s_dsa = sj_srv_ut_bt_resolve_substeps(10, 1.0f / 60.0f, 1, 0, 1, 0, &lt_dsa);
+      int s_cli = sj_srv_ut_bt_resolve_substeps(4,  1.0f / 60.0f, 1, 0, 1, 1, &lt_cli);
+      CHECK(s_srv == 2 && fabsf(lt_srv - (2.0f / 60.0f)) < 1e-6f,
+            "Track3 PM-01: 60 Hz Dedicated Server clamps maxSubSteps=10 -> 2 (preserves 2x firesuppressor)");
+      CHECK(s_dsa == 2 && fabsf(lt_dsa - (2.0f / 60.0f)) < 1e-6f,
+            "Track3 PM-01/DSA: 60 Hz Self-Hosted / DSA Client clamps maxSubSteps=10 -> 2 (prevents 10-substep hitch)");
+      CHECK(s_cli == 4 && fabsf(lt_cli - 0.25f) < 1e-6f,
+            "Track3 PM-02: Pure Remote Client preserves stock maxSubSteps=4 & localTime for Lag Compensation");
     }
   }
 }

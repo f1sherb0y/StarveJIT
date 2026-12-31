@@ -537,6 +537,8 @@ static int sj_dbvt_collide_trees_mt(const SjDbvtNode *root0,
 
   if (!g_bt_mt_pool || g_bt_mt_pool->num_threads < 2)
     return 0;
+  if (__builtin_expect(g_bt_any_tombstones != 0, 0))
+    sj_bt_flush_all_tombstones();
   nw = g_bt_mt_pool->num_threads;
   target = (size_t)nw * 32u;
   if (target > 256u) target = 256u;
@@ -952,6 +954,8 @@ static int sj_phys_update_proxy_inplace_r30(uint8_t *comp, uint8_t *body,
     return 1;
 
   if (bits_cleared) {
+    if (__builtin_expect(g_bt_any_tombstones != 0, 0))
+      sj_bt_flush_all_tombstones();
     int32_t sz = SJ_ABI_RD(int32_t, pc, SJ_BT_NP_PCACHE_OFF_PAIRS_SIZE);
     if (sz > 0) {
       SjBtAdjIndex *adj = sj_bt_get_adj(pc, 1);
@@ -966,7 +970,9 @@ static int sj_phys_update_proxy_inplace_r30(uint8_t *comp, uint8_t *body,
       {
         BtBroadphasePair *pairs = (BtBroadphasePair *)sj_abi_rd_ptr(pc, SJ_BT_NP_PCACHE_OFF_PAIRS_DATA);
         void *rem_stack[256];
+        int32_t idx_stack[256];
         void **rem_list = rem_stack;
+        int32_t *idx_list = idx_stack;
         size_t rem_cnt = 0u, rem_cap = 256u, ri;
         int rem_heap = 0;
         int32_t idx = sj_bt_adj_head(adj, proxy);
@@ -983,24 +989,56 @@ static int sj_phys_update_proxy_inplace_r30(uint8_t *comp, uint8_t *body,
                 void **nl = rem_heap
                     ? (void **)realloc(rem_list, ncap * sizeof(void *))
                     : (void **)malloc(ncap * sizeof(void *));
-                if (!nl) {
-                  if (rem_heap) free(rem_list);
+                int32_t *ni = rem_heap
+                    ? (int32_t *)realloc(idx_list, ncap * sizeof(int32_t))
+                    : (int32_t *)malloc(ncap * sizeof(int32_t));
+                if (!nl || !ni) {
+                  if (rem_heap) {
+                    free(nl ? nl : rem_list);
+                    free(ni ? ni : idx_list);
+                  } else {
+                    free(nl);
+                    free(ni);
+                  }
                   SJ_ABI_WR(int16_t, proxy, SJ_BT_PROXY_OFF_COLLISION_FILTER_GROUP, old_grp);
                   SJ_ABI_WR(int16_t, proxy, SJ_BT_PROXY_OFF_COLLISION_FILTER_MASK, old_msk);
                   return 0;
                 }
-                if (!rem_heap)
+                if (!rem_heap) {
                   memcpy(nl, rem_stack, rem_cnt * sizeof(void *));
+                  memcpy(ni, idx_stack, rem_cnt * sizeof(int32_t));
+                }
                 rem_list = nl;
+                idx_list = ni;
                 rem_cap = ncap;
                 rem_heap = 1;
               }
-              rem_list[rem_cnt++] = other;
+              rem_list[rem_cnt] = other;
+              idx_list[rem_cnt] = idx;
+              rem_cnt++;
             }
           }
           idx = sj_bt_adj_next(adj, idx, proxy);
         }
-        if (rem_cnt > 0u) {
+        if (rem_cnt >= (size_t)SJ_COMMON_BT_BULK_PAIR_THRESH &&
+            sj_bt_can_bulk_tombstone(pc)) {
+          bt_clean_pair_fn clean_fn = (bt_clean_pair_fn)(g_opt_pie + DST_OFF_BT_CLEAN_PAIR);
+          int32_t *g_overlap = (int32_t *)(g_opt_pie + DST_OFF_BT_G_OVERLAP_CNT);
+          for (ri = 0u; ri < rem_cnt; ri++) {
+            BtBroadphasePair *pr = &pairs[idx_list[ri]];
+            if (pr->pProxy0 != NULL) {
+              if (pr->algorithm != NULL)
+                clean_fn(pc, pr, disp);
+              pr->pProxy0 = NULL;
+              pr->pProxy1 = NULL;
+              pr->algorithm = NULL;
+              pr->internalInfo1 = NULL;
+              *g_overlap -= 1;
+            }
+          }
+          (void)sj_common_bt_paircache_compact_and_rehash(pc);
+          sj_bt_adj_rebuild(adj, pc);
+        } else if (rem_cnt > 0u) {
           int32_t *g_overlap = (int32_t *)(g_opt_pie + DST_OFF_BT_G_OVERLAP_CNT);
           for (ri = 0u; ri < rem_cnt; ri++) {
             int32_t prev_sz = SJ_ABI_RD(int32_t, pc, SJ_BT_NP_PCACHE_OFF_PAIRS_SIZE);
@@ -1009,7 +1047,10 @@ static int sj_phys_update_proxy_inplace_r30(uint8_t *comp, uint8_t *body,
               *g_overlap -= 1;
           }
         }
-        if (rem_heap) free(rem_list);
+        if (rem_heap) {
+          free(rem_list);
+          free(idx_list);
+        }
       }
     }
   }

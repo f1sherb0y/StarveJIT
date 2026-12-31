@@ -575,14 +575,36 @@ SJ_OPT_UNUSED_INLINE int sj_common_rm3_send_serialize_decide(int is_netcomp_vtbl
   return 0;
 }
 
+/* Clean-skip cookie stamped into `nc->mBitStream.readOffset` ONLY when
+   `SendSerializeIfChanged` proves `all_clean == 1` (`dec == 2`, `Serialize`
+   never ran). Distinguishes proven all-clean skip from `Serialize` running and
+   emitting 0 bits (`ShardClient` mutating `+0x41 = 1` on a quiet tick, muted
+   `SoundEmitter`, or `Transform`+`Follower` 0-bit `SetWriteOffset(0)` rollback),
+   and is automatically cleared to `0` by stock `BitStream::Reset()` if a later
+   client in the same tick triggers an initial/incremental mode-switch. */
+#define SJ_RM3_BS_CLEAN_SKIP_COOKIE 0x534a434cu
+
+SJ_OPT_NO_SSE
+SJ_OPT_UNUSED_INLINE int
+sj_common_rm3_postser_can_skip_clean_cookie(uint32_t last_mode,
+                                            uint32_t bs_bits,
+                                            uint32_t bs_read_off,
+                                            uint8_t tag_dirty,
+                                            uint8_t nv_ever_dirty)
+{
+  return (last_mode == 2u && bs_bits == 0u &&
+          bs_read_off == SJ_RM3_BS_CLEAN_SKIP_COOKIE &&
+          tag_dirty == 0u && nv_ever_dirty == 0u) ? 1 : 0;
+}
+
 SJ_OPT_NO_SSE
 SJ_OPT_UNUSED_INLINE int sj_common_rm3_postser_can_skip_clean(uint32_t last_mode,
                                                               uint32_t bs_bits,
                                                               uint8_t tag_dirty,
                                                               uint8_t nv_ever_dirty)
 {
-  return (last_mode == 2u && bs_bits == 0u &&
-          tag_dirty == 0u && nv_ever_dirty == 0u) ? 1 : 0;
+  return sj_common_rm3_postser_can_skip_clean_cookie(last_mode, bs_bits, 0u,
+                                                     tag_dirty, nv_ever_dirty);
 }
 
 SJ_OPT_NO_SSE

@@ -167,6 +167,7 @@ LJ_FUNC void * LJ_FASTCALL lj_mem_newgco_t(lua_State *L, GCSize size,
 					  uint8_t atype);
 LJ_FUNC void *lj_mem_realloc_nosample(lua_State *L, void *p,
 				      GCSize osz, GCSize nsz);
+LJ_FUNC int lj_gc_soft_collect(lua_State *L, int opt, int32_t data);
 #define lj_mem_new_t(L, s, at)		lj_mem_realloc_t(L, NULL, 0, (s), (at))
 #define lj_mem_newvec_t(L, n, t, at)	((t *)lj_mem_new_t(L, (GCSize)((n)*sizeof(t)), (at)))
 #define lj_mem_newobj_t(L, t, at)	((t *)lj_mem_newgco_t(L, sizeof(t), (at)))
@@ -220,7 +221,7 @@ LJ_FUNC void *sj_slab_alloc_nothrow(global_State *g, GCSize sz);
 #endif
 LJ_FUNC void sj_slab_trim(global_State *g);
 LJ_FUNC void sj_slab_destroy(global_State *g);
-#if LJ_TARGET_LINUX
+#if LJ_TARGET_LINUX || LJ_TARGET_WINDOWS
 LJ_FUNC void sj_slab_enable_reserve(global_State *g);
 #endif
 #endif

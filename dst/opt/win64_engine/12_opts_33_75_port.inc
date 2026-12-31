@@ -79,12 +79,13 @@ static void *sj_srv_bt_opt66a_try_alloc(size_t size, int alignment)
   int eff_align = alignment;
   if (size == 0u || alignment <= 0 || (alignment & (alignment - 1)) != 0)
     return NULL;
-  /* Classes 0 (64B), 2 (128B), 3 (256B) sit at 64B multiples from a 64 KB-aligned
-     VirtualAlloc base, so they naturally satisfy alignments up to 64B; class 4
-     (672B = 21 * 32B) naturally satisfies alignments up to 32B; class 1 (80B =
-     5 * 16B) satisfies alignments up to 16B. */
+  /* Classes 0 (64B), 2 (128B), 3 (256B), 5 (896B = 14 * 64B) sit at 64B multiples
+     from a 64 KB-aligned VirtualAlloc base, so they naturally satisfy alignments
+     up to 64B; class 4 (672B = 21 * 32B) satisfies alignments up to 32B; class 1
+     (80B = 5 * 16B) satisfies alignments up to 16B. */
   if (alignment > 16) {
-    if (alignment <= 64 && (size <= 64u || (size > 80u && size <= 256u)))
+    if (alignment <= 64 &&
+        (size <= 64u || (size > 80u && size <= 256u) || (size > 672u && size <= 896u)))
       eff_align = 16;
     else if (alignment <= 32 && size > 256u && size <= 672u)
       eff_align = 16;
@@ -885,30 +886,6 @@ SJ_SRV_API int sj_srv_server_sleep_pred_eval(const SjFlushClientSnap *snap,
 **            Worker Pool (`kernel32.dll` ONLY — ZERO `libwinpthread` DLLs!)
 ** ========================================================================= */
 
-typedef void (*sj_srv_bt_task_fn)(int worker_idx, int num_threads, void *ctx);
-
-struct SjSrvBtPool;
-
-typedef struct SjSrvBtWorkerArg {
-  struct SjSrvBtPool *pool;
-  int                 worker_idx;
-} SjSrvBtWorkerArg;
-
-typedef struct SjSrvBtPool {
-  int                num_threads;
-  int                inited;
-  int                stop;
-  uint64_t           gen;
-  int                active_workers;
-  sj_srv_bt_task_fn  task_fn;
-  void              *task_ctx;
-  SRWLOCK            lock;
-  CONDITION_VARIABLE work_cv;
-  CONDITION_VARIABLE done_cv;
-  HANDLE             threads[SJ_COMMON_BT_POOL_MAX_THREADS];
-  SjSrvBtWorkerArg   wargs[SJ_COMMON_BT_POOL_MAX_THREADS];
-} SjSrvBtPool;
-
 static SjSrvBtPool g_srv_bt_pool;
 static int         g_srv_bt_pool_target_threads = 0;
 
@@ -1613,6 +1590,1141 @@ static int sj_srv_install_opt59d_sync_single(void)
     return 0;
   g_srv_orig_bt_sync_single = (srv_bt_sync_single_fn)orig;
   return 1;
+}
+
+/* =========================================================================
+** 7. Win64 / Don't Starve Alone (DSA) Analytical & Parallel Narrowphase
+**    (Opt 21A/B + 42C + Phase 3A/3B Parallel 896B Manifold Init & Emit)
+**    Gated on !sj_srv_is_pure_client() (0 worker threads on remote clients).
+** ========================================================================= */
+
+#define SJ_WIN_NP_CO_OFF_WORLD_TR          0x010u /* btCollisionObject::m_worldTransform (64B) */
+#define SJ_WIN_NP_CO_OFF_PROC_THRESH       0x0c4u /* btCollisionObject::m_contactProcessingThreshold */
+#define SJ_WIN_NP_CO_OFF_SHAPE             0x0d0u /* btCollisionObject::m_collisionShape */
+#define SJ_WIN_NP_CO_OFF_COMPANION_ID      0x0f0u /* btCollisionObject::m_companionId */
+#define SJ_WIN_NP_CO_OFF_CHECK_COLLIDE     0x124u /* btCollisionObject::m_checkCollideWith */
+#define SJ_WIN_NP_SHAPE_OFF_TYPE           0x008u /* 31=Compound, 10=Capsule, 8=Sphere, 28=StaticPlane */
+#define SJ_WIN_NP_CONVEX_OFF_SCALE         0x020u /* btConvexInternalShape::m_localScaling */
+#define SJ_WIN_NP_CONVEX_OFF_DIMS          0x030u /* btConvexInternalShape::m_implicitShapeDimensions */
+#define SJ_WIN_NP_CAPSULE_OFF_UP_AXIS      0x050u /* btCapsuleShape::m_upAxis (1 = Y) */
+#define SJ_WIN_NP_PLANE_OFF_NORMAL         0x040u /* btStaticPlaneShape::m_planeNormal (float[3]) */
+#define SJ_WIN_NP_PLANE_OFF_CONSTANT       0x050u /* btStaticPlaneShape::m_planeConstant */
+#define SJ_WIN_NP_COMP_OFF_NUM_CHILDREN    0x01cu /* btCompoundShape::m_children.m_size */
+#define SJ_WIN_NP_COMP_OFF_CHILDREN        0x028u /* btCompoundShape::m_children.m_data */
+#define SJ_WIN_NP_COMP_OFF_UPD_REV         0x068u /* btCompoundShape::m_updateRevision */
+#define SJ_WIN_NP_CHILD_OFF_SHAPE          0x040u /* btCompoundShapeChild::m_childShape */
+#define SJ_WIN_NP_ALGO_OFF_DISP            0x008u /* btCollisionAlgorithm::m_dispatcher */
+#define SJ_WIN_NP_CC_OFF_CHILD_CACHE       0x010u /* btCompoundCompound::m_childCollisionAlgorithmCache */
+#define SJ_WIN_NP_COMP_ALGO_OFF_SWAPPED    0x030u /* btCompoundCollisionAlgorithm::m_isSwapped */
+#define SJ_WIN_NP_ALGO_OFF_MANIFOLD        0x038u /* m_sharedManifold */
+#define SJ_WIN_NP_ALGO_OFF_OWNS_MAN        0x040u /* m_ownsManifold */
+#define SJ_WIN_NP_ALGO_OFF_REV0            0x044u /* m_compoundShapeRevision[0] */
+#define SJ_WIN_NP_ALGO_OFF_REV1            0x048u /* m_compoundShapeRevision1 */
+#define SJ_WIN_NP_MAN_BYTES                0x380u /* Win64 MSVC sizeof(btPersistentManifold) = 896B */
+#define SJ_WIN_NP_MAN_OFF_PT_BASE          0x010u /* m_pointCache[0] */
+#define SJ_WIN_NP_MAN_OFF_CACHED_PTS       0x320u /* m_cachedPoints */
+
+typedef struct SjSrvObjWrap {
+  const void *parent;
+  const void *shape;
+  const void *colObj;
+  const void *worldTrans;
+  int32_t     partId;
+  int32_t     index;
+} SjSrvObjWrap;
+
+typedef void *(*srv_algo_dtor_fn)(void *self, uint32_t flags);
+typedef void  (*srv_algo_proc_fn)(void *self, const void *w0, const void *w1,
+                                  const void *dinfo, void *resOut);
+typedef void  (*srv_algo_get_mans_fn)(void *self, void *manArr);
+typedef void  (*srv_cc_rem_children_fn)(void *self);
+typedef void  (*srv_disp_all_pairs_fn)(void *disp, void *pc, const void *dinfo, void *arg);
+typedef void  (*srv_near_cb_fn)(void *pair, void *disp, const void *dinfo);
+typedef void  (*srv_mres_ctor_fn)(void *res, const void *w0, const void *w1);
+typedef void  (*srv_mres_add_cp_fn)(void *res, const float *nOnB, const float *ptInW, float depth);
+typedef void  (*srv_man_refresh_fn)(void *man, const void *trA, const void *trB);
+
+static int                    g_srv_np_bind_tried = 0;
+static int                    g_srv_np_bound_ok = 0;
+static void                  *g_srv_np_disp_vtbl = NULL;
+static void                  *g_srv_np_cc_vtbl = NULL;
+static void                  *g_srv_np_comp_vtbl = NULL;
+static srv_near_cb_fn         g_srv_np_near_cb = NULL;
+static srv_mres_ctor_fn       g_srv_np_mr_ctor = NULL;
+static srv_mres_add_cp_fn     g_srv_np_mr_add_cp = NULL;
+static srv_man_refresh_fn     g_srv_np_man_refresh = NULL;
+static srv_cc_rem_children_fn g_srv_np_cc_rem_children = NULL;
+static int32_t               *g_srv_np_g_num_man = NULL;
+static const float           *g_srv_np_g_brk_thresh = NULL;
+static void *const           *g_srv_np_dest_cb_ptr = NULL;
+static srv_algo_dtor_fn       g_srv_orig_cc_dtor = NULL;
+static srv_algo_proc_fn       g_srv_orig_cc_proc = NULL;
+static srv_algo_get_mans_fn   g_srv_orig_cc_get_mans = NULL;
+static srv_algo_dtor_fn       g_srv_orig_comp_dtor = NULL;
+static srv_algo_proc_fn       g_srv_orig_comp_proc = NULL;
+static srv_algo_get_mans_fn   g_srv_orig_comp_get_mans = NULL;
+static srv_disp_all_pairs_fn  g_srv_orig_disp_all_pairs = NULL;
+
+static inline int sj_srv_shape_is_single_cap_or_sphere(const uint8_t *comp_shape)
+{
+  const uint8_t *child, *cs;
+  int stype;
+  const float *scale;
+  if (!comp_shape) return 0;
+  if (SJ_ABI_RD(int32_t, comp_shape, SJ_WIN_NP_SHAPE_OFF_TYPE) != 31) return 0;
+  if (SJ_ABI_RD(int32_t, comp_shape, SJ_WIN_NP_COMP_OFF_NUM_CHILDREN) != 1) return 0;
+  child = *SJ_ABI_PTR(const uint8_t *const, comp_shape, SJ_WIN_NP_COMP_OFF_CHILDREN);
+  if (!child) return 0;
+  cs = *SJ_ABI_PTR(const uint8_t *const, child, SJ_WIN_NP_CHILD_OFF_SHAPE);
+  if (!cs) return 0;
+  stype = SJ_ABI_RD(int32_t, cs, SJ_WIN_NP_SHAPE_OFF_TYPE);
+  if (stype != 8 && stype != 10) return 0;
+  if (stype == 10 && SJ_ABI_RD(int32_t, cs, SJ_WIN_NP_CAPSULE_OFF_UP_AXIS) != 1) return 0;
+  scale = SJ_ABI_CPTR(float, cs, SJ_WIN_NP_CONVEX_OFF_SCALE);
+  return (scale[0] == 1.0f && scale[1] == 1.0f && scale[2] == 1.0f) ? 1 : 0;
+}
+
+static inline int sj_srv_extract_single_cap_or_sphere(const uint8_t *comp_shape,
+                                                      const float *parent_tr,
+                                                      float out_c[3], float out_u[3],
+                                                      float *out_h, float *out_r)
+{
+  const uint8_t *child, *cs;
+  int stype;
+  const float *dims;
+  if (!sj_srv_shape_is_single_cap_or_sphere(comp_shape))
+    return 0;
+  child = *SJ_ABI_PTR(const uint8_t *const, comp_shape, SJ_WIN_NP_COMP_OFF_CHILDREN);
+  cs    = *SJ_ABI_PTR(const uint8_t *const, child, SJ_WIN_NP_CHILD_OFF_SHAPE);
+  stype = SJ_ABI_RD(int32_t, cs, SJ_WIN_NP_SHAPE_OFF_TYPE);
+  dims  = SJ_ABI_CPTR(float, cs, SJ_WIN_NP_CONVEX_OFF_DIMS);
+  sj_common_bt_compose_center_yaxis(parent_tr, (const float *)child, out_c, out_u);
+  *out_r = dims[0];
+  *out_h = (stype == 10) ? dims[1] : 0.0f;
+  return 1;
+}
+
+static void sj_srv_release_owned_manifold(uint8_t *algo)
+{
+  typedef void (*disp_rel_man_fn)(void *disp, void *man);
+  if (SJ_ABI_RD(uint8_t, algo, SJ_WIN_NP_ALGO_OFF_OWNS_MAN) != 0u) {
+    void *m = *SJ_ABI_PTR(void *const, algo, SJ_WIN_NP_ALGO_OFF_MANIFOLD);
+    SJ_ABI_WR(uint8_t, algo, SJ_WIN_NP_ALGO_OFF_OWNS_MAN, 0u);
+    *SJ_ABI_PTR(void *, algo, SJ_WIN_NP_ALGO_OFF_MANIFOLD) = NULL;
+    if (m) {
+      void *disp = *SJ_ABI_PTR(void *const, algo, SJ_WIN_NP_ALGO_OFF_DISP);
+      if (disp) {
+        /* Win64 MSVC btDispatcher::releaseManifold is vtable slot 3 (+0x18). */
+        void *const *vtbl = *(void *const *const *)disp;
+        ((disp_rel_man_fn)vtbl[3])(disp, m);
+      }
+    }
+  }
+}
+
+static void sj_srv_man_array_push(void *man_arr_ptr, void *m)
+{
+  uint8_t *arr = (uint8_t *)man_arr_ptr;
+  int32_t sz   = SJ_ABI_RD(int32_t, arr, SJ_WIN_BT_ARR_OFF_SIZE);
+  int32_t cap  = SJ_ABI_RD(int32_t, arr, 0x08u);
+  void   **dat = *SJ_ABI_PTR(void **const, arr, SJ_WIN_BT_ARR_OFF_DATA);
+  if (sz >= cap) {
+    int32_t ncap = (cap > 0) ? (cap * 2) : 4;
+    void **nd = (void **)sj_srv_bt_slab_alloc((size_t)ncap * sizeof(void *), 16);
+    if (!nd) return;
+    if (sz > 0 && dat)
+      memcpy(nd, dat, (size_t)sz * sizeof(void *));
+    if (dat && arr[0x18u] != 0u)
+      sj_srv_bt_slab_free(dat);
+    *SJ_ABI_PTR(void **, arr, SJ_WIN_BT_ARR_OFF_DATA) = nd;
+    SJ_ABI_WR(int32_t, arr, 0x08u, ncap);
+    arr[0x18u] = 1u;
+    dat = nd;
+  }
+  dat[sz] = m;
+  SJ_ABI_WR(int32_t, arr, SJ_WIN_BT_ARR_OFF_SIZE, sz + 1);
+}
+
+static inline int sj_srv_np_custom_contact(const SjSrvObjWrap *w0, const SjSrvObjWrap *w1)
+{
+  uint32_t f0 = SJ_ABI_RD(uint32_t, w0->colObj, SJ_WIN_NP_CO_OFF_CFLAGS);
+  uint32_t f1 = SJ_ABI_RD(uint32_t, w1->colObj, SJ_WIN_NP_CO_OFF_CFLAGS);
+  return ((f0 | f1) & 8u) != 0u;
+}
+
+static inline void sj_srv_refresh_owned_wrap(const uint8_t *algo,
+                                             const SjSrvObjWrap *w0,
+                                             const SjSrvObjWrap *w1)
+{
+  void *m = *SJ_ABI_PTR(void *const, algo, SJ_WIN_NP_ALGO_OFF_MANIFOLD);
+  if (SJ_ABI_RD(uint8_t, algo, SJ_WIN_NP_ALGO_OFF_OWNS_MAN) != 0u && m &&
+      SJ_ABI_RD(int32_t, m, SJ_WIN_NP_MAN_OFF_CACHED_PTS) > 0) {
+    const void *mb0 = *SJ_ABI_PTR(const void *const, m, SJ_WIN_NP_MAN_OFF_BODY0);
+    const void *tr0 = (const uint8_t *)w0->colObj + SJ_WIN_NP_CO_OFF_WORLD_TR;
+    const void *tr1 = (const uint8_t *)w1->colObj + SJ_WIN_NP_CO_OFF_WORLD_TR;
+    g_srv_np_man_refresh(m, (mb0 == w0->colObj) ? tr0 : tr1,
+                            (mb0 == w0->colObj) ? tr1 : tr0);
+  }
+}
+
+static void sj_srv_emit_contact_and_refresh(uint8_t *algo,
+                                            const SjSrvObjWrap *w0,
+                                            const SjSrvObjWrap *w1,
+                                            uint8_t *resOut,
+                                            const float normalOnB[3],
+                                            const float pointOnB[3],
+                                            float depth, float skip_thresh)
+{
+  typedef void *(*disp_new_man_fn)(void *disp, const void *b0, const void *b1);
+  typedef void  (*res_add_cp_fn)(void *res, const float *n, const float *p, float d);
+  void *m = *SJ_ABI_PTR(void *const, algo, SJ_WIN_NP_ALGO_OFF_MANIFOLD);
+  float n4[4], p4[4];
+  if (!m) {
+    if (depth > skip_thresh)
+      return;
+    {
+      void *disp = *SJ_ABI_PTR(void *const, algo, SJ_WIN_NP_ALGO_OFF_DISP);
+      void *const *dvt = *(void *const *const *)disp;
+      /* Win64 MSVC btDispatcher::getNewManifold is vtable slot 2 (+0x10). */
+      m = ((disp_new_man_fn)dvt[2])(disp, w0->colObj, w1->colObj);
+      if (!m) return;
+      *SJ_ABI_PTR(void *, algo, SJ_WIN_NP_ALGO_OFF_MANIFOLD) = m;
+      SJ_ABI_WR(uint8_t, algo, SJ_WIN_NP_ALGO_OFF_OWNS_MAN, 1u);
+    }
+  }
+  *SJ_ABI_PTR(void *, resOut, 0x08u) = m;
+  SJ_ABI_WR(int32_t, resOut, 0x20u, -1);
+  SJ_ABI_WR(int32_t, resOut, 0x24u, -1);
+  SJ_ABI_WR(int32_t, resOut, 0x28u, 0);
+  SJ_ABI_WR(int32_t, resOut, 0x2cu, 0);
+  n4[0] = normalOnB[0]; n4[1] = normalOnB[1]; n4[2] = normalOnB[2]; n4[3] = 0.0f;
+  p4[0] = pointOnB[0];  p4[1] = pointOnB[1];  p4[2] = pointOnB[2];  p4[3] = 0.0f;
+  {
+    void *const *rvt = *(void *const *const *)resOut;
+    ((res_add_cp_fn)rvt[3])(resOut, n4, p4, depth);
+  }
+  sj_srv_refresh_owned_wrap(algo, w0, w1);
+}
+
+static void *sj_srv_bt_cc_dtor_hook(void *self, uint32_t flags)
+{
+  sj_srv_release_owned_manifold((uint8_t *)self);
+  return g_srv_orig_cc_dtor(self, flags);
+}
+
+static void sj_srv_bt_cc_get_manifolds_hook(void *self, void *manArr)
+{
+  uint8_t *a = (uint8_t *)self;
+  void *m = *SJ_ABI_PTR(void *const, a, SJ_WIN_NP_ALGO_OFF_MANIFOLD);
+  if (SJ_ABI_RD(uint8_t, a, SJ_WIN_NP_ALGO_OFF_OWNS_MAN) != 0u && m != NULL)
+    sj_srv_man_array_push(manArr, m);
+  g_srv_orig_cc_get_mans(self, manArr);
+}
+
+static void sj_srv_bt_cc_process_hook(void *self, const void *body0Wrap,
+                                      const void *body1Wrap,
+                                      const void *dinfo, void *resOut)
+{
+  uint8_t *a = (uint8_t *)self;
+  const SjSrvObjWrap *w0 = (const SjSrvObjWrap *)body0Wrap;
+  const SjSrvObjWrap *w1 = (const SjSrvObjWrap *)body1Wrap;
+  const uint8_t *s0 = (const uint8_t *)w0->shape;
+  const uint8_t *s1 = (const uint8_t *)w1->shape;
+  const uint8_t *cache = *SJ_ABI_PTR(const uint8_t *const, a, SJ_WIN_NP_CC_OFF_CHILD_CACHE);
+  float c0[3], u0[3], h0, r0, c1[3], u1[3], h1, r1;
+
+  if (s0 && s1 && cache && !sj_srv_np_custom_contact(w0, w1) &&
+      sj_srv_extract_single_cap_or_sphere(s0, (const float *)w0->worldTrans, c0, u0, &h0, &r0) &&
+      sj_srv_extract_single_cap_or_sphere(s1, (const float *)w1->worldTrans, c1, u1, &h1, &r1)) {
+    int32_t csz = SJ_ABI_RD(int32_t, cache, 0x0cu);
+    if (csz > 0 && g_srv_np_cc_rem_children) {
+      g_srv_np_cc_rem_children(a);
+      csz = SJ_ABI_RD(int32_t, cache, 0x0cu);
+    }
+    if (csz == 0) {
+      float nB[3], pB[3], depth;
+      SJ_ABI_WR(int32_t, a, SJ_WIN_NP_ALGO_OFF_REV0, SJ_ABI_RD(int32_t, s0, SJ_WIN_NP_COMP_OFF_UPD_REV));
+      SJ_ABI_WR(int32_t, a, SJ_WIN_NP_ALGO_OFF_REV1, SJ_ABI_RD(int32_t, s1, SJ_WIN_NP_COMP_OFF_UPD_REV));
+      sj_common_bt_capsule_capsule_contact(c0, u0, h0, r0, c1, u1, h1, r1, nB, pB, &depth);
+      sj_srv_emit_contact_and_refresh(a, w0, w1, (uint8_t *)resOut, nB, pB, depth,
+                                      (r0 + r1) * 0.05f + 0.05f);
+      return;
+    }
+  }
+  /* PM-07: Live CF_CUSTOM_MATERIAL_CALLBACK transition hand-off. */
+  if (SJ_ABI_RD(uint8_t, a, SJ_WIN_NP_ALGO_OFF_OWNS_MAN) != 0u &&
+      s0 && s1 && sj_srv_np_custom_contact(w0, w1) &&
+      SJ_ABI_RD(int32_t, s0, SJ_WIN_NP_COMP_OFF_UPD_REV) == SJ_ABI_RD(int32_t, a, SJ_WIN_NP_ALGO_OFF_REV0) &&
+      SJ_ABI_RD(int32_t, s1, SJ_WIN_NP_COMP_OFF_UPD_REV) == SJ_ABI_RD(int32_t, a, SJ_WIN_NP_ALGO_OFF_REV1))
+    sj_srv_refresh_owned_wrap(a, w0, w1);
+  sj_srv_release_owned_manifold(a);
+  g_srv_orig_cc_proc(self, body0Wrap, body1Wrap, dinfo, resOut);
+}
+
+static void *sj_srv_bt_comp_dtor_hook(void *self, uint32_t flags)
+{
+  sj_srv_release_owned_manifold((uint8_t *)self);
+  return g_srv_orig_comp_dtor(self, flags);
+}
+
+static void sj_srv_bt_comp_get_manifolds_hook(void *self, void *manArr)
+{
+  uint8_t *a = (uint8_t *)self;
+  void *m = *SJ_ABI_PTR(void *const, a, SJ_WIN_NP_ALGO_OFF_MANIFOLD);
+  if (SJ_ABI_RD(uint8_t, a, SJ_WIN_NP_ALGO_OFF_OWNS_MAN) != 0u && m != NULL)
+    sj_srv_man_array_push(manArr, m);
+  g_srv_orig_comp_get_mans(self, manArr);
+}
+
+static void sj_srv_bt_comp_process_hook(void *self, const void *body0Wrap,
+                                        const void *body1Wrap,
+                                        const void *dinfo, void *resOut)
+{
+  uint8_t *a = (uint8_t *)self;
+  const SjSrvObjWrap *w0 = (const SjSrvObjWrap *)body0Wrap;
+  const SjSrvObjWrap *w1 = (const SjSrvObjWrap *)body1Wrap;
+  int swapped = (SJ_ABI_RD(uint8_t, a, SJ_WIN_NP_COMP_ALGO_OFF_SWAPPED) != 0u);
+  const SjSrvObjWrap *cw = swapped ? w1 : w0;
+  const SjSrvObjWrap *ow = swapped ? w0 : w1;
+  const uint8_t *cs = (const uint8_t *)cw->shape;
+  const uint8_t *os = (const uint8_t *)ow->shape;
+  float c[3], u[3], h, r;
+
+  if (cs && os && !sj_srv_np_custom_contact(w0, w1) &&
+      SJ_ABI_RD(int32_t, os, SJ_WIN_NP_SHAPE_OFF_TYPE) == 28 &&
+      SJ_ABI_RD(int32_t, cs, SJ_WIN_NP_COMP_OFF_UPD_REV) == SJ_ABI_RD(int32_t, a, SJ_WIN_NP_ALGO_OFF_REV0) &&
+      sj_srv_extract_single_cap_or_sphere(cs, (const float *)cw->worldTrans, c, u, &h, &r)) {
+    const float *pTr = (const float *)ow->worldTrans;
+    const float *ln  = SJ_ABI_CPTR(float, os, SJ_WIN_NP_PLANE_OFF_NORMAL);
+    float lconst     = SJ_ABI_RD(float, os, SJ_WIN_NP_PLANE_OFF_CONSTANT);
+    float wn[3], wd, nB[3], pB[3], depth;
+    wn[0] = pTr[0]*ln[0] + pTr[1]*ln[1] + pTr[2]*ln[2];
+    wn[1] = pTr[4]*ln[0] + pTr[5]*ln[1] + pTr[6]*ln[2];
+    wn[2] = pTr[8]*ln[0] + pTr[9]*ln[1] + pTr[10]*ln[2];
+    wd    = (wn[0]*pTr[12] + wn[1]*pTr[13] + wn[2]*pTr[14]) + lconst;
+    sj_common_bt_capsule_plane_contact(c, u, h, r, wn, wd, swapped, nB, pB, &depth);
+    sj_srv_emit_contact_and_refresh(a, w0, w1, (uint8_t *)resOut, nB, pB, depth,
+                                    r * 0.05f + 0.05f);
+    return;
+  }
+  if (SJ_ABI_RD(uint8_t, a, SJ_WIN_NP_ALGO_OFF_OWNS_MAN) != 0u &&
+      cs && sj_srv_np_custom_contact(w0, w1) &&
+      SJ_ABI_RD(int32_t, cs, SJ_WIN_NP_COMP_OFF_UPD_REV) == SJ_ABI_RD(int32_t, a, SJ_WIN_NP_ALGO_OFF_REV0))
+    sj_srv_refresh_owned_wrap(a, w0, w1);
+  sj_srv_release_owned_manifold(a);
+  g_srv_orig_comp_proc(self, body0Wrap, body1Wrap, dinfo, resOut);
+}
+
+static inline void sj_srv_emit_existing_manifold_worker(uint8_t *algo,
+                                                        uint8_t *co0,
+                                                        uint8_t *co1,
+                                                        void *m,
+                                                        const float normalOnB[3],
+                                                        const float pointOnB[3],
+                                                        float depth)
+{
+  SjSrvObjWrap w0, w1;
+  __attribute__((aligned(16))) uint8_t res[64];
+  float n4[4], p4[4];
+
+  w0.parent = NULL; w0.shape = *SJ_ABI_PTR(const void *const, co0, SJ_WIN_NP_CO_OFF_SHAPE);
+  w0.colObj = co0;  w0.worldTrans = co0 + SJ_WIN_NP_CO_OFF_WORLD_TR;
+  w0.partId = -1;   w0.index = -1;
+  w1.parent = NULL; w1.shape = *SJ_ABI_PTR(const void *const, co1, SJ_WIN_NP_CO_OFF_SHAPE);
+  w1.colObj = co1;  w1.worldTrans = co1 + SJ_WIN_NP_CO_OFF_WORLD_TR;
+  w1.partId = -1;   w1.index = -1;
+
+  g_srv_np_mr_ctor(res, &w0, &w1);
+  *SJ_ABI_PTR(void *, res, 0x08u) = m;
+  SJ_ABI_WR(int32_t, res, 0x20u, -1);
+  SJ_ABI_WR(int32_t, res, 0x24u, -1);
+  SJ_ABI_WR(int32_t, res, 0x28u, 0);
+  SJ_ABI_WR(int32_t, res, 0x2cu, 0);
+
+  n4[0] = normalOnB[0]; n4[1] = normalOnB[1]; n4[2] = normalOnB[2]; n4[3] = 0.0f;
+  p4[0] = pointOnB[0];  p4[1] = pointOnB[1];  p4[2] = pointOnB[2];  p4[3] = 0.0f;
+  g_srv_np_mr_add_cp(res, n4, p4, depth);
+
+  if (SJ_ABI_RD(uint8_t, algo, SJ_WIN_NP_ALGO_OFF_OWNS_MAN) != 0u &&
+      SJ_ABI_RD(int32_t, m, SJ_WIN_NP_MAN_OFF_CACHED_PTS) > 0) {
+    const void *mb0 = *SJ_ABI_PTR(const void *const, m, SJ_WIN_NP_MAN_OFF_BODY0);
+    const void *tr0 = co0 + SJ_WIN_NP_CO_OFF_WORLD_TR;
+    const void *tr1 = co1 + SJ_WIN_NP_CO_OFF_WORLD_TR;
+    g_srv_np_man_refresh(m, (mb0 == (const void *)co0) ? tr0 : tr1,
+                            (mb0 == (const void *)co0) ? tr1 : tr0);
+  }
+}
+
+typedef struct SjSrvNpStaged {
+  uint32_t pair_idx;
+  uint8_t  kind;
+  uint8_t  swapped;
+  uint8_t  init_man;
+  uint8_t  pad;
+  uint8_t *algo;
+  uint8_t *co0;
+  uint8_t *co1;
+  void    *bound_man;
+  int32_t  man_index1a;
+  float    normalOnB[3];
+  float    pointOnB[3];
+  float    depth;
+} SjSrvNpStaged;
+
+typedef struct SjSrvNpWorkerStage {
+  SjSrvNpStaged *items;
+  size_t         cnt;
+  size_t         cap;
+  uint32_t      *ser_idxs;
+  size_t         ser_cnt;
+  size_t         ser_cap;
+} SjSrvNpWorkerStage;
+
+typedef struct SjSrvNpFusedJob {
+  uint8_t *pairs_base;
+  int32_t  pair_count;
+} SjSrvNpFusedJob;
+
+typedef struct SjSrvNpPhase3Job {
+  float default_brk_thresh;
+  int   use_rel_brk;
+} SjSrvNpPhase3Job;
+
+static SjSrvNpWorkerStage g_srv_np_stages[SJ_COMMON_BT_POOL_MAX_THREADS];
+static uint32_t          *g_srv_np_ser_merged = NULL;
+static size_t             g_srv_np_ser_merged_cap = 0;
+
+static inline void sj_srv_np_push_ser(SjSrvNpWorkerStage *ws, uint32_t pidx)
+{
+  if (ws->ser_cnt == ws->ser_cap) {
+    size_t ncap = (ws->ser_cap > 0u) ? (ws->ser_cap * 2u) : 64u;
+    uint32_t *ni = (uint32_t *)realloc(ws->ser_idxs, ncap * sizeof(uint32_t));
+    if (!ni) return;
+    ws->ser_idxs = ni;
+    ws->ser_cap = ncap;
+  }
+  ws->ser_idxs[ws->ser_cnt++] = pidx;
+}
+
+static inline void sj_srv_np_push_stage(SjSrvNpWorkerStage *ws, uint32_t pidx,
+                                        uint8_t kind, uint8_t swapped,
+                                        uint8_t *algo, uint8_t *co0, uint8_t *co1,
+                                        const float nB[3], const float pB[3], float depth)
+{
+  if (ws->cnt == ws->cap) {
+    size_t ncap = (ws->cap > 0u) ? (ws->cap * 2u) : 64u;
+    SjSrvNpStaged *ni = (SjSrvNpStaged *)realloc(ws->items, ncap * sizeof(SjSrvNpStaged));
+    if (!ni) return;
+    ws->items = ni;
+    ws->cap = ncap;
+  }
+  {
+    SjSrvNpStaged *sc = &ws->items[ws->cnt++];
+    sc->pair_idx = pidx;
+    sc->kind     = kind;
+    sc->swapped  = swapped;
+    sc->init_man = 0u;
+    sc->pad      = 0u;
+    sc->algo     = algo;
+    sc->co0      = co0;
+    sc->co1      = co1;
+    sc->bound_man   = NULL;
+    sc->man_index1a = 0;
+    sc->normalOnB[0] = nB[0]; sc->normalOnB[1] = nB[1]; sc->normalOnB[2] = nB[2];
+    sc->pointOnB[0]  = pB[0]; sc->pointOnB[1]  = pB[1]; sc->pointOnB[2]  = pB[2];
+    sc->depth = depth;
+  }
+}
+
+static void sj_srv_np_fused_worker(int wid, int nt, void *vctx)
+{
+  const SjSrvNpFusedJob *job = (const SjSrvNpFusedJob *)vctx;
+  SjSrvNpWorkerStage *ws = &g_srv_np_stages[wid];
+  uint8_t *pairs_base = job->pairs_base;
+  int32_t s = (int32_t)(((int64_t)job->pair_count * wid) / nt);
+  int32_t e = (int32_t)(((int64_t)job->pair_count * (wid + 1)) / nt);
+  int32_t i;
+
+  ws->cnt = 0u;
+  ws->ser_cnt = 0u;
+
+  for (i = s; i < e; i++) {
+    uint8_t *pair = pairs_base + (size_t)i * SJ_WIN_BT_PAIR_STRIDE;
+    uint8_t *p0, *p1, *co0, *co1, *algo;
+    int32_t a0, a1;
+    uint32_t cflags;
+    uint8_t kind = 0u, swapped = 0u;
+    uint8_t *par_algo = NULL;
+
+    if (i + 4 < e) {
+      uint8_t *pr4 = pairs_base + (size_t)(i + 4) * SJ_WIN_BT_PAIR_STRIDE;
+      __builtin_prefetch(pr4, 0, 1);
+      __builtin_prefetch(*SJ_ABI_PTR(void *const, pr4, SJ_WIN_BT_PAIR_OFF_P0), 0, 1);
+      __builtin_prefetch(*SJ_ABI_PTR(void *const, pr4, SJ_WIN_BT_PAIR_OFF_P1), 0, 1);
+    }
+
+    p0 = *SJ_ABI_PTR(uint8_t *const, pair, SJ_WIN_BT_PAIR_OFF_P0);
+    p1 = *SJ_ABI_PTR(uint8_t *const, pair, SJ_WIN_BT_PAIR_OFF_P1);
+    co0 = *SJ_ABI_PTR(uint8_t *const, p0, SJ_BT_PROXY_WIN_OFF_CLIENT_OBJECT);
+    co1 = *SJ_ABI_PTR(uint8_t *const, p1, SJ_BT_PROXY_WIN_OFF_CLIENT_OBJECT);
+    a0 = SJ_ABI_RD(int32_t, co0, SJ_WIN_NP_CO_OFF_ACT_STATE);
+    a1 = SJ_ABI_RD(int32_t, co1, SJ_WIN_NP_CO_OFF_ACT_STATE);
+
+    if ((a0 == 2 || a0 == 5) && (a1 == 2 || a1 == 5))
+      continue;
+    if (SJ_ABI_RD(int32_t, co0, SJ_WIN_NP_CO_OFF_CHECK_COLLIDE) != 0 ||
+        SJ_ABI_RD(int32_t, co1, SJ_WIN_NP_CO_OFF_CHECK_COLLIDE) != 0) {
+      sj_srv_np_push_ser(ws, (uint32_t)i);
+      continue;
+    }
+
+    cflags = SJ_ABI_RD(uint32_t, co0, SJ_WIN_NP_CO_OFF_CFLAGS) |
+             SJ_ABI_RD(uint32_t, co1, SJ_WIN_NP_CO_OFF_CFLAGS);
+    algo = *SJ_ABI_PTR(uint8_t *const, pair, 0x10u);
+    if ((cflags & 8u) == 0u && algo == NULL) {
+      const uint8_t *sh0 = *SJ_ABI_PTR(const uint8_t *const, co0, SJ_WIN_NP_CO_OFF_SHAPE);
+      const uint8_t *sh1 = *SJ_ABI_PTR(const uint8_t *const, co1, SJ_WIN_NP_CO_OFF_SHAPE);
+      if (sh0 && sh1) {
+        int s0_cap = sj_srv_shape_is_single_cap_or_sphere(sh0);
+        int s1_cap = sj_srv_shape_is_single_cap_or_sphere(sh1);
+        if (s0_cap && s1_cap) {
+          kind = 3u; swapped = 0u;
+        } else if (s0_cap && SJ_ABI_RD(int32_t, sh1, SJ_WIN_NP_SHAPE_OFF_TYPE) == 28) {
+          kind = 4u; swapped = 0u;
+        } else if (s1_cap && SJ_ABI_RD(int32_t, sh0, SJ_WIN_NP_SHAPE_OFF_TYPE) == 28) {
+          kind = 4u; swapped = 1u;
+        }
+      }
+    } else if ((cflags & 8u) == 0u && algo != NULL) {
+      void *av = *(void *const *)algo;
+      if (av == g_srv_np_cc_vtbl) {
+        const uint8_t *cache = *SJ_ABI_PTR(const uint8_t *const, algo, SJ_WIN_NP_CC_OFF_CHILD_CACHE);
+        const uint8_t *sh0 = *SJ_ABI_PTR(const uint8_t *const, co0, SJ_WIN_NP_CO_OFF_SHAPE);
+        const uint8_t *sh1 = *SJ_ABI_PTR(const uint8_t *const, co1, SJ_WIN_NP_CO_OFF_SHAPE);
+        if (cache && SJ_ABI_RD(int32_t, cache, 0x0cu) == 0 &&
+            sj_srv_shape_is_single_cap_or_sphere(sh0) &&
+            sj_srv_shape_is_single_cap_or_sphere(sh1)) {
+          kind = 1u; swapped = 0u; par_algo = algo;
+        }
+      } else if (av == g_srv_np_comp_vtbl) {
+        uint8_t sw = (SJ_ABI_RD(uint8_t, algo, SJ_WIN_NP_COMP_ALGO_OFF_SWAPPED) != 0u) ? 1u : 0u;
+        const uint8_t *cCo = sw ? co1 : co0;
+        const uint8_t *oCo = sw ? co0 : co1;
+        const uint8_t *cSh = *SJ_ABI_PTR(const uint8_t *const, cCo, SJ_WIN_NP_CO_OFF_SHAPE);
+        const uint8_t *oSh = *SJ_ABI_PTR(const uint8_t *const, oCo, SJ_WIN_NP_CO_OFF_SHAPE);
+        if (cSh && oSh &&
+            SJ_ABI_RD(int32_t, oSh, SJ_WIN_NP_SHAPE_OFF_TYPE) == 28 &&
+            SJ_ABI_RD(int32_t, cSh, SJ_WIN_NP_COMP_OFF_UPD_REV) ==
+                SJ_ABI_RD(int32_t, algo, SJ_WIN_NP_ALGO_OFF_REV0) &&
+            sj_srv_shape_is_single_cap_or_sphere(cSh)) {
+          kind = 2u; swapped = sw; par_algo = algo;
+        }
+      }
+    }
+
+    if (kind == 0u) {
+      sj_srv_np_push_ser(ws, (uint32_t)i);
+      continue;
+    }
+    {
+      float nB[3], pB[3], depth = 0.0f, skip_thresh = 0.0f;
+      if (kind == 1u || kind == 3u) {
+        const uint8_t *s0 = *SJ_ABI_PTR(const uint8_t *const, co0, SJ_WIN_NP_CO_OFF_SHAPE);
+        const uint8_t *s1 = *SJ_ABI_PTR(const uint8_t *const, co1, SJ_WIN_NP_CO_OFF_SHAPE);
+        float c0[3], u0[3], h0, r0, c1[3], u1[3], h1, r1;
+        if (!sj_srv_extract_single_cap_or_sphere(s0, (const float *)(co0 + SJ_WIN_NP_CO_OFF_WORLD_TR), c0, u0, &h0, &r0) ||
+            !sj_srv_extract_single_cap_or_sphere(s1, (const float *)(co1 + SJ_WIN_NP_CO_OFF_WORLD_TR), c1, u1, &h1, &r1)) {
+          sj_srv_np_push_ser(ws, (uint32_t)i);
+          continue;
+        }
+        if (par_algo) {
+          SJ_ABI_WR(int32_t, par_algo, SJ_WIN_NP_ALGO_OFF_REV0, SJ_ABI_RD(int32_t, s0, SJ_WIN_NP_COMP_OFF_UPD_REV));
+          SJ_ABI_WR(int32_t, par_algo, SJ_WIN_NP_ALGO_OFF_REV1, SJ_ABI_RD(int32_t, s1, SJ_WIN_NP_COMP_OFF_UPD_REV));
+        }
+        sj_common_bt_capsule_capsule_contact(c0, u0, h0, r0, c1, u1, h1, r1, nB, pB, &depth);
+        skip_thresh = (r0 + r1) * 0.05f + 0.05f;
+      } else {
+        const uint8_t *cCo = swapped ? co1 : co0;
+        const uint8_t *oCo = swapped ? co0 : co1;
+        const uint8_t *cSh = *SJ_ABI_PTR(const uint8_t *const, cCo, SJ_WIN_NP_CO_OFF_SHAPE);
+        const uint8_t *oSh = *SJ_ABI_PTR(const uint8_t *const, oCo, SJ_WIN_NP_CO_OFF_SHAPE);
+        const float *pTr   = (const float *)(oCo + SJ_WIN_NP_CO_OFF_WORLD_TR);
+        const float *ln    = SJ_ABI_CPTR(float, oSh, SJ_WIN_NP_PLANE_OFF_NORMAL);
+        float lconst       = SJ_ABI_RD(float, oSh, SJ_WIN_NP_PLANE_OFF_CONSTANT);
+        float c[3], u[3], h, r, wn[3], wd;
+        if (!sj_srv_extract_single_cap_or_sphere(cSh, (const float *)(cCo + SJ_WIN_NP_CO_OFF_WORLD_TR), c, u, &h, &r)) {
+          sj_srv_np_push_ser(ws, (uint32_t)i);
+          continue;
+        }
+        wn[0] = pTr[0]*ln[0] + pTr[1]*ln[1] + pTr[2]*ln[2];
+        wn[1] = pTr[4]*ln[0] + pTr[5]*ln[1] + pTr[6]*ln[2];
+        wn[2] = pTr[8]*ln[0] + pTr[9]*ln[1] + pTr[10]*ln[2];
+        wd    = (wn[0]*pTr[12] + wn[1]*pTr[13] + wn[2]*pTr[14]) + lconst;
+        sj_common_bt_capsule_plane_contact(c, u, h, r, wn, wd, swapped, nB, pB, &depth);
+        skip_thresh = r * 0.05f + 0.05f;
+      }
+      {
+        void *m = par_algo ? *SJ_ABI_PTR(void *const, par_algo, SJ_WIN_NP_ALGO_OFF_MANIFOLD) : NULL;
+        if (m) {
+          if (depth <= skip_thresh || SJ_ABI_RD(int32_t, m, SJ_WIN_NP_MAN_OFF_CACHED_PTS) > 0)
+            sj_srv_emit_existing_manifold_worker(par_algo, co0, co1, m, nB, pB, depth);
+        } else if (depth <= skip_thresh) {
+          sj_srv_np_push_stage(ws, (uint32_t)i, kind, swapped, par_algo, co0, co1, nB, pB, depth);
+        }
+      }
+    }
+  }
+}
+
+static void sj_srv_np_phase3b_worker(int wid, int nt, void *vctx)
+{
+  typedef float (*shape_brk_fn)(const void *shape, float def_factor);
+  const SjSrvNpPhase3Job *job = (const SjSrvNpPhase3Job *)vctx;
+  SjSrvNpWorkerStage *ws = &g_srv_np_stages[wid];
+  size_t k, cnt = ws->cnt;
+  (void)nt;
+
+  for (k = 0u; k < cnt; k++) {
+    SjSrvNpStaged *sc = &ws->items[k];
+    void *m = sc->bound_man;
+    if (!m || !sc->algo)
+      continue;
+    if (k + 2u < cnt && ws->items[k + 2u].bound_man)
+      __builtin_prefetch(ws->items[k + 2u].bound_man, 1, 1);
+    if (sc->init_man) {
+      float brk = job->default_brk_thresh;
+      float p0_t = SJ_ABI_RD(float, sc->co0, SJ_WIN_NP_CO_OFF_PROC_THRESH);
+      float p1_t = SJ_ABI_RD(float, sc->co1, SJ_WIN_NP_CO_OFF_PROC_THRESH);
+      float proc = (p1_t < p0_t) ? p1_t : p0_t;
+      if (job->use_rel_brk) {
+        const void *s0 = *SJ_ABI_PTR(const void *const, sc->co0, SJ_WIN_NP_CO_OFF_SHAPE);
+        const void *s1 = *SJ_ABI_PTR(const void *const, sc->co1, SJ_WIN_NP_CO_OFF_SHAPE);
+        /* Win64 MSVC btCollisionShape::getContactBreakingThreshold is vtable slot 4 (+0x20). */
+        float b1 = ((shape_brk_fn)(*(void *const *const *)s1)[4])(s1, brk);
+        float b0 = ((shape_brk_fn)(*(void *const *const *)s0)[4])(s0, brk);
+        brk = (b0 < b1) ? b0 : b1;
+      }
+      /* Win64 MSVC btPersistentManifold (0x380 = 896B): pt_base=0x10, body0=0x310. */
+      sj_common_bt_init_persistent_manifold(m, sc->co0, sc->co1, brk, proc,
+                                            sc->man_index1a,
+                                            SJ_WIN_NP_MAN_OFF_PT_BASE,
+                                            SJ_WIN_NP_MAN_OFF_BODY0);
+    }
+    sj_srv_emit_existing_manifold_worker(sc->algo, sc->co0, sc->co1, m,
+                                         sc->normalOnB, sc->pointOnB, sc->depth);
+  }
+}
+
+static int sj_srv_disp_push_raw_manifold(uint8_t *disp, void *m, int32_t *out_idx1a)
+{
+  int32_t m_sz  = SJ_ABI_RD(int32_t, disp, 0x14u);
+  int32_t m_cap = SJ_ABI_RD(int32_t, disp, 0x18u);
+  void  **data  = *SJ_ABI_PTR(void **const, disp, 0x20u);
+  if (m_sz >= m_cap) {
+    int32_t ncap = (m_cap > 0) ? (m_cap * 2) : 1;
+    void **na = (void **)sj_srv_bt_slab_alloc((size_t)ncap * sizeof(void *), 16);
+    if (!na)
+      return 0;
+    if (m_sz > 0 && data)
+      memcpy(na, data, (size_t)m_sz * sizeof(void *));
+    if (data && disp[0x28u] != 0u)
+      sj_srv_bt_slab_free(data);
+    disp[0x28u] = 1u;
+    *SJ_ABI_PTR(void **, disp, 0x20u) = na;
+    SJ_ABI_WR(int32_t, disp, 0x18u, ncap);
+    data = na;
+  }
+  data[m_sz] = m;
+  SJ_ABI_WR(int32_t, disp, 0x14u, m_sz + 1);
+  *out_idx1a = m_sz;
+  return 1;
+}
+
+static void sj_srv_bt_dispatch_all_pairs_hook(void *dispatcher, void *pairCache,
+                                              const void *dispatchInfo, void *dispArg)
+{
+  typedef void *(*disp_find_algo_fn)(void *d, const void *w0, const void *w1, void *sm);
+  typedef void *(*disp_new_man_fn)(void *d, const void *b0, const void *b1);
+  uint8_t *disp = (uint8_t *)dispatcher;
+  uint8_t *pc   = (uint8_t *)pairCache;
+  SjSrvBtPool *pool;
+  int32_t pair_count, i;
+  uint8_t *pairs_base;
+  int nw, wi, mode, any_awake = 0;
+  size_t n_ser = 0u, tot_staged = 0u;
+
+  if (__builtin_expect(g_srv_bt_any_tombstones != 0, 0))
+    sj_srv_bt_flush_all_tombstones();
+
+  if (!g_srv_np_bound_ok || sj_srv_is_pure_client() || !disp || !pc || !dispatchInfo ||
+      *(const uint8_t *)(g_srv_base + g_srv_rvas->bullet.phys_threaded_flag) != 0u ||
+      (g_srv_np_dest_cb_ptr && *g_srv_np_dest_cb_ptr != NULL) ||
+      *(void *const *)disp != g_srv_np_disp_vtbl ||
+      *(void *const *)pc != (void *)(g_srv_base + g_srv_rvas->bullet.cache_vtable) ||
+      *SJ_ABI_PTR(void *const, disp, 0x60u) != (void *)g_srv_np_near_cb ||
+      SJ_ABI_RD(int32_t, dispatchInfo, 0x08u) != 1) {
+    g_srv_orig_disp_all_pairs(dispatcher, pairCache, dispatchInfo, dispArg);
+    return;
+  }
+
+  pair_count = ((const SjSrvBtHashedCache *)pc)->m_size;
+  if (pair_count < 64) {
+    g_srv_orig_disp_all_pairs(dispatcher, pairCache, dispatchInfo, dispArg);
+    return;
+  }
+  pairs_base = (uint8_t *)((const SjSrvBtHashedCache *)pc)->m_data;
+  if (!pairs_base) {
+    g_srv_orig_disp_all_pairs(dispatcher, pairCache, dispatchInfo, dispArg);
+    return;
+  }
+
+  for (i = 0; i < pair_count; i++) {
+    const uint8_t *pr = pairs_base + (size_t)i * SJ_WIN_BT_PAIR_STRIDE;
+    const uint8_t *p0 = *SJ_ABI_PTR(const uint8_t *const, pr, SJ_WIN_BT_PAIR_OFF_P0);
+    const uint8_t *p1 = *SJ_ABI_PTR(const uint8_t *const, pr, SJ_WIN_BT_PAIR_OFF_P1);
+    const uint8_t *c0 = *SJ_ABI_PTR(const uint8_t *const, p0, SJ_BT_PROXY_WIN_OFF_CLIENT_OBJECT);
+    const uint8_t *c1 = *SJ_ABI_PTR(const uint8_t *const, p1, SJ_BT_PROXY_WIN_OFF_CLIENT_OBJECT);
+    int32_t a0 = SJ_ABI_RD(int32_t, c0, SJ_WIN_NP_CO_OFF_ACT_STATE);
+    int32_t a1 = SJ_ABI_RD(int32_t, c1, SJ_WIN_NP_CO_OFF_ACT_STATE);
+    if (!((a0 == 2 || a0 == 5) && (a1 == 2 || a1 == 5))) {
+      any_awake = 1;
+      break;
+    }
+  }
+  mode = sj_common_bt_dispatch_choose_mode(pair_count, any_awake, 64);
+  if (mode == 0)
+    return; /* All pairs sleeping -> 0 narrowphase work! */
+
+  pool = (mode == 2) ? sj_srv_bt_get_active_pool() : NULL;
+  nw = (pool && pool->inited && pool->num_threads >= 2) ? pool->num_threads : 1;
+  if (nw > SJ_COMMON_BT_POOL_MAX_THREADS)
+    nw = SJ_COMMON_BT_POOL_MAX_THREADS;
+
+  {
+    SjSrvNpFusedJob fjob;
+    fjob.pairs_base = pairs_base;
+    fjob.pair_count = pair_count;
+    if (nw >= 2)
+      sj_srv_bt_pool_run(pool, sj_srv_np_fused_worker, &fjob);
+    else
+      sj_srv_np_fused_worker(0, 1, &fjob);
+  }
+
+  for (wi = 0; wi < nw; wi++) {
+    tot_staged += g_srv_np_stages[wi].cnt;
+    n_ser      += g_srv_np_stages[wi].ser_cnt;
+  }
+  if (n_ser > g_srv_np_ser_merged_cap) {
+    size_t ncap = n_ser + 256u;
+    uint32_t *ns = (uint32_t *)realloc(g_srv_np_ser_merged, ncap * sizeof(uint32_t));
+    if (!ns) {
+      g_srv_orig_disp_all_pairs(dispatcher, pairCache, dispatchInfo, dispArg);
+      return;
+    }
+    g_srv_np_ser_merged = ns;
+    g_srv_np_ser_merged_cap = ncap;
+  }
+  {
+    size_t off = 0u;
+    for (wi = 0; wi < nw; wi++) {
+      size_t c = g_srv_np_stages[wi].ser_cnt;
+      if (c > 0u) {
+        memcpy(g_srv_np_ser_merged + off, g_srv_np_stages[wi].ser_idxs, c * sizeof(uint32_t));
+        off += c;
+      }
+    }
+  }
+
+  /* Pre-reserve disp->m_manifoldsPtr once before Phase 3A. */
+  if (tot_staged >= 64u) {
+    int32_t m_sz  = SJ_ABI_RD(int32_t, disp, 0x14u);
+    int32_t m_cap = SJ_ABI_RD(int32_t, disp, 0x18u);
+    int64_t want  = (int64_t)m_sz + (int64_t)tot_staged;
+    if (m_sz >= 0 && want > m_cap && want <= 1048576) {
+      int32_t ncap = (m_cap > 0) ? m_cap : 64;
+      while ((int64_t)ncap < want) ncap *= 2;
+      {
+        void **na = (void **)sj_srv_bt_slab_alloc((size_t)ncap * sizeof(void *), 16);
+        if (na) {
+          void **old = *SJ_ABI_PTR(void **const, disp, 0x20u);
+          if (m_sz > 0 && old)
+            memcpy(na, old, (size_t)m_sz * sizeof(void *));
+          if (old && disp[0x28u] != 0u)
+            sj_srv_bt_slab_free(old);
+          disp[0x28u] = 1u;
+          *SJ_ABI_PTR(void **, disp, 0x20u) = na;
+          SJ_ABI_WR(int32_t, disp, 0x18u, ncap);
+        }
+      }
+    }
+  }
+
+  /* Phase 3A (Main thread): Deterministic ascending pair_idx allocation & commit. */
+  {
+    void *const *dvt = *(void *const *const *)disp;
+    disp_find_algo_fn hoisted_find_algo = (disp_find_algo_fn)dvt[1];
+    disp_new_man_fn   hoisted_new_man   = (disp_new_man_fn)dvt[2];
+    int can_par_p3b = (nw >= 2 && tot_staged >= 64u &&
+                       g_srv_np_g_num_man != NULL && g_srv_np_g_brk_thresh != NULL);
+    int w = 0;
+    size_t sw = 0u, iser = 0u;
+
+    while (w < nw && sw >= g_srv_np_stages[w].cnt) { w++; sw = 0u; }
+    while (w < nw || iser < n_ser) {
+      int take_staged = 0;
+      if (w < nw && iser < n_ser) {
+        if (g_srv_np_stages[w].items[sw].pair_idx < g_srv_np_ser_merged[iser])
+          take_staged = 1;
+      } else if (w < nw) {
+        take_staged = 1;
+      }
+
+      if (take_staged) {
+        SjSrvNpStaged *sc = &g_srv_np_stages[w].items[sw];
+        uint8_t *algo = sc->algo;
+        sc->bound_man = NULL;
+        sc->init_man  = 0u;
+        if (!algo) {
+          uint8_t *pair = pairs_base + (size_t)sc->pair_idx * SJ_WIN_BT_PAIR_STRIDE;
+          SjSrvObjWrap w0, w1;
+          uint8_t *new_algo;
+          int committed = 0;
+          w0.parent = NULL; w0.shape = *SJ_ABI_PTR(const void *const, sc->co0, SJ_WIN_NP_CO_OFF_SHAPE);
+          w0.colObj = sc->co0; w0.worldTrans = sc->co0 + SJ_WIN_NP_CO_OFF_WORLD_TR;
+          w0.partId = -1; w0.index = -1;
+          w1.parent = NULL; w1.shape = *SJ_ABI_PTR(const void *const, sc->co1, SJ_WIN_NP_CO_OFF_SHAPE);
+          w1.colObj = sc->co1; w1.worldTrans = sc->co1 + SJ_WIN_NP_CO_OFF_WORLD_TR;
+          w1.partId = -1; w1.index = -1;
+          new_algo = (uint8_t *)hoisted_find_algo(dispatcher, &w0, &w1, NULL);
+          *SJ_ABI_PTR(void *, pair, 0x10u) = new_algo;
+          if (new_algo) {
+            void *av = *(void *const *)new_algo;
+            int can_emit = 0;
+            if (sc->kind == 3u && av == g_srv_np_cc_vtbl) {
+              const uint8_t *cache = *SJ_ABI_PTR(const uint8_t *const, new_algo, SJ_WIN_NP_CC_OFF_CHILD_CACHE);
+              if (cache && SJ_ABI_RD(int32_t, cache, 0x0cu) == 0) {
+                SJ_ABI_WR(int32_t, new_algo, SJ_WIN_NP_ALGO_OFF_REV0,
+                          SJ_ABI_RD(int32_t, w0.shape, SJ_WIN_NP_COMP_OFF_UPD_REV));
+                SJ_ABI_WR(int32_t, new_algo, SJ_WIN_NP_ALGO_OFF_REV1,
+                          SJ_ABI_RD(int32_t, w1.shape, SJ_WIN_NP_COMP_OFF_UPD_REV));
+                can_emit = 1;
+              }
+            } else if (sc->kind == 4u && av == g_srv_np_comp_vtbl) {
+              const uint8_t *csh = sc->swapped ? (const uint8_t *)w1.shape : (const uint8_t *)w0.shape;
+              if ((SJ_ABI_RD(uint8_t, new_algo, SJ_WIN_NP_COMP_ALGO_OFF_SWAPPED) != 0u) == (sc->swapped != 0u) &&
+                  SJ_ABI_RD(int32_t, csh, SJ_WIN_NP_COMP_OFF_UPD_REV) ==
+                      SJ_ABI_RD(int32_t, new_algo, SJ_WIN_NP_ALGO_OFF_REV0))
+                can_emit = 1;
+            }
+            if (can_emit) {
+              void *adisp = *SJ_ABI_PTR(void *const, new_algo, SJ_WIN_NP_ALGO_OFF_DISP);
+              void *m     = *SJ_ABI_PTR(void *const, new_algo, SJ_WIN_NP_ALGO_OFF_MANIFOLD);
+              if (!m) {
+                if (can_par_p3b && adisp == dispatcher) {
+                  int32_t idx1a = 0;
+                  *g_srv_np_g_num_man += 1;
+                  m = sj_common_bt_pop_raw_manifold(disp, SJ_WIN_NP_MAN_BYTES, sj_srv_bt_slab_alloc);
+                  if (m && sj_srv_disp_push_raw_manifold(disp, m, &idx1a)) {
+                    *SJ_ABI_PTR(void *, new_algo, SJ_WIN_NP_ALGO_OFF_MANIFOLD) = m;
+                    SJ_ABI_WR(uint8_t, new_algo, SJ_WIN_NP_ALGO_OFF_OWNS_MAN, 1u);
+                    sc->algo        = new_algo;
+                    sc->bound_man   = m;
+                    sc->man_index1a = idx1a;
+                    sc->init_man    = 1u;
+                    committed       = 1;
+                  } else if (m) {
+                    sj_srv_bt_slab_free(m);
+                    m = NULL;
+                  } else {
+                    committed = 1;
+                  }
+                } else {
+                  m = (adisp == dispatcher)
+                      ? hoisted_new_man(adisp, sc->co0, sc->co1)
+                      : ((disp_new_man_fn)(*(void *const *const *)adisp)[2])(adisp, sc->co0, sc->co1);
+                  if (m) {
+                    *SJ_ABI_PTR(void *, new_algo, SJ_WIN_NP_ALGO_OFF_MANIFOLD) = m;
+                    SJ_ABI_WR(uint8_t, new_algo, SJ_WIN_NP_ALGO_OFF_OWNS_MAN, 1u);
+                  }
+                }
+              }
+              if (!committed && m) {
+                if (can_par_p3b) {
+                  sc->algo      = new_algo;
+                  sc->bound_man = m;
+                } else {
+                  sj_srv_emit_existing_manifold_worker(new_algo, sc->co0, sc->co1, m,
+                                                       sc->normalOnB, sc->pointOnB, sc->depth);
+                }
+                committed = 1;
+              }
+            }
+          } else {
+            committed = 1;
+          }
+          if (!committed)
+            g_srv_np_near_cb(pair, dispatcher, dispatchInfo);
+        } else {
+          void *m = *SJ_ABI_PTR(void *const, algo, SJ_WIN_NP_ALGO_OFF_MANIFOLD);
+          int deferred = 0;
+          if (!m) {
+            void *adisp = *SJ_ABI_PTR(void *const, algo, SJ_WIN_NP_ALGO_OFF_DISP);
+            if (can_par_p3b && adisp == dispatcher) {
+              int32_t idx1a = 0;
+              *g_srv_np_g_num_man += 1;
+              m = sj_common_bt_pop_raw_manifold(disp, SJ_WIN_NP_MAN_BYTES, sj_srv_bt_slab_alloc);
+              if (m && sj_srv_disp_push_raw_manifold(disp, m, &idx1a)) {
+                *SJ_ABI_PTR(void *, algo, SJ_WIN_NP_ALGO_OFF_MANIFOLD) = m;
+                SJ_ABI_WR(uint8_t, algo, SJ_WIN_NP_ALGO_OFF_OWNS_MAN, 1u);
+                sc->bound_man   = m;
+                sc->man_index1a = idx1a;
+                sc->init_man    = 1u;
+                deferred        = 1;
+              } else if (m) {
+                sj_srv_bt_slab_free(m);
+                m = NULL;
+              } else {
+                deferred = 1;
+              }
+            } else {
+              m = (adisp == dispatcher)
+                  ? hoisted_new_man(adisp, sc->co0, sc->co1)
+                  : ((disp_new_man_fn)(*(void *const *const *)adisp)[2])(adisp, sc->co0, sc->co1);
+              if (m) {
+                *SJ_ABI_PTR(void *, algo, SJ_WIN_NP_ALGO_OFF_MANIFOLD) = m;
+                SJ_ABI_WR(uint8_t, algo, SJ_WIN_NP_ALGO_OFF_OWNS_MAN, 1u);
+              }
+            }
+          }
+          if (!deferred && m) {
+            if (can_par_p3b)
+              sc->bound_man = m;
+            else
+              sj_srv_emit_existing_manifold_worker(algo, sc->co0, sc->co1, m,
+                                                   sc->normalOnB, sc->pointOnB, sc->depth);
+          }
+        }
+        sw++;
+        while (w < nw && sw >= g_srv_np_stages[w].cnt) { w++; sw = 0u; }
+      } else {
+        uint32_t pidx = g_srv_np_ser_merged[iser++];
+        g_srv_np_near_cb(pairs_base + (size_t)pidx * SJ_WIN_BT_PAIR_STRIDE,
+                         dispatcher, dispatchInfo);
+      }
+    }
+
+    /* Phase 3B (Parallel across workers): Initialize newly popped 896B manifolds
+       and emit contacts concurrently across all worker cores! */
+    if (can_par_p3b) {
+      SjSrvNpPhase3Job p3job;
+      p3job.default_brk_thresh = *g_srv_np_g_brk_thresh;
+      p3job.use_rel_brk = ((SJ_ABI_RD(int32_t, disp, 0x08u) & 0x02) != 0) ? 1 : 0;
+      sj_srv_bt_pool_run(pool, sj_srv_np_phase3b_worker, &p3job);
+    }
+  }
+}
+
+static void sj_srv_bt_mt_reset_world_bindings(void)
+{
+  g_srv_np_bind_tried      = 0;
+  g_srv_np_bound_ok        = 0;
+  g_srv_np_disp_vtbl       = NULL;
+  g_srv_np_cc_vtbl         = NULL;
+  g_srv_np_comp_vtbl       = NULL;
+  g_srv_np_near_cb         = NULL;
+  g_srv_np_mr_ctor         = NULL;
+  g_srv_np_mr_add_cp       = NULL;
+  g_srv_np_man_refresh     = NULL;
+  g_srv_np_cc_rem_children = NULL;
+  g_srv_np_g_num_man       = NULL;
+  g_srv_np_g_brk_thresh    = NULL;
+  g_srv_np_dest_cb_ptr     = NULL;
+}
+
+static void sj_srv_bt_lazy_bind_world_mt(void *world)
+{
+  static const uint8_t sig_gnm_mid[14] = {
+    0xf6, 0x41, 0x08, 0x02, 0x0f, 0x29, 0x74,
+    0x24, 0x40, 0x0f, 0x29, 0x7c, 0x24, 0x30
+  };
+  uint8_t *w = (uint8_t *)world;
+  uint8_t *disp, *cf_cc, *cf_comp;
+  uintptr_t *disp_vt, *cc_vt = NULL, *comp_vt = NULL, *mr_vt;
+  const uint8_t *gnm, *ncb, *mr_ctor = NULL, *cc_cr, *comp_cr, *cc_ctor, *comp_ctor, *cc_proc;
+  uintptr_t man_refresh = 0, cc_rem_ch = 0;
+  int32_t *g_num_man = NULL;
+  const float *g_brk = NULL;
+  void *const *dest_cb_ptr = NULL;
+  size_t k;
+
+  if (g_srv_np_bind_tried || !w || !g_srv_base || !g_srv_rvas)
+    return;
+  g_srv_np_bind_tried = 1;
+
+  if (*(void *const *)w != (void *)(g_srv_base + g_srv_rvas->bullet.ddw_vtable))
+    return;
+  disp = *SJ_ABI_PTR(uint8_t *const, w, 0x28u);
+  if (!disp)
+    return;
+  disp_vt = *(uintptr_t **)disp;
+  if (!sj_srv_ptr_in_exe((uintptr_t)disp_vt, 15u * sizeof(uintptr_t)) ||
+      !sj_srv_ptr_in_exe(disp_vt[2], 0xd0u) ||
+      !sj_srv_ptr_in_exe(disp_vt[7], 0x30u))
+    return;
+
+  /* 1. Verify getNewManifold (disp_vt[2]) -> gNumManifold & gContactBreakingThreshold. */
+  gnm = (const uint8_t *)disp_vt[2];
+  if (gnm[8] != 0xffu || gnm[9] != 0x05u ||
+      memcmp(gnm + 14, sig_gnm_mid, sizeof(sig_gnm_mid)) != 0 ||
+      gnm[0x7b] != 0xf3u || gnm[0x7c] != 0x0fu || gnm[0x7d] != 0x10u || gnm[0x7e] != 0x35u)
+    return;
+  g_num_man = (int32_t *)sj_srv_rel32_target(gnm + 8, 6u, 2u);
+  g_brk     = (const float *)sj_srv_rel32_target(gnm + 0x7b, 8u, 4u);
+  if (!sj_srv_ptr_in_exe((uintptr_t)g_num_man, 4u) ||
+      !sj_srv_ptr_in_exe((uintptr_t)g_brk, 4u))
+    return;
+
+  /* 2. Verify disp->m_nearCallback -> btManifoldResult ctor & addContactPoint. */
+  ncb = *SJ_ABI_PTR(const uint8_t *const, disp, 0x60u);
+  if (!sj_srv_ptr_in_exe((uintptr_t)ncb, 0x160u))
+    return;
+  for (k = 0u; k < 0x148u; k++) {
+    if (ncb[k] == 0x48u && ncb[k + 1] == 0x8du && ncb[k + 2] == 0x8cu &&
+        ncb[k + 3] == 0x24u && ncb[k + 4] == 0x80u && ncb[k + 8] == 0xe8u &&
+        ncb[k + 13] == 0x83u && ncb[k + 14] == 0x7fu && ncb[k + 15] == 0x08u &&
+        ncb[k + 16] == 0x01u) {
+      mr_ctor = (const uint8_t *)sj_srv_rel32_target(ncb + k + 8, 5u, 1u);
+      break;
+    }
+  }
+  if (!sj_srv_ptr_in_exe((uintptr_t)mr_ctor, 16u) ||
+      mr_ctor[0] != 0x48u || mr_ctor[1] != 0x8du || mr_ctor[2] != 0x05u)
+    return;
+  mr_vt = (uintptr_t *)sj_srv_rel32_target(mr_ctor, 7u, 3u);
+  if (!sj_srv_ptr_in_exe((uintptr_t)mr_vt, 4u * sizeof(uintptr_t)) ||
+      !sj_srv_ptr_in_exe(mr_vt[3], 32u))
+    return;
+
+  /* 3. Extract cc_vtbl ([31][31]) & comp_vtbl ([31][28]) + refreshContactPoints. */
+  cf_cc   = *SJ_ABI_PTR(uint8_t *const, disp, 0x78u + (size_t)(31 * 36 + 31) * 8u);
+  cf_comp = *SJ_ABI_PTR(uint8_t *const, disp, 0x78u + (size_t)(31 * 36 + 28) * 8u);
+  if (!cf_cc || !cf_comp)
+    return;
+  cc_cr   = (const uint8_t *)(*(uintptr_t *const *)cf_cc)[1];
+  comp_cr = (const uint8_t *)(*(uintptr_t *const *)cf_comp)[1];
+  if (!sj_srv_ptr_in_exe((uintptr_t)cc_cr, 0x48u) ||
+      !sj_srv_ptr_in_exe((uintptr_t)comp_cr, 0x48u) ||
+      cc_cr[0x3c] != 0xe8u || comp_cr[0x3c] != 0xe8u)
+    return;
+  cc_ctor   = (const uint8_t *)sj_srv_rel32_target(cc_cr + 0x3c, 5u, 1u);
+  comp_ctor = (const uint8_t *)sj_srv_rel32_target(comp_cr + 0x3c, 5u, 1u);
+  if (!sj_srv_ptr_in_exe((uintptr_t)cc_ctor, 0x40u) ||
+      !sj_srv_ptr_in_exe((uintptr_t)comp_ctor, 0x40u) ||
+      cc_ctor[0x2d] != 0x4cu || cc_ctor[0x2e] != 0x8du || cc_ctor[0x2f] != 0x1du ||
+      comp_ctor[0x2e] != 0x4cu || comp_ctor[0x2f] != 0x8du || comp_ctor[0x30] != 0x1du)
+    return;
+  cc_vt   = (uintptr_t *)sj_srv_rel32_target(cc_ctor + 0x2d, 7u, 3u);
+  comp_vt = (uintptr_t *)sj_srv_rel32_target(comp_ctor + 0x2e, 7u, 3u);
+  if (!sj_srv_ptr_in_exe((uintptr_t)cc_vt, 4u * sizeof(uintptr_t)) ||
+      !sj_srv_ptr_in_exe((uintptr_t)comp_vt, 4u * sizeof(uintptr_t)) ||
+      !sj_srv_ptr_in_exe(cc_vt[0], 32u) || !sj_srv_ptr_in_exe(cc_vt[1], 0x300u) ||
+      !sj_srv_ptr_in_exe(cc_vt[3], 32u) || !sj_srv_ptr_in_exe(comp_vt[0], 32u) ||
+      !sj_srv_ptr_in_exe(comp_vt[1], 0x200u) || !sj_srv_ptr_in_exe(comp_vt[3], 32u))
+    return;
+
+  /* Extract removeChildAlgorithms from ~btCompoundCompound (called by cc_vt[0]). */
+  {
+    const uint8_t *cc_sdel = (const uint8_t *)cc_vt[0];
+    for (k = 0u; k < 24u; k++) {
+      if (cc_sdel[k] == 0xe8u) {
+        const uint8_t *inner = (const uint8_t *)sj_srv_rel32_target(cc_sdel + k, 5u, 1u);
+        if (sj_srv_ptr_in_exe((uintptr_t)inner, 0x24u) && inner[0x17] == 0xe8u) {
+          uintptr_t rc = sj_srv_rel32_target(inner + 0x17, 5u, 1u);
+          if (sj_srv_ptr_in_exe(rc, 32u))
+            cc_rem_ch = rc;
+        }
+        break;
+      }
+    }
+  }
+
+  /* Extract btPersistentManifold::refreshContactPoints & gContactDestroyedCallback from cc_vt[1]. */
+  cc_proc = (const uint8_t *)cc_vt[1];
+  for (k = 0u; k < 0x2e0u; k++) {
+    if (cc_proc[k] == 0x48u && cc_proc[k + 1] == 0x83u &&
+        cc_proc[k + 2] == 0xc2u && cc_proc[k + 3] == 0x10u) {
+      size_t j;
+      for (j = k + 4u; j < k + 20u; j++) {
+        if (cc_proc[j] == 0xe8u) {
+          man_refresh = sj_srv_rel32_target(cc_proc + j, 5u, 1u);
+          break;
+        }
+      }
+      if (man_refresh)
+        break;
+    }
+  }
+  if (!sj_srv_ptr_in_exe(man_refresh, 0x340u))
+    return;
+  {
+    const uint8_t *rc = (const uint8_t *)man_refresh;
+    uintptr_t proc_cb_slot = 0;
+    for (k = 0u; k < 0x330u; k++) {
+      /* 48 8b 05 <disp32> 48 85 c0 74 14 4c 8b 87 18 03 00 00 */
+      if (rc[k] == 0x48u && rc[k + 1] == 0x8bu && rc[k + 2] == 0x05u &&
+          rc[k + 7] == 0x48u && rc[k + 8] == 0x85u && rc[k + 9] == 0xc0u &&
+          rc[k + 10] == 0x74u && rc[k + 11] == 0x14u &&
+          rc[k + 12] == 0x4cu && rc[k + 13] == 0x8bu && rc[k + 14] == 0x87u &&
+          rc[k + 15] == 0x18u) {
+        proc_cb_slot = sj_srv_rel32_target(rc + k, 7u, 3u);
+        break;
+      }
+    }
+    if (!sj_srv_ptr_in_exe(proc_cb_slot, 8u) || proc_cb_slot < g_srv_base + 8u)
+      return;
+    dest_cb_ptr = (void *const *)(proc_cb_slot - 8u);
+  }
+
+  /* 4. Commit function pointers and atomically patch vtable slots. */
+  g_srv_np_disp_vtbl       = disp_vt;
+  g_srv_np_cc_vtbl         = cc_vt;
+  g_srv_np_comp_vtbl       = comp_vt;
+  g_srv_np_near_cb         = (srv_near_cb_fn)ncb;
+  g_srv_np_mr_ctor         = (srv_mres_ctor_fn)mr_ctor;
+  g_srv_np_mr_add_cp       = (srv_mres_add_cp_fn)mr_vt[3];
+  g_srv_np_man_refresh     = (srv_man_refresh_fn)man_refresh;
+  g_srv_np_cc_rem_children = (srv_cc_rem_children_fn)cc_rem_ch;
+  g_srv_np_g_num_man       = g_num_man;
+  g_srv_np_g_brk_thresh    = g_brk;
+  g_srv_np_dest_cb_ptr     = dest_cb_ptr;
+
+  {
+    uintptr_t o_ccd = 0, o_ccp = 0, o_ccg = 0, o_cpd = 0, o_cpp = 0, o_cpg = 0, o_dsp = 0;
+    if (sj_srv_patch_abs_vslot(cc_vt, 0u, cc_vt[0], (uintptr_t)sj_srv_bt_cc_dtor_hook, &o_ccd) &&
+        sj_srv_patch_abs_vslot(cc_vt, 1u, cc_vt[1], (uintptr_t)sj_srv_bt_cc_process_hook, &o_ccp) &&
+        sj_srv_patch_abs_vslot(cc_vt, 3u, cc_vt[3], (uintptr_t)sj_srv_bt_cc_get_manifolds_hook, &o_ccg) &&
+        sj_srv_patch_abs_vslot(comp_vt, 0u, comp_vt[0], (uintptr_t)sj_srv_bt_comp_dtor_hook, &o_cpd) &&
+        sj_srv_patch_abs_vslot(comp_vt, 1u, comp_vt[1], (uintptr_t)sj_srv_bt_comp_process_hook, &o_cpp) &&
+        sj_srv_patch_abs_vslot(comp_vt, 3u, comp_vt[3], (uintptr_t)sj_srv_bt_comp_get_manifolds_hook, &o_cpg) &&
+        sj_srv_patch_abs_vslot(disp_vt, 7u, disp_vt[7], (uintptr_t)sj_srv_bt_dispatch_all_pairs_hook, &o_dsp)) {
+      g_srv_orig_cc_dtor        = (srv_algo_dtor_fn)o_ccd;
+      g_srv_orig_cc_proc        = (srv_algo_proc_fn)o_ccp;
+      g_srv_orig_cc_get_mans    = (srv_algo_get_mans_fn)o_ccg;
+      g_srv_orig_comp_dtor      = (srv_algo_dtor_fn)o_cpd;
+      g_srv_orig_comp_proc      = (srv_algo_proc_fn)o_cpp;
+      g_srv_orig_comp_get_mans  = (srv_algo_get_mans_fn)o_cpg;
+      g_srv_orig_disp_all_pairs = (srv_disp_all_pairs_fn)o_dsp;
+      g_srv_np_bound_ok = 1;
+    } else {
+      if (o_ccd) (void)sj_srv_patch_abs_vslot(cc_vt, 0u, cc_vt[0], o_ccd, NULL);
+      if (o_ccp) (void)sj_srv_patch_abs_vslot(cc_vt, 1u, cc_vt[1], o_ccp, NULL);
+      if (o_ccg) (void)sj_srv_patch_abs_vslot(cc_vt, 3u, cc_vt[3], o_ccg, NULL);
+      if (o_cpd) (void)sj_srv_patch_abs_vslot(comp_vt, 0u, comp_vt[0], o_cpd, NULL);
+      if (o_cpp) (void)sj_srv_patch_abs_vslot(comp_vt, 1u, comp_vt[1], o_cpp, NULL);
+      if (o_cpg) (void)sj_srv_patch_abs_vslot(comp_vt, 3u, comp_vt[3], o_cpg, NULL);
+      if (o_dsp) (void)sj_srv_patch_abs_vslot(disp_vt, 7u, disp_vt[7], o_dsp, NULL);
+    }
+  }
 }
 
 #ifdef STARVEJIT_WIN64_SRV_UNIT_TEST

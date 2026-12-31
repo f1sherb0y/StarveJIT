@@ -1367,7 +1367,14 @@ static int sj_rm3_send_serialize_hook(void *conn, void *lsr, void *sp,
           return 1;
         if (dec == 2) {
           SJ_ABI_WR(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE, 2u);
+          SJ_ABI_WR(uint32_t, net,
+                    SJ_NETCOMP_OFF_BITSTREAM + SJ_RAK_BS_LIN_OFF_READ_OFF,
+                    SJ_RM3_BS_CLEAN_SKIP_COOKIE);
           return 1;
+        }
+        if (last_mode == 0u) {
+          SJ_ABI_WR(uint32_t, net,
+                    SJ_NETCOMP_OFF_BITSTREAM + SJ_RAK_BS_LIN_OFF_READ_OFF, 0u);
         }
       }
     }
@@ -1406,11 +1413,15 @@ static void sj_netcomp_post_serialize_hook(void *rep)
     if (!ent || SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_RETIRED) != 0u)
       return;
     bs = SJ_ABI_PTR(uint8_t, net, SJ_NETCOMP_OFF_BITSTREAM);
-    /* Opt 71E-1: O(1) clean PostSerialize skip preserving RM3 0x1a9 = 0x02 re-arm! */
+    /* Opt 71E-1: O(1) clean PostSerialize skip preserving RM3 0x1a9 = 0x02 re-arm!
+       Requires SJ_RM3_BS_CLEAN_SKIP_COOKIE in bs->readOffset so 0-bit Serialize
+       runs (ShardClient +0x41=1, muted SoundEmitter, Transform+Follower rollback)
+       always execute the full component PostSerialize loop. */
     if (g_opt_rm3_full_r28 &&
-        sj_netcomp_postser_can_skip_clean_r28(
+        sj_common_rm3_postser_can_skip_clean_cookie(
             SJ_ABI_RD(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE),
             SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED),
+            SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_READ_OFF),
             SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_TAGS_DIRTY),
             sj_ent_pending_flags(ent))) {
       sj_common_rm3_postser_finish_clean(ent, net, bs);
@@ -1445,6 +1456,9 @@ static void sj_netcomp_post_serialize_hook(void *rep)
       SJ_ABI_WR(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE, 0u);
       SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_BITS_USED, 0u);
       SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_READ_OFF, 0u);
+    } else if (SJ_ABI_RD(uint32_t, bs, SJ_RAK_BS_LIN_OFF_READ_OFF) ==
+               SJ_RM3_BS_CLEAN_SKIP_COOKIE) {
+      SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_READ_OFF, 0u);
     }
   }
 }
@@ -1478,10 +1492,17 @@ static int sj_netcomp_serialize_hook(void *net_ptr, void *sp_ptr)
   void **cbeg, **cend;
   int is_initial;
 
-  if (!g_opt_rm3_ser_v3 || !net || !sp)
+  if (!g_opt_rm3_ser_v3 || !net || !sp) {
+    if (net && SJ_ABI_RD(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE) == 0u) {
+      SJ_ABI_WR(uint32_t, net,
+                SJ_NETCOMP_OFF_BITSTREAM + SJ_RAK_BS_LIN_OFF_READ_OFF, 0u);
+    }
     return g_orig_netcomp_serialize(net_ptr, sp_ptr);
+  }
 
   bs = SJ_ABI_PTR(uint8_t, net, SJ_NETCOMP_OFF_BITSTREAM);
+  if (SJ_ABI_RD(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE) == 0u)
+    SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_READ_OFF, 0u);
   is_initial = (SJ_ABI_RD(uint64_t, sp, SJ_RAK_SERPARAM_LIN_OFF_WHEN_LAST_SER) == 0ULL) ? 1 : 0;
   if ((is_initial && !g_opt_rm3_full_r28) ||
       SJ_ABI_RD(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE) != 0u ||
@@ -1500,6 +1521,7 @@ static int sj_netcomp_serialize_hook(void *net_ptr, void *sp_ptr)
 
   is_net_order = (*(const uint8_t *)(g_opt_pie + DST_OFF_BS_NETORDER_FLAG) != 0u) ? 1 : 0;
   SJ_ABI_WR(uint32_t, net, SJ_NETCOMP_OFF_LAST_SER_MODE, is_initial ? 1u : 2u);
+  SJ_ABI_WR(uint32_t, bs, SJ_RAK_BS_LIN_OFF_READ_OFF, 0u);
 
   /* 1. Entity tags & NetVars section (16-bit header). */
   if (!is_initial && SJ_ABI_RD(uint8_t, ent, SJ_ENT_OFF_TAGS_DIRTY) == 0u &&
@@ -1707,6 +1729,28 @@ static int install_opt_rm3_serialize_fast(void)
                               DST_OFF_RM3_NETCOMP_QSER, "rm3_nc_qser") ||
       !opt_verify_vtable_slot(rep3_vtbl + SJ_REPLICA3_LIN_VOFF_SERIALIZE,
                               DST_OFF_RM3_NETCOMP_SER, "rm3_nc_ser") ||
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_TRANSFORM + 0x88UL,
+                              DST_OFF_COMP_GETNET_SELF, "rm3_tr_getnet") ||
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_ANIMSTATE + 0x88UL,
+                              DST_OFF_COMP_GETNET_SELF, "rm3_anim_getnet") ||
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_PHYSICS + 0x88UL,
+                              DST_OFF_COMP_GETNET_SELF, "rm3_phys_getnet") ||
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_SOUNDEMITTER + 0x88UL,
+                              DST_OFF_COMP_GETNET_SELF, "rm3_snd_getnet") ||
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_MINIMAP + 0x88UL,
+                              DST_OFF_COMP_GETNET_SELF, "rm3_mm_getnet") ||
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_LIGHT + 0x88UL,
+                              DST_OFF_COMP_GETNET_SELF, "rm3_lgt_getnet") ||
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_DYNSHADOW + 0x88UL,
+                              DST_OFF_COMP_GETNET_SELF, "rm3_dsh_getnet") ||
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_NET7148 + 0x88UL,
+                              DST_OFF_COMP_GETNET_SELF, "rm3_lw_getnet") ||
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_NET7BF8 + 0x88UL,
+                              DST_OFF_COMP_GETNET_SELF, "rm3_gc_getnet") ||
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_NET6C28 + 0x88UL,
+                              DST_OFF_COMP_GETNET_SELF, "rm3_me_getnet") ||
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_SHARDCLIENT + 0x88UL,
+                              DST_OFF_COMP_GETNET_SELF, "rm3_shardcli_getnet") ||
       !opt_verify_bytes(DST_OFF_COMP_GETNET_NULL, p_getnet_null, sizeof(p_getnet_null), "comp_getnet_null") ||
       !opt_verify_bytes(DST_OFF_COMP_GETNET_SELF, p_getnet_self, sizeof(p_getnet_self), "comp_getnet_self"))
     return 0;
@@ -1785,4 +1829,104 @@ static int install_opt_rm3_serialize_fast(void)
   }
   return ok;
 }
+
+#ifdef STARVEJIT_OPT_UNIT_TEST
+typedef struct SjLinUtRm3Env {
+  uintptr_t pie_base;
+  int (*orig_send_ser)(void *conn, void *lsr, void *sp,
+                       uint64_t a4, int a5, void *rm3, uint64_t a7);
+  int (*orig_nc_ser)(void *net, void *sp);
+  void (*orig_nc_postser)(void *rep);
+} SjLinUtRm3Env;
+
+SJ_OPT_API int sj_opt_ut_rm3_send_serialize(const SjLinUtRm3Env *env,
+                                            void *conn, void *lsr, void *sp,
+                                            uint64_t a4, int a5, void *rm3,
+                                            uint64_t a7)
+{
+  uintptr_t saved_pie = g_opt_pie;
+  rm3_send_serialize_fn saved_orig_ss = g_orig_rm3_send_serialize;
+  netcomp_ser_impl_fn saved_orig_ser = g_orig_netcomp_serialize;
+  int s_fast = g_opt_rm3_serialize_fast;
+  int s_v2 = g_opt_rm3_ser_v2;
+  int s_v3 = g_opt_rm3_ser_v3;
+  int s_full = g_opt_rm3_full_r28;
+  int s_75c = g_opt_opt75c_r34;
+  int s_nv = g_opt_netvar_on;
+  int rc;
+
+  g_opt_pie = env->pie_base;
+  g_orig_rm3_send_serialize = env->orig_send_ser;
+  g_orig_netcomp_serialize = env->orig_nc_ser;
+  g_opt_rm3_serialize_fast = 1;
+  g_opt_rm3_ser_v2 = 1;
+  g_opt_rm3_ser_v3 = 1;
+  g_opt_rm3_full_r28 = 1;
+  g_opt_opt75c_r34 = 0;
+  g_opt_netvar_on = 1;
+  rc = sj_rm3_send_serialize_hook(conn, lsr, sp, a4, a5, rm3, a7);
+  g_opt_pie = saved_pie;
+  g_orig_rm3_send_serialize = saved_orig_ss;
+  g_orig_netcomp_serialize = saved_orig_ser;
+  g_opt_rm3_serialize_fast = s_fast;
+  g_opt_rm3_ser_v2 = s_v2;
+  g_opt_rm3_ser_v3 = s_v3;
+  g_opt_rm3_full_r28 = s_full;
+  g_opt_opt75c_r34 = s_75c;
+  g_opt_netvar_on = s_nv;
+  return rc;
+}
+
+SJ_OPT_API int sj_opt_ut_rm3_netcomp_serialize(const SjLinUtRm3Env *env,
+                                               void *net_ptr, void *sp_ptr)
+{
+  uintptr_t saved_pie = g_opt_pie;
+  netcomp_ser_impl_fn saved_orig_ser = g_orig_netcomp_serialize;
+  int s_v2 = g_opt_rm3_ser_v2;
+  int s_v3 = g_opt_rm3_ser_v3;
+  int s_full = g_opt_rm3_full_r28;
+  int s_nv = g_opt_netvar_on;
+  int rc;
+
+  g_opt_pie = env->pie_base;
+  g_orig_netcomp_serialize = env->orig_nc_ser;
+  g_opt_rm3_ser_v2 = 1;
+  g_opt_rm3_ser_v3 = 1;
+  g_opt_rm3_full_r28 = 1;
+  g_opt_netvar_on = 1;
+  rc = sj_netcomp_serialize_hook(net_ptr, sp_ptr);
+  g_opt_pie = saved_pie;
+  g_orig_netcomp_serialize = saved_orig_ser;
+  g_opt_rm3_ser_v2 = s_v2;
+  g_opt_rm3_ser_v3 = s_v3;
+  g_opt_rm3_full_r28 = s_full;
+  g_opt_netvar_on = s_nv;
+  return rc;
+}
+
+SJ_OPT_API void sj_opt_ut_rm3_netcomp_postser(const SjLinUtRm3Env *env,
+                                              void *rep_ptr)
+{
+  uintptr_t saved_pie = g_opt_pie;
+  netcomp_postser_fn saved_orig_post = g_orig_netcomp_postser;
+  int s_v2 = g_opt_rm3_ser_v2;
+  int s_v3 = g_opt_rm3_ser_v3;
+  int s_full = g_opt_rm3_full_r28;
+  int s_nv = g_opt_netvar_on;
+
+  g_opt_pie = env->pie_base;
+  g_orig_netcomp_postser = env->orig_nc_postser;
+  g_opt_rm3_ser_v2 = 1;
+  g_opt_rm3_ser_v3 = 1;
+  g_opt_rm3_full_r28 = 1;
+  g_opt_netvar_on = 1;
+  sj_netcomp_post_serialize_hook(rep_ptr);
+  g_opt_pie = saved_pie;
+  g_orig_netcomp_postser = saved_orig_post;
+  g_opt_rm3_ser_v2 = s_v2;
+  g_opt_rm3_ser_v3 = s_v3;
+  g_opt_rm3_full_r28 = s_full;
+  g_opt_netvar_on = s_nv;
+}
+#endif
 

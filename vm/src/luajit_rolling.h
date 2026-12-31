@@ -89,6 +89,9 @@ LUA_API void starvejit_gc_set_auto(lua_State *L, int enabled);
 LUA_API int starvejit_gc_get_auto(lua_State *L);
 LUA_API int starvejit_gc_step_budget(lua_State *L, float budget_sec);
 LUA_API int starvejit_gc_update_collect_guard(lua_State *L, float budget_sec);
+#define STARVEJIT_HAS_GC_SOFT_COLLECT 1
+LUA_API void starvejit_gc_set_soft_collect(lua_State *L, int enable);
+LUA_API int starvejit_gc_get_soft_collect(lua_State *L);
 LUA_API void starvejit_set_tnew_presize(lua_State *L, int enabled);
 LUA_API void starvejit_set_rodata_range(lua_State *L, uintptr_t base, size_t size);
 

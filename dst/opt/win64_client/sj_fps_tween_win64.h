@@ -10,6 +10,13 @@
 #ifndef SJ_FPS_TWEEN_WIN64_H
 #define SJ_FPS_TWEEN_WIN64_H
 
+#include "../sj_dst_win64_rvas.h"
+#if defined(STARVEJIT)
+#include "lj_obj.h"
+#include "lj_jit.h"
+#include "lj_dispatch.h"
+#endif
+
 /* =========================================================================
 ** Phase 1 (Opt 9): Client High-Refresh FPS Unlock, EGL VSync & Frame Pacing
 ** ========================================================================= */
@@ -35,6 +42,10 @@ static volatile LONG g_fps_force_window_poll = 1;
 
 static void   *g_fps_game_ptr = NULL;
 static HWND    g_fps_hwnd = NULL;
+static HMONITOR g_fps_last_hmon = NULL;
+static RECT    g_fps_last_win_rect = { 0, 0, 0, 0 };
+static int     g_fps_last_is_popup = -1;
+static int     g_fps_hz_queried = 0;
 static int64_t g_fps_last_win_poll_qpc = 0;
 static int     g_fps_monitor_hz = 60;
 static int     g_fps_is_netbook = 0;
@@ -46,6 +57,41 @@ static float   g_fps_target_interval = 1.0f / 60.0f;
 
 static int     g_net_budget_env_explicit = 0;
 static double  g_net_budget_base_ms = 5.0;
+
+/* Adaptive per-frame client JIT compile budget state */
+static int       g_fps_jit_budget_env_checked = 0;
+static int       g_fps_jit_budget_disabled = 0;
+static int       g_fps_jit_budget_has_override = 0;
+static uint32_t  g_fps_jit_budget_override_us = 0U;
+static uintptr_t g_fps_last_jit_L = 0;
+static uintptr_t g_fps_last_jit_G = 0;
+static uint32_t  g_fps_last_jit_budget_us = UINT32_MAX;
+static int       g_fps_last_soft_collect = -1;
+
+/* cSimulation::Update catch-up pacer & FMOD one-shot coalescer state */
+#define SJ_WCLI_SIM_OFF_PENDING_STEP_ONCE 0x04du
+#define SJ_WCLI_SIM_OFF_STATIC_SIM_ACC    0x23cu
+#define SJ_WCLI_SIM_OFF_SHUTTING_DOWN     0x250u
+#define SJ_WCLI_SIM_UPDATE_FROM_STEP_OFF  0x3f5UL
+
+typedef uint8_t (*sim_update_fn)(void *sim, float dt, uintptr_t r8, uintptr_t r9);
+typedef void (*play_sound_local1_fn)(void *self, const char *sound_path,
+                                     const void *params_map, float volume);
+typedef void (*play_sound_local2_fn)(void *self, const uint32_t *name_hs,
+                                     const char *sound_path, float volume);
+
+static sim_update_fn        g_orig_sim_update = NULL;
+static int                  g_sim_catchup_installed = 0;
+static int                  g_sim_catchup_enabled = 1;
+static SjSimCatchupState    g_sim_catchup_state = { 0, 0.0f, 0 };
+
+static play_sound_local1_fn g_orig_play_sound_local1 = NULL;
+static play_sound_local2_fn g_orig_play_sound_local2 = NULL;
+static int                  g_fmod_coal_installed = 0;
+static int                  g_fmod_coal_enabled = 1;
+static DWORD                g_fmod_coal_owner_tid = 0;
+static uint32_t             g_fmod_coal_sim_epoch = 1U;
+static SjFmodCoalesceTable  g_fmod_coal_table;
 
 /* Render-thread EGL & frame-boundary state */
 #define SJ_EGL_SWAP_IV_MAX_RETRIES 3
@@ -62,9 +108,19 @@ static volatile LONG g_render_frame_id = 1;
 static volatile LONG g_render_dt_bits = 0x3c888889L; /* ~1/60s IEEE-754 */
 
 #ifdef STARVEJIT_WIN64_CLI_UNIT_TEST
-static int g_sj_test_win_override = 0;
-static int g_sj_test_monitor_hz = 60;
-static int g_sj_test_is_minimized = 0;
+static int      g_sj_test_win_override = 0;
+static int      g_sj_test_monitor_hz = 60;
+static int      g_sj_test_is_minimized = 0;
+static int      g_sj_test_disp_mock = 0;
+static HWND     g_sj_test_disp_hwnd = (HWND)(uintptr_t)0x12340001UL;
+static HMONITOR g_sj_test_disp_hmon = (HMONITOR)(uintptr_t)0x56780001UL;
+static RECT     g_sj_test_disp_rect = { 0, 0, 1920, 1080 };
+static int      g_sj_test_disp_is_popup = 0;
+static int      g_sj_test_disp_iconic = 0;
+static int      g_sj_test_disp_hz = 144;
+static int      g_sj_test_mon_from_wnd_calls = 0;
+static int      g_sj_test_mon_info_calls = 0;
+static int      g_sj_test_enum_disp_calls = 0;
 #endif
 
 /* The render thread only reads these controls. Avoid a locked compare and
@@ -108,11 +164,100 @@ static BOOL CALLBACK sj_fps_enum_wnd_cb(HWND hwnd, LPARAM lparam)
   return TRUE;
 }
 
+static inline BOOL sj_fps_win_is_window(HWND hwnd)
+{
+#ifdef STARVEJIT_WIN64_CLI_UNIT_TEST
+  if (g_sj_test_disp_mock)
+    return (hwnd != NULL && hwnd == g_sj_test_disp_hwnd) ? TRUE : FALSE;
+#endif
+  return IsWindow(hwnd);
+}
+
+static inline BOOL sj_fps_win_is_iconic(HWND hwnd)
+{
+#ifdef STARVEJIT_WIN64_CLI_UNIT_TEST
+  if (g_sj_test_disp_mock)
+    return (hwnd != NULL && g_sj_test_disp_iconic != 0) ? TRUE : FALSE;
+#endif
+  return IsIconic(hwnd);
+}
+
+static inline HWND sj_fps_win_find_hwnd(void)
+{
+#ifdef STARVEJIT_WIN64_CLI_UNIT_TEST
+  if (g_sj_test_disp_mock)
+    return g_sj_test_disp_hwnd;
+#endif
+  SjEnumWndCtx ctx;
+  ctx.pid = GetCurrentProcessId();
+  ctx.found = NULL;
+  EnumWindows(sj_fps_enum_wnd_cb, (LPARAM)&ctx);
+  return ctx.found;
+}
+
+static inline HMONITOR sj_fps_win_monitor_from_window(HWND hwnd)
+{
+#ifdef STARVEJIT_WIN64_CLI_UNIT_TEST
+  if (g_sj_test_disp_mock) {
+    g_sj_test_mon_from_wnd_calls++;
+    return hwnd ? g_sj_test_disp_hmon : NULL;
+  }
+#endif
+  return MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+}
+
+static inline int sj_fps_win_get_rect_and_popup(HWND hwnd, RECT *out_rc)
+{
+#ifdef STARVEJIT_WIN64_CLI_UNIT_TEST
+  if (g_sj_test_disp_mock) {
+    if (out_rc)
+      *out_rc = g_sj_test_disp_rect;
+    return g_sj_test_disp_is_popup ? 1 : 0;
+  }
+#endif
+  if (out_rc) {
+    memset(out_rc, 0, sizeof(*out_rc));
+    GetWindowRect(hwnd, out_rc);
+  }
+  return ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_POPUP) != 0) ? 1 : 0;
+}
+
+static inline BOOL sj_fps_win_get_monitor_info(HMONITOR mon, MONITORINFOEXW *mi)
+{
+#ifdef STARVEJIT_WIN64_CLI_UNIT_TEST
+  if (g_sj_test_disp_mock) {
+    g_sj_test_mon_info_calls++;
+    if (!mon || !mi)
+      return FALSE;
+    wcscpy(mi->szDevice, L"\\\\.\\DISPLAY1");
+    return TRUE;
+  }
+#endif
+  return GetMonitorInfoW(mon, (LPMONITORINFO)mi);
+}
+
+static inline BOOL sj_fps_win_enum_display_settings(const wchar_t *dev, DEVMODEW *dm)
+{
+#ifdef STARVEJIT_WIN64_CLI_UNIT_TEST
+  if (g_sj_test_disp_mock) {
+    (void)dev;
+    g_sj_test_enum_disp_calls++;
+    if (!dm)
+      return FALSE;
+    dm->dmDisplayFrequency = (DWORD)g_sj_test_disp_hz;
+    return TRUE;
+  }
+#endif
+  return EnumDisplaySettingsW(dev, ENUM_CURRENT_SETTINGS, dm);
+}
+
 static void sj_fps_poll_window_state(int force)
 {
   int64_t now;
   DEVMODEW dm;
   int got_hz = 0;
+  int surface_forced;
+  int mode;
 
 #ifdef STARVEJIT_WIN64_CLI_UNIT_TEST
   if (g_sj_test_win_override) {
@@ -124,51 +269,92 @@ static void sj_fps_poll_window_state(int force)
 #endif
 
   now = sj_qpc_now();
-  if (!force &&
-      InterlockedExchange(&g_fps_force_window_poll, 0) == 0 &&
+  surface_forced = (InterlockedExchange(&g_fps_force_window_poll, 0) != 0);
+  if (!force && !surface_forced &&
       g_fps_last_win_poll_qpc != 0 &&
       g_qpc_freq > 0 &&
       (now - g_fps_last_win_poll_qpc) < (g_qpc_freq + (g_qpc_freq >> 1))) {
-    if (g_fps_hwnd && IsWindow(g_fps_hwnd))
-      g_fps_is_minimized = IsIconic(g_fps_hwnd) ? 1 : 0;
+    if (g_fps_hwnd && sj_fps_win_is_window(g_fps_hwnd))
+      g_fps_is_minimized = sj_fps_win_is_iconic(g_fps_hwnd) ? 1 : 0;
     return;
   }
   g_fps_last_win_poll_qpc = now;
 
-  if (!g_fps_hwnd || !IsWindow(g_fps_hwnd)) {
-    SjEnumWndCtx ctx;
-    ctx.pid = GetCurrentProcessId();
-    ctx.found = NULL;
-    EnumWindows(sj_fps_enum_wnd_cb, (LPARAM)&ctx);
-    g_fps_hwnd = ctx.found;
+  if (!g_fps_hwnd || !sj_fps_win_is_window(g_fps_hwnd)) {
+    HWND found = sj_fps_win_find_hwnd();
+    if (found != g_fps_hwnd) {
+      g_fps_hwnd = found;
+      g_fps_last_hmon = NULL;
+      g_fps_last_is_popup = -1;
+    }
   }
 
-  g_fps_is_minimized = (g_fps_hwnd && IsIconic(g_fps_hwnd)) ? 1 : 0;
+  g_fps_is_minimized = (g_fps_hwnd && sj_fps_win_is_iconic(g_fps_hwnd)) ? 1 : 0;
+  if (surface_forced) {
+    /* EGL surface recreation (fullscreen/resolution switch): invalidate cached
+       monitor state so AUTO mode refreshes Hz immediately or lazily on switch. */
+    g_fps_last_hmon = NULL;
+    g_fps_last_is_popup = -1;
+  }
 
-  memset(&dm, 0, sizeof(dm));
-  dm.dmSize = sizeof(dm);
-  if (g_fps_hwnd) {
-    HMONITOR mon = MonitorFromWindow(g_fps_hwnd, MONITOR_DEFAULTTONEAREST);
-    MONITORINFOEXW mi;
-    memset(&mi, 0, sizeof(mi));
-    mi.cbSize = sizeof(mi);
-    if (mon && GetMonitorInfoW(mon, (LPMONITORINFO)&mi)) {
-      if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+  mode = (int)sj_load_control(&g_fps_target_mode);
+  /* (1) Fixed FPS modes (g_fps_target_mode > 0: 60/120/144/240) and uncapped
+     (0) do not use g_fps_monitor_hz: skip MonitorFromWindow / GetMonitorInfoW /
+     EnumDisplaySettingsW completely on periodic polls so the simulation thread
+     never blocks on the Win32 kernel display driver lock every 1.5s! */
+  if (!force && mode != SJ_FPS_MODE_AUTO)
+    return;
+
+  if (!force && g_fps_is_minimized && g_fps_hz_queried)
+    return;
+
+  /* (2) Even in SJ_FPS_MODE_AUTO (-1), cache HMONITOR + fullscreen popup/rect
+     state and only invoke GetMonitorInfoW + EnumDisplaySettingsW on startup
+     (force != 0), monitor change, or fullscreen mode/size transition. */
+  {
+    HMONITOR mon = g_fps_hwnd ? sj_fps_win_monitor_from_window(g_fps_hwnd) : NULL;
+    RECT rc = { 0, 0, 0, 0 };
+    int is_popup = g_fps_hwnd ? sj_fps_win_get_rect_and_popup(g_fps_hwnd, &rc) : 0;
+    int win_w = (int)(rc.right - rc.left);
+    int win_h = (int)(rc.bottom - rc.top);
+    int prev_w = (int)(g_fps_last_win_rect.right - g_fps_last_win_rect.left);
+    int prev_h = (int)(g_fps_last_win_rect.bottom - g_fps_last_win_rect.top);
+    int mode_switch = (is_popup != g_fps_last_is_popup) ||
+                      (is_popup && (win_w != prev_w || win_h != prev_h));
+
+    if (!force && g_fps_hz_queried && mon != NULL &&
+        mon == g_fps_last_hmon && !mode_switch) {
+      return;
+    }
+
+    memset(&dm, 0, sizeof(dm));
+    dm.dmSize = sizeof(dm);
+    if (mon) {
+      MONITORINFOEXW mi;
+      memset(&mi, 0, sizeof(mi));
+      mi.cbSize = sizeof(mi);
+      if (sj_fps_win_get_monitor_info(mon, &mi)) {
+        if (sj_fps_win_enum_display_settings(mi.szDevice, &dm) &&
+            dm.dmDisplayFrequency >= 30U &&
+            dm.dmDisplayFrequency <= (DWORD)SJ_FPS_MAX_EXPLICIT) {
+          g_fps_monitor_hz = (int)dm.dmDisplayFrequency;
+          got_hz = 1;
+        }
+      }
+    }
+    if (!got_hz) {
+      memset(&dm, 0, sizeof(dm));
+      dm.dmSize = sizeof(dm);
+      if (sj_fps_win_enum_display_settings(NULL, &dm) &&
           dm.dmDisplayFrequency >= 30U &&
           dm.dmDisplayFrequency <= (DWORD)SJ_FPS_MAX_EXPLICIT) {
         g_fps_monitor_hz = (int)dm.dmDisplayFrequency;
-        got_hz = 1;
       }
     }
-  }
-  if (!got_hz) {
-    memset(&dm, 0, sizeof(dm));
-    dm.dmSize = sizeof(dm);
-    if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &dm) &&
-        dm.dmDisplayFrequency >= 30U &&
-        dm.dmDisplayFrequency <= (DWORD)SJ_FPS_MAX_EXPLICIT) {
-      g_fps_monitor_hz = (int)dm.dmDisplayFrequency;
-    }
+    g_fps_last_hmon = mon;
+    g_fps_last_win_rect = rc;
+    g_fps_last_is_popup = is_popup;
+    g_fps_hz_queried = 1;
   }
 }
 
@@ -224,15 +410,403 @@ static void sj_fps_sync_pacing(void *game_ptr, int explicit_request)
   }
 }
 
+static void sj_fps_init_jit_budget_env_once(void)
+{
+  const char *env;
+  if (g_fps_jit_budget_env_checked)
+    return;
+  g_fps_jit_budget_env_checked = 1;
+  g_fps_jit_budget_disabled = sj_opt_env_is_disabled("STARVEJIT_DST_JIT_FRAME_BUDGET");
+  g_fps_jit_budget_has_override = 0;
+  g_fps_jit_budget_override_us = 0U;
+
+  env = getenv("STARVEJIT_DST_JIT_FRAME_BUDGET_US");
+  if (!env || env[0] == '\0')
+    env = getenv("STARVEJIT_JIT_FRAME_BUDGET_US");
+  if (env && env[0] != '\0') {
+    uint32_t parsed = 0U;
+    if (sj_fps_parse_jit_budget_env(env, &parsed)) {
+      g_fps_jit_budget_has_override = 1;
+      g_fps_jit_budget_override_us = parsed;
+    } else if (g_opt_log) {
+      g_opt_log("Client JIT budget: ignoring invalid STARVEJIT_DST_JIT_FRAME_BUDGET_US='%s'",
+                env);
+    }
+  }
+}
+
+static inline void sj_fps_set_vm_jit_frame_budget_us(lua_State *L, uint32_t us)
+{
+  if (!L)
+    return;
+#if defined(STARVEJIT_HAS_JIT_SET_FRAME_BUDGET)
+  starvejit_jit_set_frame_budget_us(L, us);
+#elif defined(STARVEJIT) && LJ_HASJIT
+  {
+    jit_State *J = L2J(L);
+    uint64_t want_ns = (us > SJ_JIT_BUDGET_MAX_US)
+                         ? ((uint64_t)SJ_JIT_BUDGET_MAX_US * 1000ULL)
+                         : ((uint64_t)us * 1000ULL);
+    J->sj_frame_budget_ns = want_ns;
+  }
+#else
+  (void)us;
+#endif
+}
+
+/* Track 2 VM soft-collect integration hook point: automatically invokes
+   starvejit_gc_set_soft_collect(L, in_gameplay) once Track 2's VM commit is
+   merged (or provides a single 1-line hook point for coordinator integration). */
+static inline void sj_fps_sync_vm_gc_soft_collect(lua_State *L, int in_gameplay)
+{
+#ifdef STARVEJIT_HAS_GC_SOFT_COLLECT
+  if (L)
+    starvejit_gc_set_soft_collect(L, in_gameplay ? 1 : 0);
+#else
+  (void)L;
+  (void)in_gameplay;
+#endif
+}
+
+static void sj_fps_sync_jit_frame_budget(lua_State *L)
+{
+  int in_gameplay;
+  float eff_fps;
+  uint32_t budget_us;
+  uintptr_t cur_L, cur_G = 0;
+  int fresh_vm = 0;
+
+  if (!L)
+    return;
+  sj_fps_init_jit_budget_env_once();
+
+  in_gameplay = sj_client_done_loading_map() ? 1 : 0;
+  eff_fps = g_fps_installed ? sj_atomic_load_f32(&g_fps_effective_bits) : 60.0f;
+  budget_us = g_fps_jit_budget_disabled
+                ? 0U
+                : sj_fps_compute_jit_frame_budget_us(
+                      in_gameplay, eff_fps,
+                      g_fps_jit_budget_has_override,
+                      g_fps_jit_budget_override_us);
+
+  cur_L = (uintptr_t)L;
+#if defined(STARVEJIT) && LJ_HASJIT
+  {
+    jit_State *J = L2J(L);
+    uint64_t want_ns = (uint64_t)budget_us * 1000ULL;
+    cur_G = (uintptr_t)G(L);
+    /* ABA immunity if heap recycles exact L/G addresses across lua_close:
+       fresh VM starts with sj_frame_start_ns == 0 before starvejit_jit_frame_reset. */
+    if (J->sj_frame_start_ns == 0ULL || J->sj_frame_budget_ns != want_ns)
+      fresh_vm = 1;
+  }
+#endif
+
+  if (fresh_vm || cur_L != g_fps_last_jit_L || cur_G != g_fps_last_jit_G ||
+      budget_us != g_fps_last_jit_budget_us) {
+    sj_fps_set_vm_jit_frame_budget_us(L, budget_us);
+    g_fps_last_jit_budget_us = budget_us;
+  }
+
+  if (fresh_vm || cur_L != g_fps_last_jit_L || cur_G != g_fps_last_jit_G ||
+      in_gameplay != g_fps_last_soft_collect) {
+    sj_fps_sync_vm_gc_soft_collect(L, in_gameplay);
+    g_fps_last_soft_collect = in_gameplay;
+  }
+
+  g_fps_last_jit_L = cur_L;
+  g_fps_last_jit_G = cur_G;
+}
+
 static void sj_fps_on_sim_update_gc(void *sim, lua_State *L)
 {
   void *game;
-  if (!g_fps_installed || !sim || !L)
+  if (!sim || !L)
     return;
-  /* Verified by sim_game_ptr_load in sj_fps_unlock_checks: [cSimulation + SJ_SIM_WIN_OFF_GAME_PTR] = cGame*. */
-  game = *SJ_ABI_PTR(void *const, sim, SJ_SIM_WIN_OFF_GAME_PTR);
-  sj_fps_poll_window_state(0);
-  sj_fps_sync_pacing(game, 0);
+  if (g_fmod_coal_installed) {
+    g_fmod_coal_owner_tid = GetCurrentThreadId();
+    g_fmod_coal_sim_epoch++;
+    if (g_fmod_coal_sim_epoch == 0U)
+      g_fmod_coal_sim_epoch = 1U;
+  }
+  if (g_fps_installed) {
+    /* Verified by sim_game_ptr_load in sj_fps_unlock_checks: [cSimulation + SJ_SIM_WIN_OFF_GAME_PTR] = cGame*. */
+    game = *SJ_ABI_PTR(void *const, sim, SJ_SIM_WIN_OFF_GAME_PTR);
+    sj_fps_poll_window_state(0);
+    sj_fps_sync_pacing(game, 0);
+  }
+  sj_fps_sync_jit_frame_budget(L);
+}
+
+/* Detour on cSimulation::Update (sim_frame_step - 0x3f5 across all 5 builds):
+   breaks Klei's 4-tick single-frame catch-up death spiral while preserving
+   exact 30.0 Hz simulation time conservation. */
+static uint8_t sj_sim_update_hook(void *sim, float dt, uintptr_t r8, uintptr_t r9)
+{
+  SjSimCatchupPlan plan;
+  float *fixed_acc;
+  float *static_acc;
+  float time_scale, eff_fps;
+  int in_gameplay, paused_or_step, shutting_down;
+  uint8_t rc;
+
+  if (!sim || !g_sim_catchup_enabled)
+    return g_orig_sim_update(sim, dt, r8, r9);
+
+  fixed_acc  = SJ_ABI_PTR(float, sim, SJ_SIM_WIN_OFF_FIXED_SIM_ACC);
+  static_acc = SJ_ABI_PTR(float, sim, SJ_WCLI_SIM_OFF_STATIC_SIM_ACC);
+  time_scale = SJ_ABI_RD(float, sim, SJ_SIM_WIN_OFF_TIME_SCALE);
+  in_gameplay = sj_client_done_loading_map() ? 1 : 0;
+  paused_or_step =
+      (SJ_ABI_RD(uint8_t, sim, SJ_SIM_WIN_OFF_PAUSED) != 0 ||
+       SJ_ABI_RD(uint8_t, sim, SJ_WCLI_SIM_OFF_SERVER_PAUSED) != 0 ||
+       SJ_ABI_RD(uint8_t, sim, SJ_WCLI_SIM_OFF_DEBUG_PAUSED) != 0 ||
+       SJ_ABI_RD(uint8_t, sim, SJ_WCLI_SIM_OFF_PENDING_STEP_ONCE) != 0 ||
+       SJ_ABI_RD(uint8_t, sim, SJ_WCLI_SIM_OFF_STEP_ONCE) != 0);
+  shutting_down = (SJ_ABI_RD(uint8_t, sim, SJ_WCLI_SIM_OFF_SHUTTING_DOWN) != 0);
+  eff_fps = g_fps_installed ? sj_atomic_load_f32(&g_fps_effective_bits) : 60.0f;
+
+  plan = sj_sim_catchup_pace_begin(&g_sim_catchup_state, (uintptr_t)sim, dt,
+                                   fixed_acc, static_acc, time_scale,
+                                   g_sim_catchup_enabled, in_gameplay,
+                                   paused_or_step, shutting_down, eff_fps);
+
+  rc = g_orig_sim_update(sim, plan.dt_for_update, r8, r9);
+
+  shutting_down = (SJ_ABI_RD(uint8_t, sim, SJ_WCLI_SIM_OFF_SHUTTING_DOWN) != 0);
+  sj_sim_catchup_pace_end(&g_sim_catchup_state, &plan,
+                          fixed_acc, static_acc, shutting_down);
+  return rc;
+}
+
+static const SjRenderCheck *sj_find_anim_tween_check(const char *name)
+{
+  size_t i;
+  for (i = 0; i < sizeof(sj_anim_tween_checks) / sizeof(sj_anim_tween_checks[0]); i++) {
+    if (strcmp(sj_anim_tween_checks[i].name, name) == 0)
+      return &sj_anim_tween_checks[i];
+  }
+  return NULL;
+}
+
+static int sj_install_sim_catchup_pace(void)
+{
+  /* 16-byte prologue of cSimulation::Update verified across builds
+     770015 / 768999 / 768736 / 768513 / 765779 (stolen_len = 7:
+     `48 8b c4` mov rax, rsp; `48 89 58 18` mov [rax+18h], rbx). */
+  static const uint8_t sig_sim_update[16] = {
+    0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x18, 0x48,
+    0x89, 0x70, 0x20, 0xf3, 0x0f, 0x11, 0x48, 0x10
+  };
+  const SjRenderCheck *step_chk = sj_find_anim_tween_check("sim_frame_step");
+  const SjRenderCheck *pause_chk = sj_find_anim_tween_check("sim_pause_flags");
+  uintptr_t sim_update_rva;
+  uintptr_t orig = 0;
+
+  g_sim_catchup_installed = 0;
+  g_orig_sim_update = NULL;
+  sj_sim_catchup_reset(&g_sim_catchup_state);
+  g_sim_catchup_enabled = !sj_opt_env_is_disabled("STARVEJIT_DST_OPT_SIM_CATCHUP_PACE");
+  if (!g_sim_catchup_enabled || !step_chk || !pause_chk)
+    return 0;
+
+  if (step_chk->rva <= SJ_WCLI_SIM_UPDATE_FROM_STEP_OFF)
+    return 0;
+  sim_update_rva = step_chk->rva - SJ_WCLI_SIM_UPDATE_FROM_STEP_OFF;
+
+  /* Silent skip when running against minimal unit-test mock images that only
+     populate sj_fps_unlock_checks. */
+  if (memcmp((const void *)(g_opt_exe_base + step_chk->rva),
+             step_chk->sig, sizeof(step_chk->sig)) != 0 ||
+      memcmp((const void *)(g_opt_exe_base + pause_chk->rva),
+             pause_chk->sig, sizeof(pause_chk->sig)) != 0) {
+    if (g_opt_log)
+      g_opt_log("EngineOpt skip SimCatchupPace: cSimulation::Update anchor mismatch");
+    return 0;
+  }
+
+  if (!sj_opt_install_detour(sim_update_rva, sig_sim_update,
+                             sizeof(sig_sim_update), 7U,
+                             (uintptr_t)sj_sim_update_hook, &orig,
+                             "cSimulation::Update")) {
+    return 0;
+  }
+
+  g_orig_sim_update = (sim_update_fn)orig;
+  g_sim_catchup_installed = 1;
+  return 1;
+}
+
+static inline uint32_t sj_fmod_current_frame_epoch(void)
+{
+  uint32_t rframe = (uint32_t)sj_load_control(&g_render_frame_id);
+  uint32_t ep = g_fmod_coal_sim_epoch ^ (rframe * 0x9e3779b1U);
+  return ep ? ep : 1U;
+}
+
+static inline int sj_fmod_try_coalesce_unnamed(const void *self,
+                                               const char *sound_path)
+{
+  const uint8_t *ent;
+  DWORD tid;
+  float x, z;
+  int32_t qx = 0, qz = 0;
+  uint64_t shash;
+
+  if (!g_fmod_coal_enabled || !self || !sound_path || sound_path[0] == '\0')
+    return 0;
+  if (!sj_client_done_loading_map())
+    return 0;
+
+  tid = GetCurrentThreadId();
+  if (g_fmod_coal_owner_tid == 0)
+    g_fmod_coal_owner_tid = tid;
+  else if (tid != g_fmod_coal_owner_tid)
+    return 0;
+
+  ent = SJ_ABI_RD(const uint8_t *, self, SJ_SOUND_WIN_OFF_OWNER_ENT);
+  if (!ent)
+    return 0;
+  x = SJ_ABI_RD(float, ent, SJ_ENT_WIN_OFF_CACHED_POS_X);
+  z = SJ_ABI_RD(float, ent, SJ_ENT_WIN_OFF_CACHED_POS_Z);
+  if (!sj_fmod_quantize_1m(x, z, &qx, &qz))
+    return 0;
+
+  shash = sj_fmod_hash_path(sound_path);
+  if (shash == 0ULL)
+    return 0;
+
+  return sj_fmod_coalesce_should_skip(&g_fmod_coal_table, shash, qx, qz,
+                                      sj_fmod_current_frame_epoch());
+}
+
+/* Detour on cSoundEmitterComponent::PlaySoundLocal1 (unnamed one-shot sounds;
+   called AFTER server network sound replication [self+0x80] in fn_snd_play1 and
+   by SoundEmitter::Deserialize on clients). */
+static void sj_play_sound_local1_hook(void *self, const char *sound_path,
+                                      const void *params_map, float volume)
+{
+  if (sj_fmod_try_coalesce_unnamed(self, sound_path))
+    return;
+  g_orig_play_sound_local1(self, sound_path, params_map, volume);
+}
+
+/* Detour on cSoundEmitterComponent::PlaySoundLocal2: NEVER coalesces named
+   sounds (`name_hs != NULL && *name_hs != 0`) so Lua KillSound / PlayingSound /
+   SetParameter / SetVolume remain 100% intact; coalesces only empty-name calls. */
+static void sj_play_sound_local2_hook(void *self, const uint32_t *name_hs,
+                                      const char *sound_path, float volume)
+{
+  if (name_hs == NULL || *name_hs == 0U) {
+    const char *nstr = name_hs ? SJ_ABI_RD(const char *, name_hs, 8U) : NULL;
+    if (!nstr || nstr[0] == '\0') {
+      if (sj_fmod_try_coalesce_unnamed(self, sound_path))
+        return;
+    }
+  }
+  g_orig_play_sound_local2(self, name_hs, sound_path, volume);
+}
+
+static int sj_resolve_rel32_call_target(uintptr_t site_rva,
+                                        const uint8_t *prefix_and_e8,
+                                        size_t prefix_and_e8_len,
+                                        uint32_t size_of_image,
+                                        uintptr_t *out_target_rva)
+{
+  const uint8_t *p;
+  int32_t rel = 0;
+  int64_t target;
+
+  if (!out_target_rva || prefix_and_e8_len < 1U ||
+      site_rva + prefix_and_e8_len + 4U > (uintptr_t)size_of_image)
+    return 0;
+  p = (const uint8_t *)(g_opt_exe_base + site_rva);
+  if (memcmp(p, prefix_and_e8, prefix_and_e8_len) != 0)
+    return 0;
+  memcpy(&rel, p + prefix_and_e8_len, sizeof(rel));
+  target = (int64_t)(site_rva + prefix_and_e8_len + 4U) + (int64_t)rel;
+  if (target <= 0x1000LL || target + 16LL > (int64_t)size_of_image)
+    return 0;
+  *out_target_rva = (uintptr_t)target;
+  return 1;
+}
+
+static int sj_install_fmod_coalesce(void)
+{
+  /* Verified across all 5 builds (770015 / 768999 / 768736 / 768513 / 765779):
+     fn_snd_play1 + 0x22d -> call PlaySoundLocal1 at +0x241 (stolen_len = 5)
+     fn_snd_play2 + 0x278 -> call PlaySoundLocal2 at +0x284 (stolen_len = 5) */
+  static const uint8_t sig_call1[21] = {
+    0x41, 0x80, 0x7c, 0x24, 0x78, 0x00, 0x74, 0x11,
+    0x0f, 0x28, 0xde, 0x4c, 0x8b, 0xc5, 0x49, 0x8b,
+    0xd6, 0x49, 0x8b, 0xcc, 0xe8
+  };
+  static const uint8_t sig_local1[16] = {
+    0x48, 0x89, 0x6c, 0x24, 0x18, 0x56, 0x57, 0x41,
+    0x54, 0x48, 0x81, 0xec, 0x80, 0x00, 0x00, 0x00
+  };
+  static const uint8_t sig_call2[13] = {
+    0x0f, 0x28, 0xde, 0x4d, 0x8b, 0xc5, 0x49, 0x8b,
+    0xd4, 0x48, 0x8b, 0xcd, 0xe8
+  };
+  static const uint8_t sig_local2[16] = {
+    0x40, 0x53, 0x56, 0x41, 0x56, 0x41, 0x57, 0x48,
+    0x81, 0xec, 0x88, 0x00, 0x00, 0x00, 0x48, 0x8b
+  };
+  const SjWin64ClientRvas *C = g_cli_rvas;
+  const SjWin64EngineRvas *ER;
+  uintptr_t loc1_rva = 0, loc2_rva = 0;
+  uintptr_t orig1 = 0, orig2 = 0;
+
+  g_fmod_coal_installed = 0;
+  g_orig_play_sound_local1 = NULL;
+  g_orig_play_sound_local2 = NULL;
+  g_fmod_coal_owner_tid = 0;
+  g_fmod_coal_sim_epoch = 1U;
+  sj_fmod_coalesce_reset(&g_fmod_coal_table);
+
+  g_fmod_coal_enabled = !sj_opt_env_is_disabled("STARVEJIT_DST_OPT_FMOD_COALESCE");
+  if (!g_fmod_coal_enabled || !C)
+    return 0;
+
+  ER = sj_dst_win64_rvas_for_pe(C->timestamp, C->size_of_image, C->entry_point, 1);
+  if (!ER || !ER->direct.fn_snd_play1 || !ER->direct.fn_snd_play2)
+    return 0;
+
+  if (!sj_resolve_rel32_call_target(ER->direct.fn_snd_play1 + 0x22dUL,
+                                    sig_call1, sizeof(sig_call1),
+                                    C->size_of_image, &loc1_rva) ||
+      !sj_resolve_rel32_call_target(ER->direct.fn_snd_play2 + 0x278UL,
+                                    sig_call2, sizeof(sig_call2),
+                                    C->size_of_image, &loc2_rva)) {
+    if (g_opt_log)
+      g_opt_log("EngineOpt skip FmodCoalesce: PlaySoundLocal call-site mismatch");
+    return 0;
+  }
+
+  /* Verify both target prologues before patching PlaySoundLocal1. */
+  if (!sj_opt_verify_bytes(loc1_rva, sig_local1, sizeof(sig_local1),
+                           "cSoundEmitterComponent::PlaySoundLocal1") ||
+      !sj_opt_verify_bytes(loc2_rva, sig_local2, sizeof(sig_local2),
+                           "cSoundEmitterComponent::PlaySoundLocal2")) {
+    return 0;
+  }
+
+  if (!sj_opt_install_detour(loc1_rva, sig_local1, sizeof(sig_local1), 5U,
+                             (uintptr_t)sj_play_sound_local1_hook, &orig1,
+                             "cSoundEmitterComponent::PlaySoundLocal1")) {
+    return 0;
+  }
+  g_orig_play_sound_local1 = (play_sound_local1_fn)orig1;
+
+  if (sj_opt_install_detour(loc2_rva, sig_local2, sizeof(sig_local2), 5U,
+                            (uintptr_t)sj_play_sound_local2_hook, &orig2,
+                            "cSoundEmitterComponent::PlaySoundLocal2")) {
+    g_orig_play_sound_local2 = (play_sound_local2_fn)orig2;
+  }
+
+  g_fmod_coal_installed = 1;
+  return 1;
 }
 
 static unsigned int sj_egl_swap_buffers_hook(void *dpy, void *surface)
@@ -303,6 +877,10 @@ static int sj_install_opt9_fps_unlock(void)
   g_fps_env_locked = 0;
   g_fps_game_ptr = NULL;
   g_fps_hwnd = NULL;
+  g_fps_last_hmon = NULL;
+  memset(&g_fps_last_win_rect, 0, sizeof(g_fps_last_win_rect));
+  g_fps_last_is_popup = -1;
+  g_fps_hz_queried = 0;
   g_fps_last_win_poll_qpc = 0;
   g_fps_monitor_hz = 60;
   g_fps_is_netbook = 0;
@@ -310,6 +888,11 @@ static int sj_install_opt9_fps_unlock(void)
   g_fps_ever_overridden = 0;
   g_fps_game_was_overridden = 0;
   g_fps_last_applied_netbook = 0;
+  g_fps_jit_budget_env_checked = 0;
+  g_fps_last_jit_L = 0;
+  g_fps_last_jit_G = 0;
+  g_fps_last_jit_budget_us = UINT32_MAX;
+  g_fps_last_soft_collect = -1;
   g_egl_last_dpy = NULL;
   g_egl_last_surface = NULL;
   g_egl_fail_count = 0;
@@ -323,6 +906,14 @@ static int sj_install_opt9_fps_unlock(void)
   InterlockedExchange(&g_fps_target_mode, SJ_FPS_MODE_STOCK);
   InterlockedExchange(&g_fps_swap_request, SJ_EGL_STOCK);
   sj_atomic_store_f32(&g_fps_effective_bits, 60.0f);
+  InterlockedExchange(&g_fps_force_window_poll, 1);
+
+  /* Always register the client SimUpdateGC callback and install the 1%-low
+     catch-up pacer + unnamed FMOD one-shot coalescer even if FPSUnlock itself
+     is disabled via STARVEJIT_DST_OPT_FPS_UNLOCK=0. */
+  sj_dst_opt_win64_server_set_sim_gc_cb(sj_client_on_sim_update_gc);
+  (void)sj_install_sim_catchup_pace();
+  (void)sj_install_fmod_coalesce();
 
   fps_env = getenv("STARVEJIT_DST_CLIENT_FPS");
   if (fps_env && fps_env[0] != '\0') {
@@ -935,7 +1526,7 @@ int sj_dst_opt_win64_set_target_fps(int mode, int from_lua)
   prev = (int)InterlockedExchange(&g_fps_target_mode, (LONG)norm);
   if (prev != norm && g_fps_ever_overridden)
     g_fps_game_was_overridden = 1;
-  sj_fps_poll_window_state(1);
+  sj_fps_poll_window_state((norm == SJ_FPS_MODE_AUTO || !g_fps_hz_queried) ? 1 : 0);
   sj_fps_sync_pacing(NULL, 1);
   return 1;
 }

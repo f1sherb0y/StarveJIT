@@ -416,13 +416,19 @@ static void test_opt63d_rm3_full_clean_and_postser(void)
   assert(sj_netcomp_comp_postser_is_noop_r20(comp_dsh, pie) == 0);
   comp_dsh[0x2a] = 0u;
 
-  /* 3. ShardClient (0x5178a0) */
-  assert(sj_netcomp_comp_is_clean_r20(comp_shd, pie) == 0); /* 0x41==0 mutates 0x41=1 */
+  /* 3. ShardClient (0x5178a0): defense-in-depth ALWAYS returns 0 (not clean)
+     regardless of +0x41/+0x40 so SendSerializeIfChanged never takes dec == 2
+     on world_network and PostSerialize always resets WORD PTR [+0x40] = 0. */
+  assert(sj_netcomp_comp_is_clean_r19(comp_shd, pie) == 0);
+  assert(sj_netcomp_comp_is_clean_r20(comp_shd, pie) == 0);
   comp_shd[0x41] = 1u;
-  assert(sj_netcomp_comp_is_clean_r20(comp_shd, pie) == 1);
+  assert(sj_netcomp_comp_is_clean_r19(comp_shd, pie) == 0);
+  assert(sj_netcomp_comp_is_clean_r20(comp_shd, pie) == 0);
   comp_shd[0x40] = 1u;
+  assert(sj_netcomp_comp_is_clean_r19(comp_shd, pie) == 0);
   assert(sj_netcomp_comp_is_clean_r20(comp_shd, pie) == 0);
   comp_shd[0x40] = 0u;
+  comp_shd[0x41] = 0u;
   assert(sj_netcomp_comp_postser_is_noop_r20(comp_shd, pie) == 0); /* always stock */
 
   /* 4. AnimState PostSerialize no-op exact bit logic */

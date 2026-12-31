@@ -265,24 +265,82 @@ static int32_t              *g_srv_bt_overlapping_pairs = NULL;
 typedef struct SjSrvBtSidecar {
   void      *cache_ptr;
   SjSrvBtAdj adj;
+  int32_t    tombstone_cnt;
+  int32_t    flush_removed_cnt;
 } SjSrvBtSidecar;
 
 static SjSrvBtSidecar g_srv_bt_caches[SJ_SRV_BT_MAX_CACHES];
+static int            g_srv_bt_any_tombstones = 0;
+static int            g_srv_in_em_flush = 0;
 
-static SjSrvBtAdj *sj_srv_bt_get_sidecar(void *cache_ptr, int create)
+static SjSrvBtSidecar *sj_srv_bt_get_sidecar_entry(void *cache_ptr, int create)
 {
   int i, free_idx = -1;
   for (i = 0; i < SJ_SRV_BT_MAX_CACHES; i++) {
     if (g_srv_bt_caches[i].cache_ptr == cache_ptr)
-      return &g_srv_bt_caches[i].adj;
+      return &g_srv_bt_caches[i];
     if (free_idx < 0 && g_srv_bt_caches[i].cache_ptr == NULL)
       free_idx = i;
   }
   if (!create || free_idx < 0)
     return NULL;
   g_srv_bt_caches[free_idx].cache_ptr = cache_ptr;
+  g_srv_bt_caches[free_idx].tombstone_cnt = 0;
+  g_srv_bt_caches[free_idx].flush_removed_cnt = 0;
   sj_srv_adj_init(&g_srv_bt_caches[free_idx].adj);
-  return &g_srv_bt_caches[free_idx].adj;
+  return &g_srv_bt_caches[free_idx];
+}
+
+static SjSrvBtAdj *sj_srv_bt_get_sidecar(void *cache_ptr, int create)
+{
+  SjSrvBtSidecar *sc = sj_srv_bt_get_sidecar_entry(cache_ptr, create);
+  return sc ? &sc->adj : NULL;
+}
+
+static inline int sj_srv_bt_can_bulk_tombstone(const void *cache_ptr)
+{
+  if (!cache_ptr || !g_srv_base || !g_srv_rvas || !g_srv_bt_clean_pair)
+    return 0;
+  if (*(void *const *)cache_ptr != (void *)(g_srv_base + g_srv_rvas->bullet.cache_vtable))
+    return 0;
+  return sj_common_bt_paircache_tables_ready(cache_ptr);
+}
+
+static int sj_srv_bt_rebuild_sidecar(SjSrvBtAdj *adj, const SjSrvBtHashedCache *cache);
+
+static void sj_srv_bt_flush_sidecar_tombstones(SjSrvBtSidecar *sc)
+{
+  int i, any = 0;
+  if (!sc)
+    return;
+  if (sc->cache_ptr && sc->tombstone_cnt > 0) {
+    sc->tombstone_cnt = 0;
+    (void)sj_common_bt_paircache_compact_and_rehash(sc->cache_ptr);
+    (void)sj_srv_bt_rebuild_sidecar(&sc->adj, (const SjSrvBtHashedCache *)sc->cache_ptr);
+  }
+  for (i = 0; i < SJ_SRV_BT_MAX_CACHES; i++) {
+    if (g_srv_bt_caches[i].cache_ptr != NULL && g_srv_bt_caches[i].tombstone_cnt > 0) {
+      any = 1;
+      break;
+    }
+  }
+  g_srv_bt_any_tombstones = any;
+}
+
+static void sj_srv_bt_flush_all_tombstones(void)
+{
+  int i;
+  if (!g_srv_bt_any_tombstones)
+    return;
+  for (i = 0; i < SJ_SRV_BT_MAX_CACHES; i++) {
+    SjSrvBtSidecar *sc = &g_srv_bt_caches[i];
+    if (sc->cache_ptr && sc->tombstone_cnt > 0) {
+      sc->tombstone_cnt = 0;
+      (void)sj_common_bt_paircache_compact_and_rehash(sc->cache_ptr);
+      (void)sj_srv_bt_rebuild_sidecar(&sc->adj, (const SjSrvBtHashedCache *)sc->cache_ptr);
+    }
+  }
+  g_srv_bt_any_tombstones = 0;
 }
 
 static void sj_srv_bt_free_sidecar(void *cache_ptr)
@@ -290,8 +348,12 @@ static void sj_srv_bt_free_sidecar(void *cache_ptr)
   int i;
   for (i = 0; i < SJ_SRV_BT_MAX_CACHES; i++) {
     if (g_srv_bt_caches[i].cache_ptr == cache_ptr) {
+      if (g_srv_bt_caches[i].tombstone_cnt > 0)
+        sj_srv_bt_flush_sidecar_tombstones(&g_srv_bt_caches[i]);
       sj_srv_adj_free(&g_srv_bt_caches[i].adj);
       g_srv_bt_caches[i].cache_ptr = NULL;
+      g_srv_bt_caches[i].tombstone_cnt = 0;
+      g_srv_bt_caches[i].flush_removed_cnt = 0;
       return;
     }
   }
@@ -327,9 +389,14 @@ static void *sj_srv_bt_dtor_hook(void *self, uint32_t flags)
 static SjSrvBtPair *sj_srv_bt_add_hook(void *self, void *p0, void *p1)
 {
   SjSrvBtHashedCache *cache = (SjSrvBtHashedCache *)self;
-  SjSrvBtAdj *adj = sj_srv_bt_get_sidecar(self, 1);
+  SjSrvBtAdj *adj;
   int32_t old_size;
   SjSrvBtPair *ret;
+
+  if (__builtin_expect(g_srv_bt_any_tombstones != 0, 0))
+    sj_srv_bt_flush_all_tombstones();
+
+  adj = sj_srv_bt_get_sidecar(self, 1);
 
   if (adj && (!adj->valid || adj->tracked_size != cache->m_size))
     sj_srv_bt_rebuild_sidecar(adj, cache);
@@ -354,11 +421,16 @@ static SjSrvBtPair *sj_srv_bt_add_hook(void *self, void *p0, void *p1)
 static void *sj_srv_bt_rm_hook(void *self, void *p0, void *p1, void *disp)
 {
   SjSrvBtHashedCache *cache = (SjSrvBtHashedCache *)self;
-  SjSrvBtAdj *adj = sj_srv_bt_get_sidecar(self, 0);
+  SjSrvBtAdj *adj;
   SjSrvBtPair *found;
   int32_t size, idx, last;
   int32_t rem_u0, rem_u1, last_u0, last_u1;
   void *ret;
+
+  if (__builtin_expect(g_srv_bt_any_tombstones != 0, 0))
+    sj_srv_bt_flush_all_tombstones();
+
+  adj = sj_srv_bt_get_sidecar(self, 0);
 
   if (!adj || !adj->valid)
     return g_srv_orig_bt_rm(self, p0, p1, disp);
@@ -400,6 +472,9 @@ static void sj_srv_bt_clean_proxy_hook(void *self, void *proxy, void *disp)
   SjSrvBtAdj *adj;
   int32_t uid, node;
 
+  if (__builtin_expect(g_srv_bt_any_tombstones != 0, 0))
+    sj_srv_bt_flush_all_tombstones();
+
   if (!proxy || cache->m_size <= 0)
     return;
   adj = sj_srv_bt_get_sidecar(self, 0);
@@ -434,24 +509,101 @@ static void sj_srv_bt_clean_proxy_hook(void *self, void *proxy, void *disp)
 static void sj_srv_bt_rm_contain_hook(void *self, void *proxy, void *disp)
 {
   SjSrvBtHashedCache *cache = (SjSrvBtHashedCache *)self;
+  SjSrvBtSidecar *sc;
   SjSrvBtAdj *adj;
-  int32_t uid;
+  int32_t uid, head;
 
   if (!proxy || cache->m_size <= 0)
     return;
-  adj = sj_srv_bt_get_sidecar(self, 0);
+  sc = sj_srv_bt_get_sidecar_entry(self, 0);
+  adj = sc ? &sc->adj : NULL;
   if (!adj || !adj->valid) {
+    if (__builtin_expect(g_srv_bt_any_tombstones != 0, 0))
+      sj_srv_bt_flush_all_tombstones();
     g_srv_orig_bt_rm_contain(self, proxy, disp);
     return;
   }
   if (adj->tracked_size != cache->m_size) {
-    if (!sj_srv_bt_rebuild_sidecar(adj, cache)) {
-      g_srv_orig_bt_rm_contain(self, proxy, disp);
+    if (sc->tombstone_cnt > 0)
+      sj_srv_bt_flush_sidecar_tombstones(sc);
+    if (cache->m_size <= 0)
       return;
+    if (!adj->valid || adj->tracked_size != cache->m_size) {
+      if (!sj_srv_bt_rebuild_sidecar(adj, cache)) {
+        g_srv_orig_bt_rm_contain(self, proxy, disp);
+        return;
+      }
     }
   }
 
   uid = sj_srv_bt_proxy_uid(proxy);
+  head = sj_srv_adj_head(adj, uid);
+  if (head == -1)
+    return;
+
+  /* Single-pass bulk pair tombstone fast path (Linux/Win64 parity):
+     Tombstone doomed pairs in O(degree) and compact + rehash + rebuild sidecar
+     once at FlushPendingEntities exit (or immediately for standalone destroys). */
+  if (sj_srv_bt_can_bulk_tombstone(self)) {
+    int use_bulk = (sc->tombstone_cnt > 0) ? 1 : 0;
+    if (!use_bulk) {
+      int32_t deg = 0;
+      int32_t cur = head;
+      int32_t thresh = (g_srv_in_em_flush > 0)
+          ? (SJ_COMMON_BT_BULK_PAIR_THRESH - sc->flush_removed_cnt)
+          : SJ_COMMON_BT_BULK_PAIR_THRESH;
+      if (thresh < 1) thresh = 1;
+      while (cur != -1 && deg < thresh) {
+        int32_t cidx = cur >> 1;
+        if (cidx < 0 || cidx >= cache->m_size) {
+          deg = -1;
+          break;
+        }
+        deg++;
+        cur = adj->links[cur].next;
+      }
+      if (deg >= thresh)
+        use_bulk = 1;
+      else if (deg >= 0 && g_srv_in_em_flush > 0)
+        sc->flush_removed_cnt += deg;
+    }
+    if (use_bulk) {
+      int32_t cur = head;
+      int32_t newly_tombstoned = 0;
+      uint32_t map_pos = 0;
+      while (cur != -1) {
+        int32_t next = adj->links[cur].next;
+        int32_t idx = cur >> 1;
+        if (idx >= 0 && idx < cache->m_size) {
+          SjSrvBtPair *pr = &cache->m_data[idx];
+          if (pr->p0 != NULL) {
+            if (pr->algorithm != NULL)
+              g_srv_bt_clean_pair(self, pr, disp);
+            pr->p0 = NULL;
+            pr->p1 = NULL;
+            pr->algorithm = NULL;
+            pr->internal_info1 = NULL;
+            (*g_srv_bt_overlapping_pairs)--;
+            newly_tombstoned++;
+          }
+        }
+        cur = next;
+      }
+      if (sj_srv_adj_map_find(adj, uid, &map_pos))
+        sj_srv_adj_map_erase_pos(adj, map_pos);
+      if (newly_tombstoned > 0) {
+        sc->tombstone_cnt += newly_tombstoned;
+        g_srv_bt_any_tombstones = 1;
+      }
+      if (g_srv_in_em_flush <= 0 && sc->tombstone_cnt > 0)
+        sj_srv_bt_flush_sidecar_tombstones(sc);
+      return;
+    }
+  }
+
+  if (sc->tombstone_cnt > 0)
+    sj_srv_bt_flush_sidecar_tombstones(sc);
+
   for (;;) {
     int32_t node = sj_srv_adj_head(adj, uid);
     int32_t idx, before;
@@ -489,48 +641,71 @@ SJ_SRV_API int sj_srv_bt_clamp_step_params(int max_substeps, float fixed_dt,
                                         cap_substeps, local_time);
 }
 
-SJ_SRV_API int sj_srv_bt_resolve_step_params(int is_client, int max_substeps,
-                                             float fixed_dt, int cap_substeps,
-                                             int cap_explicit,
-                                             float *local_time)
+SJ_SRV_API int sj_srv_bt_resolve_step_params_ex(int is_client,
+                                                int is_pure_client,
+                                                int max_substeps,
+                                                float fixed_dt,
+                                                int cap_substeps,
+                                                int cap_explicit,
+                                                float *local_time)
 {
   int eff_cap = cap_substeps;
   if (eff_cap <= 0)
     return max_substeps;
-  if (is_client) {
-    /* On Win64 Client, do NOT clamp maxSubSteps by default: pure clients run
-       60 Hz Bullet prediction for ThePlayer under Lag Compensation, and
-       clamping deletes physics substeps at <60 FPS or under 60 FPS frame
-       jitter (causing authoritative movement slowdown via PredictWalking).
-       Only clamp if the user explicitly set STARVEJIT_DST_BT_MAX_SUBSTEPS. */
+  if (is_client && is_pure_client) {
+    /* PM-02: On Pure Remote Win64 Client, NEVER clamp maxSubSteps by default:
+       pure clients run 60 Hz Bullet prediction for ThePlayer under Lag
+       Compensation, and clamping deletes physics substeps under <60 FPS or
+       jitter (causing authoritative movement slowdown via PredictWalking). */
     if (!cap_explicit)
       return max_substeps;
   } else {
-    /* On Win64 Dedicated Server, 60 Hz Bullet worlds (fixedTimeStep < 0.02 s,
-       the default when netbook_mode == false) must floor eff_cap >= 2 unless
-       explicitly overridden so 2x speed (SetTimeScale(2) -> dt=1/30 s) and
-       <60 FPS ticks never drop substeps, with 0 extra work at 1x 60 Hz. */
+    /* PM-01: On Win64 Dedicated Server AND Self-Hosted / Don't Starve Alone
+       (is_client && !is_pure_client), 60 Hz Bullet worlds (fixedTimeStep < 0.02s)
+       MUST floor eff_cap >= 2 unless explicitly overridden so 2x speed
+       (firesuppressor SetTimeScale(2) -> dt=1/30s) and <60 FPS ticks never drop
+       substeps, while clamping maxSubSteps=10 down to 2 during hitches to
+       eliminate 10-substep physics death spirals! */
     if (!cap_explicit && fixed_dt > 0.0f && fixed_dt < 0.02f && eff_cap < 2)
       eff_cap = 2;
   }
   return sj_srv_bt_clamp_step_params(max_substeps, fixed_dt, eff_cap, local_time);
 }
 
+SJ_SRV_API int sj_srv_bt_resolve_step_params(int is_client, int max_substeps,
+                                             float fixed_dt, int cap_substeps,
+                                             int cap_explicit,
+                                             float *local_time)
+{
+  return sj_srv_bt_resolve_step_params_ex(is_client, is_client, max_substeps,
+                                          fixed_dt, cap_substeps, cap_explicit,
+                                          local_time);
+}
+
 typedef int (*srv_bt_step_sim_fn)(void *world, float timeStep,
                                   int maxSubSteps, float fixedTimeStep);
 static srv_bt_step_sim_fn g_srv_orig_bt_step_sim = NULL;
 static int                g_srv_bt_max_substeps = 1;
+static int                g_srv_want_bt_mt_pipeline = 1;
+
+static void sj_srv_bt_lazy_bind_world_mt(void *world);
 
 static int sj_srv_bt_step_sim_hook(void *world, float timeStep,
                                    int maxSubSteps, float fixedTimeStep)
 {
-  if (world && g_srv_bt_max_substeps > 0) {
-    float *local_time = SJ_ABI_PTR(float, world, SJ_BT_WORLD_WIN_OFF_LOCAL_TIME);
-    maxSubSteps = sj_srv_bt_resolve_step_params(g_srv_rvas->is_client,
-                                                maxSubSteps, fixedTimeStep,
-                                                g_srv_bt_max_substeps,
-                                                g_srv_bt_max_substeps_explicit,
-                                                local_time);
+  if (world) {
+    int pure_cli = sj_srv_is_pure_client();
+    if (!pure_cli && g_srv_want_bt_mt_pipeline)
+      sj_srv_bt_lazy_bind_world_mt(world);
+    if (g_srv_bt_max_substeps > 0) {
+      float *local_time = SJ_ABI_PTR(float, world, SJ_BT_WORLD_WIN_OFF_LOCAL_TIME);
+      maxSubSteps = sj_srv_bt_resolve_step_params_ex(g_srv_rvas->is_client,
+                                                     pure_cli,
+                                                     maxSubSteps, fixedTimeStep,
+                                                     g_srv_bt_max_substeps,
+                                                     g_srv_bt_max_substeps_explicit,
+                                                     local_time);
+    }
   }
   return g_srv_orig_bt_step_sim(world, timeStep, maxSubSteps, fixedTimeStep);
 }
@@ -725,15 +900,15 @@ static int sj_srv_install_opt1_bullet(int want_slab, int *out_adj, int *out_defe
   phys_ok = sj_srv_patch_bytes(g_srv_rvas->bullet.phys_deser_typo, sig_phys_deser, sizeof(sig_phys_deser),
                                3, byte_b0, 1, "PhysicsComponent::Deserialize");
 
-  /* Layer D: btDiscreteDynamicsWorld::stepSimulation substep cap */
-  if (g_srv_bt_max_substeps > 0 &&
+  /* Layer D: btDiscreteDynamicsWorld::stepSimulation substep cap & MT world binder */
+  if ((g_srv_bt_max_substeps > 0 || g_srv_want_bt_mt_pipeline) &&
       sj_srv_verify_bytes(g_srv_rvas->bullet.step_sim, sig_step_sim, sizeof(sig_step_sim), "btDDW::stepSimulation")) {
     uintptr_t o_step = 0;
     if (sj_srv_patch_vtable_slot(g_srv_rvas->bullet.ddw_vtable, 0, g_srv_rvas->bullet.step_sim,
                                  (uintptr_t)sj_srv_bt_step_sim_hook, &o_step,
                                  "btDDW::stepSimulation")) {
       g_srv_orig_bt_step_sim = (srv_bt_step_sim_fn)o_step;
-      sub_ok = 1;
+      sub_ok = (g_srv_bt_max_substeps > 0) ? 1 : 0;
     }
   }
 
