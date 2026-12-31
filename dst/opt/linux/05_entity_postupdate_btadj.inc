@@ -474,8 +474,8 @@ static void sj_post_update_components(void *mgr, const SjPtrVec *filter)
 
 static int install_opt_postupdate(void)
 {
-  static const uint8_t p_pu[12]   = { 0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56, 0x41,0x55,0x41,0x54 };
-  static const uint8_t p_noop[5]  = { 0xf3,0x0f,0x1e,0xfa, 0xc3 };
+  static const uint8_t p_pu[] = { SJ_LIN_SIG_POSTUPDATE };
+  static const uint8_t p_noop[] = { SJ_LIN_SIG_COMP_NOOP_PU };
   if (!opt_verify_bytes(DST_OFF_COMP_NOOP_PU, p_noop, sizeof(p_noop), "comp_noop_postupdate"))
     return 0;
   return opt_install_dropin(DST_OFF_POSTUPDATE, p_pu, sizeof(p_pu),
@@ -485,12 +485,8 @@ static int install_opt_postupdate(void)
 static int install_opt_empu_headless(int ok_pu)
 {
   /* 0xeee60: endbr64; push r15 (2B); push r14 (2B); push r13 (2B) -> 6B stolen */
-  static const uint8_t p_snd_pu[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x53,0x48,0x89
-  };
-  static const uint8_t p_foll_pu[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x41,0x54,0x55,0x53,0x48,0x83,0xec,0x78,0x64,0x48
-  };
+  static const uint8_t p_snd_pu[] = { SJ_LIN_SIG_SOUND_POSTUPDATE };
+  static const uint8_t p_foll_pu[] = { SJ_LIN_SIG_FOLLOWER_POSTUPDATE };
   static const uint8_t p_getst[11] = { SJ_LIN_SIG_FMOD_GETSTATE_PLT };
   static const uint8_t p_rel[11] = { SJ_LIN_SIG_FMOD_RELEASE_PLT };
   void *o_snd = NULL;
@@ -500,7 +496,7 @@ static int install_opt_empu_headless(int ok_pu)
       !opt_verify_bytes(DST_OFF_FMOD_EV_RELEASE_PLT, p_rel, sizeof(p_rel), "fmod_release"))
     return 0;
 
-  if (opt_install_callorig(DST_OFF_SOUND_POSTUPDATE, p_snd_pu, 6,
+  if (opt_install_callorig(DST_OFF_SOUND_POSTUPDATE, p_snd_pu, SJ_LIN_STOLEN_SOUND_POSTUPDATE,
                            (void *)sj_sound_post_update_headless, &o_snd,
                            "sound_postupdate_headless")) {
     g_orig_sound_post_update = (sound_pu_fn_t)o_snd;
@@ -1114,15 +1110,9 @@ static void sj_bt_clean_proxy_hook(void *cache, void *proxy, void *disp)
 
 static int install_opt_bullet(int *out_deferred_on)
 {
-  static const uint8_t p_ctor_imm[16] = {
-    0xb8,0x00,0x01,0x00,0x00, 0x48,0x85,0xed, 0x48,0xc7,0x83,0xe8,0x00,0x00,0x00,0x00
-  };
-  static const uint8_t p_rset_imm[16] = {
-    0xb8,0x00,0x01,0x00,0x00, 0x48,0xc7,0x83,0xfc,0x00,0x00,0x00, 0x01,0x00,0x00,0x00
-  };
-  static const uint8_t p_mov_11d[7] = {
-    0x66,0x89,0x83,0x1d,0x01,0x00,0x00
-  };
+  static const uint8_t p_ctor_imm[] = { SJ_LIN_SIG_BT_DBVT_CTOR_IMM };
+  static const uint8_t p_rset_imm[] = { SJ_LIN_SIG_BT_DBVT_RSET_IMM };
+  static const uint8_t p_mov_11d[] = { SJ_LIN_SIG_BT_DBVT_CTOR_MOV };
 
   *out_deferred_on = 0;
 
@@ -1812,14 +1802,12 @@ static int ensure_em_dtor_hooked(void)
 static int ensure_em_flush_hooked(void)
 {
   /* 0x1b9790: endbr64; push r15; push r14; mov r14, rdi (7B stolen) */
-  static const uint8_t p_flush[11] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x49,0x89,0xfe
-  };
+  static const uint8_t p_flush[] = { SJ_LIN_SIG_EM_FLUSH_PENDING };
   void *orig_fl = NULL;
   if (g_em_flush_hooked) return 1;
   if (!opt_verify_bytes(DST_OFF_EM_FLUSH_PENDING, p_flush, sizeof(p_flush), "em_flush_pending"))
     return 0;
-  if (!opt_install_callorig(DST_OFF_EM_FLUSH_PENDING, p_flush, 7,
+  if (!opt_install_callorig(DST_OFF_EM_FLUSH_PENDING, p_flush, SJ_LIN_STOLEN_EM_FLUSH_PENDING,
                             (void *)sj_em_flush_pending_hook, &orig_fl,
                             "em_flush_pending"))
     return 0;
@@ -1849,14 +1837,12 @@ static void sj_em_clear_hook(void *mgr)
 static int ensure_em_clear_hooked(void)
 {
   /* 0x1b1ee0: endbr64; push r15 (6B stolen) */
-  static const uint8_t p_clear[12] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54
-  };
+  static const uint8_t p_clear[] = { SJ_LIN_SIG_EM_CLEAR };
   void *orig_clr = NULL;
   if (g_em_clear_hooked) return 1;
   if (!opt_verify_bytes(DST_OFF_EM_CLEAR, p_clear, sizeof(p_clear), "em_clear"))
     return 0;
-  if (!opt_install_callorig(DST_OFF_EM_CLEAR, p_clear, 6,
+  if (!opt_install_callorig(DST_OFF_EM_CLEAR, p_clear, SJ_LIN_STOLEN_EM_CLEAR,
                             (void *)sj_em_clear_hook, &orig_clr, "em_clear"))
     return 0;
   g_orig_em_clear   = (em_clear_fn)orig_clr;
@@ -1867,12 +1853,8 @@ static int ensure_em_clear_hooked(void)
 static int install_opt_spatialhash(void)
 {
   /* 0x1b9380: endbr64; push r13; push r12; push rbp; push rbx (6B stolen) */
-  static const uint8_t p_sh[10] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x41,0x54,0x55,0x53
-  };
-  static const uint8_t p_flush[11] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x49,0x89,0xfe
-  };
+  static const uint8_t p_sh[] = { SJ_LIN_SIG_SH_UPDATE_POS };
+  static const uint8_t p_flush[] = { SJ_LIN_SIG_EM_FLUSH_PENDING };
 
   if (!opt_verify_bytes(DST_OFF_SH_UPDATE_POS, p_sh, sizeof(p_sh), "sh_update_pos"))
     return 0;
@@ -1888,7 +1870,7 @@ static int install_opt_spatialhash(void)
   if (!g_sh_cache) return 0;
 
   void *orig_sh = NULL;
-  if (!opt_install_callorig(DST_OFF_SH_UPDATE_POS, p_sh, 6, (void *)sj_sh_update_pos_hook, &orig_sh, "sh_update_pos") ||
+  if (!opt_install_callorig(DST_OFF_SH_UPDATE_POS, p_sh, SJ_LIN_STOLEN_SH_UPDATE_POS, (void *)sj_sh_update_pos_hook, &orig_sh, "sh_update_pos") ||
       !ensure_em_flush_hooked() ||
       !ensure_em_dtor_hooked())
     return 0;

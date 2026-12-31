@@ -147,6 +147,14 @@ def win_uf_caller() -> AnchorRef:
     return AnchorRef("win_uf_caller", ())
 
 
+def fn_callee(base_anchor: AnchorRef, call_idx: int = -1) -> AnchorRef:
+    return AnchorRef("fn_callee", (base_anchor, call_idx))
+
+
+def pic_jtbl_case(base_anchor: AnchorRef, case_idx: int) -> AnchorRef:
+    return AnchorRef("pic_jtbl_case", (base_anchor, case_idx))
+
+
 @dataclasses.dataclass(frozen=True)
 class FieldSpec:
     """Specification for verifying and extracting one `(class, abi, field)` offset."""
@@ -1040,6 +1048,48 @@ class RoleAnchorContext:
             rva = self._luna_ctor(str(a[0]))
         elif k == "win_uf_caller":
             rva = self._win_uf_caller()
+        elif k == "fn_callee":
+            base_ref = a[0]
+            assert isinstance(base_ref, AnchorRef)
+            parent_rva = self.resolve_anchor(base_ref)
+            fde_end = self._fn_end_map.get(parent_rva, parent_rva + 0x450)
+            targets: List[int] = []
+            for ins in self.slice_insns(parent_rva, 0x900):
+                if ins.mn in ("call", "jmp"):
+                    op_main = ins.op.partition("#")[0].strip()
+                    mt = RE_HEX_TARGET.match(op_main)
+                    if mt:
+                        tgt = int(mt.group(1), 16) - self.bin.img_base
+                        if (
+                            self.raw.sec_of_rva(tgt) == ".text"
+                            and tgt not in self.lua_rvas
+                            and not (parent_rva <= tgt < fde_end)
+                        ):
+                            targets.append(tgt)
+            rva = targets[int(a[1])] if targets else parent_rva
+        elif k == "pic_jtbl_case":
+            base_ref = a[0]
+            case_idx = int(a[1])
+            assert isinstance(base_ref, AnchorRef)
+            parent_rva = self.resolve_anchor(base_ref)
+            fde_end = self._fn_end_map.get(parent_rva, parent_rva + 0x450)
+            p_off = self.raw.rva_to_off(parent_rva)
+            assert p_off is not None
+            fn_bytes = self.raw.data[p_off : p_off + max(0x40, fde_end - parent_rva)]
+            rva = 0
+            for m in re.finditer(rb"[\x48\x4c]\x8d[\x05\x0d\x15\x1d\x25\x2d\x35\x3d](....)", fn_bytes, re.S):
+                pos = m.start()
+                jtbl_rva = parent_rva + pos + 7 + struct.unpack_from("<i", fn_bytes, pos + 3)[0]
+                if self.raw.sec_of_rva(jtbl_rva) in (".rodata", ".rdata") and b"\xff\xe0" in fn_bytes[pos + 7 : pos + 32]:
+                    j_off = self.raw.rva_to_off(jtbl_rva + case_idx * 4)
+                    if j_off is not None:
+                        rel = struct.unpack_from("<i", self.raw.data, j_off)[0]
+                        cand = (jtbl_rva + rel) & 0xFFFFFFFF
+                        if parent_rva <= cand < fde_end:
+                            rva = cand
+                            break
+            if not rva:
+                raise ValueError(f"{self.role}: PIC jump-table case {case_idx} not found in 0x{parent_rva:x}")
         else:
             raise ValueError(f"Unknown AnchorRef kind: {k!r}")
 
@@ -1072,9 +1122,12 @@ def _layout_align_token(
         kind, tgt = tgt_info
         if fn_start <= tgt < fn_end:
             return f"{mn} LOCAL_{kind}"
-        mapped = solver.mapping.get(tgt) if is_old else tgt
-        if mapped is not None and (not is_old or tgt in solver.mapping):
-            return f"{mn} {kind}:0x{mapped:x}"
+        if is_old:
+            mapped = solver.mapping.get(tgt)
+            if mapped is not None:
+                return f"{mn} {kind}:0x{mapped:x}"
+        elif solver.is_mapped_new_rva(tgt):
+            return f"{mn} {kind}:0x{tgt:x}"
         return f"{mn} {kind}_EXT"
     op_main = ins.op.partition("#")[0].strip()
     op_norm = RE_SIGNED_STRUCT_MEM.sub("[PTR+DISP]", op_main)
@@ -1141,6 +1194,39 @@ def extract_aligned_displacement(
             if n >= min_blk
             for t in range(n)
         }
+        has_unmatched_disp = any(
+            ra not in reg_imap
+            and old_disp
+            in insn_signed_struct_disps(
+                solver.bin_old.insn_by_rva[ra].op,
+                allow_reg_add=allow_reg_add,
+                ins_mn=solver.bin_old.insn_by_rva[ra].mn,
+            )
+            for ra in rvas_a
+        )
+        if has_unmatched_disp:
+            used_b = set(reg_imap.values())
+            rem_a = [i for i, ra in enumerate(rvas_a) if ra not in reg_imap]
+            rem_b = [j for j, rb in enumerate(rvas_b) if rb not in used_b]
+            if rem_a and rem_b:
+                sm2 = difflib.SequenceMatcher(
+                    None,
+                    [toks_a[i] for i in rem_a],
+                    [toks_b[j] for j in rem_b],
+                    autojunk=False,
+                )
+                for ma, mb, n in sm2.get_matching_blocks():
+                    run_start = 0
+                    for t in range(1, n + 1):
+                        if (
+                            t == n
+                            or rem_a[ma + t] != rem_a[ma + t - 1] + 1
+                            or rem_b[mb + t] != rem_b[mb + t - 1] + 1
+                        ):
+                            if t - run_start >= 2:
+                                for k in range(run_start, t):
+                                    reg_imap[rvas_a[rem_a[ma + k]]] = rvas_b[rem_b[mb + k]]
+                            run_start = t
         votes2 = collect_votes(reg_imap)
         if votes2:
             votes = votes2
@@ -1401,6 +1487,7 @@ def extract_all_struct_layouts(
                 assert sp.anchor is not None
                 ofn = octx.resolve_anchor(sp.anchor)
                 nfn = nctx.resolve_anchor(sp.anchor)
+                eff_max_bytes = 0x350 if sp.max_bytes == 0x280 else sp.max_bytes
                 val_disp, how = extract_aligned_displacement(
                     solver,
                     octx,
@@ -1408,7 +1495,7 @@ def extract_all_struct_layouts(
                     ofn,
                     nfn,
                     old_off + sp.disp_bias,
-                    max_bytes=max(sp.max_bytes, 0x350),
+                    max_bytes=eff_max_bytes,
                     allow_reg_add=sp.allow_reg_add,
                 )
                 if (val_disp is None or how.startswith("AMBIGUOUS")) and sp.alt_anchor is not None:
@@ -1421,7 +1508,7 @@ def extract_all_struct_layouts(
                         ofn2,
                         nfn2,
                         old_off + sp.disp_bias,
-                        max_bytes=max(sp.max_bytes, 0x350),
+                        max_bytes=eff_max_bytes,
                         allow_reg_add=sp.allow_reg_add,
                     )
                 if val_disp is not None and not how.startswith("AMBIGUOUS"):
@@ -1486,3 +1573,24 @@ def extract_all_struct_layouts(
                         warnings = [w for w in warnings if w not in e_warn]
 
     return layouts, warnings
+
+
+def _register_extended_layout_specs() -> None:
+    from .layout_specs_ext import (
+        EXTRA_CLASS_FIELD_SPECS,
+        EXTRA_EXISTING_CLASS_FIELDS,
+        EXTRA_LAYOUT_CLASS_PREFIXES,
+    )
+
+    LAYOUT_CLASS_PREFIXES.update(EXTRA_LAYOUT_CLASS_PREFIXES)
+    for cls_nm, abi_ext in EXTRA_EXISTING_CLASS_FIELDS.items():
+        cur_abis = CLASS_FIELD_SPECS[cls_nm]
+        for abi_nm, ext_specs in abi_ext.items():
+            existing_names = {sp.field for sp in cur_abis.get(abi_nm, ())}
+            cur_abis[abi_nm] = tuple(cur_abis.get(abi_nm, ())) + tuple(
+                sp for sp in ext_specs if sp.field not in existing_names
+            )
+    CLASS_FIELD_SPECS.update(EXTRA_CLASS_FIELD_SPECS)
+
+
+_register_extended_layout_specs()

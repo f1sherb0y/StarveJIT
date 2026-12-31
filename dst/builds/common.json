@@ -317,7 +317,8 @@
         [
           "query_cached", "query_raw", "cell_circle", "vis_cached", "vis_raw", "sim_find_entities", "em_find_entities",
           "tagset_ctor", "tagset_dtor", "tagset_has_tag", "tagset_add_tag", "tagset_rem_tag", "parse_tag_table",
-          "vec_reserve", "vec_insert_n", "klei_free", "ent_upd_cached_pos", "em_upd_ent_pos", "sh_upd_ent_pos"
+          "vec_reserve", "vec_insert_n", "klei_free", "ent_upd_cached_pos", "em_upd_ent_pos", "sh_upd_ent_pos",
+          "query_cached_vis_call", "query_raw_vis_call"
         ]
       ],
       [
@@ -332,7 +333,7 @@
           "comp_get_margin", "pred_uncon", "dbvt_clean_site", "dbvt_clean_end", "phys_set_cmask_cpp",
           "phys_set_collides_cpp", "phys_set_cgroup_cpp", "phys_add_to_world", "phys_rem_from_world",
           "phys_update_active", "dbvt_bp_vtbl", "sync_motion_states", "sync_single_motion", "phys_motion_vtbl",
-          "phys_threaded_flag", "tr_setpos_inner", "tr_set_listener"
+          "phys_threaded_flag", "tr_setpos_inner", "tr_set_listener", "build_and_proc_islands", "disp_get_new_manifold"
         ]
       ],
       ["nv", ["set_local_thunk", "set_thunk", "mark_dirty", "nm_get_ent_by_netid"]],
@@ -409,7 +410,8 @@
         "mesh_symbol", "mesh_matrix", "mesh_create", "mesh_release", "mesh_push", "mesh_colour", "mesh_push_matrix",
         "mesh_textures", "mesh_bind_texture", "mesh_filter", "mesh_draw", "mesh_bind_vertices", "mesh_pop",
         "renderbuffer_primary_release", "mesh_child_loop", "renderbuffer_vtable", "renderbuffer_retire", "mesh_shader",
-        "mesh_bloom_shader", "mesh_tick", "mesh_draws", "anim_release", "anim_read_playback", "vtbl_comp_animstate"
+        "mesh_bloom_shader", "mesh_tick", "mesh_draws", "anim_release", "anim_read_playback", "vtbl_comp_animstate",
+        "sim_update", "play_sound_local1", "play_sound_local2"
       ],
       "vtable_checks": [
         ["vtbl_rakpeer", 23, "rakpeer_receive"],
@@ -475,23 +477,399 @@
         ["mesh_tick_site", 8, "mesh_tick"],
         ["mesh_draw_counter", 2, "mesh_draws"]
       ]
+    },
+    "prologues": {
+      "linux": {
+        "QT_MARK_DIRTY": {"sig": "f30f1efa4883ec184883be90"},
+        "QT_QUERY": {"sig": "f30f1efa41564d89c6415549"},
+        "QT_GENERATE": {"sig": "f30f1efa4156b90800000041"},
+        "QT_ADD_CHILD": {"sig": "f30f1efa550fb6d24889f553"},
+        "QT_REM_CHILD": {"sig": "f30f1efa4154554889fd5348"},
+        "MAT4_MUL": {"sig": "f30f1efaf30f106630f3440f"},
+        "CONTACT_CB": {"sig": "f30f1efa4157415641554154"},
+        "COMP_NOOP_PU": {"sig": "f30f1efac3"},
+        "POSTUPDATE": {"sig": "f30f1efa4157415641554154"},
+        "FOLLOWER_POSTUPDATE": {"sig": "f30f1efa4155415455534883ec786448"},
+        "SOUND_POSTUPDATE": {"sig": "f30f1efa415741564155415455534889", "stolen_len": 6},
+        "BT_DBVT_CTOR_IMM": {"sig": "b8000100004885ed48c783e800000000"},
+        "BT_DBVT_CTOR_MOV": {"sig": "6689831d010000"},
+        "BT_DBVT_RSET_IMM": {"sig": "b80001000048c783fc00000001000000"},
+        "BT_DBVT_RSET_MOV": {"sig": "6689831d010000"},
+        "EM_FLUSH_PENDING": {"sig": "f30f1efa415741564989fe", "stolen_len": 7},
+        "EM_CLEAR": {"sig": "f30f1efa4157415641554154", "stolen_len": 6},
+        "SH_UPDATE_POS": {"sig": "f30f1efa415541545553", "stolen_len": 5},
+        "RM3_ON_LOCAL_REF": {"sig": "f30f1efa55534889"},
+        "RM3_OL_REMOVE_AT": {"sig": "8b470883e80139c6"},
+        "RM3_OL_GET_IDX": {"sig": "f30f1efa41574156"},
+        "OP_NEW": {"sig": "f30f1efa4883ec104889fe4531c941b8"},
+        "OP_DEL_ARR": {"sig": "f30f1efae9c7ffff"},
+        "RM3_AUTOCONSTRUCT_QUERY": {"sig": "f30f1efa4157415641554989fd415455", "stolen_len": 6},
+        "QUERY_REP_LIST": {"sig": "f30f1efa4157b9b4000000", "stolen_len": 7},
+        "RM_REM_ALL": {"sig": "f30f1efa41544c8da7a81c00"},
+        "RM_UPDATE_VIS": {"sig": "f30f1efa415741bf01000000"},
+        "RM_RESET_SLOTS": {"sig": "f30f1efa415731c9ba010000"},
+        "ENT_SERIALIZE": {"sig": "f30f1efa415641554154", "stolen_len": 6},
+        "ENT_SERIALIZE_LUA": {"sig": "f30f1efa415741564155", "stolen_len": 6},
+        "ENT_POST_SERIALIZE": {"sig": "f30f1efa4155415455", "stolen_len": 5},
+        "ENT_SET_PRISTINE": {"sig": "f30f1efa554889fd534883ec08488b15", "stolen_len": 5},
+        "ENT_MARK_ALL_DIRTY": {"sig": "f30f1efa41545553488baf90010000", "stolen_len": 11},
+        "ENT_REGISTER_NV": {"sig": "f30f1efa415741564c8db780010000", "stolen_len": 11},
+        "ENT_PUSH_DIRTY_EV": {"sig": "f30f1efa415741564155", "stolen_len": 6},
+        "ENT_DTOR": {"sig": "f30f1efa415455534889fb", "stolen_len": 7},
+        "TC_SERIALIZE_FN": {"sig": "f30f1efa415741564989f64155415455"},
+        "ANIM_UPDATE_HAUNT": {"sig": "f30f1efaf30f108fe80000000f28d0f3"},
+        "ANIM_CHECK_CS_BUILD": {"sig": "f30f1efa41544531c055534883ec2064"},
+        "ANIM_SETADDCOL_FN": {"sig": "f30f1efa8b063987ac0000007502c390"},
+        "ANIM_SETADDCOL_M": {"sig": "f30f1efa415455534889fb4881ecb000", "stolen_len": 7},
+        "ANIM_SETMULTCOL_FN": {"sig": "f30f1efa8b063987b00000007502c390"},
+        "ANIM_SETMULTCOL_M": {"sig": "f30f1efa415455534889fb4881ecb000", "stolen_len": 7},
+        "MAP_GETTILECOORDS_M": {"sig": "f30f1efa554889f5be01000000", "stolen_len": 9},
+        "MAP_GETTILEXY_M": {"sig": "f30f1efa554889f5be01000000", "stolen_len": 9},
+        "LUA_TOARRAYORNIL_FN": {"sig": "f30f1efa4154554889fd53"},
+        "EM_GET_LIGHT_AT_PT": {"sig": "f30f1efa4157415641554154"},
+        "DB_SIM_GETLIGHT_M": {"sig": "f30f1efa4154554889f5be0400000053", "stolen_len": 6},
+        "COMP_PREFABCOMP_NOOP": {"sig": "f30f1efac3"},
+        "SIM_FIXED_UPDATE": {"sig": "f30f1efa41574189f741564155415455", "stolen_len": 5},
+        "RM3_REF_INTERNAL": {"sig": "f30f1efa550fb6d2534889fb4889f748"},
+        "RM3_REF_SCAN": {"sig": "8b4518488b4d1085c074358d70ff31c0"},
+        "EM_SET_SLEEPING": {"sig": "f30f1efa415641554154554889fd4889"},
+        "EM_SLEEP_SCAN": {"sig": "4885d20f8fdf0100000f1f004883f902"},
+        "EM_WAKE_SCAN": {"sig": "4885d20f8f030100000f1f8000000000"},
+        "EM_FLUSH_AWAKE_SCAN": {"sig": "498bb600010000498b86f80000004889"},
+        "RM3_DEREFERENCE": {"sig": "f30f1efa41550fb6d24989f541544989"},
+        "RM3_LSR_DELETE": {"sig": "4885ff741b"},
+        "RM3_BCAST_DESTRUCT": {"sig": "f30f1efa4155b90f090000", "stolen_len": 7},
+        "COMP_NOOP_POSTFLUSH": {"sig": "f30f1efac3"},
+        "ENT_POSTFLUSH": {"sig": "f30f1efa554889fd534883ec08488b9f"},
+        "COMP_REMOVE_AWAKE": {"sig": "f30f1efa807e08007506c30f1f440000"},
+        "COMP_ADD_AWAKE": {"sig": "f30f1efa415455534883ec20", "stolen_len": 8},
+        "EM_FLUSH_PHASE_D_SITE": {"sig": "488d442410498baec000000048894424084939aec8000000"},
+        "EM_PHASE_B_LOOP_SITE": {"sig": "498b45004c8b60084c8b78104d39e775"},
+        "COMP_ALLOC_FREE_LOOP": {"sig": "8b5718488b4f0848c1e209eb070f1f00488b4908488b014839c572f44801d04839c573ec"},
+        "EM_SETSLEEPING_COMP_LOOP": {"sig": "488b97d0000000488b87d80000004829d048c1f80385c07e36"},
+        "EM_FIND_ENT_COPY": {"sig": "488b4310488b73084889c74829f74889"},
+        "EM_FIND_ENT_POST_DEL": {"sig": "4885ed0f8447fdffff4889ef"},
+        "EM_SLEEP_CHECK_COPY": {"sig": "488b4510488b75084889c74829f74889"},
+        "SIM_FIND_ENT_CREATE": {"sig": "488b74243831d24889ef482b74243041"},
+        "DB_TAGSET_ADD": {"sig": "f30f1efa4156415541544989fc418b44", "stolen_len": 6},
+        "TAGSET_REM_FN": {"sig": "f30f1efa8b57404989f1488b4730418b", "stolen_len": 6},
+        "ENT_UPD_CACHED_POS_FN": {"sig": "f30f1efa534889fb488bbfd801000048", "stolen_len": 11},
+        "SIM_PROXY_FIND_ENTITIES": {"sig": "f30f1efa41574156415541544989fc48", "stolen_len": 6},
+        "SH_QUERY_TWO_CIRCLES": {"sig": "f30f1efa41570f28e00f28e84989ff41"},
+        "SERVER_SLEEP_CB": {"sig": "f30f1efa415641554154554889f55348"},
+        "CHECKSLEEPERS_COPY_SITE": {"sig": "498b442410498b7424084889c74829f7"},
+        "TAGSET_HAS_TAG": {"sig": "f30f1efa8b47404531c085c0750a"},
+        "BS_WRITE_BITS": {"sig": "f30f1efa41554189cd41544989f4"},
+        "ENT_HAS_ANY_TAG": {"sig": "f30f1efa41574156415541544989fc55", "stolen_len": 6},
+        "ENT_HAS_ALL_TAGS": {"sig": "f30f1efa41574156415541544989fc55", "stolen_len": 6},
+        "PHYS_SETMASK_M": {"sig": "f30f1efa415641554989fd4154555348", "stolen_len": 7},
+        "SIM_FIND_ENTS_REG_M": {"sig": "f30f1efa41554154554889f5534889fb", "stolen_len": 5},
+        "PF_ISCLEAR_M": {"sig": "f30f1efa415641554154554889f5be01", "stolen_len": 6},
+        "LUNA_THUNK_UNIVERSAL": {"sig": "f30f1efa55be010000004889fd534883", "stolen_len": 6},
+        "ENT_SETPARENT_M": {"sig": "f30f1efa41554154554889f5534889fb", "stolen_len": 5},
+        "SERVER_SLEEP_PRED_FN": {"sig": "f30f1efa4157415641554989fd415455", "stolen_len": 6},
+        "COMP_ONWAKE_NOOP": {"sig": "f30f1efac3"},
+        "ENT_WAKE_COMPS_LOOP": {"sig": "483babd8000000741e0f1f8000000000"},
+        "RM3_SET_VISMASK_FN": {"sig": "f30f1efa415741bf0100000041564989"},
+        "COMP_UPD_NOOP": {"sig": "f30f1efac3"},
+        "COMP_UPD2_NOOP": {"sig": "f30f1efac3"},
+        "COMP_WALLUPD_NOOP": {"sig": "f30f1efac3"},
+        "COMP_GETNET_NULL": {"sig": "f30f1efa31c0c3"},
+        "COMP_GETNET_SELF": {"sig": "f30f1efa4889f8c3"},
+        "RM3_SEND_SERIALIZE": {"sig": "f30f1efa415741564989d641554d89cd", "stolen_len": 7},
+        "RM3_NETCOMP_POSTSER": {"sig": "f30f1efa4883ef20e913ffffff"},
+        "COMP_USES32_FALSE": {"sig": "f30f1efa31c0c3"},
+        "COMP_USES32_TRUE": {"sig": "f30f1efab801000000c3"},
+        "NETCOMP_SERIALIZE_IMPL": {"sig": "f30f1efa415741564155415455534883", "stolen_len": 6},
+        "BS_ADD_BITS_REALLOC_FN": {"sig": "f30f1efa"},
+        "ENT_SERIALIZE_TAGS_FN": {"sig": "f30f1efa4157415641554154554889f5", "stolen_len": 6},
+        "BS_WRITE_BS_FN": {"sig": "f30f1efa"},
+        "BT_APPLY_DAMPING": {"sig": "f30f1efa530f28c84889fb4883ec10f3", "stolen_len": 7},
+        "BT_PREDICT_INTEGRATED": {"sig": "f30f1efa41570f28e8660fefdb415641", "stolen_len": 5},
+        "BT_PRED_CONTACTS": {"sig": "f30f1efa41574156415541545531ed53", "stolen_len": 6},
+        "BT_UF_SORT_ISLANDS": {"sig": "f30f1efa415741564155415455534883", "stolen_len": 6},
+        "BT_INTEG_TRANSFORMS": {"sig": "f30f1efa41574989ff41564155415455", "stolen_len": 5},
+        "BT_UPDATE_INERTIA": {"sig": "f30f1efaf30f104f18f30f10771cc787", "stolen_len": 5},
+        "BT_UPDATE_ACT_STATE": {"sig": "f30f1efa415455534883ec108b874401", "stolen_len": 8},
+        "BT_DBVT_CLEANUP_SITE": {"sig": "4531ed0f1f008b85140100004401e8"},
+        "COMP_ONPARENT_NOOP": {"sig": "f30f1efac3"},
+        "ENT_SETSLEEP_RET": {"sig": "5b5d415cc3"},
+        "BT_DBVT_COLLIDE_SITE": {"sig": "488b5d084c8b65684885db0f8444feff"},
+        "BT_UPD_SINGLE_AABB": {"sig": "f30f1efa41554154554889f5", "stolen_len": 5},
+        "BT_CC_REMOVE_CHILDREN": {"sig": "f30f1efa41564155415455534c8b7710"},
+        "BT_DEFAULT_NEAR_CB": {"sig": "f30f1efa41574156"},
+        "BT_DISPATCH_ALL_PAIRS": {"sig": "f30f1efa4883ec2864488b042528000000", "stolen_len": 13},
+        "BT_BUILD_ISLANDS": {"sig": "f30f1efa41574989"},
+        "BT_SOLVER_SOLVE_GROUP": {"sig": "f30f1efa41574989"},
+        "BT_BUILD_PROC_ISLANDS": {"sig": "f30f1efa41574156415541544989f455", "stolen_len": 6},
+        "TRANSFORM_SETPOS_FN": {"sig": "f30f1efa534889fb"},
+        "BT_SYNC_MOTION": {"sig": "f30f1efa55534889fb", "stolen_len": 5},
+        "MAT4_INV": {"sig": "f30f1efaf30f103ef30f106e044889f8"},
+        "TRANSFORM_UPD_MAT": {"sig": "f30f1efa4156415541544c8da7900000"},
+        "EM_ATTACH_COMP": {"sig": "f30f1efa41544889d755534889f3", "stolen_len": 5},
+        "STRING_HASH": {"sig": "f30f1efa41544531e453488d5f014883"},
+        "RBTREE_MNETVARS_ERASE": {"sig": "f30f1efa4885f67437554889fd534889"},
+        "RAKSTR_DTOR": {"sig": "f30f1efae947ffff"},
+        "NV_CTOR_FLOAT": {"sig": "f30f1efa4154be0100000055", "stolen_len": 7},
+        "COMP_ASNET_NULL1": {"sig": "f30f1efa31c0c3"},
+        "COMP_ASNET_NULL2": {"sig": "f30f1efa31c0c3"},
+        "COMP_ASNET_THIS": {"sig": "f30f1efa4889f8c3"},
+        "SET_PRISTINE_TAGCOPY": {"sig": "f30f1efa4889f848"},
+        "NETCOMP_IS_VIS_CLI": {"sig": "f30f1efa41544989fc554889f54883ec"},
+        "SIM_UPDATE": {"sig": "f30f1efa554889e54157415641554154", "stolen_len": 6},
+        "BT_SOLVER_ITERS_SITE": {"sig": "48b8000000000a000000488983a00000"},
+        "CNODE_ADD_CHILD": {"sig": "f30f1efa41554154554889fd", "stolen_len": 5},
+        "CNODE_REMOVE_CHILD": {"sig": "f30f1efa55534889fb", "stolen_len": 5},
+        "NETIDMGR_DTOR": {"sig": "f30f1efac3662e0f1f84000000000090"},
+        "NETIDMGR_GET_OBJ": {"sig": "f30f1efa41544889f05325ff030000"},
+        "NETIDMGR_GET_NEW_ID": {"sig": "f30f1efa41544989fc5553488b8708200000"},
+        "NETIDMGR_TRACK": {"sig": "f30f1efa554889fd4889f7534889f3"},
+        "NETIDMGR_STOP_TRACK": {"sig": "f30f1efa554889fd4889f7534889f3"},
+        "NETIDOBJ_GET_ID": {"sig": "f30f1efa488b4708c3"},
+        "CNODE_INIT": {"sig": "f30f1efaf30f6f02c6470800"},
+        "ENT_CREATE_SCENENODE": {"sig": "f30f1efa4155415455534883ec38"},
+        "OL_REMOVE_AT_INDEX": {"sig": "8b470883e80139c67337660f1f440000"},
+        "NETCOMP_CTOR": {"sig": "f30f1efa55534889fb488d6b204883ec"},
+        "ENT_ADD_NETWORK": {"sig": "f30f1efa4157be010000004156415541", "stolen_len": 7},
+        "ENT_ADD_TRANSFORM": {"sig": "f30f1efa4157be010000004156415541", "stolen_len": 7},
+        "RM3_REFERENCE": {"sig": "f30f1efa4157440fb6c20fb6d2415641"},
+        "SIM_PROXY_SPAWN_PREFAB": {"sig": "f30f1efa4157415641554154554889f5", "stolen_len": 6},
+        "EM_CREATE_ENTITY": {"sig": "f30f1efa4156415541545589f5534889"},
+        "SIM_PROXY_CREATE_ENTITY": {"sig": "f30f1efa4154554889f531f653488b07", "stolen_len": 6},
+        "COMP_POSTSPAWN_NOOP": {"sig": "f30f1efac3"},
+        "ZIP_HT_LOOKUP": {"sig": "f30f1efa41564155415455534883ec40"},
+        "ZIP_FS_OPEN_FILE": {"sig": "f30f1efa41554c8d6e0c31d241545548", "stolen_len": 6},
+        "DISK_FS_OPEN_FILE": {"sig": "f30f1efa41574156415541544c8d660c", "stolen_len": 6},
+        "SIM_GET_FILE_MOD_TIME": {"sig": "f30f1efa415431d2554889f5be010000", "stolen_len": 5},
+        "ZIP_CLOSE": {"sig": "f30f1efa415741564155415455534881", "stolen_len": 6},
+        "BT_DBVT_CALC_PAIRS": {"sig": "f30f1efa4157415641554154", "stolen_len": 6},
+        "BT_CALC_ISLANDS": {"sig": "f30f1efa554889fd53", "stolen_len": 5},
+        "ENT_CTOR_TAIL_R34": {"sig": "c783f8010000000000005bc30f1f8000000000"},
+        "RM3_CTOR_TAIL_R34": {"sig": "c78388010000ffffffff5bc3662e0f1f840000000000"},
+        "RM3_PRESER_LOOP_R34": {
+          "sig": "458b7c241831c04585ff7426662e0f1f840000000000498b54241089c183c001488b14cac6827801000000413b44241872e4"
+        },
+        "OP_DELETE": {"sig": "f30f1efa4889fe31ffe942fdffff"},
+        "ENT_SETPARENT_LOOP1": {"sig": "4c8ba5d00000004c3ba5d80000007426"},
+        "ENT_SETPARENT_LOOP2": {"sig": "488b9dd0000000483b9dd8000000741d"},
+        "INJ_LUAL_LOADFILE": {"sig": "f30f1efa4155415455534881ec001000", "stolen_len": 5},
+        "INJ_LL_REQUIRE": {"sig": "f30f1efa415531d2be01000000415455", "stolen_len": 9}
+      },
+      "win64": {
+        "ANIM_FIND_ANIM": {"sig": "48895c240848896c2410488974241857", "stolen_len": 5},
+        "ANIM_GET_FACING": {"sig": "83fa08773e4c8d05"},
+        "BULLET_APPLY_DAMPING": {"sig": "40534881ec800000000f29742470440f", "stolen_len": 9},
+        "BULLET_CACHE_CLEAN_PAIR": {"sig": "48895c2408574883"},
+        "BULLET_CACHE_FIND_PAIR": {"sig": "48895c2408ff05"},
+        "BULLET_CREATE_PRED_CONT": {"sig": "40535657415441574881ec3003000045", "stolen_len": 6},
+        "BULLET_DBVT_CLEAN_SITE": {"sig": "85f67e6a0f1f40008b871401000003c3"},
+        "BULLET_DBVT_CTOR_DEFER": {"sig": "c6831d01000000"},
+        "BULLET_DBVT_RESET_DEFER": {"sig": "c6831d01000000"},
+        "BULLET_INTEG_TRANSFORMS": {"sig": "488bc448895808488968104889701857", "stolen_len": 7},
+        "BULLET_PRED_UNCON": {"sig": "48895c2418564883ec3033db0f297424"},
+        "BULLET_PREDICT_INTEGRATED": {"sig": "4883ec38498bc0488d91600100004c8d", "stolen_len": 7},
+        "BULLET_PROCEED_TO_TR": {"sig": "e90bfaffff"},
+        "BULLET_STEP_SIM": {"sig": "48895c24104889742418574883ec3033"},
+        "BULLET_SYNC_MOTION_STATES": {"sig": "48895c24084889742410574883ec2033", "stolen_len": 5},
+        "BULLET_SYNC_SINGLE_MOTION": {"sig": "40534883ec704883ba1802000000488b", "stolen_len": 6},
+        "BULLET_TR_SET_LISTENER": {"sig": "8b0289410c8b42048941108b"},
+        "BULLET_TR_SETPOS_INNER": {"sig": "48895c2408574883ec30f30f10413833"},
+        "BULLET_UF_SORT_ISLANDS": {"sig": "40534883ec20486359044533c04c8bd1", "stolen_len": 6},
+        "BULLET_UPDATE_ACT_STATE": {"sig": "48896c241848897c242041544883ec60", "stolen_len": 5},
+        "BULLET_UPDATE_INERTIA": {"sig": "488bc44881ecd80000000f2970e80f29", "stolen_len": 10},
+        "CORE_COMP_POSTUPDATE_NOOP": {"sig": "c20000cccccccccc"},
+        "CORE_EM_FLUSH_PENDING": {
+          "sig": "40564883ec50488bf14c8d0500000000", "mask": "ffffffffffffffffffffffff00000000", "stolen_len": 6
+        },
+        "CORE_EM_UPDATE": {
+          "sig": "40554883ec50488be94c8d0500000000", "mask": "ffffffffffffffffffffffff00000000", "stolen_len": 6
+        },
+        "CORE_EM_WALLUPDATE": {"sig": "48895c241048896c2418488974242057", "stolen_len": 5},
+        "CORE_ENTMGR_GET_BY_GUID": {"sig": "4889742418574883ec208bfa488bf14c", "stolen_len": 5},
+        "CORE_ENTMGR_POSTUPDATE": {"sig": "48896c2418488974242041544883ec20", "stolen_len": 5},
+        "CORE_FN_FOLLOWER_PU": {"sig": "40534881ecb00000004883796000488b"},
+        "CORE_FN_SOUNDEMITTER_PU": {"sig": "41564881ecb00000004c8bf14883c140"},
+        "CORE_MAT4_MUL": {"sig": "4c8bdc4881ecb8000000f30f105a34f3", "stolen_len": 10},
+        "CORE_MAT4_TRANSPOSE": {"sig": "4c8bdc4881ec980000008b02f30f106a", "stolen_len": 10},
+        "CORE_SIM_UPDATE_GC": {"sig": "48895c2410574883ec204533c0488bf9", "stolen_len": 5},
+        "CORE_STRING_HASH": {"sig": "48895c2408574883ec200fbe0133db48", "stolen_len": 5},
+        "DIRECT_FN_ANIM_DONE": {"sig": "40534883ec20488b"},
+        "DIRECT_FN_ANIM_GET_FRAME": {"sig": "488b81f00000004c"},
+        "DIRECT_FN_ANIM_GET_LEN": {"sig": "488b81f000000048"},
+        "DIRECT_FN_ANIM_GET_NFRAMES": {"sig": "488b81f000000048"},
+        "DIRECT_FN_ANIM_GET_TIME": {"sig": "83b9900000000175"},
+        "DIRECT_FN_ANIM_OVR_MULTCOL": {"sig": "4883ec284885d27434440fb681e00000"},
+        "DIRECT_FN_ANIM_OVR_SHADE": {
+          "sig": "f30f1005000000000f57d2488d442410", "mask": "ffffffff00000000ffffffffffffffff"
+        },
+        "DIRECT_FN_ANIM_PLAY": {"sig": "40534883ec204c8b"},
+        "DIRECT_FN_ANIM_SET_ADDCOL": {"sig": "40534883ec20488bd93991ac00000074"},
+        "DIRECT_FN_ANIM_SET_CSBO": {"sig": "4883ec484883b950"},
+        "DIRECT_FN_ANIM_SET_DTMULT": {"sig": "f30f10412c0f2ec1"},
+        "DIRECT_FN_ANIM_SET_EROSION": {"sig": "4c8b81f0000000f3"},
+        "DIRECT_FN_ANIM_SET_HAT_OFF": {"sig": "488b89f0000000e9"},
+        "DIRECT_FN_ANIM_SET_MULTCOL": {"sig": "40534883ec20488bd93991b000000074"},
+        "DIRECT_FN_ANIM_SET_RAYTEST": {"sig": "3891980000007410"},
+        "DIRECT_FN_EM_CREATE_ENT": {"sig": "48895c2410488974"},
+        "DIRECT_FN_ENT_CAN_PRED_MVMT": {"sig": "40534883ec30488b"},
+        "DIRECT_FN_ENT_ON_SPAWNED": {"sig": "48895c2410564883"},
+        "DIRECT_FN_ENT_PROXY_CTOR": {"sig": "4889114c8b82f000"},
+        "DIRECT_FN_FOL_SET_OFFSET": {"sig": "83794c000f8488000000f30f100a"},
+        "DIRECT_FN_FOL_STOP": {"sig": "48895c240848896c2410488974241857"},
+        "DIRECT_FN_HS_CTOR": {"sig": "40534883ec20488b"},
+        "DIRECT_FN_KLEI_ALLOC": {"sig": "4883ec4833c0488b"},
+        "DIRECT_FN_MAP_GET_TCENTER3": {"sig": "4883ec18488b81a0"},
+        "DIRECT_FN_MAP_GET_TCOORDS": {"sig": "4c8b89a0010000f3"},
+        "DIRECT_FN_MAP_GET_TILE": {"sig": "488b81a0010000f3"},
+        "DIRECT_FN_MAP_GET_TILE_XY": {"sig": "85d2782b4c8b89a0"},
+        "DIRECT_FN_MAP_GET_TXY": {"sig": "488b81a0010000f3"},
+        "DIRECT_FN_MAP_IS_VGROUND": {"sig": "48895c240848896c"},
+        "DIRECT_FN_MAP_TILE_VISITED": {"sig": "4883ec484c8b89a8"},
+        "DIRECT_FN_NM_REFERENCE": {"sig": "4885d27413488b89"},
+        "DIRECT_FN_PF_ADD_WALL": {"srv_sig": "48895c2410574883", "cli_sig": "48895c241048896c"},
+        "DIRECT_FN_PF_HAS_HOPPABLE": {"sig": "48895c24104c8b89"},
+        "DIRECT_FN_PF_POS_TO_CELL": {"sig": "488b4120f30f1025"},
+        "DIRECT_FN_PF_REM_WALL": {"sig": "48895c241048896c"},
+        "DIRECT_FN_PHYS_SET_POS": {"sig": "488bc44889580848"},
+        "DIRECT_FN_SIM_CALL_LUA": {"sig": "40535556574154415541564881ec3001"},
+        "DIRECT_FN_SND_PLAY1": {"sig": "4c8bdc5541544156"},
+        "DIRECT_FN_SND_PLAY2": {"sig": "4c8bdc5541544155"},
+        "DIRECT_FN_SND_SETPARAM": {"sig": "4055415441554883"},
+        "DIRECT_FN_TR_SET_ON_PLAT": {"sig": "88919c010000c3cc"},
+        "DIRECT_FN_TR_SET_POS": {"sig": "40534883ec20488b"},
+        "DIRECT_FN_TR_UPDATE": {"sig": "4c8bdc49895b0849"},
+        "NV_MARK_DIRTY": {"sig": "c641080b488b15"},
+        "NV_NM_GET_ENT_BY_NETID": {"sig": "40534883ec20488b"},
+        "NV_SET_LOCAL_THUNK": {"sig": "488b01ff6030cccc", "stolen_len": 6},
+        "NV_SET_THUNK": {"sig": "488b01ff6038cccc", "stolen_len": 6},
+        "PROXIES_EM_FIND_ENTS_REG": {"sig": "40574883ec600fb7"},
+        "PROXIES_ENT_HAS_ALL_TAGS": {"sig": "40565741544883ec40488bf9488b4908", "stolen_len": 5},
+        "PROXIES_ENT_HAS_ANY_TAG": {"sig": "40565741554883ec40488bf9488b4908", "stolen_len": 5},
+        "PROXIES_ENT_SET_PARENT_CPP": {"sig": "48896c2410488974"},
+        "PROXIES_ENT_SET_PARENT_PROXY": {"sig": "48895c2410564883ec20488bd9488b49", "stolen_len": 5},
+        "PROXIES_LUA_TOARRAYORNIL": {
+          "sig": "48895c2408574883ec20488bf9e80000", "mask": "ffffffffffffffffffffffffffff0000", "stolen_len": 5
+        },
+        "PROXIES_MAP_GET_TCOORDS_PROXY": {"sig": "48895c2410574883ec40488bfa488bd9", "stolen_len": 5},
+        "PROXIES_MAP_GET_TXY_PROXY": {"sig": "48895c2410574883ec30488bfa488bd9", "stolen_len": 5},
+        "PROXIES_PF_IS_CLEAR_CPP": {"sig": "4c894c242048894c"},
+        "PROXIES_PF_IS_CLEAR_PROXY": {"sig": "488bc44889581048897018574881ecb0", "stolen_len": 7},
+        "PROXIES_PF_WORLD_TO_TILE": {"sig": "488b4120f30f1025"},
+        "PROXIES_PHYS_SET_CMASK_PROXY": {"sig": "48896c2420564883ec20488bf2488be9", "stolen_len": 5},
+        "PROXIES_SIM_FIND_ENTS_REG": {"sig": "48895c24084889742410574881ec8000", "stolen_len": 5},
+        "RM3_BS_ADD_BITS_REALLOC": {"sig": "48895c2410574883"},
+        "RM3_BS_RESET": {"sig": "33c08901894108c3"},
+        "RM3_BS_WRITE_BITS": {"sig": "48895c240848896c"},
+        "RM3_BS_WRITE_BS": {"sig": "4883ec28448b028b"},
+        "RM3_COMP_GETNET_NULL": {"sig": "33c0c3"},
+        "RM3_COMP_USES32_FALSE": {"sig": "32c0c3"},
+        "RM3_COMP_USES32_TRUE": {"sig": "b001c3"},
+        "RM3_DEREFERENCE": {"sig": "48895c241048896c2418488974242041", "stolen_len": 5},
+        "RM3_DEREFERENCE_LIST": {"sig": "4c8bdc5641544155415641574881eca0", "stolen_len": 6},
+        "RM3_ENT_POSTSER_FN": {"sig": "40534883ec4080b9"},
+        "RM3_ENT_SERIALIZE_FN": {"sig": "48895c241848896c"},
+        "RM3_ENT_SERIALIZE_TAGS": {"sig": "4057415441554881ecb0010000488b05", "stolen_len": 6},
+        "RM3_NETCOMP_POSTSER": {
+          "sig": "40554883ec20488b0500000000488be9", "mask": "ffffffffffffffffff00000000ffffff", "stolen_len": 6,
+          "op_disp_off": 9, "op_end_off": 13
+        },
+        "RM3_NETCOMP_SERIALIZE": {"sig": "488954241048894c240856574881eca8", "stolen_len": 5},
+        "RM3_REMOVE_ALL_MAPS": {"sig": "48895c24084889542410574883ec2048", "stolen_len": 5},
+        "RM3_SEND_SER_IF_CHG": {"sig": "40535657415541564883ec60488b324c", "stolen_len": 6},
+        "RM3_SET_VISMASK": {"sig": "48895c240848896c2418488974242057", "stolen_len": 5},
+        "RM3_UPDATE_PRESER": {
+          "sig": "458bdd45396e187624498bd50f1f4000498b461041ffc34883c208488b4c02f84488a978010000453b5e1872e3"
+        },
+        "RM3_VIS_INSERT": {"sig": "48895c240848896c24104889"},
+        "RM3_VIS_REMOVE": {"sig": "48895c240848897424104889"},
+        "SPATIAL_CELL_CIRCLE": {"sig": "4883ec38f30f1022"},
+        "SPATIAL_EM_FIND_ENTITIES": {"sig": "488bc44889580848"},
+        "SPATIAL_ENT_UPD_CACHED_POS": {"sig": "40534883ec20488bd9488b89f0010000", "stolen_len": 6},
+        "SPATIAL_KLEI_FREE": {"sig": "488bd133c9e9"},
+        "SPATIAL_PARSE_TAG_TABLE": {"sig": "48895c2418564883"},
+        "SPATIAL_QUERY_CACHED": {"sig": "488bc448895010535556574155415641", "stolen_len": 7},
+        "SPATIAL_QUERY_RAW": {"sig": "488bc448895010535556574155415641", "stolen_len": 7},
+        "SPATIAL_SH_UPD_ENT_POS": {"sig": "48895424105355564154415541564157", "stolen_len": 5},
+        "SPATIAL_SIM_FIND_ENTITIES": {"sig": "488bc448895808488968104889701848", "stolen_len": 7},
+        "SPATIAL_TAGSET_ADD_TAG": {
+          "srv_sig": "48895c241048896c2418574154415548", "cli_sig": "48895c240848896c2410488974241857", "stolen_len": 5,
+          "srv_stolen": 5, "cli_stolen": 5
+        },
+        "SPATIAL_TAGSET_CTOR": {"sig": "33c0488949308941"},
+        "SPATIAL_TAGSET_DTOR": {"sig": "488b4938e9", "op_disp_off": 5, "op_end_off": 9},
+        "SPATIAL_TAGSET_HAS_TAG": {"sig": "8b414085c0745a4c", "stolen_len": 5},
+        "SPATIAL_TAGSET_REM_TAG": {"sig": "4c8b41308b4140448b124d8d0c804c8b", "stolen_len": 7},
+        "SPATIAL_VEC_INSERT_N": {"sig": "4889542410565741"},
+        "SPATIAL_VEC_RESERVE": {"sig": "41544883ec4048c7"},
+        "SPATIAL_VIS_CACHED": {"sig": "48895c2408488974"},
+        "SPATIAL_VIS_RAW": {"sig": "48895c2408488974"},
+        "ZIP_KLEILOADLUA": {"sig": "48895c241048896c2418488974242057", "stolen_len": 5},
+        "ZIP_ZLIB_INFLATE": {"sig": "8954241053415541"},
+        "ZIP_ZLIB_INFLATE_END": {"sig": "40534883ec20488b"},
+        "ZIP_ZLIB_INFLATE_INIT2": {"sig": "48895c2410574883"},
+        "ZIP_ZLIB_INFLATE_RESET": {"sig": "4885c9745a488b51"},
+        "BULLET_BUILD_AND_PROC_ISLANDS": {"sig": "4c894c24204c894424185355565741", "stolen_len": 5},
+        "BULLET_DBVT_CALC_OVERLAPPING_PAIRS": {"sig": "48895c2408574883ec20"},
+        "BULLET_DISP_GET_NEW_MANIFOLD": {
+          "sig": "405356574883ec50ff0500000000f64108020f297424400f297c2430",
+          "mask": "ffffffffffffffffffff00000000ffffffffffffffffffffffffffff"
+        },
+        "LUNA_THUNK_UNIVERSAL": {"sig": "48895c2408574883ec20ba0100000048", "stolen_len": 5},
+        "STDLIB_LUAOPEN_IO": {"sig": "48895c24"},
+        "STDLIB_LUAOPEN_OS": {"sig": "4883ec28"},
+        "STDLIB_LUAOPEN_PACKAGE": {"sig": "48895c24"},
+        "STDLIB_DB_ERRORFB": {"sig": "48895c24"},
+        "STDLIB_LUA_GETERROR": {"sig": "488b05"},
+        "STDLIB_LUAL_LOADFILE": {"sig": "405356574881ec40020000", "stolen_len": 11},
+        "INJ_LL_REQUIRE": {"sig": "48895c24084889742410574883ec2045", "stolen_len": 5}
+      },
+      "win64_client": {
+        "RM3_ON_FRAME_PACKET": {"sig": "405355565741544155415641574881ec", "stolen_len": 5},
+        "BT_SET_COM_XFORM": {"sig": "8b81e8000000d1e8a80174210f284110"},
+        "RM3_CHECK_FLOW": {"sig": "40534883ec204883"},
+        "RAKNET_GUID_INIT": {"sig": "b8ffff0000668941"},
+        "BS_INIT_DEFAULT": {"sig": "33c0c74104000800"},
+        "BS_INIT_BUF": {"sig": "48895c2408488974"},
+        "BS_DTOR": {"sig": "4883ec2880791800"},
+        "BS_RESET": {"sig": "33c08901894108c3"},
+        "BS_READ_BIT": {"sig": "448b49088b014c8b"},
+        "BS_READ_BITS": {"sig": "48895c2410488974"},
+        "BS_IGNORE_BITS": {"sig": "015108c3"},
+        "BS_IGNORE_BYTES": {"sig": "8d04d50000000001"},
+        "BS_READ_BS": {"sig": "4883ec28448b4908"},
+        "BS_UNREAD_BITS": {"sig": "8b51088b013bd076"},
+        "BS_READ_U32": {"sig": "48895c2408574883"},
+        "BS_READ_U64": {"sig": "48895c2418574883"},
+        "NETID_GET_OBJ": {"sig": "48895c2408574883"},
+        "CONN_SET_CONSTR": {"sig": "48895c2408488974"},
+        "RM3_REF_INTERNAL": {"sig": "48895c2418488954"},
+        "CONN_ADD_CONSTR": {"sig": "48895c2418488974"},
+        "CONN_ADD_QUERY": {"sig": "48895c240848896c"},
+        "RM3_BCAST_DESTR": {"sig": "4c8bdc5641544155"},
+        "RM3_DEREF": {"sig": "48895c241048896c"},
+        "RM3_ON_SERIALIZE": {"sig": "48895c2408555657"},
+        "SET_RENDER_TARGET": {"sig": "48895c240848896c2410488974241848", "stolen_len": 5},
+        "GET_MATRIX": {"sig": "48895c2408574883ec2083b970080000"},
+        "DOES_ANIM_BLOOM": {"sig": "48895c240848896c2410488974241857"},
+        "SHADER_APPLY_UNIFORMS": {"sig": "48895c240848896c2410488974241857"},
+        "SHADER_APPLY_LIST": {"sig": "488bc44c8940184889501053574881ec"},
+        "DRAW_ANIM_FRAME": {"sig": "4c894c24204c89442418488954241048", "stolen_len": 5},
+        "MESH_UPLOAD": {"sig": "48895c240848896c2410488974241857", "stolen_len": 5},
+        "MESH_LOOKUP": {"sig": "4883ec284c8b91b00000004d8b4a0849", "stolen_len": 11},
+        "MESH_MATRIX": {"sig": "48895c240848896c2410488974241857", "stolen_len": 5},
+        "FN_ANIM_SET_PAUSED": {"sig": "389199000000742c83b1a00000002044", "stolen_len": 6},
+        "FN_ANIM_SET_DTMULT": {"sig": "f30f10412c0f2ec17a02740f8189a000", "stolen_len": 5},
+        "ANIM_WHILE_PAUSED": {"sig": "38913001000074108189a00000000001", "stolen_len": 6},
+        "SIM_UPDATE": {"sig": "488bc44889581848897020f30f114810", "stolen_len": 7},
+        "PLAY_SOUND_LOCAL1": {"sig": "48896c2418565741544881ec80000000", "stolen_len": 5},
+        "PLAY_SOUND_LOCAL2": {"sig": "405356415641574881ec88000000488b", "stolen_len": 5}
+      }
     }
   },
   "meta": {
     "layouts": {
       "cDrawableAnim": {"linux_x64": {"inherit_sort": "0x00a", "layer": "0x04c", "cur_anim_def": "0x0c8"}},
       "cEntity": {
-        "linux_x64": {
-          "guid": "0x008", "name_str": "0x010", "prefab_str": "0x030", "prefab_hash": "0x050",
-          "children_begin": "0x070", "children_end": "0x078", "parent": "0x088", "platform_children_begin": "0x090",
-          "platform_children_end": "0x098", "platform": "0x0a8", "sim": "0x0c8", "comps_begin": "0x0d0",
-          "comps_end": "0x0d8", "scene_node": "0x0e8", "ui_node": "0x0f0", "visible": "0x0f8", "selected": "0x0f9",
-          "tagset": "0x120", "tags_dirty": "0x168", "netvars_tree": "0x180", "nv_ever_dirty": "0x1a8",
-          "nv_dirty_rearm": "0x1a9", "sleeping": "0x1ac", "can_sleep": "0x1ae", "in_limbo": "0x1b0",
-          "in_spatial_hash": "0x1b1", "has_local_dirty_nv": "0x1b3", "net_comp": "0x1b8", "transform_comp": "0x1c0",
-          "animstate_comp": "0x1c8", "pos_source_comp": "0x1d8", "cached_pos_x": "0x1e8", "cached_pos_y": "0x1ec",
-          "cached_pos_z": "0x1f0", "retired": "0x1f4"
-        },
         "win64_msvc": {
           "guid": "0x008", "name_str": "0x010", "prefab_str": "0x038", "prefab_hash": "0x060",
           "children_begin": "0x088", "children_end": "0x090", "parent": "0x0a0", "platform_children_begin": "0x0b0",
@@ -501,7 +879,8 @@
           "nv_dirty_rearm": "0x1c1", "sleeping": "0x1c4", "can_sleep": "0x1c6", "in_limbo": "0x1c8",
           "in_spatial_hash": "0x1c9", "has_local_dirty_nv": "0x1cb", "net_comp": "0x1d0", "transform_comp": "0x1d8",
           "animstate_comp": "0x1e0", "pos_source_comp": "0x1f0", "cached_pos_x": "0x200", "cached_pos_y": "0x204",
-          "cached_pos_z": "0x208", "retired": "0x20c"
+          "cached_pos_z": "0x208", "retired": "0x20c", "followers_begin": "0x0d8", "followers_end": "0x0e0",
+          "spawn_step": "0x12c", "prev_ser_tags": "0x1a0", "clickable": "0x1c7", "spatial_node": "0x1e8"
         }
       },
       "cTransformComponent": {
@@ -509,19 +888,24 @@
           "owner_ent": "0x018", "follower_comp": "0x030", "local_pos_x": "0x038", "local_pos_y": "0x03c",
           "local_pos_z": "0x040", "scale_x": "0x070", "scale_y": "0x074", "scale_z": "0x078", "rotation": "0x088",
           "local_mat": "0x090", "local_inv_mat": "0x0d0", "world_mat": "0x110", "world_inv_mat": "0x150",
-          "facing": "0x190", "on_platform": "0x19c", "prior_rep_flags": "0x1b8", "dirty_rep_flags": "0x1ba"
+          "facing": "0x190", "on_platform": "0x19c", "prior_rep_flags": "0x1b8", "dirty_rep_flags": "0x1ba",
+          "physics_comp": "0x028", "world_pos_x": "0x050", "world_pos_y": "0x054", "world_pos_z": "0x058",
+          "facing_model": "0x194", "interp_q0": "0x1a0", "interp_q1": "0x1a8"
         },
         "win64_msvc": {
           "owner_ent": "0x018", "follower_comp": "0x030", "local_pos_x": "0x038", "local_pos_y": "0x03c",
           "local_pos_z": "0x040", "scale_x": "0x070", "scale_y": "0x074", "scale_z": "0x078", "rotation": "0x088",
           "local_mat": "0x090", "local_inv_mat": "0x0d0", "world_mat": "0x110", "world_inv_mat": "0x150",
-          "facing": "0x190", "on_platform": "0x19c", "prior_rep_flags": "0x1b8", "dirty_rep_flags": "0x1ba"
+          "facing": "0x190", "on_platform": "0x19c", "prior_rep_flags": "0x1b8", "dirty_rep_flags": "0x1ba",
+          "pos_provider_subobj": "0x020", "physics_comp": "0x028", "world_pos_x": "0x050", "world_pos_y": "0x054",
+          "world_pos_z": "0x058", "facing_model": "0x194", "interp_q0": "0x1a0", "interp_q1": "0x1a8"
         }
       },
       "cNetworkComponent": {
         "linux_x64": {
           "owner_ent": "0x018", "replica_subobj": "0x020", "vis_mask": "0x1b0", "bitstream": "0x1e8",
-          "last_ser_mode": "0x308"
+          "last_ser_mode": "0x308", "net_flags": "0x1b8", "cli_hidden_mask": "0x1c0", "client_sysaddr": "0x1c8",
+          "classify_addr": "0x1d8"
         },
         "win64_msvc": {
           "owner_ent": "0x018", "replica_subobj": "0x020", "vis_mask": "0x1b0", "bitstream": "0x1e8",
@@ -542,7 +926,7 @@
         "linux_x64": {
           "owner_ent": "0x18", "events_begin": "0x20", "events_end": "0x28", "enabled": "0x80", "muted": "0x81",
           "prior_rep_flags": "0x82", "dirty_rep_flags": "0x83", "param_sounds": "0x88", "active_sounds": "0x90",
-          "volume_mult": "0x98"
+          "volume_mult": "0x98", "killq_begin": "0x38", "killq_end": "0x40", "named_tree": "0x58"
         },
         "win64_msvc": {
           "owner_ent": "0x18", "events_begin": "0x28", "events_end": "0x30", "enabled": "0x78", "muted": "0x79",
@@ -577,11 +961,11 @@
       "cMiniMapEntityComponent": {
         "linux_x64": {
           "priority": "0x20", "icon_hash": "0x28", "enabled": "0x38", "prior_rep_flags": "0x39",
-          "dirty_rep_flags": "0x3a", "can_use_cache": "0x3e", "is_proxy": "0x3f"
+          "dirty_rep_flags": "0x3a", "can_use_cache": "0x3e", "is_proxy": "0x3f", "always_outside_vrs": "0x3d"
         },
         "win64_msvc": {
           "priority": "0x20", "icon_hash": "0x28", "enabled": "0x38", "prior_rep_flags": "0x39",
-          "dirty_rep_flags": "0x3a", "can_use_cache": "0x3e", "is_proxy": "0x3f"
+          "dirty_rep_flags": "0x3a", "can_use_cache": "0x3e", "is_proxy": "0x3f", "always_outside_vrs": "0x3d"
         }
       },
       "SpatialHash": {
@@ -591,11 +975,15 @@
       "cSimulation": {
         "linux_x64": {
           "time_scale": "0x074", "paused": "0x078", "entity_mgr": "0x0a0", "sim_step": "0x0a8", "sim_tick": "0x0b8",
-          "static_tick": "0x0c8", "lua_state": "0x0d8", "game_ptr": "0x0e0", "fixed_sim_acc": "0x2a4"
+          "static_tick": "0x0c8", "lua_state": "0x0d8", "game_ptr": "0x0e0", "fixed_sim_acc": "0x2a4",
+          "step_once": "0x079", "pending_step_once": "0x07a", "sim_subtick": "0x0bc", "push_event_ref": "0x200",
+          "err_handler_ref": "0x21c", "ambient_rgba": "0x244", "static_sim_acc": "0x2a0", "shutting_down": "0x2b8"
         },
         "win64_msvc": {
           "time_scale": "0x044", "paused": "0x048", "entity_mgr": "0x078", "sim_step": "0x080", "sim_tick": "0x090",
-          "static_tick": "0x0a0", "lua_state": "0x0b0", "game_ptr": "0x0b8", "fixed_sim_acc": "0x238"
+          "static_tick": "0x0a0", "lua_state": "0x0b0", "game_ptr": "0x0b8", "fixed_sim_acc": "0x238",
+          "server_paused": "0x049", "debug_paused": "0x04a", "pending_step_once": "0x04d", "step_once": "0x04e",
+          "err_handler_ref": "0x1a4", "ambient_rgba": "0x1cc", "static_sim_acc": "0x23c", "shutting_down": "0x250"
         }
       },
       "btRigidBody": {
@@ -644,6 +1032,128 @@
           "shader_ps_stage": "0x0060", "shader_gl_program": "0x00ec", "shader_uniform_defs": "0x0158",
           "uniform_table_ptr": "0x0188", "uniform_buckets": "0x8010", "uniform_num_buckets": "0x8018",
           "uniform_stacks_begin": "0x8388"
+        }
+      },
+      "cComponent": {
+        "linux_x64": {"awake": "0x08", "awake_vec": "0x10", "owner_ent": "0x18"},
+        "win64_msvc": {"owner_ent": "0x18"}
+      },
+      "cComponentPool": {
+        "linux_x64": {
+          "all_begin": "0x08", "all_end": "0x10", "awake_begin": "0x20", "awake_end": "0x28", "batch_fn": "0x38",
+          "is_split": "0x40"
+        },
+        "win64_msvc": {
+          "all_begin": "0x10", "all_end": "0x18", "awake_begin": "0x30", "awake_end": "0x38", "batch_fn": "0x48",
+          "is_split": "0x50"
+        }
+      },
+      "cAnimManager": {
+        "linux_x64": {
+          "banks_begin": "0x0c0", "banks_end": "0x0c8", "builds_begin": "0x0d8", "builds_end": "0x0e0",
+          "build_ptr": "0x010", "bank_anims_begin": "0x010", "bank_anims_end": "0x018", "anim_def_data": "0x010"
+        },
+        "win64_msvc": {
+          "banks_begin": "0x0c0", "banks_end": "0x0c8", "builds_begin": "0x0e0", "builds_end": "0x0e8",
+          "build_ptr": "0x010", "bank_anims_begin": "0x018", "bank_anims_end": "0x020", "anim_def_data": "0x010"
+        }
+      },
+      "cPhysicsWaker": {"linux_x64": {"enabled": "0x68"}, "win64_msvc": {"enabled": "0x50"}},
+      "cPhysicsWorld": {"linux_x64": {"bt_world": "0x30", "sim": "0x68"}, "win64_msvc": {"bt_world": "0x30"}},
+      "cPhysicsMotionState": {
+        "linux_x64": {"transform": "0x08"},
+        "win64_msvc": {"transform": "0x08", "world_origin": "0x40"}
+      },
+      "cDynamicShadowComponent": {
+        "linux_x64": {
+          "size_w": "0x20", "size_h": "0x24", "enabled": "0x28", "prior_rep_flags": "0x29", "dirty_rep_flags": "0x2a"
+        },
+        "win64_msvc": {"prior_rep_flags": "0x29", "dirty_rep_flags": "0x2a"}
+      },
+      "cLightWatcherComponent": {
+        "linux_x64": {"in_light": "0x20", "light_val": "0x28", "prior_rep_flags": "0x4c", "dirty_rep_flags": "0x4d"},
+        "win64_msvc": {"in_light": "0x20", "prior_rep_flags": "0x4c", "dirty_rep_flags": "0x4d"}
+      },
+      "cMapExplorerComponent": {"linux_x64": {"dirty_rep_flags": "0x158"}, "win64_msvc": {"dirty_rep_flags": "0x110"}},
+      "cShardClientComponent": {
+        "linux_x64": {"dirty": "0x40", "ready": "0x41"},
+        "win64_msvc": {"dirty": "0x40", "ready": "0x41"}
+      },
+      "cMap": {"linux_x64": {"grid_ptr": "0x1a0"}, "win64_msvc": {"grid_ptr": "0x1a0"}},
+      "cMapGrid": {"linux_x64": {"width": "0x10", "height": "0x14"}, "win64_msvc": {"width": "0x10", "height": "0x14"}},
+      "cPathfinder": {"linux_x64": {"world_grid": "0x20"}, "win64_msvc": {"world_grid": "0x20"}},
+      "cGame": {
+        "linux_x64": {"sim_state": "0x038", "sim": "0x040", "netbook_30hz": "0x1cc"},
+        "win64_msvc": {"sim_state": "0x020"}
+      },
+      "cNode": {"linux_x64": {"hidden": "0x08", "layer": "0x4c", "children_begin": "0x58", "parent": "0x88"}},
+      "cSceneNode": {"linux_x64": {"qt_node": "0x090", "dirty": "0x0c0"}},
+      "cScene": {"linux_x64": {"root_node": "0x078", "root_qt_node": "0x0c8"}},
+      "cNetworkManager": {
+        "linux_x64": {
+          "replica_mgr": "0x0250", "is_client": "0x02d0", "is_server": "0x02d1", "game": "0x02d8", "session": "0x02f0",
+          "loading_map": "0x1a48"
+        },
+        "win64_msvc": {"is_client": "0x0308", "is_server": "0x0309", "session": "0x0328"}
+      },
+      "NetSession": {
+        "linux_x64": {
+          "max_players": "0x242", "is_dedicated": "0x2bc", "is_client_hosted": "0x2bd", "pvp_enabled": "0x2be"
+        },
+        "win64_msvc": {
+          "max_players": "0x262", "is_dedicated": "0x2dc", "is_client_hosted": "0x2dd", "pvp_enabled": "0x2de"
+        }
+      },
+      "NetClient": {
+        "linux_x64": {
+          "slot_mask": "0x1b0", "user_flags": "0x23c", "player_age": "0x23e", "is_admin": "0x240",
+          "is_consec_match": "0x338", "is_friends": "0x339"
+        },
+        "win64_msvc": {
+          "user_flags": "0x244", "player_age": "0x246", "is_admin": "0x248", "is_consec_match": "0x350",
+          "is_friends": "0x351"
+        }
+      },
+      "cNetworkTileChunk": {
+        "linux_x64": {"last_bs": "0x050", "cx": "0x19c", "cy": "0x1a0", "grid": "0x1a8", "cached_tiles": "0x1b8"}
+      },
+      "cTileGrid": {"linux_x64": {"chunk_w": "0x08", "chunk_h": "0x0c", "grid_w": "0x10", "tiles": "0x18"}},
+      "cFile": {
+        "linux_x64": {
+          "status": "0x004", "rel_path": "0x00c", "mode": "0x120", "size": "0x128", "data": "0x130", "cb0": "0x148",
+          "cb1": "0x150", "owns_data": "0x178"
+        }
+      },
+      "cZipFileSystem": {"linux_x64": {"archive": "0x120"}},
+      "cDiskFileSystem": {"linux_x64": {"base_str": "0x120"}},
+      "cWin64Renderer": {
+        "win64_msvc": {
+          "renderer_cur_vbo0": "0x010", "renderer_render_state": "0x010", "renderer_cur_vbo1": "0x014",
+          "renderer_cur_ibo": "0x020", "renderer_cur_shader_id": "0x02c", "renderer_stencil_test": "0x11c",
+          "renderer_stencil_write": "0x11d", "renderer_stencil_func": "0x120", "renderer_depth_write": "0x13d",
+          "renderer_blend_mode": "0x140", "renderer_scissor_w": "0x16c", "renderer_scissor_h": "0x170",
+          "renderer_cull_mode": "0x174", "renderer_res_mgr_upload": "0x1a8", "renderer_res_mgr_draw": "0x1b8",
+          "rstate_applied_prog": "0x018", "rstate_desired_prog": "0x01c", "ranim_world_mat": "0x018",
+          "ranim_bloom_intensity": "0x0a8", "ranim_anim_def": "0x0b0", "ranim_play_mode": "0x0c0",
+          "ranim_raw_time": "0x0c4", "ranim_while_paused": "0x0c8", "ranim_bloom_handle": "0x0d0",
+          "ranim_drawable_key": "0x128", "ranim_depth_write": "0x131", "ranim_hidden_layers": "0x140",
+          "ranim_float_guard_rel": "0x0b8", "ranim_has_bloom_flag": "0x1c3", "ranim_bloom_syms": "0x1f8",
+          "vfx_world_mat": "0x018", "vfx_def_ptr": "0x060", "vfx_particle_count": "0x06c", "vfx_positions_ptr": "0x080",
+          "vfxdef_local_space": "0x041", "vfxdef_bloom": "0x042", "imgdraw_def_ptr": "0x018", "imgdef_bloom": "0x035",
+          "adef_frames_begin": "0x008", "adef_fps": "0x010", "adef_num_frames": "0x038", "aframe_elems_ptr": "0x018",
+          "aframe_elem_count": "0x020", "aelem_layer_hash": "0x000", "aelem_symbol_hash": "0x010",
+          "aelem_frame_num": "0x020", "aelem_affine_fp16": "0x024", "canim_anim_def": "0x000", "canim_build": "0x008",
+          "canim_play_mode": "0x010", "canim_raw_time": "0x014", "canim_colour_xf": "0x01c",
+          "canim_hidden_layers": "0x070", "canim_sub_begin": "0x078", "canim_sub_end": "0x080",
+          "canim_ovr_map": "0x0a0", "canim_custom_ptr": "0x0b8", "canim_order0": "0x0c0", "canim_order1": "0x0d0",
+          "canim_order2": "0x0e0", "canim_order3": "0x0f0", "canim_local_xy": "0x100", "canim_spec_flag": "0x114",
+          "canim_frame_range": "0x11a", "canim_nonplain_flag": "0x11b", "build_tex_begin": "0x058",
+          "build_tex_end": "0x060", "build_vbo_id": "0x080", "build_sec_vbo_id": "0x084", "build_tex_ready": "0x0a8",
+          "asset_build_ptr": "0x050", "vbuf_vert_count": "0x008", "vbuf_vert_stride": "0x00c",
+          "vbuf_vert_format": "0x014", "stage_idx_begin": "0x040", "stage_idx_end": "0x048", "ustack_entries": "0x008",
+          "ustack_depth": "0x088", "udef_type": "0x000", "udef_elems_begin": "0x010", "udef_elems_end": "0x018",
+          "udef_binds_begin": "0x030", "udef_binds_end": "0x038", "ubind_hash": "0x000", "ubind_ver": "0x010",
+          "ubind_gl_loc": "0x014", "unode_hash": "0x000", "unode_slot_idx": "0x004", "unode_next": "0x008"
         }
       }
     }

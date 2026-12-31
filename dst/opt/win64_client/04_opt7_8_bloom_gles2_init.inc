@@ -299,18 +299,9 @@ static void sj_image_render_bloom_hook(void *self, void *renderer, void *a3,
 
 static int sj_install_opt7_bloom_cull(void)
 {
-  static const uint8_t sig_set_rt[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c,
-    0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48
-  };
-  static const uint8_t sig_get_mat[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83,
-    0xec, 0x20, 0x83, 0xb9, 0x70, 0x08, 0x00, 0x00
-  };
-  static const uint8_t sig_bloom_sym[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c,
-    0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57
-  };
+  static const uint8_t sig_set_rt[]    = { SJ_WCLI_SIG_SET_RENDER_TARGET };
+  static const uint8_t sig_get_mat[]   = { SJ_WCLI_SIG_GET_MATRIX };
+  static const uint8_t sig_bloom_sym[] = { SJ_WCLI_SIG_DOES_ANIM_BLOOM };
   const SjWin64ClientRvas *C = g_cli_rvas;
   uintptr_t o_rt = 0, o_anim = 0, o_vfx = 0, o_img = 0;
 
@@ -327,7 +318,8 @@ static int sj_install_opt7_bloom_cull(void)
   g_get_matrix      = (get_matrix_fn)(g_opt_exe_base + C->get_matrix);
   g_does_anim_bloom = (does_anim_bloom_fn)(g_opt_exe_base + C->does_anim_bloom);
 
-  if (!sj_opt_install_detour(C->set_render_target, sig_set_rt, sizeof(sig_set_rt), 5,
+  if (!sj_opt_install_detour(C->set_render_target, sig_set_rt, sizeof(sig_set_rt),
+                             SJ_WCLI_STOLEN_SET_RENDER_TARGET,
                              (uintptr_t)sj_set_render_target_hook, &o_rt,
                              "SetRenderTarget")) {
     return 0;
@@ -511,7 +503,7 @@ static uintptr_t sj_draw_anim_frame_hook(
    The original loop still adds one child and tests the vector end. Neither
    the vector nor any child object is edited. Only the recursive call uses
    this private return value, so call the hook directly at this site. */
-static uint8_t g_draw_redirect[5];
+static uint8_t g_draw_redirect[SJ_WCLI_STOLEN_DRAW_ANIM_FRAME];
 static uint8_t g_child_step[] = {
     0x48,0xb8,0,0,0,0,0,0,0,0, /* mov rax, sj_draw_anim_frame_hook */
     0xff,0xd0,                   /* call rax */
@@ -786,14 +778,8 @@ static void sj_apply_uniforms_hook(void *shader, void *utable, void *render_stat
 
 static int sj_install_opt8_uniform_cache(void)
 {
-  static const uint8_t sig_apply_uniforms[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c,
-    0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57
-  };
-  static const uint8_t sig_apply_list[16] = {
-    0x48, 0x8b, 0xc4, 0x4c, 0x89, 0x40, 0x18, 0x48,
-    0x89, 0x50, 0x10, 0x53, 0x57, 0x48, 0x81, 0xec
-  };
+  static const uint8_t sig_apply_uniforms[] = { SJ_WCLI_SIG_SHADER_APPLY_UNIFORMS };
+  static const uint8_t sig_apply_list[]     = { SJ_WCLI_SIG_SHADER_APPLY_LIST };
   const SjWin64ClientRvas *C = g_cli_rvas;
   uintptr_t o_apply = 0, o_apply2 = 0;
 

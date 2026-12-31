@@ -369,11 +369,11 @@ static uint8_t sj_qt_remove_child(void *scene, void *child)
 
 static int install_opt_quadtree(void)
 {
-  static const uint8_t p_dirty[12]  = { 0xf3,0x0f,0x1e,0xfa, 0x48,0x83,0xec,0x18, 0x48,0x83,0xbe,0x90 };
-  static const uint8_t p_query[12]  = { 0xf3,0x0f,0x1e,0xfa, 0x41,0x56,0x4d,0x89, 0xc6,0x41,0x55,0x49 };
-  static const uint8_t p_gen[12]    = { 0xf3,0x0f,0x1e,0xfa, 0x41,0x56,0xb9,0x08, 0x00,0x00,0x00,0x41 };
-  static const uint8_t p_add[12]    = { 0xf3,0x0f,0x1e,0xfa, 0x55,0x0f,0xb6,0xd2, 0x48,0x89,0xf5,0x53 };
-  static const uint8_t p_rem[12]    = { 0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x55,0x48, 0x89,0xfd,0x53,0x48 };
+  static const uint8_t p_dirty[] = { SJ_LIN_SIG_QT_MARK_DIRTY };
+  static const uint8_t p_query[] = { SJ_LIN_SIG_QT_QUERY };
+  static const uint8_t p_gen[] = { SJ_LIN_SIG_QT_GENERATE };
+  static const uint8_t p_add[] = { SJ_LIN_SIG_QT_ADD_CHILD };
+  static const uint8_t p_rem[] = { SJ_LIN_SIG_QT_REM_CHILD };
 
   /* Atomic verification of all 5 entrypoints before patching any. */
   if (!opt_verify_bytes(DST_OFF_QT_MARK_DIRTY, p_dirty, sizeof(p_dirty), "qt_mark_dirty") ||
@@ -401,7 +401,7 @@ SJ_OPT_API float *sj_mat4_mul(float *out, const float *a, const float *b)
 
 static int install_opt_mat4(void)
 {
-  static const uint8_t p_mat4[12] = { 0xf3,0x0f,0x1e,0xfa, 0xf3,0x0f,0x10,0x66, 0x30,0xf3,0x44,0x0f };
+  static const uint8_t p_mat4[] = { SJ_LIN_SIG_MAT4_MUL };
   return opt_install_dropin(DST_OFF_MAT4_MUL, p_mat4, sizeof(p_mat4),
                             (void *)sj_mat4_mul, "mat4_mul");
 }
@@ -447,7 +447,7 @@ static uint8_t sj_contact_processed_cb(uint8_t *cp, uint8_t *body0, uint8_t *bod
 
 static int install_opt_contact(void)
 {
-  static const uint8_t p_cb[12] = { 0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56, 0x41,0x55,0x41,0x54 };
+  static const uint8_t p_cb[] = { SJ_LIN_SIG_CONTACT_CB };
   return opt_install_dropin(DST_OFF_CONTACT_CB, p_cb, sizeof(p_cb),
                             (void *)sj_contact_processed_cb, "contact_cb");
 }

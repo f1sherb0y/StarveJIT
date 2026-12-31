@@ -4,32 +4,28 @@
 ** Opt 14: cSimulation::FixedUpdate 1-Sim-Tick / 60Hz-Frame Backlog Pacing
 ** ========================================================================= */
 
-/* Linux cSimulation::FixedUpdate (0x1a2b50) internal pause/step/acc & NetworkManager flags */
-#define SJ_SIM_LIN_OFF_STEP_ONCE            0x079u /* uint8_t (after SJ_SIM_LIN_OFF_PAUSED 0x78) */
-#define SJ_SIM_LIN_OFF_STEP_PENDING         0x07au /* uint8_t */
-#define SJ_SIM_LIN_OFF_SIM_ACC              0x2a0u /* float (before SJ_SIM_LIN_OFF_FIXED_SIM_ACC 0x2a4) */
-#define SJ_SIM_LIN_OFF_RESET_PENDING        0x2b8u /* uint8_t */
-#define SJ_NM_LIN_OFF_REPLICA_MGR           0x250u /* ReplicaManager3* (NetworkManager+0x250) */
-#define SJ_NM_LIN_OFF_IS_SERVER             0x2d1u /* uint8_t (NetworkManager+0x2d1) */
-#define SJ_NM_LIN_OFF_LOADING_MAP           0x1a48u /* uint8_t (0x1a2b50: cmpb $0, 0x1a48(%rax)) */
+/* Linux cSimulation::FixedUpdate internal pause/step/acc & NetworkManager flags (auto-extracted in meta.inc) */
+#define SJ_SIM_LIN_OFF_STEP_PENDING         SJ_SIM_LIN_OFF_PENDING_STEP_ONCE
+#define SJ_SIM_LIN_OFF_SIM_ACC              SJ_SIM_LIN_OFF_STATIC_SIM_ACC
+#define SJ_SIM_LIN_OFF_RESET_PENDING        SJ_SIM_LIN_OFF_SHUTTING_DOWN
+#define SJ_NM_LIN_OFF_REPLICA_MGR           SJ_NETMGR_LIN_OFF_REPLICA_MGR
+#define SJ_NM_LIN_OFF_IS_SERVER             SJ_NETMGR_LIN_OFF_IS_SERVER
+#define SJ_NM_LIN_OFF_LOADING_MAP           SJ_NETMGR_LIN_OFF_LOADING_MAP
 
-/* Base cComponent & cComponentList/Pool ABI (verified at 0x1b3340, 0x1b5870, 0x1b99f8, 0x1b9cb0) */
-#define SJ_COMP_LIN_OFF_IN_AWAKE            0x08u /* uint8_t (0x1b3340: cmpb $0, 0x8(%rsi)) */
-#define SJ_COMP_LIN_OFF_AWAKE_VEC           0x10u /* SjGccVec* pool awake vector */
-#define SJ_COMP_LIN_OFF_OWNER_ENT           0x18u /* cEntity* (matches SJ_*_LIN_OFF_OWNER_ENT) */
+/* Base cComponent & cComponentList/Pool ABI (auto-extracted in meta.inc) */
+#define SJ_COMP_LIN_OFF_IN_AWAKE            SJ_COMP_LIN_OFF_AWAKE
 #define SJ_COMP_LIN_VSLOT_GET_TYPE_ID       7u    /* vtbl[7]: uint32_t GetTypeID() const */
 #define SJ_COMP_LIN_VSLOT_POSTFLUSH         9u    /* vtbl[9]: void PostFlush() (0x1a9d90) */
-#define SJ_COMP_POOL_LIN_OFF_VEC            0x08u /* SjGccVec after uint32_t type_id + 4B pad */
+#define SJ_COMP_POOL_LIN_OFF_VEC            SJ_CPOOL_LIN_OFF_ALL_BEGIN
 #define SJ_COMP_ALLOC_LIN_VSLOT_FREE        3u    /* vtbl[3]: cComponentAllocator::Free */
 #define SJ_ITANIUM_VTBL_OFF_DTOR_D1         0x00u /* Itanium ABI complete-object destructor slot */
 #define SJ_ITANIUM_VTBL_OFF_DTOR_D0         0x08u /* Itanium ABI deleting destructor slot */
 
-/* Internal cEntity & cEntityManager lifecycle fields not in 19-class top-level meta.inc */
-#define SJ_ENT_LIN_OFF_FLUSHED              0x1aau /* uint8_t cEntity::mFlushed (0x1a9d90: movb $1, 0x1aa) */
-#define SJ_ENT_LIN_OFF_AWAKE_SH_NODE        0x1d0u /* void* key in em->mAwakeSpatialHash (0x1b9ac0) */
-#define SJ_EM_LIN_OFF_COMP_POOLS_VEC        0x018u /* SjGccVec<cComponentPool*> (0x1b9cb0) */
-#define SJ_EM_LIN_OFF_PENDING_REM_BEGIN     0x0c0u /* void** mPendingRemoval.begin (0x1b9a93) */
-#define SJ_EM_LIN_OFF_PENDING_REM_END       0x0c8u /* void** mPendingRemoval.end (0x1b9a93) */
+/* Internal cEntity & cEntityManager lifecycle fields (auto-extracted in meta.inc) */
+#define SJ_ENT_LIN_OFF_FLUSHED              SJ_ENT_LIN_OFF_POST_FLUSHED
+#define SJ_ENT_LIN_OFF_AWAKE_SH_NODE        SJ_ENT_LIN_OFF_SPATIAL_NODE
+#define SJ_EM_LIN_OFF_PENDING_REM_BEGIN     SJ_EM_LIN_OFF_REM_ENTS_BEGIN
+#define SJ_EM_LIN_OFF_PENDING_REM_END       SJ_EM_LIN_OFF_REM_ENTS_END
 
 /* RakNet Replica3 / RM3World / DataStructures::List Linux x64 ABI (0x30d8f0, 0x30c7f0) */
 #define SJ_RAK_REPLICA3_LIN_OFF_NIDM        0x010u /* NetworkIDObject::networkIDManager */
@@ -155,13 +151,11 @@ static uint8_t sj_fixed_update_hook(void *sim, float dt, uint8_t arg2)
 static int install_opt_fixed_update(void)
 {
   /* 0x1a2b50: endbr64; push r15; mov r15d, esi (5B stolen) */
-  static const uint8_t p_fu[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x89,0xf7,0x41,0x56,0x41,0x55,0x41,0x54,0x55
-  };
+  static const uint8_t p_fu[] = { SJ_LIN_SIG_SIM_FIXED_UPDATE };
   void *orig_fn = NULL;
   if (!opt_verify_bytes(DST_OFF_SIM_FIXED_UPDATE, p_fu, sizeof(p_fu), "fixed_update"))
     return 0;
-  if (!opt_install_callorig(DST_OFF_SIM_FIXED_UPDATE, p_fu, 5,
+  if (!opt_install_callorig(DST_OFF_SIM_FIXED_UPDATE, p_fu, SJ_LIN_STOLEN_SIM_FIXED_UPDATE,
                             (void *)sj_fixed_update_hook, &orig_fn,
                             "fixed_update"))
     return 0;
@@ -203,12 +197,8 @@ static int opt_patch_mid_jmp(uintptr_t site_rva, const uint8_t *expected,
 
 static int install_opt_ref_internal(void)
 {
-  static const uint8_t p_entry[16] = {
-    0xf3,0x0f,0x1e,0xfa,0x55,0x0f,0xb6,0xd2,0x53,0x48,0x89,0xfb,0x48,0x89,0xf7,0x48
-  };
-  static const uint8_t p_scan[16] = {
-    0x8b,0x45,0x18,0x48,0x8b,0x4d,0x10,0x85,0xc0,0x74,0x35,0x8d,0x70,0xff,0x31,0xc0
-  };
+  static const uint8_t p_entry[] = { SJ_LIN_SIG_RM3_REF_INTERNAL };
+  static const uint8_t p_scan[] = { SJ_LIN_SIG_RM3_REF_SCAN };
   uint8_t *stub;
   uintptr_t dst_not_found = g_opt_pie + DST_OFF_RM3_REF_NOT_FOUND;
   uintptr_t dst_scan_cont = g_opt_pie + DST_OFF_RM3_REF_SCAN_CONT;
@@ -550,21 +540,11 @@ static int sj_awake_add_hook(void *mgr, void *ent)
 
 static int install_opt_awake_index(void)
 {
-  static const uint8_t p_ss[16] = {
-    0xf3,0x0f,0x1e,0xfa,0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x48,0x89,0xfd,0x48,0x89
-  };
-  static const uint8_t p_sleep_scan[16] = {
-    0x48,0x85,0xd2,0x0f,0x8f,0xdf,0x01,0x00,0x00,0x0f,0x1f,0x00,0x48,0x83,0xf9,0x02
-  };
-  static const uint8_t p_wake_scan[16] = {
-    0x48,0x85,0xd2,0x0f,0x8f,0x03,0x01,0x00,0x00,0x0f,0x1f,0x80,0x00,0x00,0x00,0x00
-  };
-  static const uint8_t p_flush_scan[16] = {
-    0x49,0x8b,0xb6,0x00,0x01,0x00,0x00,0x49,0x8b,0x86,0xf8,0x00,0x00,0x00,0x48,0x89
-  };
-  static const uint8_t p_clear[12] = {
-    0xf3,0x0f,0x1e,0xfa,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54
-  };
+  static const uint8_t p_ss[] = { SJ_LIN_SIG_EM_SET_SLEEPING };
+  static const uint8_t p_sleep_scan[] = { SJ_LIN_SIG_EM_SLEEP_SCAN };
+  static const uint8_t p_wake_scan[] = { SJ_LIN_SIG_EM_WAKE_SCAN };
+  static const uint8_t p_flush_scan[] = { SJ_LIN_SIG_EM_FLUSH_AWAKE_SCAN };
+  static const uint8_t p_clear[] = { SJ_LIN_SIG_EM_CLEAR };
   uint8_t *st_sleep, *st_wake, *st_flush;
   uintptr_t fn_rem = (uintptr_t)sj_awake_remove_hook;
   uintptr_t fn_add = (uintptr_t)sj_awake_add_hook;
@@ -1268,16 +1248,12 @@ static void sj_rm3_dereference_hook(void *rm_ptr, void *rep, uint8_t world_id)
 static int install_opt_rm3_deref(void)
 {
   /* 0x30c7f0: ReplicaManager3::Dereference (16B verified prologue) */
-  static const uint8_t p_deref[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x0f,0xb6,0xd2,0x49,0x89,0xf5,0x41,0x54,0x49,0x89
-  };
+  static const uint8_t p_deref[] = { SJ_LIN_SIG_RM3_DEREFERENCE };
   /* 0x30deb0: ReplicaManager3::BroadcastDestruction (endbr64 + push r13 + mov ecx, 0x90f = 7B stolen) */
-  static const uint8_t p_bcast[11] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x55, 0xb9,0x0f,0x09,0x00,0x00
-  };
+  static const uint8_t p_bcast[] = { SJ_LIN_SIG_RM3_BCAST_DESTRUCT };
   static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
   /* Opt 59B-1: 0x30aeb0 (LSR destructor helper) starts with test rdi,rdi; je +0x1b (no endbr64). */
-  static const uint8_t p_lsr_del[5] = { 0x48, 0x85, 0xff, 0x74, 0x1b };
+  static const uint8_t p_lsr_del[] = { SJ_LIN_SIG_RM3_LSR_DELETE };
   int ok = g_rm3_deref_hooked ? 1 : 0;
 
   if (!g_rm3_deref_hooked) {
@@ -1294,7 +1270,7 @@ static int install_opt_rm3_deref(void)
       opt_verify_bytes(DST_OFF_NM_GET_SERVER_ADDR, endbr64, 4, "nm_get_srv_addr") &&
       opt_verify_bytes(DST_OFF_SYSADDR_NE, endbr64, 4, "sysaddr_ne")) {
     void *o_bcast = NULL;
-    if (opt_install_callorig(DST_OFF_RM3_BCAST_DESTRUCT, p_bcast, 7,
+    if (opt_install_callorig(DST_OFF_RM3_BCAST_DESTRUCT, p_bcast, SJ_LIN_STOLEN_RM3_BCAST_DESTRUCT,
                              (void *)sj_rm3_bcast_destruct_hook, &o_bcast,
                              "rm3_bcast_destruct")) {
       g_orig_rm3_bcast_destruct = (rm3_bcast_destruct_fn)o_bcast;
@@ -1765,28 +1741,15 @@ static int sj_em_phase_d_batch(void *mgr)
 static int install_opt_flush_fast(void)
 {
   /* 0x1a9d90: cEntity::PostFlush */
-  static const uint8_t p_pf[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x55,0x48,0x89,0xfd, 0x53,0x48,0x83,0xec,0x08, 0x48,0x8b,0x9f
-  };
+  static const uint8_t p_pf[] = { SJ_LIN_SIG_ENT_POSTFLUSH };
   /* 0x06e9c0: noop PostFlush */
-  static const uint8_t p_noop_pf[5] = {
-    0xf3,0x0f,0x1e,0xfa, 0xc3
-  };
+  static const uint8_t p_noop_pf[] = { SJ_LIN_SIG_COMP_NOOP_POSTFLUSH };
   /* 0x1b3340: RemoveFromAwakeList */
-  static const uint8_t p_rem_awake[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x80,0x7e,0x08,0x00, 0x75,0x06,0xc3, 0x0f,0x1f,0x44,0x00,0x00
-  };
+  static const uint8_t p_rem_awake[] = { SJ_LIN_SIG_COMP_REMOVE_AWAKE };
   /* 0x1b5870: AddToAwakeList (8B stolen after endbr64: push r12/rbp/rbx; sub rsp,0x20) */
-  static const uint8_t p_add_awake[12] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x55,0x53, 0x48,0x83,0xec,0x20
-  };
+  static const uint8_t p_add_awake[] = { SJ_LIN_SIG_COMP_ADD_AWAKE };
   /* 0x1b9a93: FlushPendingEntities Phase D entry (24B) */
-  static const uint8_t p_phase_d[24] = {
-    0x48,0x8d,0x44,0x24,0x10,
-    0x49,0x8b,0xae,0xc0,0x00,0x00,0x00,
-    0x48,0x89,0x44,0x24,0x08,
-    0x49,0x39,0xae,0xc8,0x00,0x00,0x00
-  };
+  static const uint8_t p_phase_d[] = { SJ_LIN_SIG_EM_FLUSH_PHASE_D_SITE };
   static const uint8_t endbr64[4] = { 0xf3,0x0f,0x1e,0xfa };
   int ok = 0;
 
@@ -1805,7 +1768,7 @@ static int install_opt_flush_fast(void)
   if (ensure_em_dtor_hooked() && ensure_em_clear_hooked()) {
     void *o_add = NULL;
     if (opt_verify_bytes(DST_OFF_COMP_REMOVE_AWAKE, p_rem_awake, sizeof(p_rem_awake), "comp_rem_awake") &&
-        opt_install_callorig(DST_OFF_COMP_ADD_AWAKE, p_add_awake, 8,
+        opt_install_callorig(DST_OFF_COMP_ADD_AWAKE, p_add_awake, SJ_LIN_STOLEN_COMP_ADD_AWAKE,
                              (void *)sj_comp_add_to_awake_hook, &o_add, "comp_add_awake")) {
       g_orig_comp_add_awake = (comp_awake_fn)o_add;
       if (opt_install_dropin(DST_OFF_COMP_REMOVE_AWAKE, p_rem_awake, sizeof(p_rem_awake),
@@ -1875,28 +1838,9 @@ static int install_opt_flush_fast(void)
 static int install_opt_empu_v6(int ok_flush_fast)
 {
   /* 69C-1: 0x1b99f8..0x1b9a08 (16B): Phase B per-pool pending awake loop */
-  static const uint8_t p_phase_b[16] = {
-    0x49,0x8b,0x45,0x00,
-    0x4c,0x8b,0x60,0x08,
-    0x4c,0x8b,0x78,0x10,
-    0x4d,0x39,0xe7,
-    0x75
-  };
+  static const uint8_t p_phase_b[] = { SJ_LIN_SIG_EM_PHASE_B_LOOP_SITE };
   /* 69C-3: 0x1b1850..0x1b1874 (36B): dead O(chunks) walk inside cComponentAllocator::Free */
-  static const uint8_t p_free_loop[36] = {
-    0x8b,0x57,0x18,
-    0x48,0x8b,0x4f,0x08,
-    0x48,0xc1,0xe2,0x09,
-    0xeb,0x07,
-    0x0f,0x1f,0x00,
-    0x48,0x8b,0x49,0x08,
-    0x48,0x8b,0x01,
-    0x48,0x39,0xc5,
-    0x72,0xf4,
-    0x48,0x01,0xd0,
-    0x48,0x39,0xc5,
-    0x73,0xec
-  };
+  static const uint8_t p_free_loop[] = { SJ_LIN_SIG_COMP_ALLOC_FREE_LOOP };
   static const uint8_t r_jmp_skip[2] = { 0xeb, 0x22 }; /* jmp 0x1b1874 */
   int ok = 0;
 
@@ -1940,13 +1884,7 @@ static int install_opt_empu_v6(int ok_flush_fast)
 
 /* Opt 70B & Opt 74C shared signature: 0x1b9e47..0x1b9e74 (45B) dead O(chunks) walk
    inside cEntityManager::PostUpdate Phase D Loop 2 (%rcx/%rdx dead at 0x1b9e74). */
-static const uint8_t k_em_pd_loop2_bytes[45] = {
-  0x41,0x8b,0x8e,(uint8_t)SJ_EM_LIN_OFF_ENT_CHUNK_CNT,(uint8_t)(SJ_EM_LIN_OFF_ENT_CHUNK_CNT >> 8),0x00,0x00,
-  0x49,0x8b,0x96,(uint8_t)SJ_EM_LIN_OFF_ENT_CHUNKS,(uint8_t)(SJ_EM_LIN_OFF_ENT_CHUNKS >> 8),0x00,0x00,
-  0x48,0xc1,0xe1,0x09, 0xeb,0x09, 0x0f,0x1f,0x44,0x00,0x00,
-  0x48,0x8b,0x52,0x08, 0x48,0x8b,0x02, 0x48,0x39,0xe8, 0x77,0xf4,
-  0x48,0x01,0xc8, 0x48,0x39,0xc5, 0x73,0xec
-};
+static const uint8_t k_em_pd_loop2_bytes[] = { SJ_LIN_SIG_EM_PHASE_D_LOOP2_SITE };
 static const uint8_t k_em_pd_loop2_jmp[2] = { 0xeb, 0x2b }; /* jmp 0x1b9e74 */
 
 /* Opt 70B: EMPU Wave 7 (Phase D Loop 2 dead chunk-walk bypass + SpatialHash 48B RB-node slab). */
@@ -2004,14 +1942,7 @@ static int install_opt_empu_rm3_r31(void)
   /* 0x1bb440..0x1bb458 (25B):
      mov 0xd0(%rdi),%rdx (7B); mov 0xd8(%rdi),%rax (7B); sub %rdx,%rax (3B);
      sar $3,%rax (4B); test %eax,%eax (2B); jle 0x1bb48f (2B). */
-  static const uint8_t p_comp_loop[25] = {
-    0x48,0x8b,0x97,0xd0,0x00,0x00,0x00,
-    0x48,0x8b,0x87,0xd8,0x00,0x00,0x00,
-    0x48,0x29,0xd0,
-    0x48,0xc1,0xf8,0x03,
-    0x85,0xc0,
-    0x7e,0x36
-  };
+  static const uint8_t p_comp_loop[] = { SJ_LIN_SIG_EM_SETSLEEPING_COMP_LOOP };
   uint8_t *stub;
   uintptr_t addr_batch = (uintptr_t)&g_flush_wake_batch;
   uintptr_t addr_flag  = (uintptr_t)&g_opt_empu_rm3_r31;

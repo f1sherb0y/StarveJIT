@@ -3,19 +3,15 @@
 **         (0x203a60 + 0x211923 + inlined ServerSleepCallback 0x274ba0)
 ** ========================================================================= */
 
-/* ServerSleepCallback, ClientRecord & cEntity sleep-pass offsets (verified at 0x274ba0) */
+/* ServerSleepCallback, ClientRecord & cEntity sleep-pass offsets (auto-extracted in meta.inc) */
 #define SJ_SLEEP_CB_LIN_OFF_CUR_CLIENT        0x010u /* ClientRecord* */
 #define SJ_SLEEP_CB_LIN_OFF_PROCESSED_VEC     0x018u /* SjGccVec<cEntity*> (+0x18..+0x2f) */
 #define SJ_SLEEP_CB_LIN_OFF_ALL_CLIENTS       0x030u /* const SjGccVec* */
-#define SJ_SLEEP_CLIENT_LIN_OFF_BITMASK       0x1b0u /* uint64_t client bitmask */
-#define SJ_SLEEP_CLIENT_LIN_OFF_NET_COMP      0x1b8u /* cNetworkComponent* of player entity */
-#define SJ_NETCOMP_LIN_OFF_CLIENT_SLEEP_MASK  0x1c0u /* uint64_t per-client sleep bitmask (after VIS_MASK 0x1b0) */
-#define SJ_ENT_LIN_OFF_SLEEP_CHECK_STATE      0x1f8u /* int32_t mSleepCheckState (after RETIRED 0x1f4) */
+#define SJ_SLEEP_CLIENT_LIN_OFF_BITMASK       SJ_NETCLI_LIN_OFF_SLOT_MASK
+#define SJ_SLEEP_CLIENT_LIN_OFF_NET_COMP      (SJ_NETCLI_LIN_OFF_SLOT_MASK + 0x08u)
+#define SJ_NETCOMP_LIN_OFF_CLIENT_SLEEP_MASK  SJ_NETCOMP_LIN_OFF_CLI_HIDDEN_MASK
 
-/* cPhysicsWorld, cGame & Bullet broadphase/array internal offsets (0x1bfa00, 0x393380) */
-#define SJ_PHYS_WORLD_LIN_OFF_BT_WORLD        0x030u /* btDiscreteDynamicsWorld* */
-#define SJ_PHYS_WORLD_LIN_OFF_SIM             0x068u /* cSimulation* */
-#define SJ_GAME_LIN_OFF_NETBOOK_30HZ          0x1ccu /* uint8_t cGame 30Hz physics flag (0x1bfa00) */
+/* Bullet broadphase/array internal offsets (SJ_PHYS_WORLD_LIN_OFF_* & SJ_GAME_LIN_OFF_NETBOOK_30HZ come from meta.inc) */
 #define SJ_BT_WORLD_LIN_OFF_SOLVER_ITERS      0x0a4u /* int32_t btContactSolverInfo::m_numIterations */
 #define SJ_BT_WORLD_LIN_VSLOT_STEP_SIM        13u    /* vtbl[0x68 / 8]: stepSimulation */
 #define SJ_BT_DBVT_VTBL_OFF_CREATE_PROXY      0x010u /* btDbvtBroadphase vtable +0x10: createProxy */
@@ -291,15 +287,9 @@ static void sj_spatial_query_two_circles_fast(void *sh_ptr,
 
 static int install_opt_checksleepers(void)
 {
-  static const uint8_t p_q2c[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x0f,0x28,0xe0,0x0f,0x28,0xe8,0x49,0x89,0xff,0x41
-  };
-  static const uint8_t p_scb[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x48,0x89,0xf5,0x53,0x48
-  };
-  static const uint8_t p_cs1_copy[16] = {
-    0x49,0x8b,0x44,0x24,0x10,0x49,0x8b,0x74,0x24,0x08,0x48,0x89,0xc7,0x48,0x29,0xf7
-  };
+  static const uint8_t p_q2c[] = { SJ_LIN_SIG_SH_QUERY_TWO_CIRCLES };
+  static const uint8_t p_scb[] = { SJ_LIN_SIG_SERVER_SLEEP_CB };
+  static const uint8_t p_cs1_copy[] = { SJ_LIN_SIG_CHECKSLEEPERS_COPY_SITE };
   /* 0x211923 inline zero-copy replacement (37 bytes; room is 122B to 0x21199d):
        mov rax, [r12+0x08]; mov r12, [r12+0x10]; cmp rax, r12; je 0x2118be;
        mov [rsp+0x5c], ebx; mov rbx, rax; mov qword ptr [rsp+0x28], 0; jmp 0x2119bd */
@@ -1091,27 +1081,9 @@ static int ensure_phys_world_update_hooked(void)
 
 static int install_opt_phys_defer(void)
 {
-#if SJ_PHYS_LIN_OFF_BODY >= 0x80u
-  static const uint8_t p_add[16] = {
-    0xf3,0x0f,0x1e,0xfa,0x48,0x8b,0xb7,(uint8_t)SJ_PHYS_LIN_OFF_BODY,0x00,0x00,0x00,0x48,0x85,0xf6,0x74,0x0a
-  };
-  static const uint8_t p_rem[16] = {
-    0xf3,0x0f,0x1e,0xfa,0x48,0x8b,0xb7,(uint8_t)SJ_PHYS_LIN_OFF_BODY,0x00,0x00,0x00,0x48,0x85,0xf6,0x74,0x50
-  };
-  static const uint8_t p_upd[16] = {
-    0xf3,0x0f,0x1e,0xfa,0x55,0x53,0x48,0x89,0xfb,0x48,0x83,0xec,0x08,0x48,0x8b,0xbf
-  };
-#else
-  static const uint8_t p_add[16] = {
-    0xf3,0x0f,0x1e,0xfa,0x48,0x8b,0x77,(uint8_t)SJ_PHYS_LIN_OFF_BODY,0x48,0x85,0xf6,0x74,0x0a,0x48,0x83,0xbe
-  };
-  static const uint8_t p_rem[16] = {
-    0xf3,0x0f,0x1e,0xfa,0x48,0x8b,0x77,(uint8_t)SJ_PHYS_LIN_OFF_BODY,0x48,0x85,0xf6,0x74,0x4b,0x48,0x83,0xbe
-  };
-  static const uint8_t p_upd[16] = {
-    0xf3,0x0f,0x1e,0xfa,0x55,0x53,0x48,0x89,0xfb,0x48,0x83,0xec,0x08,0x48,0x8b,0x7f
-  };
-#endif
+  static const uint8_t p_add[] = { SJ_LIN_SIG_PHYS_ADD_TO_WORLD };
+  static const uint8_t p_rem[] = { SJ_LIN_SIG_PHYS_REM_FROM_WORLD };
+  static const uint8_t p_upd[] = { SJ_LIN_SIG_PHYS_UPDATE_ACTIVE };
   static const uint8_t p_shape_remove[5] = {
     0xe8, SJ_REL32_BYTES(DST_OFF_PHYS_REM_FROM_WORLD, DST_OFF_SETSHAPE_REMOVE_CALL + 5UL)
   };
@@ -1133,9 +1105,9 @@ static int install_opt_phys_defer(void)
   if (!ensure_phys_world_update_hooked())
     return 0;
 
-  if (!opt_install_callorig(DST_OFF_PHYS_ADD_TO_WORLD, p_add, 7, (void *)sj_phys_add_to_world_hook, &o_add, "phys_add_world") ||
-      !opt_install_callorig(DST_OFF_PHYS_REM_FROM_WORLD, p_rem, 7, (void *)sj_phys_rem_from_world_hook, &o_rem, "phys_rem_world") ||
-      !opt_install_callorig(DST_OFF_PHYS_UPDATE_ACTIVE, p_upd, 5, (void *)sj_phys_update_active_hook, &o_upd, "phys_upd_active") ||
+  if (!opt_install_callorig(DST_OFF_PHYS_ADD_TO_WORLD, p_add, SJ_LIN_STOLEN_PHYS_ADD_TO_WORLD, (void *)sj_phys_add_to_world_hook, &o_add, "phys_add_world") ||
+      !opt_install_callorig(DST_OFF_PHYS_REM_FROM_WORLD, p_rem, SJ_LIN_STOLEN_PHYS_REM_FROM_WORLD, (void *)sj_phys_rem_from_world_hook, &o_rem, "phys_rem_world") ||
+      !opt_install_callorig(DST_OFF_PHYS_UPDATE_ACTIVE, p_upd, SJ_LIN_STOLEN_PHYS_UPDATE_ACTIVE, (void *)sj_phys_update_active_hook, &o_upd, "phys_upd_active") ||
       !opt_patch_vtable_slot(DST_OFF_PHYS_VTBL + SJ_ITANIUM_VTBL_OFF_DTOR_D1, DST_OFF_PHYS_DTOR, (void *)sj_phys_dtor_hook, &o_d0, "phys_dtor") ||
       !opt_patch_vtable_slot(DST_OFF_PHYS_VTBL + SJ_ITANIUM_VTBL_OFF_DTOR_D0, DST_OFF_PHYS_DEL_DTOR, (void *)sj_phys_del_dtor_hook, &o_d1, "phys_del_dtor"))
     return 0;

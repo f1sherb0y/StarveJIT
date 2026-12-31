@@ -777,27 +777,21 @@ static int install_opt_anim_colour_fast(void)
 {
   /* 0xd8ae0 & 0xd8840: endbr64; push r12 (2B); push rbp (1B); push rbx (1B);
      mov rbx, rdi (3B) -> 7B stolen after endbr64 */
-  static const uint8_t p_col[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x55,0x53, 0x48,0x89,0xfb, 0x48,0x81,0xec,0xb0,0x00
-  };
-  static const uint8_t p_add_fn[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x8b,0x06, 0x39,0x87,0xac,0x00,0x00,0x00, 0x75,0x02,0xc3,0x90
-  };
-  static const uint8_t p_mult_fn[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x8b,0x06, 0x39,0x87,0xb0,0x00,0x00,0x00, 0x75,0x02,0xc3,0x90
-  };
+  static const uint8_t p_col[] = { SJ_LIN_SIG_ANIM_SETADDCOL_M };
+  static const uint8_t p_add_fn[] = { SJ_LIN_SIG_ANIM_SETADDCOL_FN };
+  static const uint8_t p_mult_fn[] = { SJ_LIN_SIG_ANIM_SETMULTCOL_FN };
   void *o_add = NULL, *o_mult = NULL;
   int ok = 0;
 
   if (opt_verify_bytes(DST_OFF_ANIM_SETADDCOL_FN, p_add_fn, sizeof(p_add_fn), "canim_setaddcol") &&
-      opt_install_callorig(DST_OFF_ANIM_SETADDCOL_M, p_col, 7,
+      opt_install_callorig(DST_OFF_ANIM_SETADDCOL_M, p_col, SJ_LIN_STOLEN_ANIM_SETADDCOL_M,
                            (void *)sj_anim_set_add_colour_hook, &o_add,
                            "anim_setaddcol")) {
     g_orig_anim_set_add_colour = (anim_lua_method_fn)o_add;
     ok = 1;
   }
   if (opt_verify_bytes(DST_OFF_ANIM_SETMULTCOL_FN, p_mult_fn, sizeof(p_mult_fn), "canim_setmultcol") &&
-      opt_install_callorig(DST_OFF_ANIM_SETMULTCOL_M, p_col, 7,
+      opt_install_callorig(DST_OFF_ANIM_SETMULTCOL_M, p_col, SJ_LIN_STOLEN_ANIM_SETMULTCOL_M,
                            (void *)sj_anim_set_mult_colour_hook, &o_mult,
                            "anim_setmultcol")) {
     g_orig_anim_set_mult_colour = (anim_lua_method_fn)o_mult;

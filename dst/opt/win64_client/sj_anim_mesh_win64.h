@@ -1501,24 +1501,28 @@ static int sj_mesh_install(void)
   /* Asset removal (first instruction, 5 bytes) and renderer teardown
   ** (push rbx + sub rsp, 6 bytes). Neither relocated span is PC-relative. */
   site = &sj_mesh_checks[SJ_CHECK_MESH_UNLOAD];
-  if (!sj_opt_install_detour(site->rva, site->sig, sizeof(site->sig), 5,
+  if (!sj_opt_install_detour(site->rva, site->sig, sizeof(site->sig),
+                             SJ_WCLI_STOLEN_MESH_UNLOAD,
                              (uintptr_t)sj_mesh_unload_hook, &orig, site->name))
     return 0;
   g_mesh_unload = (void (*)(void *, void *))orig;
   site = &sj_mesh_checks[SJ_CHECK_MESH_SHUTDOWN];
-  if (!sj_opt_install_detour(site->rva, site->sig, sizeof(site->sig), 6,
+  if (!sj_opt_install_detour(site->rva, site->sig, sizeof(site->sig),
+                             SJ_WCLI_STOLEN_MESH_SHUTDOWN,
                              (uintptr_t)sj_mesh_shutdown_hook, &orig, site->name))
     return 0;
   g_mesh_shutdown = (void (*)(void *))orig;
   /* Upload saves rbx (5 bytes). Lookup reserves stack space and loads
   ** [rcx+0xb0] (4+7 bytes). Neither span requires relocation. */
   site = &sj_mesh_checks[SJ_CHECK_MESH_UPLOAD];
-  if (!sj_opt_install_detour(site->rva, site->sig, sizeof(site->sig), 5,
+  if (!sj_opt_install_detour(site->rva, site->sig, sizeof(site->sig),
+                             SJ_WCLI_STOLEN_MESH_UPLOAD,
                              (uintptr_t)sj_mesh_upload_hook, &orig, site->name))
     return 0;
   g_mesh_upload = (void (*)(void *, void *, int, const float *))orig;
   site = &sj_mesh_checks[SJ_CHECK_MESH_LOOKUP];
-  if (!sj_opt_install_detour(site->rva, site->sig, sizeof(site->sig), 11,
+  if (!sj_opt_install_detour(site->rva, site->sig, sizeof(site->sig),
+                             SJ_WCLI_STOLEN_MESH_LOOKUP,
                              (uintptr_t)sj_mesh_fast_hook, &orig, site->name))
     return 0;
   g_mesh_fast = (void *(*)(void *, void *, void *))orig;

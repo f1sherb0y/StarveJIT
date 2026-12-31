@@ -144,9 +144,8 @@ static int sj_source_is_stock_script(const char *src, const char *rel_path)
 ** byte-offset constants for Part-A slices (01..13_*.inc) not in the 19
 ** top-level meta.inc layout tables. Scoped with SJ_LA_* to prevent any macro
 ** or enum collision across unity-TU slices. */
-/* Trampoline low-VA guard & ClearNetVarOwners -> ClearNetVarDirtyQueue tail site */
+/* Trampoline low-VA guard */
 #define SJ_LA_TRAMP_MIN_VA_GUARD            0x100000
-#define SJ_LA_CLEAR_NV_OWNERS_TAIL_OFF      0x42
 
 /* Itanium C++ ABI & Klei cComponent / Replica3 / cNetVar vtable byte offsets */
 #define SJ_LA_VTBL_OFF_DTOR                 0x00
@@ -176,78 +175,78 @@ static int sj_source_is_stock_script(const char *src, const char *rel_path)
 #define SJ_LA_BT_PC_VTBL_OFF_REM_PROXY      0x20 /* removeOverlappingPairsContainingProxy */
 #define SJ_LA_BT_PC_VTBL_OFF_CLEAN_PROXY    0x50 /* btOverlappingPairCache::cleanProxyFromPairs */
 
-/* cSceneNode & cScene (verified in GetWorldMatrix 0x99bd0 & Scene::AddChild) */
-#define SJ_LA_SCENENODE_OFF_QT_NODE         0x90
-#define SJ_LA_SCENENODE_OFF_DIRTY           0xc0
-#define SJ_LA_SCENE_OFF_ROOT_QT_NODE        0xc8
+/* cSceneNode & cScene (auto-extracted in meta.inc) */
+#define SJ_LA_SCENENODE_OFF_QT_NODE         SJ_SCENENODE_LIN_OFF_QT_NODE
+#define SJ_LA_SCENENODE_OFF_DIRTY           SJ_SCENENODE_LIN_OFF_DIRTY
+#define SJ_LA_SCENE_OFF_ROOT_QT_NODE        SJ_SCENE_LIN_OFF_ROOT_QT_NODE
 
-/* cEntity Linux internal sub-fields (verified in 0x15095d, 0x1aa6d4, 0x1ab972, 0x1acac0) */
-#define SJ_LA_ENT_OFF_FOLLOWERS_BEGIN       0x0b0
-#define SJ_LA_ENT_OFF_FOLLOWERS_END         0x0b8
-#define SJ_LA_ENT_OFF_SPAWN_STEP            0x0fc
-#define SJ_LA_ENT_OFF_REG_TAG_MASK0         0x100
-#define SJ_LA_ENT_OFF_REG_TAG_MASK1         0x108
-#define SJ_LA_ENT_OFF_SENT_TAGS_VEC         0x170
-#define SJ_LA_ENT_OFF_POST_FLUSHED          0x1aa
-#define SJ_LA_ENT_OFF_CLICKABLE             0x1af
-#define SJ_LA_ENT_OFF_MINIMAP_COMP          0x1d0
-#define SJ_LA_ENT_OFF_SJ_PAD_IDX            0x1fc /* 4B tail padding in 0x200B cEntity */
+/* cEntity Linux internal sub-fields (auto-extracted in meta.inc) */
+#define SJ_LA_ENT_OFF_FOLLOWERS_BEGIN       SJ_ENT_LIN_OFF_FOLLOWERS_BEGIN
+#define SJ_LA_ENT_OFF_FOLLOWERS_END         SJ_ENT_LIN_OFF_FOLLOWERS_END
+#define SJ_LA_ENT_OFF_SPAWN_STEP            SJ_ENT_LIN_OFF_SPAWN_STEP
+#define SJ_LA_ENT_OFF_REG_TAG_MASK0         SJ_ENT_LIN_OFF_REG_TAG_IDS
+#define SJ_LA_ENT_OFF_REG_TAG_MASK1         (SJ_ENT_LIN_OFF_REG_TAG_IDS + 0x08u)
+#define SJ_LA_ENT_OFF_SENT_TAGS_VEC         SJ_ENT_LIN_OFF_PREV_SER_TAGS
+#define SJ_LA_ENT_OFF_POST_FLUSHED          SJ_ENT_LIN_OFF_POST_FLUSHED
+#define SJ_LA_ENT_OFF_CLICKABLE             SJ_ENT_LIN_OFF_CLICKABLE
+#define SJ_LA_ENT_OFF_MINIMAP_COMP          SJ_ENT_LIN_OFF_SPATIAL_NODE
+#define SJ_LA_ENT_OFF_SJ_PAD_IDX            (SJ_ENT_LIN_OFF_SLEEP_CHECK_STATE + 0x04u) /* 4B tail padding in cEntity */
 
-/* cEntityManager, cComponent & cComponentList (verified in 0x1b9790 & PostUpdateComponents) */
-#define SJ_LA_EM_OFF_REM_ENTS_BEGIN         0x0c0
-#define SJ_LA_EM_OFF_REM_ENTS_END           0x0c8
-#define SJ_LA_COMP_OFF_AWAKE                0x08
-#define SJ_LA_COMP_OFF_OWNER_ENT            0x18
-#define SJ_LA_COMPLIST_OFF_ALL_BEGIN        0x08
-#define SJ_LA_COMPLIST_OFF_ALL_END          0x10
-#define SJ_LA_COMPLIST_OFF_AWAKE_BEGIN      0x20
-#define SJ_LA_COMPLIST_OFF_AWAKE_END        0x28
-#define SJ_LA_COMPLIST_OFF_AWAKE_ONLY       0x40
+/* cEntityManager, cComponent & cComponentList (auto-extracted in meta.inc) */
+#define SJ_LA_EM_OFF_REM_ENTS_BEGIN         SJ_EM_LIN_OFF_REM_ENTS_BEGIN
+#define SJ_LA_EM_OFF_REM_ENTS_END           SJ_EM_LIN_OFF_REM_ENTS_END
+#define SJ_LA_COMP_OFF_AWAKE                SJ_COMP_LIN_OFF_AWAKE
+#define SJ_LA_COMP_OFF_OWNER_ENT            SJ_COMP_LIN_OFF_OWNER_ENT
+#define SJ_LA_COMPLIST_OFF_ALL_BEGIN        SJ_CPOOL_LIN_OFF_ALL_BEGIN
+#define SJ_LA_COMPLIST_OFF_ALL_END          SJ_CPOOL_LIN_OFF_ALL_END
+#define SJ_LA_COMPLIST_OFF_AWAKE_BEGIN      SJ_CPOOL_LIN_OFF_AWAKE_BEGIN
+#define SJ_LA_COMPLIST_OFF_AWAKE_END        SJ_CPOOL_LIN_OFF_AWAKE_END
+#define SJ_LA_COMPLIST_OFF_AWAKE_ONLY       SJ_CPOOL_LIN_OFF_IS_SPLIT
 
-/* cTransformComponent internal fields (verified in 0x150bb0, 0x150e80, 0x151250, 0x1512e0) */
-#define SJ_LA_TR_OFF_PHYSICS_COMP           0x028
-#define SJ_LA_TR_OFF_WORLD_POS_X            0x050
-#define SJ_LA_TR_OFF_WORLD_POS_Y            0x054
-#define SJ_LA_TR_OFF_WORLD_POS_Z            0x058
-#define SJ_LA_TR_OFF_FACING_MODEL           0x194
-#define SJ_LA_TR_OFF_INTERP_Q0              0x1a0
-#define SJ_LA_TR_OFF_INTERP_Q1              0x1a8
+/* cTransformComponent internal fields (auto-extracted in meta.inc) */
+#define SJ_LA_TR_OFF_PHYSICS_COMP           SJ_TR_LIN_OFF_PHYSICS_COMP
+#define SJ_LA_TR_OFF_WORLD_POS_X            SJ_TR_LIN_OFF_WORLD_POS_X
+#define SJ_LA_TR_OFF_WORLD_POS_Y            SJ_TR_LIN_OFF_WORLD_POS_Y
+#define SJ_LA_TR_OFF_WORLD_POS_Z            SJ_TR_LIN_OFF_WORLD_POS_Z
+#define SJ_LA_TR_OFF_FACING_MODEL           SJ_TR_LIN_OFF_FACING_MODEL
+#define SJ_LA_TR_OFF_INTERP_Q0              SJ_TR_LIN_OFF_INTERP_Q0
+#define SJ_LA_TR_OFF_INTERP_Q1              SJ_TR_LIN_OFF_INTERP_Q1
 
 /* cPhysicsWaker, cSoundEmitterComponent, cDynamicShadow, cLightWatcher, cPathfinder & net comps */
-#define SJ_LA_PHYS_WAKER_OFF_ENABLED        0x68 /* cPhysicsWaker::mEnabled (0x1440e0) */
-#define SJ_LA_SOUND_OFF_KILLQ_BEGIN         0x38 /* cSoundEmitterComponent::mKillQueue (0xeee60) */
-#define SJ_LA_SOUND_OFF_KILLQ_END           0x40
-#define SJ_LA_SOUND_OFF_NAMED_TREE          0x58 /* cSoundEmitterComponent::mNamedSounds _Rb_tree_header */
+#define SJ_LA_PHYS_WAKER_OFF_ENABLED        SJ_PHYS_WAKER_LIN_OFF_ENABLED
+#define SJ_LA_SOUND_OFF_KILLQ_BEGIN         SJ_SOUND_LIN_OFF_KILLQ_BEGIN
+#define SJ_LA_SOUND_OFF_KILLQ_END           SJ_SOUND_LIN_OFF_KILLQ_END
+#define SJ_LA_SOUND_OFF_NAMED_TREE          SJ_SOUND_LIN_OFF_NAMED_TREE
 #define SJ_LA_SOUND_NODE_OFF_EVENT          0x30 /* std::pair<const HashedString, FMOD::Event*>.second */
-#define SJ_LA_DYNSHADOW_OFF_SIZE_W          0x20 /* cDynamicShadowComponent (0x147970..0x147fa0) */
-#define SJ_LA_DYNSHADOW_OFF_SIZE_H          0x24
-#define SJ_LA_DYNSHADOW_OFF_ENABLED         0x28
-#define SJ_LA_DYNSHADOW_OFF_PRIOR_REP_FLAGS 0x29
-#define SJ_LA_DYNSHADOW_OFF_DIRTY_REP_FLAGS 0x2a
-#define SJ_LA_LW_OFF_IN_LIGHT               0x20 /* cLightWatcherComponent */
-#define SJ_LA_LW_OFF_LIGHT_VAL              0x28
-#define SJ_LA_PF_OFF_WORLD_GRID             0x20 /* cPathfinder world grid ptr (0x1398e0) */
-#define SJ_LA_NET7148_OFF_PRIOR_REP_FLAGS   0x4c /* 0x0cb4f0 */
-#define SJ_LA_NET7148_OFF_DIRTY_REP_FLAGS   0x4d
-#define SJ_LA_NET7BF8_OFF_REP_FLAGS         0x20 /* 0x1015e0 */
-#define SJ_LA_NET6C28_OFF_DIRTY_REP_FLAGS   0x158 /* MapExplorer */
-#define SJ_LA_SHARDCLI_OFF_DIRTY            0x40 /* ShardClient (0x0f2f9e) */
-#define SJ_LA_SHARDCLI_OFF_READY            0x41
+#define SJ_LA_DYNSHADOW_OFF_SIZE_W          SJ_DYNSHADOW_LIN_OFF_SIZE_W
+#define SJ_LA_DYNSHADOW_OFF_SIZE_H          SJ_DYNSHADOW_LIN_OFF_SIZE_H
+#define SJ_LA_DYNSHADOW_OFF_ENABLED         SJ_DYNSHADOW_LIN_OFF_ENABLED
+#define SJ_LA_DYNSHADOW_OFF_PRIOR_REP_FLAGS SJ_DYNSHADOW_LIN_OFF_PRIOR_REP_FLAGS
+#define SJ_LA_DYNSHADOW_OFF_DIRTY_REP_FLAGS SJ_DYNSHADOW_LIN_OFF_DIRTY_REP_FLAGS
+#define SJ_LA_LW_OFF_IN_LIGHT               SJ_LIGHTWATCH_LIN_OFF_IN_LIGHT
+#define SJ_LA_LW_OFF_LIGHT_VAL              SJ_LIGHTWATCH_LIN_OFF_LIGHT_VAL
+#define SJ_LA_PF_OFF_WORLD_GRID             SJ_PF_LIN_OFF_WORLD_GRID
+#define SJ_LA_NET7148_OFF_PRIOR_REP_FLAGS   SJ_LIGHTWATCH_LIN_OFF_PRIOR_REP_FLAGS
+#define SJ_LA_NET7148_OFF_DIRTY_REP_FLAGS   SJ_LIGHTWATCH_LIN_OFF_DIRTY_REP_FLAGS
+#define SJ_LA_NET7BF8_OFF_REP_FLAGS         0x20 /* IReplica subobj rep flags */
+#define SJ_LA_NET6C28_OFF_DIRTY_REP_FLAGS   SJ_MAPEXPL_LIN_OFF_DIRTY_REP_FLAGS
+#define SJ_LA_SHARDCLI_OFF_DIRTY            SJ_SHARDCLI_LIN_OFF_DIRTY
+#define SJ_LA_SHARDCLI_OFF_READY            SJ_SHARDCLI_LIN_OFF_READY
 
 /* cAnimManager sorted table layouts (FindBuild 24B, FindAnim 40B bank / 80B anim) */
 #define SJ_LA_ANIM_BUILD_ENTRY_SIZE         24
-#define SJ_LA_ANIM_BUILD_OFF_PTR            0x10
+#define SJ_LA_ANIM_BUILD_OFF_PTR            SJ_ANIMMGR_LIN_OFF_BUILD_PTR
 #define SJ_LA_ANIM_BANK_ENTRY_SIZE          40
-#define SJ_LA_ANIM_BANK_OFF_ANIMS_BEGIN     0x10
-#define SJ_LA_ANIM_BANK_OFF_ANIMS_END       0x18
+#define SJ_LA_ANIM_BANK_OFF_ANIMS_BEGIN     SJ_ANIMMGR_LIN_OFF_BANK_ANIMS_BEGIN
+#define SJ_LA_ANIM_BANK_OFF_ANIMS_END       SJ_ANIMMGR_LIN_OFF_BANK_ANIMS_END
 #define SJ_LA_ANIM_DEF_ENTRY_SIZE           80
 
-/* cSimulation & cGame internal fields (verified in 0x19c6a0, 0x1a2680, 0x1af115) */
-#define SJ_LA_SIM_OFF_PUSH_EVENT_REF        0x200
-#define SJ_LA_SIM_OFF_AMBIENT_R             0x244
-#define SJ_LA_SIM_OFF_AMBIENT_G             0x245
-#define SJ_LA_SIM_OFF_AMBIENT_B             0x246
-#define SJ_LA_GAME_OFF_SHUTDOWN_STATE       0x38
+/* cSimulation & cGame internal fields (auto-extracted in meta.inc) */
+#define SJ_LA_SIM_OFF_PUSH_EVENT_REF        SJ_SIM_LIN_OFF_PUSH_EVENT_REF
+#define SJ_LA_SIM_OFF_AMBIENT_R             SJ_SIM_LIN_OFF_AMBIENT_RGBA
+#define SJ_LA_SIM_OFF_AMBIENT_G             (SJ_SIM_LIN_OFF_AMBIENT_RGBA + 1u)
+#define SJ_LA_SIM_OFF_AMBIENT_B             (SJ_SIM_LIN_OFF_AMBIENT_RGBA + 2u)
+#define SJ_LA_GAME_OFF_SHUTDOWN_STATE       SJ_GAME_LIN_OFF_SIM_STATE
 
 /* cNetVar, cNetworkComponent, Replica3, RM3, NetworkManager, BitStream & TileChunk */
 #define SJ_LA_NV_FLAG_EVENT_PENDING         0x01
@@ -258,8 +257,8 @@ static int sj_source_is_stock_script(const char *src, const char *rel_path)
 #define SJ_LA_NV_OFF_SJ_LAYOUT_GEN          0x0c /* 4B layout gen stamp in cNetVar pad */
 #define SJ_LA_RAKSTR_SHARED_OFF_CSTR        0x20 /* RakString::SharedString::c_str */
 #define SJ_LA_NETCOMP_OFF_NETWORK_ID        0x028 /* NetworkIDObject::networkID in cNetworkComponent */
-#define SJ_LA_NETCOMP_OFF_CLI_HIDDEN_MASK   0x1c0 /* cNetworkComponent::mClientHiddenMask (0xe51f0) */
-#define SJ_LA_NETCOMP_OFF_CLASSIFY_ADDR     0x1d8 /* cNetworkComponent target SystemAddress (0xe5010) */
+#define SJ_LA_NETCOMP_OFF_CLI_HIDDEN_MASK   SJ_NETCOMP_LIN_OFF_CLI_HIDDEN_MASK
+#define SJ_LA_NETCOMP_OFF_CLASSIFY_ADDR     SJ_NETCOMP_LIN_OFF_CLASSIFY_ADDR
 #define SJ_LA_REPLICA3_OFF_PRESER_DIRTY     0x178 /* Replica3 pre-serialize dirty byte */
 #define SJ_LA_REPLICA3_OFF_REF_IDX          0x188 /* Replica3 reference index (0x3104f0) */
 #define SJ_LA_REPLICA3_OFF_SJ_PAD_GEN       0x18c /* 4B padding generation stamp (Opt 75A-2) */
@@ -289,29 +288,29 @@ static int sj_source_is_stock_script(const char *src, const char *rel_path)
 #define SJ_LA_RM3_OFF_SEND_PARAM0           0x08
 #define SJ_LA_RM3_OFF_SEND_PARAM1           0x18
 #define SJ_LA_RM3_OFF_SEND_PARAM2           0x20
-#define SJ_LA_NM_OFF_REPLICA_MGR            0x250 /* NetworkManager (0x1fef00, 0x202ea0, 0x26f4c0) */
-#define SJ_LA_NM_OFF_IS_CLIENT              0x2d0
-#define SJ_LA_NM_OFF_IS_SERVER              0x2d1
-#define SJ_LA_NM_OFF_SESSION                0x2f0
-#define SJ_LA_NETSESS_OFF_MAX_PLAYERS       0x242 /* NetSession / ServerData (0x23aee7..0x23b097) */
-#define SJ_LA_NETSESS_OFF_IS_DEDICATED      0x2bc
-#define SJ_LA_NETSESS_OFF_IS_CLIENT_HOSTED  0x2bd
-#define SJ_LA_NETSESS_OFF_PVP_ENABLED       0x2be
+#define SJ_LA_NM_OFF_REPLICA_MGR            SJ_NETMGR_LIN_OFF_REPLICA_MGR
+#define SJ_LA_NM_OFF_IS_CLIENT              SJ_NETMGR_LIN_OFF_IS_CLIENT
+#define SJ_LA_NM_OFF_IS_SERVER              SJ_NETMGR_LIN_OFF_IS_SERVER
+#define SJ_LA_NM_OFF_SESSION                SJ_NETMGR_LIN_OFF_SESSION
+#define SJ_LA_NETSESS_OFF_MAX_PLAYERS       SJ_NETSESS_LIN_OFF_MAX_PLAYERS
+#define SJ_LA_NETSESS_OFF_IS_DEDICATED      SJ_NETSESS_LIN_OFF_IS_DEDICATED
+#define SJ_LA_NETSESS_OFF_IS_CLIENT_HOSTED  SJ_NETSESS_LIN_OFF_IS_CLIENT_HOSTED
+#define SJ_LA_NETSESS_OFF_PVP_ENABLED       SJ_NETSESS_LIN_OFF_PVP_ENABLED
 #define SJ_LA_NETSESS_OFF_CLIENTS_RB_ROOT   0x370 /* mClients RB-tree root (0x202e60) */
 #define SJ_LA_NETSESS_OFF_CLIENTS_RB_COUNT  0x388 /* mClients RB-tree node_count */
-#define SJ_LA_NETCLI_OFF_SLOT_MASK          0x1b0 /* NetClient::mClientSlotMask */
+#define SJ_LA_NETCLI_OFF_SLOT_MASK          SJ_NETCLI_LIN_OFF_SLOT_MASK
 #define SJ_LA_RAK_BS_OFF_BITS_USED          0x00 /* RakNet::BitStream */
 #define SJ_LA_RAK_BS_OFF_BITS_ALLOC         0x04
 #define SJ_LA_RAK_BS_OFF_DATA               0x10
-#define SJ_LA_TILECHUNK_OFF_LAST_BS         0x050 /* cNetworkTileChunk */
-#define SJ_LA_TILECHUNK_OFF_CX              0x19c
-#define SJ_LA_TILECHUNK_OFF_CY              0x1a0
-#define SJ_LA_TILECHUNK_OFF_GRID            0x1a8
-#define SJ_LA_TILECHUNK_OFF_CACHED_TILES    0x1b8
-#define SJ_LA_TILEGRID_OFF_CHUNK_W          0x08
-#define SJ_LA_TILEGRID_OFF_CHUNK_H          0x0c
-#define SJ_LA_TILEGRID_OFF_GRID_W           0x10
-#define SJ_LA_TILEGRID_OFF_TILES            0x18
+#define SJ_LA_TILECHUNK_OFF_LAST_BS         SJ_TILECHUNK_LIN_OFF_LAST_BS
+#define SJ_LA_TILECHUNK_OFF_CX              SJ_TILECHUNK_LIN_OFF_CX
+#define SJ_LA_TILECHUNK_OFF_CY              SJ_TILECHUNK_LIN_OFF_CY
+#define SJ_LA_TILECHUNK_OFF_GRID            SJ_TILECHUNK_LIN_OFF_GRID
+#define SJ_LA_TILECHUNK_OFF_CACHED_TILES    SJ_TILECHUNK_LIN_OFF_CACHED_TILES
+#define SJ_LA_TILEGRID_OFF_CHUNK_W          SJ_TILEGRID_LIN_OFF_CHUNK_W
+#define SJ_LA_TILEGRID_OFF_CHUNK_H          SJ_TILEGRID_LIN_OFF_CHUNK_H
+#define SJ_LA_TILEGRID_OFF_GRID_W           SJ_TILEGRID_LIN_OFF_GRID_W
+#define SJ_LA_TILEGRID_OFF_TILES            SJ_TILEGRID_LIN_OFF_TILES
 #define SJ_LA_RM3_SP_OFF_LAST_SENT_BS       0x120 /* RM3 SerializeParameters */
 #define SJ_LA_RM3_SP_OFF_PRO_PRIO           0x134
 #define SJ_LA_RM3_SP_OFF_PRO_REL            0x13c

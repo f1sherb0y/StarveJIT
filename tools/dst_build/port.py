@@ -18,7 +18,7 @@ from .extract import (
     extract_struct_layouts,
 )
 from .pe_elf import ELF64Image, PE64Image, open_binary_image
-from .prologues import extract_build_prologues
+from .prologues import extract_build_prologues, refresh_and_verify_ported_hooks
 from .schema import (
     BUILD_ROLES,
     BuildBundle,
@@ -34,8 +34,10 @@ from .solver import (
     ResolutionRecord,
     RoleSolver,
     derive_linux_structural_rvas,
+    derive_win64_build_and_proc_islands,
+    derive_win64_client_fps_rvas,
     derive_win64_phys_motion_vtbl,
-    normalize_code_span,
+    derive_win64_query_vis_call,
 )
 from .verify_all import NON_RVA_LINUX_MACROS, run_full_build_verification
 
@@ -74,9 +76,12 @@ def _verify_win64_c_signatures(
     srv_c_path = str(repo / "dst/opt/sj_dst_opt_win64_server.c")
     inj_c_path = str(repo / "dst/inject/sj_dst_inject_win64.c")
 
-    _, sigs, _ = vw.parse_srv_c_metadata(srv_c_path, hdr_path, bundle=bundle)
-    (srv_s, _), (cli_s, _) = vw.parse_rva_header(hdr_path, bundle=bundle)
-    _, isigs = vw.parse_inject_c_metadata(inj_c_path, bundle=bundle)
+    try:
+        _, sigs, _ = vw.parse_srv_c_metadata(srv_c_path, hdr_path, bundle=bundle)
+        (srv_s, _), (cli_s, _) = vw.parse_rva_header(hdr_path, bundle=bundle)
+        _, isigs = vw.parse_inject_c_metadata(inj_c_path, bundle=bundle)
+    except Exception as exc:
+        return 0, [f"verify_win64_c_signatures parse error: {exc}"]
 
     errs: List[str] = []
     checked = 0
@@ -298,14 +303,29 @@ def port_dst_build(
         excl_tid = hex_int(prf["excluded_type_id"])
 
     lin_overrides, ui_on_added = derive_linux_structural_rvas(
-        raw_lin, lin_rva_ints, lin_anchors_int, vslot_gt, vslot_oa, excl_tid
+        raw_lin,
+        lin_rva_ints,
+        lin_anchors_int,
+        vslot_gt,
+        vslot_oa,
+        excl_tid,
+        bin_lin=solvers["linux_server"].bin_new,
     )
     if lin_overrides:
         unresolved = [u for u in unresolved if not (u["role"] == "linux_server" and u["symbol"] in lin_overrides)]
+        existing_lin_keys = {pair[0] for pair in new_lin_pairs}
         for pair in new_lin_pairs:
             k = pair[0]
             if k in lin_overrides:
-                pair[1] = _fmt_same(lin_rva_fmts[k], lin_overrides[k][0])
+                pair[1] = _fmt_same(lin_rva_fmts.get(k, "0x000000UL"), lin_overrides[k][0])
+        ins_pos = next(
+            (i for i, pair in enumerate(new_lin_pairs) if pair[0] == "DST_OFF_NV_SMALLARRAY_BASE_VTBL"),
+            len(new_lin_pairs),
+        )
+        for k, (val, _) in lin_overrides.items():
+            if k not in existing_lin_keys:
+                new_lin_pairs.insert(ins_pos, [k, f"0x{val:06x}UL"])
+                ins_pos += 1
     if ui_on_added is not None and allow_cfg:
         allow_cfg[0]["allowed_vcall_targets"] = [f"0x{ui_on_added:06x}"]
         allow_cfg[0]["reason"] = re.sub(
@@ -345,6 +365,36 @@ def port_dst_build(
                 unresolved = [
                     u for u in unresolved if not (u["role"] == role and u["symbol"] == "engine.bullet.phys_motion_vtbl")
                 ]
+        if "bullet" in wp and "ddw_vtable" in wp["bullet"]:
+            derived_bpi = derive_win64_build_and_proc_islands(
+                rimg, solvers[role].bin_new, hex_int(wp["bullet"]["ddw_vtable"])
+            )
+            if derived_bpi is not None:
+                wp["bullet"]["build_and_proc_islands"] = _fmt_same(
+                    wp["bullet"].get("build_and_proc_islands", "0x000000"), derived_bpi
+                )
+                unresolved = [
+                    u
+                    for u in unresolved
+                    if not (u["role"] == role and u["symbol"] == "engine.bullet.build_and_proc_islands")
+                ]
+        if "spatial" in wp:
+            sp_w = wp["spatial"]
+            for q_key, v_key, call_key in (
+                ("query_cached", "vis_cached", "query_cached_vis_call"),
+                ("query_raw", "vis_raw", "query_raw_vis_call"),
+            ):
+                if q_key in sp_w and v_key in sp_w:
+                    derived_call = derive_win64_query_vis_call(
+                        solvers[role].bin_new, hex_int(sp_w[q_key]), hex_int(sp_w[v_key])
+                    )
+                    if derived_call is not None:
+                        sp_w[call_key] = _fmt_same(sp_w.get(call_key, "0x000000"), derived_call)
+                        unresolved = [
+                            u
+                            for u in unresolved
+                            if not (u["role"] == role and u["symbol"] == f"engine.spatial.{call_key}")
+                        ]
 
     luna_diffs_all: List[Dict] = []
     for role in BUILD_ROLES:
@@ -394,8 +444,33 @@ def port_dst_build(
                         u for u in unresolved if not (u["role"] == "windows_client" and u["symbol"] == f"client.{tgt_field}")
                     ]
 
+    unresolved_syms = {(u["role"], u["symbol"]) for u in unresolved}
     for vt_field, slot_idx, fn_field in wcli_ex.get("vtable_checks", []):
         if vt_field in wcli_ex["rvas"] and fn_field in wcli_ex["rvas"]:
+            vt_unres = ("windows_client", f"client.{vt_field}") in unresolved_syms
+            fn_unres = ("windows_client", f"client.{fn_field}") in unresolved_syms
+            if vt_unres and not fn_unres and ".rdata" in raw_wcli.sec_map:
+                # Reverse vtable derivation for <4-slot vtables (e.g. vtbl_render_anim -> render_anim_fn)
+                fn_rva = hex_int(wcli_ex["rvas"][fn_field])
+                if fn_rva and raw_wcli.sec_of_rva(fn_rva) == ".text":
+                    rd_va, rd_vsz, rd_raw, _ = raw_wcli.sec_map[".rdata"]
+                    rd_buf = raw_wcli.data[rd_raw : rd_raw + rd_vsz]
+                    needle_ptr = struct.pack("<Q", raw_wcli.img_base + fn_rva)
+                    cand_vts: List[int] = []
+                    for off in range(0, len(rd_buf) - 7, 8):
+                        if rd_buf[off : off + 8] == needle_ptr:
+                            cand_vt = rd_va + off - int(slot_idx) * 8
+                            if rd_va <= cand_vt < rd_va + rd_vsz:
+                                cand_vts.append(cand_vt)
+                    if len(cand_vts) == 1:
+                        wcli_ex["rvas"][vt_field] = _fmt_same(wcli_ex["rvas"][vt_field], cand_vts[0])
+                        unresolved = [
+                            u
+                            for u in unresolved
+                            if not (u["role"] == "windows_client" and u["symbol"] == f"client.{vt_field}")
+                        ]
+                        unresolved_syms.discard(("windows_client", f"client.{vt_field}"))
+                        continue
             vt_rva = hex_int(wcli_ex["rvas"][vt_field])
             fn_rva = raw_wcli.read_ptr_rva(vt_rva + int(slot_idx) * 8)
             if fn_rva and raw_wcli.sec_of_rva(fn_rva) == ".text":
@@ -403,38 +478,23 @@ def port_dst_build(
                 unresolved = [
                     u for u in unresolved if not (u["role"] == "windows_client" and u["symbol"] == f"client.{fn_field}")
                 ]
+                unresolved_syms.discard(("windows_client", f"client.{fn_field}"))
 
-    # Refresh client prologue/site signatures when normalized instructions match (fail-closed on opcode changes!)
-    s_cli = solvers["windows_client"]
-    old_cli_rvas = old_bundle.client_render_bindings()["rvas"]
-    new_cli_rvas_merged = {
-        **wcli_ex["rvas"],
-        "vtbl_comp_animstate": bind["win64_engine_profiles"]["windows_client"]["rm3"]["vtbl_comp_animstate"],
-        **{
-            nm: bind["win64_engine_profiles"]["windows_client"]["direct"][nm]
-            for nm in ("fn_anim_set_paused", "fn_anim_set_dtmult", "fn_anim_set_frame")
-        },
-    }
-    for field_nm, sig_key in list(wcli_ex.get("byte_checks", {}).items()):
-        if field_nm not in new_cli_rvas_merged:
-            continue
-        new_site = hex_int(new_cli_rvas_merged[field_nm])
-        if sig_key in wcli_ex.get("signatures", {}):
-            old_len = len(bytes.fromhex(wcli_ex["signatures"][sig_key].replace(" ", "")))
-            got_b = raw_wcli.read_rva(new_site, old_len)
-            if got_b:
-                wcli_ex["signatures"][sig_key] = got_b.hex()
-        elif field_nm in old_cli_rvas:
-            raw_hex = sig_key.replace(" ", "")
-            old_len = len(bytes.fromhex(raw_hex))
-            old_site = hex_int(old_cli_rvas[field_nm])
-            na, _ = normalize_code_span(s_cli.raw_old, s_cli.bin_old, old_site, old_len)
-            nb, _ = normalize_code_span(s_cli.raw_new, s_cli.bin_new, new_site, old_len)
-            got_b = raw_wcli.read_rva(new_site, old_len)
-            if got_b and na and na == nb:
-                wcli_ex["byte_checks"][field_nm] = got_b.hex()
+    # Structurally derive Win64 client FPS/audio target RVAs from .pdata bounds & call graph
+    cli_dir = bind["win64_engine_profiles"]["windows_client"]["direct"]
+    fps_derived = derive_win64_client_fps_rvas(
+        solvers["windows_client"].bin_new,
+        hex_int(wcli_ex["rvas"].get("sim_frame_step", "0")),
+        hex_int(cli_dir.get("fn_snd_play1", "0")),
+        hex_int(cli_dir.get("fn_snd_play2", "0")),
+    )
+    for fk, fval in fps_derived.items():
+        wcli_ex["rvas"][fk] = _fmt_same(wcli_ex["rvas"].get(fk, "0x000000"), fval)
+        unresolved = [
+            u for u in unresolved if not (u["role"] == "windows_client" and u["symbol"] == f"client.{fk}")
+        ]
 
-    # 3. Detect contracts, drop retired symbols, extract struct layouts, and extract prologues
+    # 3. Detect contracts, drop retired symbols, extract struct layouts, refresh/verify hooks, and extract prologues
     contracts = detect_contracts(old_bundle, solvers, bind)
     meta["contracts"] = contracts
     if contracts.get("addcomp_reuses_existing_proxy"):
@@ -451,6 +511,16 @@ def port_dst_build(
         bool(contracts.get("phys_setshape_checks_related_list")),
     )
     meta["layouts"] = layouts
+    wcli_hosting = layouts.get("cWin64Client", {}).get("win64_msvc", {}).get("netmgr_is_hosting")
+    if wcli_hosting:
+        bind["win64_engine_profiles"]["windows_client"]["np_is_hosting_off"] = _fmt_same(
+            bind["win64_engine_profiles"]["windows_client"]["np_is_hosting_off"],
+            hex_int(wcli_hosting),
+        )
+
+    hook_errors, hook_semantic_diffs = refresh_and_verify_ported_hooks(
+        old_bundle, solvers, bind, contracts, layouts
+    )
 
     prologues, prologue_errors = extract_build_prologues(
         contracts, bind, new_role_paths, raw_lin, raw_wsrv, raw_wcli
@@ -474,9 +544,9 @@ def port_dst_build(
     )
     w_sig_cnt, w_sig_errs = _verify_win64_c_signatures(new_bundle, raw_wsrv, raw_wcli, repo)
     ver_report["checks"]["win64_engine_c_signatures"] = w_sig_cnt
-    all_ver_errors = list(prologue_errors) + list(ver_errors) + list(w_sig_errs)
+    all_ver_errors = list(hook_errors) + list(prologue_errors) + list(ver_errors) + list(w_sig_errs)
 
-    semantic_changes = audit_semantic_changes(old_bundle, layouts, solvers, bind)
+    semantic_changes = list(hook_semantic_diffs) + audit_semantic_changes(old_bundle, layouts, solvers, bind)
     critical_semantic = [s for s in semantic_changes if s["severity"] == "CRITICAL"]
     bundle_diff = compare_build_bundles(old_bundle, new_bundle)
 

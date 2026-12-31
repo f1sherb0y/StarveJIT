@@ -58,6 +58,7 @@ def render_meta_inc(bundle: BuildBundle) -> str:
         f"#define SJ_DST_CONTRACT_ADDCOMP_REUSES_PROXY        {int(bool(contracts['addcomp_reuses_existing_proxy']))}\n",
         f"#define SJ_DST_LINUX_PHYS_SETSHAPE_DUP_LEN          {int(contracts['linux_phys_setshape_dup_len'])}u\n",
         f"#define SJ_DST_WIN64_PHYS_SETSHAPE_DUP_LEN          {int(contracts['win64_phys_setshape_dup_len'])}u\n",
+        f"#define SJ_DST_SIMLUA_PROF_LINE                     {int(contracts['simlua_profiler_line'])}\n",
     ]
 
     ordered_classes = list(LAYOUT_CLASS_PREFIXES.keys()) + [
@@ -82,24 +83,9 @@ def render_meta_inc(bundle: BuildBundle) -> str:
                 macro = f"{prefix}_{abi_tag}_OFF_{k.upper()}"
                 lines.append(f"#define {macro:<42} {_fmt_hex(hex_int(v), width, 'u')}\n")
 
-    prologues = bundle.bindings.get("prologues", {}) if bundle.bindings else {}
-    if prologues.get("linux"):
-        lines.append("\n/* Disassembler-Verified Linux Hook Prologues & Stolen Lengths */\n")
-        for k, spec in prologues["linux"].items():
-            b_str = ", ".join(f"0x{x:02x}" for x in bytes.fromhex(spec["sig"]))
-            lines.append(f"#define SJ_LIN_SIG_{k:<24} {b_str}\n")
-            if "stolen_len" in spec:
-                lines.append(f"#define SJ_LIN_STOLEN_{k:<21} {int(spec['stolen_len'])}\n")
-    if prologues.get("win64"):
-        lines.append("\n/* Disassembler-Verified Win64 Hook Prologues & Stolen Lengths */\n")
-        for k, spec in prologues["win64"].items():
-            b_str = ", ".join(f"0x{x:02x}" for x in bytes.fromhex(spec["sig"]))
-            lines.append(f"#define SJ_WIN_SIG_{k:<24} {b_str}\n")
-            if "stolen_len" in spec:
-                lines.append(f"#define SJ_WIN_STOLEN_{k:<21} {int(spec['stolen_len'])}\n")
-
     lines.extend(
         [
+            '\n#include "prologues.inc"\n',
             "\n/* Zero-overhead inline typed accessors */\n",
             "static inline int sj_phys_lin_related_empty(const uint8_t *comp)\n",
             "{\n",
@@ -531,9 +517,65 @@ def render_win64_client_inc(bundle: BuildBundle) -> str:
     return "".join(lines)
 
 
+def render_prologues_inc(bundle: BuildBundle) -> str:
+    bid = bundle.build_id
+    prologues = bundle.bindings.get("prologues", {}) if bundle.bindings else {}
+    lines: List[str] = [
+        GENERATED_BANNER,
+        f"/* Disassembler-Verified Hook Prologues, Masks & Stolen Lengths (DST Build {bid}) */\n",
+        "#ifndef SJ_DST_BUILD_PROLOGUES_INC\n",
+        "#define SJ_DST_BUILD_PROLOGUES_INC\n",
+    ]
+
+    def _csv_hex(h: str) -> str:
+        return ", ".join(f"0x{x:02x}" for x in bytes.fromhex(h))
+
+    if prologues.get("linux"):
+        lines.append("\n/* Linux x86-64 Dedicated Server Hook Prologues & Stolen Lengths */\n")
+        for k, spec in prologues["linux"].items():
+            lines.append(f"#define SJ_LIN_SIG_{k:<34} {_csv_hex(spec['sig'])}\n")
+            if "mask" in spec:
+                lines.append(f"#define SJ_LIN_MASK_{k:<33} {_csv_hex(spec['mask'])}\n")
+            if "stolen_len" in spec:
+                lines.append(f"#define SJ_LIN_STOLEN_{k:<31} {int(spec['stolen_len'])}\n")
+
+    if prologues.get("win64"):
+        lines.append("\n/* Win64 Dual-Profile (Server + Client) Hook Prologues, Masks & Stolen Lengths */\n")
+        for k, spec in prologues["win64"].items():
+            if "sig" in spec:
+                lines.append(f"#define SJ_WIN_SIG_{k:<34} {_csv_hex(spec['sig'])}\n")
+            if "srv_sig" in spec:
+                lines.append(f"#define SJ_WIN_SRV_SIG_{k:<30} {_csv_hex(spec['srv_sig'])}\n")
+            if "cli_sig" in spec:
+                lines.append(f"#define SJ_WIN_CLI_SIG_{k:<30} {_csv_hex(spec['cli_sig'])}\n")
+            if "mask" in spec:
+                lines.append(f"#define SJ_WIN_MASK_{k:<33} {_csv_hex(spec['mask'])}\n")
+            if "stolen_len" in spec:
+                lines.append(f"#define SJ_WIN_STOLEN_{k:<31} {int(spec['stolen_len'])}\n")
+            if "srv_stolen" in spec:
+                lines.append(f"#define SJ_WIN_SRV_STOLEN_{k:<27} {int(spec['srv_stolen'])}\n")
+            if "cli_stolen" in spec:
+                lines.append(f"#define SJ_WIN_CLI_STOLEN_{k:<27} {int(spec['cli_stolen'])}\n")
+            if "op_disp_off" in spec:
+                lines.append(f"#define SJ_WIN_OFF_{k}_DISP {int(spec['op_disp_off'])}u\n")
+            if "op_end_off" in spec:
+                lines.append(f"#define SJ_WIN_END_{k}_INSN {int(spec['op_end_off'])}u\n")
+
+    if prologues.get("win64_client"):
+        lines.append("\n/* Win64 Client-Exclusive Hook Prologues & Stolen Lengths */\n")
+        for k, spec in prologues["win64_client"].items():
+            lines.append(f"#define SJ_WCLI_SIG_{k:<33} {_csv_hex(spec['sig'])}\n")
+            if "stolen_len" in spec:
+                lines.append(f"#define SJ_WCLI_STOLEN_{k:<30} {int(spec['stolen_len'])}\n")
+
+    lines.append("\n#endif /* SJ_DST_BUILD_PROLOGUES_INC */\n")
+    return "".join(lines)
+
+
 def build_slices(bundle: BuildBundle) -> Dict[str, str]:
     return {
         "meta.inc": render_meta_inc(bundle),
+        "prologues.inc": render_prologues_inc(bundle),
         "linux_rvas.inc": render_linux_rvas_inc(bundle),
         "linux_hooks.inc": render_linux_hooks_inc(bundle),
         "win64_rvas.inc": render_win64_rvas_inc(bundle),

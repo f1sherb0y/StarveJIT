@@ -96,54 +96,36 @@ static void sj_srv_em_flush_hook_w7(void *em)
 
 static int sj_srv_install_opt26_fe_v5(void)
 {
-  static const uint8_t sig_add_srv[16] = {
-    0x48,0x89,0x5c,0x24,0x10, 0x48,0x89,0x6c,0x24,0x18,
-    0x57, 0x41,0x54, 0x41,0x55, 0x48
-  };
-  static const uint8_t sig_add_cli[16] = {
-    0x48,0x89,0x5c,0x24,0x08, 0x48,0x89,0x6c,0x24,0x10,
-    0x48,0x89,0x74,0x24,0x18, 0x57
-  };
+  static const uint8_t sig_add_srv[] = { SJ_WIN_SRV_SIG_SPATIAL_TAGSET_ADD_TAG };
+  static const uint8_t sig_add_cli[] = { SJ_WIN_CLI_SIG_SPATIAL_TAGSET_ADD_TAG };
   const uint8_t *sig_add = g_srv_rvas->is_client ? sig_add_cli : sig_add_srv;
-  static const uint8_t sig_rem[16] = {
-    0x4c,0x8b,0x41,0x30, 0x8b,0x41,0x40, 0x44,0x8b,0x12,
-    0x4d,0x8d,0x0c,0x80, 0x4c,0x8b
-  };
-  static const uint8_t sig_ucp[16] = {
-    0x40,0x53, 0x48,0x83,0xec,0x20, 0x48,0x8b,0xd9,
-    0x48,0x8b,0x89,0xf0,0x01,0x00,0x00
-  };
-  static const uint8_t sig_fl[16] = {
-    0x40,0x56, 0x48,0x83,0xec,0x50, 0x48,0x8b,0xf1,
-    0x4c,0x8d,0x05,0x00,0x00,0x00,0x00
-  };
-  static const uint8_t mask_fl[16] = {
-    0xff,0xff, 0xff,0xff,0xff,0xff, 0xff,0xff,0xff,
-    0xff,0xff,0xff,0x00,0x00,0x00,0x00
-  };
+  static const uint8_t sig_rem[] = { SJ_WIN_SIG_SPATIAL_TAGSET_REM_TAG };
+  static const uint8_t sig_ucp[] = { SJ_WIN_SIG_SPATIAL_ENT_UPD_CACHED_POS };
+  static const uint8_t sig_fl[] = { SJ_WIN_SIG_CORE_EM_FLUSH_PENDING };
+  static const uint8_t mask_fl[] = { SJ_WIN_MASK_CORE_EM_FLUSH_PENDING };
   uintptr_t o_add = 0, o_rem = 0, o_ucp = 0, o_fl = 0;
   int n = 0;
 
-  if (sj_srv_install_detour(g_srv_rvas->spatial.tagset_add_tag, sig_add, 16, 10,
+  if (sj_srv_install_detour(g_srv_rvas->spatial.tagset_add_tag, sig_add, 16, SJ_WIN_STOLEN_SPATIAL_TAGSET_ADD_TAG,
                             (uintptr_t)sj_srv_ts_add_hook_w7, &o_add,
                             "cTagSet::AddTag_inval")) {
     g_srv_orig_ts_add_w7 = (srv_tagset_mut_fn)o_add;
     n++;
   }
-  if (sj_srv_install_detour(g_srv_rvas->spatial.tagset_rem_tag, sig_rem, sizeof(sig_rem), 10,
+  if (sj_srv_install_detour(g_srv_rvas->spatial.tagset_rem_tag, sig_rem, sizeof(sig_rem), SJ_WIN_STOLEN_SPATIAL_TAGSET_REM_TAG,
                             (uintptr_t)sj_srv_ts_rem_hook_w7, &o_rem,
                             "cTagSet::RemoveTag_inval")) {
     g_srv_orig_ts_rem_w7 = (srv_tagset_mut_fn)o_rem;
     n++;
   }
-  if (sj_srv_install_detour(g_srv_rvas->spatial.ent_upd_cached_pos, sig_ucp, sizeof(sig_ucp), 9,
+  if (sj_srv_install_detour(g_srv_rvas->spatial.ent_upd_cached_pos, sig_ucp, sizeof(sig_ucp), SJ_WIN_STOLEN_SPATIAL_ENT_UPD_CACHED_POS,
                             (uintptr_t)sj_srv_ent_ucp_hook_w7, &o_ucp,
                             "cEnt::UpdateCachedPos_inval")) {
     g_srv_orig_ent_ucp_w7 = (srv_ent_ucp_fn)o_ucp;
     n++;
   }
   if (sj_srv_install_detour_masked(g_srv_rvas->core.em_flush_pending, sig_fl, mask_fl,
-                                   sizeof(sig_fl), 9,
+                                   sizeof(sig_fl), SJ_WIN_STOLEN_CORE_EM_FLUSH_PENDING,
                                    (uintptr_t)sj_srv_em_flush_hook_w7, &o_fl,
                                    "cEM::FlushPending_inval")) {
     g_srv_orig_em_flush_w7 = (srv_em_flush_fn)o_fl;
@@ -957,10 +939,7 @@ static void sj_srv_bt_build_and_process_islands_hook(void *islandMgr, void *disp
 
 static int sj_srv_install_opt42d_island_solver(void)
 {
-  static const uint8_t sig_bpi[15] = {
-    0x4c, 0x89, 0x4c, 0x24, 0x20, 0x4c, 0x89, 0x44,
-    0x24, 0x18, 0x53, 0x55, 0x56, 0x57, 0x41
-  };
+  static const uint8_t sig_bpi[] = { SJ_WIN_SIG_BULLET_BUILD_AND_PROC_ISLANDS };
   uintptr_t *ddw_vt;
   const uint8_t *sc_code;
   uintptr_t bpi_va = 0, bi_va = 0, orig = 0;
@@ -982,7 +961,8 @@ static int sj_srv_install_opt42d_island_solver(void)
       break;
     }
   }
-  if (!sj_srv_ptr_in_exe(bpi_va, 0x60u))
+  if (!sj_srv_ptr_in_exe(bpi_va, 0x60u) ||
+      bpi_va != g_srv_base + g_srv_rvas->bullet.build_and_proc_islands)
     return 0;
   {
     const uint8_t *bpi_code = (const uint8_t *)bpi_va;
@@ -996,7 +976,9 @@ static int sj_srv_install_opt42d_island_solver(void)
   }
   if (!sj_srv_ptr_in_exe(bi_va, 32u))
     return 0;
-  if (!sj_srv_install_detour(bpi_va - g_srv_base, sig_bpi, sizeof(sig_bpi), 5,
+  if (!sj_srv_install_detour(g_srv_rvas->bullet.build_and_proc_islands,
+                             sig_bpi, sizeof(sig_bpi),
+                             SJ_WIN_STOLEN_BULLET_BUILD_AND_PROC_ISLANDS,
                              (uintptr_t)sj_srv_bt_build_and_process_islands_hook,
                              &orig, "btIslandMgr::buildAndProcessIslands"))
     return 0;

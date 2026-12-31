@@ -270,21 +270,10 @@ static void sj_srv_post_update_components(void *mgr, const SjMsvcPtrVec *filter)
 
 static int sj_srv_install_opt5_postupdate(void)
 {
-  static const uint8_t sig_pu[16] = {
-    0x48, 0x89, 0x6c, 0x24, 0x18, 0x48, 0x89, 0x74,
-    0x24, 0x20, 0x41, 0x54, 0x48, 0x83, 0xec, 0x20
-  };
-  static const uint8_t sig_noop[8] = {
-    0xc2, 0x00, 0x00, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc
-  };
-  static const uint8_t sig_se_pu[16] = {
-    0x41, 0x56, 0x48, 0x81, 0xec, 0xb0, 0x00, 0x00,
-    0x00, 0x4c, 0x8b, 0xf1, 0x48, 0x83, 0xc1, 0x40
-  };
-  static const uint8_t sig_fol_pu[16] = {
-    0x40, 0x53, 0x48, 0x81, 0xec, 0xb0, 0x00, 0x00,
-    0x00, 0x48, 0x83, 0x79, 0x60, 0x00, 0x48, 0x8b
-  };
+  static const uint8_t sig_pu[] = { SJ_WIN_SIG_CORE_ENTMGR_POSTUPDATE };
+  static const uint8_t sig_noop[] = { SJ_WIN_SIG_CORE_COMP_POSTUPDATE_NOOP };
+  static const uint8_t sig_se_pu[] = { SJ_WIN_SIG_CORE_FN_SOUNDEMITTER_PU };
+  static const uint8_t sig_fol_pu[] = { SJ_WIN_SIG_CORE_FN_FOLLOWER_PU };
   uintptr_t orig = 0;
 
   if (!sj_srv_verify_bytes(g_srv_rvas->core.comp_postupdate_noop, sig_noop, sizeof(sig_noop),
@@ -297,7 +286,7 @@ static int sj_srv_install_opt5_postupdate(void)
       sj_srv_verify_bytes(g_srv_rvas->core.fn_follower_pu, sig_fol_pu, sizeof(sig_fol_pu), "Follower::PostUpdate_sig")) {
     g_srv_pu_ent_driven_ok = 1;
   }
-  return sj_srv_install_detour(g_srv_rvas->core.entmgr_postupdate, sig_pu, sizeof(sig_pu), 10,
+  return sj_srv_install_detour(g_srv_rvas->core.entmgr_postupdate, sig_pu, sizeof(sig_pu), SJ_WIN_STOLEN_CORE_ENTMGR_POSTUPDATE,
                                (uintptr_t)sj_srv_post_update_components, &orig,
                                "cEntityManager::PostUpdateComponents");
 }
@@ -330,12 +319,9 @@ static void *sj_srv_get_entity_by_guid(const void *mgr, uint32_t guid)
 
 static int sj_srv_install_opt6_get_entity(void)
 {
-  static const uint8_t sig_getent[16] = {
-    0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83,
-    0xec, 0x20, 0x8b, 0xfa, 0x48, 0x8b, 0xf1, 0x4c
-  };
+  static const uint8_t sig_getent[] = { SJ_WIN_SIG_CORE_ENTMGR_GET_BY_GUID };
   uintptr_t orig = 0;
-  int ok = sj_srv_install_detour(g_srv_rvas->core.entmgr_get_by_guid, sig_getent, sizeof(sig_getent), 10,
+  int ok = sj_srv_install_detour(g_srv_rvas->core.entmgr_get_by_guid, sig_getent, sizeof(sig_getent), SJ_WIN_STOLEN_CORE_ENTMGR_GET_BY_GUID,
                                  (uintptr_t)sj_srv_get_entity_by_guid, &orig,
                                  "cEntityManager::GetEntityByGUID");
   if (ok)
@@ -1538,47 +1524,40 @@ static void *sj_srv_dir_sim_find_entities_reg(void *sim_proxy, lua_State *L,
 /* Each supported build has several QueryCircle template instantiations with
  * the same prologue. Only the FindEntities visitors use our tag/position ctx;
  * the client screen-picking instantiation calls a different visitor. */
-static int sj_srv_query_visitor_matches(uintptr_t query, uintptr_t visitor)
+static int sj_srv_query_visitor_matches(uintptr_t call, uintptr_t visitor)
 {
-  const uintptr_t call = query + SJ_WIN_SH_QUERY_VISITOR_CALL_DISP;
   const uint8_t *p = (const uint8_t *)(g_srv_base + call);
   int32_t offset;
   memcpy(&offset, p + 1, sizeof(offset));
   if (p[0] == 0xe8 && call + 5 + offset == visitor) return 1;
-  if (g_srv_log) g_srv_log("SrvOpt skip spatial query 0x%llx: unexpected visitor",
-                           (unsigned long long)query);
+  if (g_srv_log) g_srv_log("SrvOpt skip spatial query call 0x%llx: unexpected visitor",
+                           (unsigned long long)call);
   return 0;
 }
 
 static int sj_srv_install_opt7_8_spatial(int *out_sh, int *out_fe)
 {
-  static const uint8_t sig_sh[16] = {
-    0x48, 0x8b, 0xc4, 0x48, 0x89, 0x50, 0x10, 0x53,
-    0x55, 0x56, 0x57, 0x41, 0x55, 0x41, 0x56, 0x41
-  };
-  static const uint8_t sig_cc[8]    = {0x48, 0x83, 0xec, 0x38, 0xf3, 0x0f, 0x10, 0x22};
-  static const uint8_t sig_vis[8]   = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74};
-  static const uint8_t sig_fe[16]   = {
-    0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x08, 0x48,
-    0x89, 0x68, 0x10, 0x48, 0x89, 0x70, 0x18, 0x48
-  };
-  static const uint8_t sig_tctor[8] = {0x33, 0xc0, 0x48, 0x89, 0x49, 0x30, 0x89, 0x41};
-  static const uint8_t sig_tdtor[5] = {0x48, 0x8b, 0x49, 0x38, 0xe9};
-  static const uint8_t sig_thas[8]  = {0x8b, 0x41, 0x40, 0x85, 0xc0, 0x74, 0x5a, 0x4c};
-  static const uint8_t sig_tadd_srv[8] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c};
-  static const uint8_t sig_tadd_cli[8] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c};
+  static const uint8_t sig_sh[] = { SJ_WIN_SIG_SPATIAL_QUERY_RAW };
+  static const uint8_t sig_cc[] = { SJ_WIN_SIG_SPATIAL_CELL_CIRCLE };
+  static const uint8_t sig_vis[] = { SJ_WIN_SIG_SPATIAL_VIS_RAW };
+  static const uint8_t sig_fe[] = { SJ_WIN_SIG_SPATIAL_SIM_FIND_ENTITIES };
+  static const uint8_t sig_tctor[] = { SJ_WIN_SIG_SPATIAL_TAGSET_CTOR };
+  static const uint8_t sig_tdtor[] = { SJ_WIN_SIG_SPATIAL_TAGSET_DTOR };
+  static const uint8_t sig_thas[] = { SJ_WIN_SIG_SPATIAL_TAGSET_HAS_TAG };
+  static const uint8_t sig_tadd_srv[] = { SJ_WIN_SRV_SIG_SPATIAL_TAGSET_ADD_TAG };
+  static const uint8_t sig_tadd_cli[] = { SJ_WIN_CLI_SIG_SPATIAL_TAGSET_ADD_TAG };
   const uint8_t *sig_tadd = g_srv_rvas->is_client ? sig_tadd_cli : sig_tadd_srv;
-  static const uint8_t sig_parse[8] = {0x48, 0x89, 0x5c, 0x24, 0x18, 0x56, 0x48, 0x83};
-  static const uint8_t sig_emfe[8]  = {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x08, 0x48};
-  static const uint8_t sig_resv[8]  = {0x41, 0x54, 0x48, 0x83, 0xec, 0x40, 0x48, 0xc7};
-  static const uint8_t sig_vinsn[8] = {0x48, 0x89, 0x54, 0x24, 0x10, 0x56, 0x57, 0x41};
-  static const uint8_t sig_free[6]  = {0x48, 0x8b, 0xd1, 0x33, 0xc9, 0xe9};
+  static const uint8_t sig_parse[] = { SJ_WIN_SIG_SPATIAL_PARSE_TAG_TABLE };
+  static const uint8_t sig_emfe[] = { SJ_WIN_SIG_SPATIAL_EM_FIND_ENTITIES };
+  static const uint8_t sig_resv[] = { SJ_WIN_SIG_SPATIAL_VEC_RESERVE };
+  static const uint8_t sig_vinsn[] = { SJ_WIN_SIG_SPATIAL_VEC_INSERT_N };
+  static const uint8_t sig_free[] = { SJ_WIN_SIG_SPATIAL_KLEI_FREE };
   int sh_ok = 0, fe_ok = 0;
   int tdtor_ok = 0;
 
   /* Opt 7: SpatialHash::QueryCircle (both cached & raw visitors) */
-  if (sj_srv_query_visitor_matches(g_srv_rvas->spatial.query_cached, g_srv_rvas->spatial.vis_cached) &&
-      sj_srv_query_visitor_matches(g_srv_rvas->spatial.query_raw, g_srv_rvas->spatial.vis_raw) &&
+  if (sj_srv_query_visitor_matches(g_srv_rvas->spatial.query_cached_vis_call, g_srv_rvas->spatial.vis_cached) &&
+      sj_srv_query_visitor_matches(g_srv_rvas->spatial.query_raw_vis_call, g_srv_rvas->spatial.vis_raw) &&
       sj_srv_verify_bytes(g_srv_rvas->spatial.cell_circle, sig_cc, sizeof(sig_cc), "Spatial::CellCircle") &&
       sj_srv_verify_bytes(g_srv_rvas->spatial.vis_cached, sig_vis, sizeof(sig_vis), "Spatial::VisCached") &&
       sj_srv_verify_bytes(g_srv_rvas->spatial.vis_raw, sig_vis, sizeof(sig_vis), "Spatial::VisRaw")) {
@@ -1588,10 +1567,10 @@ static int sj_srv_install_opt7_8_spatial(int *out_sh, int *out_fe)
     g_srv_spatial_vis_raw    = (srv_spatial_vis_fn)(g_srv_base + g_srv_rvas->spatial.vis_raw);
     if (sj_srv_verify_bytes(g_srv_rvas->spatial.vec_insert_n, sig_vinsn, sizeof(sig_vinsn), "Spatial::VecInsertN"))
       g_srv_vec_insert_n = (srv_vec_insert_n_fn)(g_srv_base + g_srv_rvas->spatial.vec_insert_n);
-    int q1 = sj_srv_install_detour(g_srv_rvas->spatial.query_cached, sig_sh, sizeof(sig_sh), 11,
+    int q1 = sj_srv_install_detour(g_srv_rvas->spatial.query_cached, sig_sh, sizeof(sig_sh), SJ_WIN_STOLEN_SPATIAL_QUERY_CACHED,
                                    (uintptr_t)sj_srv_spatial_query_cached, &o1,
                                    "SpatialHash::QueryCached");
-    int q2 = sj_srv_install_detour(g_srv_rvas->spatial.query_raw, sig_sh, sizeof(sig_sh), 11,
+    int q2 = sj_srv_install_detour(g_srv_rvas->spatial.query_raw, sig_sh, sizeof(sig_sh), SJ_WIN_STOLEN_SPATIAL_QUERY_RAW,
                                    (uintptr_t)sj_srv_spatial_query_raw, &o2,
                                    "SpatialHash::QueryRaw");
     sh_ok = (q1 && q2);
@@ -1601,8 +1580,11 @@ static int sj_srv_install_opt7_8_spatial(int *out_sh, int *out_fe)
   if (sj_srv_verify_bytes(g_srv_rvas->spatial.tagset_dtor, sig_tdtor, sizeof(sig_tdtor), "cTagSet::dtor")) {
     int32_t jmp_rel = 0;
     uintptr_t jmp_tgt;
-    memcpy(&jmp_rel, (const uint8_t *)(g_srv_base + g_srv_rvas->spatial.tagset_dtor) + 5, 4);
-    jmp_tgt = (uintptr_t)((intptr_t)(g_srv_rvas->spatial.tagset_dtor + 9) + (intptr_t)jmp_rel);
+    memcpy(&jmp_rel,
+           (const uint8_t *)(g_srv_base + g_srv_rvas->spatial.tagset_dtor) + SJ_WIN_OFF_SPATIAL_TAGSET_DTOR_DISP,
+           4);
+    jmp_tgt = (uintptr_t)((intptr_t)(g_srv_rvas->spatial.tagset_dtor + SJ_WIN_END_SPATIAL_TAGSET_DTOR_INSN) +
+                          (intptr_t)jmp_rel);
     if (jmp_tgt == g_srv_rvas->spatial.klei_free) {
       tdtor_ok = 1;
     } else if (g_srv_log) {
@@ -1613,7 +1595,7 @@ static int sj_srv_install_opt7_8_spatial(int *out_sh, int *out_fe)
   if (sj_srv_verify_bytes(g_srv_rvas->spatial.tagset_ctor, sig_tctor, sizeof(sig_tctor), "cTagSet::ctor") &&
       tdtor_ok &&
       sj_srv_verify_bytes(g_srv_rvas->spatial.tagset_has_tag, sig_thas, sizeof(sig_thas), "cTagSet::HasTag") &&
-      sj_srv_verify_bytes(g_srv_rvas->spatial.tagset_add_tag, sig_tadd, 8, "cTagSet::AddTag") &&
+      sj_srv_verify_bytes(g_srv_rvas->spatial.tagset_add_tag, sig_tadd, sizeof(sig_tadd_srv), "cTagSet::AddTag") &&
       sj_srv_verify_bytes(g_srv_rvas->spatial.parse_tag_table, sig_parse, sizeof(sig_parse), "ParseTagTable") &&
       sj_srv_verify_bytes(g_srv_rvas->spatial.em_find_entities, sig_emfe, sizeof(sig_emfe), "EntMgr::FindEnts") &&
       sj_srv_verify_bytes(g_srv_rvas->spatial.vec_reserve, sig_resv, sizeof(sig_resv), "VecReserve") &&
@@ -1627,7 +1609,7 @@ static int sj_srv_install_opt7_8_spatial(int *out_sh, int *out_fe)
     g_srv_entmgr_find = (srv_entmgr_find_fn)(g_srv_base + g_srv_rvas->spatial.em_find_entities);
     g_srv_vec_reserve = (srv_vec_reserve_fn)(g_srv_base + g_srv_rvas->spatial.vec_reserve);
     g_srv_klei_free   = (srv_klei_free_fn)(g_srv_base + g_srv_rvas->spatial.klei_free);
-    fe_ok = sj_srv_install_detour(g_srv_rvas->spatial.sim_find_entities, sig_fe, sizeof(sig_fe), 11,
+    fe_ok = sj_srv_install_detour(g_srv_rvas->spatial.sim_find_entities, sig_fe, sizeof(sig_fe), SJ_WIN_STOLEN_SPATIAL_SIM_FIND_ENTITIES,
                                   (uintptr_t)sj_srv_sim_find_entities_fast, &o_fe,
                                   "SimProxy::FindEntities");
   }

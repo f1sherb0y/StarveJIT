@@ -63,6 +63,8 @@ static const SjWin64EngineRvas g_sj_win64_rvas_srv_active = {
     0x1016e0UL, /* ent_upd_cached_pos */
     0x119a70UL, /* em_upd_ent_pos */
     0x118ae0UL, /* sh_upd_ent_pos */
+    0x115aa9UL, /* query_cached_vis_call */
+    0x1157c9UL, /* query_raw_vis_call */
   },
   /* bullet */
   {
@@ -115,6 +117,8 @@ static const SjWin64EngineRvas g_sj_win64_rvas_srv_active = {
     0x5691a2UL, /* phys_threaded_flag */
     0x0938a0UL, /* tr_setpos_inner */
     0x0329d0UL, /* tr_set_listener */
+    0x3a7470UL, /* build_and_proc_islands */
+    0x396b30UL, /* disp_get_new_manifold */
   },
   /* nv */
   {
@@ -443,6 +447,8 @@ static const SjWin64EngineRvas g_sj_win64_rvas_cli_active = {
     0x110490UL, /* ent_upd_cached_pos */
     0x128910UL, /* em_upd_ent_pos */
     0x127940UL, /* sh_upd_ent_pos */
+    0x124849UL, /* query_cached_vis_call */
+    0x124569UL, /* query_raw_vis_call */
   },
   /* bullet */
   {
@@ -495,6 +501,8 @@ static const SjWin64EngineRvas g_sj_win64_rvas_cli_active = {
     0x600862UL, /* phys_threaded_flag */
     0x0a0b30UL, /* tr_setpos_inner */
     0x0397a0UL, /* tr_set_listener */
+    0x40e6a0UL, /* build_and_proc_islands */
+    0x3fdee0UL, /* disp_get_new_manifold */
   },
   /* nv */
   {

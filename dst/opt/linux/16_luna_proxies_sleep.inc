@@ -3,20 +3,14 @@
 ** SSE2 cTagSet::HasTag + 64-bit RakNet::BitStream::WriteBits
 ** ========================================================================= */
 
-/* RakNet::BitStream, cAnimManager, cEntity registered-tag cache & override offsets */
+/* RakNet::BitStream, cAnimManager, cEntity registered-tag cache & override offsets (auto-extracted in meta.inc) */
 #define SJ_RAK_BS_LIN_OFF_BITS_USED        0x00u /* uint32_t numberOfBitsUsed (0x2ed420) */
 #define SJ_RAK_BS_LIN_OFF_BITS_ALLOC       0x04u /* uint32_t numberOfBitsAllocated */
 #define SJ_RAK_BS_LIN_OFF_DATA             0x10u /* uint8_t* data */
-#define SJ_ANIMMGR_LIN_OFF_ANIMS_BEGIN     0x0c0u /* cAnimManager::mAnims.begin (0x1ec890) */
-#define SJ_ANIMMGR_LIN_OFF_ANIMS_END       0x0c8u /* cAnimManager::mAnims.end */
-#define SJ_ANIMMGR_LIN_OFF_BUILDS_BEGIN    0x0d8u /* cAnimManager::mBuilds.begin (0x1ecae0) */
-#define SJ_ANIMMGR_LIN_OFF_BUILDS_END      0x0e0u /* cAnimManager::mBuilds.end */
-#define SJ_ENT_LIN_OFF_REG_TAG_IDS         0x100u /* uint16_t[8] registered tag IDs (0x1bdd30) */
-#define SJ_ENT_LIN_OFF_REG_TAG_VALS        0x110u /* {uint8_t val, uint8_t stamp}[8] (0x1bdd30) */
-#define SJ_ENT_LIN_OFF_REG_TAG_STAMPS      0x111u /* first stamp byte (+1 in 2B pair) */
-#define SJ_SIM_LIN_OFF_SIM_TICK_REM        0x0bcu /* float sub-tick accumulator after SIM_TICK 0xb8 */
-#define SJ_ANIM_LIN_OFF_OVR_MULT_COLOUR    0x0c0u /* uint32_t override mult RGBA (0x1e2c50) */
-#define SJ_NETCOMP_LIN_OFF_CLIENT_SYSADDR  0x1c8u /* RakNet::SystemAddress (16B) */
+#define SJ_ANIMMGR_LIN_OFF_ANIMS_BEGIN     SJ_ANIMMGR_LIN_OFF_BANKS_BEGIN
+#define SJ_ANIMMGR_LIN_OFF_ANIMS_END       SJ_ANIMMGR_LIN_OFF_BANKS_END
+#define SJ_ENT_LIN_OFF_REG_TAG_STAMPS      (SJ_ENT_LIN_OFF_REG_TAG_VALS + 1u)
+#define SJ_SIM_LIN_OFF_SIM_TICK_REM        SJ_SIM_LIN_OFF_SIM_SUBTICK
 
 SJ_OPT_API uint8_t sj_tagset_has_tag_u32(const uint32_t *arr, uint32_t n,
                                          uint32_t target)
@@ -118,13 +112,9 @@ static void sj_bs_write_bits_hook(void *bs, const uint8_t *in,
 static int install_opt_tag_bitstream(void)
 {
   /* 0x345fb0: endbr64; mov eax, [rdi+0x40]; xor r8d, r8d; test eax, eax; jne */
-  static const uint8_t p_hastag[14] = {
-    0xf3,0x0f,0x1e,0xfa, 0x8b,0x47,0x40, 0x45,0x31,0xc0, 0x85,0xc0, 0x75,0x0a
-  };
+  static const uint8_t p_hastag[] = { SJ_LIN_SIG_TAGSET_HAS_TAG };
   /* 0x2ed420: endbr64; push r13; mov r13d, ecx; push r12; mov r12, rsi */
-  static const uint8_t p_wbits[14] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x55, 0x41,0x89,0xcd, 0x41,0x54, 0x49,0x89,0xf4
-  };
+  static const uint8_t p_wbits[] = { SJ_LIN_SIG_BS_WRITE_BITS };
   int ok = 0;
 
   if (opt_install_dropin(DST_OFF_TAGSET_HAS_TAG, p_hastag, sizeof(p_hastag),
@@ -247,19 +237,17 @@ static int sj_ent_has_all_tags_hook(void *proxy, lua_State *L)
 static int install_opt_multitag_fast(void)
 {
   /* 0x1af8c0 & 0x1afa60: endbr64; push r15 (2B); push r14 (2B); push r13 (2B) -> 6B stolen */
-  static const uint8_t p_mtag[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x49,0x89,0xfc,0x55
-  };
+  static const uint8_t p_mtag[] = { SJ_LIN_SIG_ENT_HAS_ALL_TAGS };
   void *o_any = NULL, *o_all = NULL;
   int mask = 0;
 
-  if (opt_install_callorig(DST_OFF_ENT_HAS_ANY_TAG, p_mtag, 6,
+  if (opt_install_callorig(DST_OFF_ENT_HAS_ANY_TAG, p_mtag, SJ_LIN_STOLEN_ENT_HAS_ANY_TAG,
                            (void *)sj_ent_has_any_tag_hook, &o_any,
                            "ent_has_any_tag_64b")) {
     g_orig_ent_has_any_tag = (ent_multitag_fn)o_any;
     mask |= 1;
   }
-  if (opt_install_callorig(DST_OFF_ENT_HAS_ALL_TAGS, p_mtag, 6,
+  if (opt_install_callorig(DST_OFF_ENT_HAS_ALL_TAGS, p_mtag, SJ_LIN_STOLEN_ENT_HAS_ALL_TAGS,
                            (void *)sj_ent_has_all_tags_hook, &o_all,
                            "ent_has_all_tags_64b")) {
     g_orig_ent_has_all_tags = (ent_multitag_fn)o_all;
@@ -342,35 +330,18 @@ static void *sj_anim_find_anim_hook(void *mgr, const uint32_t *bank_hs,
 
 static int install_opt_anim_lookup_cache(void)
 {
-#if SJ_DST_CONTRACT_ANIM_FIND_HAS_LOG_FLAG
-  /* 0x1ecae0: endbr64; mov r9, [rdi+0xe0] (7B) -> 7B stolen after endbr64 */
-  static const uint8_t p_fb[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x4c,0x8b,0x8f,0xe0,0x00,0x00,0x00, 0x48,0x8b,0x8f,0xd8,0x00
-  };
-  /* 0x1ec890: endbr64; push rbp (1B); push rbx (1B); sub rsp,0x18 (4B) -> 6B stolen */
-  static const uint8_t p_fa[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x55,0x53,0x48,0x83,0xec,0x18, 0x4c,0x8b,0x97,0xc8,0x00,0x00
-  };
-#else
-  /* 0x1e8eb0: endbr64; mov r8, [rdi+0xe0] (7B) -> 7B stolen after endbr64 */
-  static const uint8_t p_fb[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x4c,0x8b,0x87,0xe0,0x00,0x00,0x00, 0x48,0x8b,0x97,0xd8,0x00
-  };
-  /* 0x1e8c80: endbr64; push r12 (2B); push rbp (1B); mov rbp, rdx (3B) -> 6B stolen */
-  static const uint8_t p_fa[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x55,0x48,0x89,0xd5, 0x48,0xba,0xcd,0xcc,0xcc,0xcc
-  };
-#endif
+  static const uint8_t p_fb[] = { SJ_LIN_SIG_ANIM_FIND_BUILD };
+  static const uint8_t p_fa[] = { SJ_LIN_SIG_ANIM_FIND_ANIM };
   void *o_fb = NULL, *o_fa = NULL;
   int mask = 0;
 
-  if (opt_install_callorig(DST_OFF_ANIM_FIND_BUILD, p_fb, 7,
+  if (opt_install_callorig(DST_OFF_ANIM_FIND_BUILD, p_fb, SJ_LIN_STOLEN_ANIM_FIND_BUILD,
                            (void *)sj_anim_find_build_hook, &o_fb,
                            "anim_find_build_65a")) {
     g_orig_anim_find_build = (anim_find_build_fn)o_fb;
     mask |= 1;
   }
-  if (opt_install_callorig(DST_OFF_ANIM_FIND_ANIM, p_fa, 6,
+  if (opt_install_callorig(DST_OFF_ANIM_FIND_ANIM, p_fa, SJ_LIN_STOLEN_ANIM_FIND_ANIM,
                            (void *)sj_anim_find_anim_hook, &o_fa,
                            "anim_find_anim_65a")) {
     g_orig_anim_find_anim = (anim_find_anim_fn)o_fa;
@@ -420,11 +391,9 @@ static int sj_phys_setmask_hook(void *proxy, lua_State *L)
 static int install_opt_phys_setmask_fast(void)
 {
   /* 0x12ef50: endbr64; push r14 (2B); push r13 (2B); mov r13, rdi (3B) -> 7B stolen */
-  static const uint8_t p_sm[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x56,0x41,0x55,0x49,0x89,0xfd, 0x41,0x54,0x55,0x53,0x48
-  };
+  static const uint8_t p_sm[] = { SJ_LIN_SIG_PHYS_SETMASK_M };
   void *o_sm = NULL;
-  if (opt_install_callorig(DST_OFF_PHYS_SETMASK_M, p_sm, 7,
+  if (opt_install_callorig(DST_OFF_PHYS_SETMASK_M, p_sm, SJ_LIN_STOLEN_PHYS_SETMASK_M,
                            (void *)sj_phys_setmask_hook, &o_sm,
                            "phys_setmask_65b")) {
     g_orig_phys_setmask = (phys_setmask_lua_fn)o_sm;
@@ -689,11 +658,9 @@ static int sj_sim_find_ents_reg_hook(void *sim_proxy, lua_State *L)
 static int install_opt_findents_reg_fast(void)
 {
   /* 0x1ce4d0: endbr64; push r13 (2B); push r12 (2B); push rbp (1B); mov rbp, rsi (3B) -> 8B stolen */
-  static const uint8_t p_fer[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x41,0x54,0x55,0x48,0x89,0xf5, 0x53,0x48,0x89,0xfb
-  };
+  static const uint8_t p_fer[] = { SJ_LIN_SIG_SIM_FIND_ENTS_REG_M };
   void *o_fer = NULL;
-  if (opt_install_callorig(DST_OFF_SIM_FIND_ENTS_REG_M, p_fer, 8,
+  if (opt_install_callorig(DST_OFF_SIM_FIND_ENTS_REG_M, p_fer, SJ_LIN_STOLEN_SIM_FIND_ENTS_REG_M,
                            (void *)sj_sim_find_ents_reg_hook, &o_fer,
                            "sim_find_ents_reg_65c")) {
     g_orig_sim_find_ents_reg = (sim_find_ents_reg_fn)o_fer;
@@ -842,11 +809,9 @@ static int sj_pf_isclear_hook(void *pf_proxy, lua_State *L)
 static int install_opt_pf_isclear_fast(void)
 {
   /* 0x0aaca0: endbr64; push r14 (2B); push r13 (2B); push r12 (2B) -> 6B stolen */
-  static const uint8_t p_pf[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x56,0x41,0x55,0x41,0x54, 0x55,0x48,0x89,0xf5,0xbe,0x01
-  };
+  static const uint8_t p_pf[] = { SJ_LIN_SIG_PF_ISCLEAR_M };
   void *o_pf = NULL;
-  if (opt_install_callorig(DST_OFF_PF_ISCLEAR_M, p_pf, 6,
+  if (opt_install_callorig(DST_OFF_PF_ISCLEAR_M, p_pf, SJ_LIN_STOLEN_PF_ISCLEAR_M,
                            (void *)sj_pf_isclear_hook, &o_pf,
                            "pf_isclear_65d")) {
     g_orig_pf_isclear = (pf_isclear_lua_fn)o_pf;
@@ -1498,9 +1463,7 @@ static int install_opt_luna_thunk_fast(void)
 {
   /* All 33 Luna thunks share identical prologue:
      endbr64; push rbp (1B); mov $1, %esi (5B) -> 6B stolen after endbr64 */
-  static const uint8_t p_luna[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x55,0xbe,0x01,0x00,0x00,0x00, 0x48,0x89,0xfd,0x53,0x48,0x83
-  };
+  static const uint8_t p_luna[] = { SJ_LIN_SIG_LUNA_THUNK_UNIVERSAL };
   static luna_thunk_fn const k_hooks[SJ_LUNA_THUNK_COUNT] = {
     sj_luna_thunk_0,  sj_luna_thunk_1,  sj_luna_thunk_2,  sj_luna_thunk_3,
     sj_luna_thunk_4,  sj_luna_thunk_5,  sj_luna_thunk_6,  sj_luna_thunk_7,
@@ -1517,7 +1480,7 @@ static int install_opt_luna_thunk_fast(void)
 
   for (i = 0; i < limit; i++) {
     void *orig = NULL;
-    if (opt_install_callorig(g_luna_slots[i].thunk_rva, p_luna, 6,
+    if (opt_install_callorig(g_luna_slots[i].thunk_rva, p_luna, SJ_LIN_STOLEN_LUNA_THUNK_UNIVERSAL,
                              (void *)k_hooks[i], &orig, g_luna_slots[i].label)) {
       g_luna_slots[i].orig_fn = (luna_thunk_fn)orig;
       count++;
@@ -1583,11 +1546,9 @@ static int sj_ent_setparent_hook(void *proxy, lua_State *L)
 static int install_opt_ent_setparent_fast(void)
 {
   /* 0x1b0380: endbr64; push r13 (2B); push r12 (2B); push rbp (1B); mov rbp, rsi (3B) -> 8B stolen */
-  static const uint8_t p_sp[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x41,0x54,0x55,0x48,0x89,0xf5, 0x53,0x48,0x89,0xfb
-  };
+  static const uint8_t p_sp[] = { SJ_LIN_SIG_ENT_SETPARENT_M };
   void *o_sp = NULL;
-  if (opt_install_callorig(DST_OFF_ENT_SETPARENT_M, p_sp, 8,
+  if (opt_install_callorig(DST_OFF_ENT_SETPARENT_M, p_sp, SJ_LIN_STOLEN_ENT_SETPARENT_M,
                            (void *)sj_ent_setparent_hook, &o_sp,
                            "ent_setparent_66c")) {
     g_orig_ent_setparent = (ent_setparent_lua_fn)o_sp;

@@ -1801,83 +1801,60 @@ static int g_srv_direct_logged = 0;
 
 static int sj_srv_verify_direct_bridge(void)
 {
-  static const uint8_t sig_tr_upd[8]   = {0x4c, 0x8b, 0xdc, 0x49, 0x89, 0x5b, 0x08, 0x49};
-#if SJ_PHYS_WIN_OFF_BODY >= 0x80u
-  static const uint8_t sig_p_vel[8]    = {0x4c, 0x8b, 0x81, (uint8_t)SJ_PHYS_WIN_OFF_BODY, 0x00, 0x00, 0x00, 0x4d};
-#else
-  static const uint8_t sig_p_vel[8]    = {0x4c, 0x8b, 0x41, (uint8_t)SJ_PHYS_WIN_OFF_BODY, 0x4d, 0x85, 0xc0, 0x75};
-#endif
-#if SJ_PHYS_WIN_OFF_MOTOR_Y >= 0x80u
-  static const uint8_t sig_p_mspd[8]   = {0xf3, 0x0f, 0x10, 0x89, (uint8_t)SJ_PHYS_WIN_OFF_MOTOR_Y, 0x00, 0x00, 0x00};
-#else
-  static const uint8_t sig_p_mspd[8]   = {0xf3, 0x0f, 0x10, 0x49, (uint8_t)SJ_PHYS_WIN_OFF_MOTOR_Y, 0xf3, 0x0f, 0x10};
-#endif
-  static const uint8_t sig_a_done[8]   = {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b};
-  static const uint8_t sig_a_len[8]    = {0x48, 0x8b, 0x81, 0xf0, 0x00, 0x00, 0x00, 0x48};
-  static const uint8_t sig_a_time[8]   = {0x83, 0xb9, 0x90, 0x00, 0x00, 0x00, 0x01, 0x75};
-  static const uint8_t sig_a_nfr[8]    = {0x48, 0x8b, 0x81, 0xf0, 0x00, 0x00, 0x00, 0x48};
-  static const uint8_t sig_a_fr[8]     = {0x48, 0x8b, 0x81, 0xf0, 0x00, 0x00, 0x00, 0x4c};
-  static const uint8_t sig_a_dt[8]     = {0xf3, 0x0f, 0x10, 0x41, 0x2c, 0x0f, 0x2e, 0xc1};
-  static const uint8_t sig_a_rt[8]     = {0x38, 0x91, 0x98, 0x00, 0x00, 0x00, 0x74, 0x10};
-  static const uint8_t sig_m_tile[8]   = {0x48, 0x8b, 0x81, 0xa0, 0x01, 0x00, 0x00, 0xf3};
-  static const uint8_t sig_m_vg[8]     = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c};
-  static const uint8_t sig_tr_sp[8]    = {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b};
-  static const uint8_t sig_p_sp[8]     = {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x08, 0x48};
-  static const uint8_t sig_p_mv[8]     = {0x48, 0x83, 0xec, 0x38, 0x48, 0x8b, 0x41, (uint8_t)SJ_PHYS_WIN_OFF_TRANSFORM};
-  static const uint8_t sig_a_pl[8]     = {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x4c, 0x8b};
-  static const uint8_t sig_nv_md[7]    = {0xc6, 0x41, 0x08, 0x0b, 0x48, 0x8b, 0x15};
-  static const uint8_t sig_m_txy[8]    = {0x85, 0xd2, 0x78, 0x2b, 0x4c, 0x8b, 0x89, 0xa0};
-  static const uint8_t sig_tr_plat[8]  = {0x88, 0x91, 0x9c, 0x01, 0x00, 0x00, 0xc3, 0xcc};
-  static const uint8_t sig_a_shd[16]   = {
-    0xf3, 0x0f, 0x10, 0x05, 0x00, 0x00, 0x00, 0x00,
-    0x0f, 0x57, 0xd2, 0x48, 0x8d, 0x44, 0x24, 0x10
-  };
-  static const uint8_t mask_a_shd[16]  = {
-    0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
-  };
-  static const uint8_t sig_a_ero[8]    = {0x4c, 0x8b, 0x81, 0xf0, 0x00, 0x00, 0x00, 0xf3};
-  static const uint8_t sig_a_hat[8]    = {0x48, 0x8b, 0x89, 0xf0, 0x00, 0x00, 0x00, 0xe9};
-  static const uint8_t sig_s_pl1[8]    = {0x4c, 0x8b, 0xdc, 0x55, 0x41, 0x54, 0x41, 0x56};
-  static const uint8_t sig_s_pl2[8]    = {0x4c, 0x8b, 0xdc, 0x55, 0x41, 0x54, 0x41, 0x55};
-  static const uint8_t sig_hs_ct[8]    = {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b};
-  static const uint8_t sig_s_prm[8]    = {0x40, 0x55, 0x41, 0x54, 0x41, 0x55, 0x48, 0x83};
-  static const uint8_t sig_a_csb[8]    = {0x48, 0x83, 0xec, 0x48, 0x48, 0x83, 0xb9, 0x50};
+  static const uint8_t sig_tr_upd[] = { SJ_WIN_SIG_DIRECT_FN_TR_UPDATE };
+  static const uint8_t sig_p_vel[]     = { SJ_WIN_SIG_DIRECT_FN_PHYS_GET_VEL };
+  static const uint8_t sig_p_mspd[]    = { SJ_WIN_SIG_DIRECT_FN_PHYS_GET_MSPEED };
+  static const uint8_t sig_a_done[] = { SJ_WIN_SIG_DIRECT_FN_ANIM_DONE };
+  static const uint8_t sig_a_len[] = { SJ_WIN_SIG_DIRECT_FN_ANIM_GET_LEN };
+  static const uint8_t sig_a_time[] = { SJ_WIN_SIG_DIRECT_FN_ANIM_GET_TIME };
+  static const uint8_t sig_a_nfr[] = { SJ_WIN_SIG_DIRECT_FN_ANIM_GET_NFRAMES };
+  static const uint8_t sig_a_fr[] = { SJ_WIN_SIG_DIRECT_FN_ANIM_GET_FRAME };
+  static const uint8_t sig_a_dt[] = { SJ_WIN_SIG_DIRECT_FN_ANIM_SET_DTMULT };
+  static const uint8_t sig_a_rt[] = { SJ_WIN_SIG_DIRECT_FN_ANIM_SET_RAYTEST };
+  static const uint8_t sig_m_tile[] = { SJ_WIN_SIG_DIRECT_FN_MAP_GET_TILE };
+  static const uint8_t sig_m_vg[] = { SJ_WIN_SIG_DIRECT_FN_MAP_IS_VGROUND };
+  static const uint8_t sig_tr_sp[] = { SJ_WIN_SIG_DIRECT_FN_TR_SET_POS };
+  static const uint8_t sig_p_sp[] = { SJ_WIN_SIG_DIRECT_FN_PHYS_SET_POS };
+  static const uint8_t sig_p_mv[] = { SJ_WIN_SIG_DIRECT_FN_PHYS_SET_MVEL };
+  static const uint8_t sig_a_pl[] = { SJ_WIN_SIG_DIRECT_FN_ANIM_PLAY };
+  static const uint8_t sig_nv_md[] = { SJ_WIN_SIG_NV_MARK_DIRTY };
+  static const uint8_t sig_m_txy[] = { SJ_WIN_SIG_DIRECT_FN_MAP_GET_TILE_XY };
+  static const uint8_t sig_tr_plat[] = { SJ_WIN_SIG_DIRECT_FN_TR_SET_ON_PLAT };
+  static const uint8_t sig_a_shd[] = { SJ_WIN_SIG_DIRECT_FN_ANIM_OVR_SHADE };
+  static const uint8_t mask_a_shd[] = { SJ_WIN_MASK_DIRECT_FN_ANIM_OVR_SHADE };
+  static const uint8_t sig_a_ero[] = { SJ_WIN_SIG_DIRECT_FN_ANIM_SET_EROSION };
+  static const uint8_t sig_a_hat[] = { SJ_WIN_SIG_DIRECT_FN_ANIM_SET_HAT_OFF };
+  static const uint8_t sig_s_pl1[] = { SJ_WIN_SIG_DIRECT_FN_SND_PLAY1 };
+  static const uint8_t sig_s_pl2[] = { SJ_WIN_SIG_DIRECT_FN_SND_PLAY2 };
+  static const uint8_t sig_hs_ct[] = { SJ_WIN_SIG_DIRECT_FN_HS_CTOR };
+  static const uint8_t sig_s_prm[] = { SJ_WIN_SIG_DIRECT_FN_SND_SETPARAM };
+  static const uint8_t sig_a_csb[] = { SJ_WIN_SIG_DIRECT_FN_ANIM_SET_CSBO };
   static const uint8_t sig_e_ret[8]    = { SJ_WIN_SIG_DB_ENT_RETIRE };
-  static const uint8_t sig_nm_ge[8]    = {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b};
-  static const uint8_t sig_em_ce[8]    = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x74};
-  static const uint8_t sig_k_alc[8]    = {0x48, 0x83, 0xec, 0x48, 0x33, 0xc0, 0x48, 0x8b};
-  static const uint8_t sig_ep_ct[8]    = {0x48, 0x89, 0x11, 0x4c, 0x8b, 0x82, 0xf0, 0x00};
-  static const uint8_t sig_m_tc3[8]    = {0x48, 0x83, 0xec, 0x18, 0x48, 0x8b, 0x81, 0xa0};
-  static const uint8_t sig_m_tvis[8]   = {0x48, 0x83, 0xec, 0x48, 0x4c, 0x8b, 0x89, 0xa8};
-  static const uint8_t sig_pf_p2c[8]   = {0x48, 0x8b, 0x41, 0x20, 0xf3, 0x0f, 0x10, 0x25};
-  static const uint8_t sig_pf_hop[8]   = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x4c, 0x8b, 0x89};
-  static const uint8_t sig_pf_addw_srv[8] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x57, 0x48, 0x83};
-  static const uint8_t sig_pf_addw_cli[8] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c};
+  static const uint8_t sig_nm_ge[] = { SJ_WIN_SIG_NV_NM_GET_ENT_BY_NETID };
+  static const uint8_t sig_em_ce[] = { SJ_WIN_SIG_DIRECT_FN_EM_CREATE_ENT };
+  static const uint8_t sig_k_alc[] = { SJ_WIN_SIG_DIRECT_FN_KLEI_ALLOC };
+  static const uint8_t sig_ep_ct[] = { SJ_WIN_SIG_DIRECT_FN_ENT_PROXY_CTOR };
+  static const uint8_t sig_m_tc3[] = { SJ_WIN_SIG_DIRECT_FN_MAP_GET_TCENTER3 };
+  static const uint8_t sig_m_tvis[] = { SJ_WIN_SIG_DIRECT_FN_MAP_TILE_VISITED };
+  static const uint8_t sig_pf_p2c[] = { SJ_WIN_SIG_DIRECT_FN_PF_POS_TO_CELL };
+  static const uint8_t sig_pf_hop[] = { SJ_WIN_SIG_DIRECT_FN_PF_HAS_HOPPABLE };
+  static const uint8_t sig_pf_addw_srv[] = { SJ_WIN_SRV_SIG_DIRECT_FN_PF_ADD_WALL };
+  static const uint8_t sig_pf_addw_cli[] = { SJ_WIN_CLI_SIG_DIRECT_FN_PF_ADD_WALL };
   const uint8_t *sig_pf_addw = g_srv_rvas->is_client ? sig_pf_addw_cli : sig_pf_addw_srv;
-  static const uint8_t sig_pf_remw[8]  = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c};
-  static const uint8_t sig_e_cpred[8]  = {0x40, 0x53, 0x48, 0x83, 0xec, 0x30, 0x48, 0x8b};
-  static const uint8_t sig_e_onsp[8]   = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x56, 0x48, 0x83};
-  static const uint8_t sig_em_getg[8]  = {0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83};
-  static const uint8_t sig_nm_ref[8]   = {0x48, 0x85, 0xd2, 0x74, 0x13, 0x48, 0x8b, 0x89};
-  static const uint8_t sig_sim_clua[16] = {
-    0x40, 0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41,
-    0x55, 0x41, 0x56, 0x48, 0x81, 0xec, 0x30, 0x01
-  };
-  static const uint8_t sig_m_tco[8]    = {0x4c, 0x8b, 0x89, 0xa0, 0x01, 0x00, 0x00, 0xf3};
-  static const uint8_t sig_m_txy7[8]   = {0x48, 0x8b, 0x81, 0xa0, 0x01, 0x00, 0x00, 0xf3};
+  static const uint8_t sig_pf_remw[] = { SJ_WIN_SIG_DIRECT_FN_PF_REM_WALL };
+  static const uint8_t sig_e_cpred[] = { SJ_WIN_SIG_DIRECT_FN_ENT_CAN_PRED_MVMT };
+  static const uint8_t sig_e_onsp[] = { SJ_WIN_SIG_DIRECT_FN_ENT_ON_SPAWNED };
+  static const uint8_t sig_em_getg[] = { SJ_WIN_SIG_CORE_ENTMGR_GET_BY_GUID };
+  static const uint8_t sig_nm_ref[] = { SJ_WIN_SIG_DIRECT_FN_NM_REFERENCE };
+  static const uint8_t sig_sim_clua[] = { SJ_WIN_SIG_DIRECT_FN_SIM_CALL_LUA };
+  static const uint8_t sig_m_tco[] = { SJ_WIN_SIG_DIRECT_FN_MAP_GET_TCOORDS };
+  static const uint8_t sig_m_txy7[] = { SJ_WIN_SIG_DIRECT_FN_MAP_GET_TXY };
   /* Exact 14B prologue of cFollowerComponent::SetOffset (srv 0x0aa180 / cli 0x0b57f0),
      including movss xmm1, [rdx] (f3 0f 10 0a) proving const float v[3] pointer ABI. */
-  static const uint8_t sig_fol_off[14] = {
-    0x83, 0x79, 0x4c, 0x00, 0x0f, 0x84, 0x88, 0x00,
-    0x00, 0x00, 0xf3, 0x0f, 0x10, 0x0a
-  };
+  static const uint8_t sig_fol_off[] = { SJ_WIN_SIG_DIRECT_FN_FOL_SET_OFFSET };
   /* Exact 16B prologue of cFollowerComponent::FollowSymbol (srv 0x0aa4b0 / cli 0x0b5b20):
      mov [rsp+8],rbx; mov [rsp+0x10],rbp; mov [rsp+0x18],rsi; push rdi (7-arg ABI). */
-  static const uint8_t sig_fol_stop[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c,
-    0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57
-  };
+  static const uint8_t sig_fol_stop[] = { SJ_WIN_SIG_DIRECT_FN_FOL_STOP };
 
   if (!sj_srv_verify_bytes(g_srv_rvas->direct.fn_tr_update, sig_tr_upd, 8, "DB::cTransform::Update") ||
       !sj_srv_verify_bytes(g_srv_rvas->direct.fn_phys_get_vel, sig_p_vel, 8, "DB::cPhys::GetVel") ||
@@ -1933,9 +1910,7 @@ static int sj_srv_verify_direct_bridge(void)
   }
 #ifdef STARVEJIT_HAS_DIRECT_TAB_RET
   {
-    static const uint8_t sig_emfer_db[8] = {
-      0x40, 0x57, 0x48, 0x83, 0xec, 0x60, 0x0f, 0xb7
-    };
+    static const uint8_t sig_emfer_db[] = { SJ_WIN_SIG_PROXIES_EM_FIND_ENTS_REG };
     g_srv_direct_findent_ok = (g_srv_entmgr_find != NULL) ? 1 : 0;
     g_srv_direct_findent_reg_ok =
       (g_srv_vec_reserve != NULL &&

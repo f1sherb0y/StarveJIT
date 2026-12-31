@@ -710,10 +710,7 @@ SJ_DEF_SRV_LUNA_THUNK(32)
 
 static int sj_srv_install_opt9_luna_thunks(void)
 {
-  static const uint8_t sig_thunk[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83,
-    0xec, 0x20, 0xba, 0x01, 0x00, 0x00, 0x00, 0x48
-  };
+  static const uint8_t sig_thunk[] = { SJ_WIN_SIG_LUNA_THUNK_UNIVERSAL };
   static const lua_CFunction hooks[SJ_SRV_LUNA_NCLASSES] = {
     sj_srv_luna_thunk_0,  sj_srv_luna_thunk_1,  sj_srv_luna_thunk_2,
     sj_srv_luna_thunk_3,  sj_srv_luna_thunk_4,  sj_srv_luna_thunk_5,
@@ -727,18 +724,9 @@ static int sj_srv_install_opt9_luna_thunks(void)
     sj_srv_luna_thunk_27, sj_srv_luna_thunk_28, sj_srv_luna_thunk_29,
     sj_srv_luna_thunk_30, sj_srv_luna_thunk_31, sj_srv_luna_thunk_32
   };
-  static const uint8_t sig_addcol[16] = {
-    0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b,
-    0xd9, 0x39, 0x91, 0xac, 0x00, 0x00, 0x00, 0x74
-  };
-  static const uint8_t sig_multcol[16] = {
-    0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b,
-    0xd9, 0x39, 0x91, 0xb0, 0x00, 0x00, 0x00, 0x74
-  };
-  static const uint8_t sig_ovrcol[16] = {
-    0x48, 0x83, 0xec, 0x28, 0x48, 0x85, 0xd2, 0x74,
-    0x34, 0x44, 0x0f, 0xb6, 0x81, 0xe0, 0x00, 0x00
-  };
+  static const uint8_t sig_addcol[] = { SJ_WIN_SIG_DIRECT_FN_ANIM_SET_ADDCOL };
+  static const uint8_t sig_multcol[] = { SJ_WIN_SIG_DIRECT_FN_ANIM_SET_MULTCOL };
+  static const uint8_t sig_ovrcol[] = { SJ_WIN_SIG_DIRECT_FN_ANIM_OVR_MULTCOL };
   int installed = 0, i;
 
   if (sj_srv_verify_bytes(g_srv_rvas->direct.fn_anim_set_addcol, sig_addcol, sizeof(sig_addcol), "cAnimState::SetAddColour") &&
@@ -748,7 +736,7 @@ static int sj_srv_install_opt9_luna_thunks(void)
 
   for (i = 0; i < SJ_SRV_LUNA_NCLASSES; i++) {
     uintptr_t orig = 0;
-    if (sj_srv_install_detour(g_srv_luna[i].thunk_rva, sig_thunk, sizeof(sig_thunk), 10,
+    if (sj_srv_install_detour(g_srv_luna[i].thunk_rva, sig_thunk, sizeof(sig_thunk), SJ_WIN_STOLEN_LUNA_THUNK_UNIVERSAL,
                               (uintptr_t)hooks[i], &orig, g_srv_luna[i].class_name)) {
       g_srv_luna[i].orig_thunk = (lua_CFunction)orig;
       installed++;

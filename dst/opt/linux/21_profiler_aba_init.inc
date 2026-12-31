@@ -188,27 +188,13 @@ static int opt_install_callorig_rel_lea_rsi(uintptr_t rva, const uint8_t *expect
 
 static int install_opt_profile_cpp(void)
 {
-  static const uint8_t p_empu[13] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x56, 0x48,0x8d,0x35,0x0b,0xf4,0x28,0x00
-  };
-  static const uint8_t p_cs[13] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57, 0x48,0x8d,0x35,0x0e,0x2b,0x29,0x00
-  };
-  static const uint8_t p_bp[12] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54
-  };
-  static const uint8_t p_pred_c[10] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55
-  };
-  static const uint8_t p_calc_isl[9] = {
-    0xf3,0x0f,0x1e,0xfa, 0x55,0x48,0x89,0xfd,0x53
-  };
-  static const uint8_t p_integ[11] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x49,0x89,0xff,0x41,0x56
-  };
-  static const uint8_t p_sync_m[9] = {
-    0xf3,0x0f,0x1e,0xfa, 0x55,0x53,0x48,0x89,0xfb
-  };
+  static const uint8_t p_empu[] = { SJ_LIN_SIG_EM_POST_UPDATE };
+  static const uint8_t p_cs[] = { SJ_LIN_SIG_EM_CHECK_SLEEPERS };
+  static const uint8_t p_bp[] = { SJ_LIN_SIG_BT_DBVT_CALC_PAIRS };
+  static const uint8_t p_pred_c[] = { SJ_LIN_SIG_BT_PRED_CONTACTS };
+  static const uint8_t p_calc_isl[] = { SJ_LIN_SIG_BT_CALC_ISLANDS };
+  static const uint8_t p_integ[] = { SJ_LIN_SIG_BT_INTEG_TRANSFORMS };
+  static const uint8_t p_sync_m[] = { SJ_LIN_SIG_BT_SYNC_MOTION };
   void *o_empu = NULL, *o_cs = NULL, *o_bp = NULL;
   void *o_pred_c = NULL, *o_calc_isl = NULL, *o_integ = NULL, *o_sync_m = NULL;
   int ok = 0;
@@ -225,30 +211,30 @@ static int install_opt_profile_cpp(void)
     g_orig_prof_em_cs = (prof_em_cs_fn)o_cs;
     ok |= 2;
   }
-  if (opt_install_callorig(DST_OFF_BT_DBVT_CALC_PAIRS, p_bp, 8,
+  if (opt_install_callorig(DST_OFF_BT_DBVT_CALC_PAIRS, p_bp, SJ_LIN_STOLEN_BT_DBVT_CALC_PAIRS,
                            (void *)sj_prof_bt_dbvt_calc_pairs_hook, &o_bp, "prof_bp_calc")) {
     g_orig_prof_bp_calc = (prof_bp_calc_fn)o_bp;
     ok |= 4;
   }
   if (!g_bt_pred_contacts_hooked &&
-      opt_install_callorig(DST_OFF_BT_PRED_CONTACTS, p_pred_c, 6,
+      opt_install_callorig(DST_OFF_BT_PRED_CONTACTS, p_pred_c, SJ_LIN_STOLEN_BT_PRED_CONTACTS,
                            (void *)sj_prof_bt_pred_contacts_hook, &o_pred_c, "prof_bt_pred_c")) {
     g_orig_prof_bt_pred_c = (prof_bt_world_dt_fn)o_pred_c;
     ok |= 8;
   }
-  if (opt_install_callorig(DST_OFF_BT_CALC_ISLANDS, p_calc_isl, 5,
+  if (opt_install_callorig(DST_OFF_BT_CALC_ISLANDS, p_calc_isl, SJ_LIN_STOLEN_BT_CALC_ISLANDS,
                            (void *)sj_prof_bt_calc_islands_hook, &o_calc_isl, "prof_bt_calc_isl")) {
     g_orig_prof_bt_calc_isl = (prof_bt_world_fn)o_calc_isl;
     ok |= 16;
   }
   if (!g_bt_integ_hooked &&
-      opt_install_callorig(DST_OFF_BT_INTEG_TRANSFORMS, p_integ, 7,
+      opt_install_callorig(DST_OFF_BT_INTEG_TRANSFORMS, p_integ, SJ_LIN_STOLEN_BT_INTEG_TRANSFORMS,
                            (void *)sj_prof_bt_integ_transforms_hook, &o_integ, "prof_bt_integ")) {
     g_orig_prof_bt_integ = (prof_bt_world_dt_fn)o_integ;
     ok |= 32;
   }
   if (!g_bt_sync_motion_hooked &&
-      opt_install_callorig(DST_OFF_BT_SYNC_MOTION, p_sync_m, 5,
+      opt_install_callorig(DST_OFF_BT_SYNC_MOTION, p_sync_m, SJ_LIN_STOLEN_BT_SYNC_MOTION,
                            (void *)sj_prof_bt_sync_motion_hook, &o_sync_m, "prof_bt_sync_m")) {
     g_orig_prof_bt_sync_m = (prof_bt_world_fn)o_sync_m;
     ok |= 64;
@@ -302,20 +288,14 @@ static int install_opt_75a_r34(void)
 {
   /* 0x1a9c1d: mov DWORD PTR [rbx+0x1f8],0 (10B); pop rbx (1B); ret (1B); 7B nop
      -> mov QWORD PTR [rbx+0x1f8],0 (11B); pop rbx (1B); ret (1B); 6B nop */
-  static const uint8_t p_ent_tail[19] = {
-    0xc7,0x83,0xf8,0x01,0x00,0x00,0x00,0x00,0x00,0x00, 0x5b, 0xc3,
-    0x0f,0x1f,0x80,0x00,0x00,0x00,0x00
-  };
+  static const uint8_t p_ent_tail[] = { SJ_LIN_SIG_ENT_CTOR_TAIL_R34 };
   static const uint8_t r_ent_tail[19] = {
     0x48,0xc7,0x83,0xf8,0x01,0x00,0x00,0x00,0x00,0x00,0x00, 0x5b, 0xc3,
     0x66,0x0f,0x1f,0x44,0x00,0x00
   };
   /* 0x30c57a: mov DWORD PTR [rbx+0x188],-1 (10B); pop rbx (1B); ret (1B); 10B nop
      -> mov DWORD PTR [rbx+0x188],-1 (10B); mov DWORD PTR [rbx+0x18c],0 (10B); pop rbx; ret */
-  static const uint8_t p_rm3_tail[22] = {
-    0xc7,0x83,0x88,0x01,0x00,0x00,0xff,0xff,0xff,0xff, 0x5b, 0xc3,
-    0x66,0x2e,0x0f,0x1f,0x84,0x00,0x00,0x00,0x00,0x00
-  };
+  static const uint8_t p_rm3_tail[] = { SJ_LIN_SIG_RM3_CTOR_TAIL_R34 };
   static const uint8_t r_rm3_tail[22] = {
     0xc7,0x83,0x88,0x01,0x00,0x00,0xff,0xff,0xff,0xff,
     0xc7,0x83,0x8c,0x01,0x00,0x00,0x00,0x00,0x00,0x00,
@@ -339,12 +319,7 @@ static int install_opt_75c_r34(void)
 {
   /* 0x27e05a..0x27e08b (50B): ReplicaManager3::Update::OnUserReplicaPreSerializeTick
      clear loop. Stack is 16B aligned right after call 0x34aee0 at 0x27e055. */
-  static const uint8_t p_preser[50] = {
-    0x45,0x8b,0x7c,0x24,0x18, 0x31,0xc0, 0x45,0x85,0xff, 0x74,0x26,
-    0x66,0x2e,0x0f,0x1f,0x84,0x00,0x00,0x00,0x00,0x00,
-    0x49,0x8b,0x54,0x24,0x10, 0x89,0xc1, 0x83,0xc0,0x01, 0x48,0x8b,0x14,0xca,
-    0xc6,0x82,0x78,0x01,0x00,0x00,0x00, 0x41,0x3b,0x44,0x24,0x18, 0x72,0xe4
-  };
+  static const uint8_t p_preser[] = { SJ_LIN_SIG_RM3_PRESER_LOOP_R34 };
   uint8_t r_preser[50];
   uintptr_t fn_addr = (uintptr_t)&sj_rm3_clear_preser_r34;
   if (!g_rm3_send_ser_hooked_r34 || !g_rm3_deref_hooked)
@@ -368,12 +343,8 @@ static int install_opt_75c_r34(void)
 static int install_opt_75d2_r34(void)
 {
   static const uint8_t endbr64[4] = { 0xf3,0x0f,0x1e,0xfa };
-  static const uint8_t p_op_new[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x83,0xec,0x10, 0x48,0x89,0xfe, 0x45,0x31,0xc9, 0x41,0xb8
-  };
-  static const uint8_t p_op_del[14] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x89,0xfe, 0x31,0xff, 0xe9,0x42,0xfd,0xff,0xff
-  };
+  static const uint8_t p_op_new[] = { SJ_LIN_SIG_OP_NEW };
+  static const uint8_t p_op_del[] = { SJ_LIN_SIG_OP_DELETE };
   int ok = 0;
   if (!opt_verify_bytes(DST_OFF_KLEI_MALLOC_FN, endbr64, 4, "klei_malloc_75d") ||
       !opt_verify_bytes(DST_OFF_KLEI_FREE_FN, endbr64, 4, "klei_free_75d"))

@@ -4,12 +4,12 @@ static int g_bt_sync_motion_hooked = 0;
 
 /* Bullet 2.8x broadphase, AABB & motion-state offsets (disassembly-verified
    @ 0x364c90, 0x12b820, 0x150bb0, 0x12d080, 0x3884d0). */
-#define SJ_BT_BP_ENT_LIN_OFF_FOLLOWERS_BEGIN  0x0b0u /* cEntity::mFollowers._M_start (Linux SjGccVec) */
-#define SJ_BT_BP_ENT_LIN_OFF_FOLLOWERS_END    0x0b8u /* cEntity::mFollowers._M_finish */
-#define SJ_BT_BP_TR_LIN_OFF_WORLD_POS_X       0x050u /* cTransformComponent::mWorldPos (float[3]) */
-#define SJ_BT_BP_MSTATE_LIN_OFF_TRANSFORM     0x008u /* cPhysicsMotionState::mTransform (cTransformComponent*) */
-#define SJ_BT_BP_PWORLD_LIN_OFF_DYN_WORLD     0x030u /* cPhysicsWorld::mDynamicsWorld (btDiscreteDynamicsWorld*) */
-#define SJ_BT_BP_BODY_LIN_OFF_INTERP_ORIG     0x078u /* btCollisionObject::m_interpolationWorldTransform.m_origin (float[3]) */
+#define SJ_BT_BP_ENT_LIN_OFF_FOLLOWERS_BEGIN  SJ_ENT_LIN_OFF_FOLLOWERS_BEGIN
+#define SJ_BT_BP_ENT_LIN_OFF_FOLLOWERS_END    SJ_ENT_LIN_OFF_FOLLOWERS_END
+#define SJ_BT_BP_TR_LIN_OFF_WORLD_POS_X       SJ_TR_LIN_OFF_WORLD_POS_X
+#define SJ_BT_BP_MSTATE_LIN_OFF_TRANSFORM     SJ_PHYS_MSTATE_LIN_OFF_TRANSFORM
+#define SJ_BT_BP_PWORLD_LIN_OFF_DYN_WORLD     SJ_PHYS_WORLD_LIN_OFF_BT_WORLD
+#define SJ_BT_BP_BODY_LIN_OFF_INTERP_ORIG     (SJ_BT_BODY_LIN_OFF_INTERP_WORLD_TRANSFORM + 0x030u)
 #define SJ_BT_BP_WORLD_OFF_DISPATCHER         0x028u /* btCollisionWorld::m_dispatcher1 (btDispatcher*) */
 #define SJ_BT_BP_WORLD_OFF_FORCE_UPD_AABBS    0x070u /* btCollisionWorld::m_forceUpdateAllAabbs (uint8_t) */
 #define SJ_BT_BP_WORLD_OFF_FIXED_TIME_STEP    0x174u /* btDiscreteDynamicsWorld::m_fixedTimeStep (float) */
@@ -216,25 +216,15 @@ static int install_opt_bullet_mt(int ok_bullet_narrow, int num_threads,
                                  int min_pairs)
 {
   /* 0x38d830: endbr64; sub rsp, 0x28 (4B); mov rax, fs:0x28 (9B) => 13B stolen after endbr64 */
-  static const uint8_t p_disp[17] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x83,0xec,0x28, 0x64,0x48,0x8b,0x04,0x25,0x28,0x00,0x00,0x00
-  };
-  static const uint8_t p_near[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56
-  };
+  static const uint8_t p_disp[] = { SJ_LIN_SIG_BT_DISPATCH_ALL_PAIRS };
+  static const uint8_t p_near[] = { SJ_LIN_SIG_BT_DEFAULT_NEAR_CB };
   static const uint8_t p_mres[8] = { SJ_LIN_SIG_BT_MRES_CTOR };
   /* 0x3829b0: endbr64; push r15 (6B stolen) */
-  static const uint8_t p_bpi[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x49,0x89,0xf4,0x55
-  };
-  static const uint8_t p_bi[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x49,0x89
-  };
+  static const uint8_t p_bpi[] = { SJ_LIN_SIG_BT_BUILD_PROC_ISLANDS };
+  static const uint8_t p_bi[] = { SJ_LIN_SIG_BT_BUILD_ISLANDS };
   static const uint8_t p_sctor[8] = { SJ_LIN_SIG_BT_SOLVER_CTOR };
   static const uint8_t p_sdtor[8] = { SJ_LIN_SIG_BT_SOLVER_DTOR };
-  static const uint8_t p_sg[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x49,0x89
-  };
+  static const uint8_t p_sg[] = { SJ_LIN_SIG_BT_SOLVER_SOLVE_GROUP };
   int ok = 0;
 
   if (num_threads <= 1)
@@ -248,9 +238,7 @@ static int install_opt_bullet_mt(int ok_bullet_narrow, int num_threads,
 
   /* Opt 48A: Verify btCompoundCompoundCollisionAlgorithm::removeChildAlgorithms (0x3c7c70). */
   {
-    static const uint8_t p_cc_rem[16] = {
-      0xf3,0x0f,0x1e,0xfa, 0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x53, 0x4c,0x8b,0x77,0x10
-    };
+    static const uint8_t p_cc_rem[] = { SJ_LIN_SIG_BT_CC_REMOVE_CHILDREN };
     if (opt_verify_bytes(DST_OFF_BT_CC_REMOVE_CHILDREN, p_cc_rem, sizeof(p_cc_rem),
                          "bt_cc_rem_children")) {
       g_bt_cc_rem_children_ok = 1;
@@ -262,7 +250,7 @@ static int install_opt_bullet_mt(int ok_bullet_narrow, int num_threads,
       opt_verify_bytes(DST_OFF_BT_DEFAULT_NEAR_CB, p_near, sizeof(p_near), "bt_near_cb") &&
       opt_verify_bytes(DST_OFF_BT_MANIFOLD_RES_CTOR, p_mres, sizeof(p_mres), "bt_mres_ctor")) {
     void *orig_disp = NULL;
-    if (opt_install_callorig(DST_OFF_BT_DISPATCH_ALL_PAIRS, p_disp, 13,
+    if (opt_install_callorig(DST_OFF_BT_DISPATCH_ALL_PAIRS, p_disp, SJ_LIN_STOLEN_BT_DISPATCH_ALL_PAIRS,
                              (void *)sj_bt_dispatch_all_pairs_hook, &orig_disp,
                              "bt_dispatch_all_pairs")) {
       g_orig_bt_dispatch_all_pairs = (bt_dispatch_all_pairs_fn)orig_disp;
@@ -277,7 +265,7 @@ static int install_opt_bullet_mt(int ok_bullet_narrow, int num_threads,
       opt_verify_bytes(DST_OFF_BT_SOLVER_DTOR, p_sdtor, sizeof(p_sdtor), "bt_solver_dtor") &&
       opt_verify_bytes(DST_OFF_BT_SOLVER_SOLVE_GROUP, p_sg, sizeof(p_sg), "bt_solve_group")) {
     void *orig_bpi = NULL;
-    if (opt_install_callorig(DST_OFF_BT_BUILD_PROC_ISLANDS, p_bpi, 6,
+    if (opt_install_callorig(DST_OFF_BT_BUILD_PROC_ISLANDS, p_bpi, SJ_LIN_STOLEN_BT_BUILD_PROC_ISLANDS,
                              (void *)sj_bt_build_and_process_islands_hook, &orig_bpi,
                              "bt_build_process_islands")) {
       g_orig_bt_build_process_islands = (bt_build_process_islands_fn)orig_bpi;
@@ -321,15 +309,11 @@ static int install_opt_bullet_mt(int ok_bullet_narrow, int num_threads,
 
     /* Opt 59D-1: Hook btDiscreteDynamicsWorld::synchronizeMotionStates (0x364c90). */
     if (g_opt_bullet_v4) {
-      static const uint8_t p_sync_m[9] = {
-        0xf3,0x0f,0x1e,0xfa, 0x55,0x53,0x48,0x89,0xfb
-      };
-      static const uint8_t p_setpos[8] = {
-        0xf3,0x0f,0x1e,0xfa, 0x53,0x48,0x89,0xfb
-      };
+      static const uint8_t p_sync_m[] = { SJ_LIN_SIG_BT_SYNC_MOTION };
+      static const uint8_t p_setpos[] = { SJ_LIN_SIG_TRANSFORM_SETPOS_FN };
       void *orig_sm = NULL;
       if (opt_verify_bytes(DST_OFF_TRANSFORM_SETPOS_FN, p_setpos, sizeof(p_setpos), "tr_setpos") &&
-          opt_install_callorig(DST_OFF_BT_SYNC_MOTION, p_sync_m, 5,
+          opt_install_callorig(DST_OFF_BT_SYNC_MOTION, p_sync_m, SJ_LIN_STOLEN_BT_SYNC_MOTION,
                                (void *)sj_bt_sync_motion_states_hook, &orig_sm,
                                "bt_sync_motion")) {
         g_orig_bt_sync_motion = (bt_sync_motion_fn)orig_sm;
@@ -1153,13 +1137,9 @@ static void sj_phys_set_collision_group_hook_r30(void *comp_ptr, int16_t grp)
 
 static int install_opt_phys_mask_inplace_r30(void)
 {
-  static const uint8_t p_mask[13] = {
-    0xf3,0x0f,0x1e,0xfa, 0x66,0x39,0xb7,(uint8_t)SJ_PHYS_LIN_OFF_CMASK,0x00,0x00,0x00, 0x74,0x73
-  };
+  static const uint8_t p_mask[] = { SJ_LIN_SIG_PHYS_SETMASK_FN };
   static const uint8_t p_coll[13] = { SJ_LIN_SIG_PHYS_SETCOLLIDES_MASK };
-  static const uint8_t p_grp[13] = {
-    0xf3,0x0f,0x1e,0xfa, 0x66,0x39,0xb7,(uint8_t)SJ_PHYS_LIN_OFF_CGROUP,0x00,0x00,0x00, 0x74,0x73
-  };
+  static const uint8_t p_grp[] = { SJ_LIN_SIG_PHYS_SETGROUP_FN };
   static const uint8_t endbr64[4] = { 0xf3,0x0f,0x1e,0xfa };
   int ok = 0;
 
@@ -1371,9 +1351,7 @@ static void sj_bt_update_aabbs_hook(void *world)
 /* Opt 48B: cPhysicsWorld::Update substep cap installer (shares 0x1bfa00 hook with Opt 18). */
 static int install_opt_bullet_substep_cap(int max_substeps)
 {
-  static const uint8_t p_cc_rem[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x53, 0x4c,0x8b,0x77,0x10
-  };
+  static const uint8_t p_cc_rem[] = { SJ_LIN_SIG_BT_CC_REMOVE_CHILDREN };
   if (!g_bt_cc_rem_children_ok &&
       opt_verify_bytes(DST_OFF_BT_CC_REMOVE_CHILDREN, p_cc_rem, sizeof(p_cc_rem),
                        "bt_cc_rem_children")) {

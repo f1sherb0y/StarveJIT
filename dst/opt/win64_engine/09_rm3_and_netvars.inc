@@ -726,21 +726,9 @@ static void sj_srv_rm3_dereflist_hook(void *rm3, void *list_ptr, void *out_list,
 
 static int sj_srv_install_opt31_rm3_preser(int opt14_clean_ok)
 {
-  static const uint8_t sig_deref[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c,
-    0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x41
-  };
-  static const uint8_t sig_dereflist[16] = {
-    0x4c, 0x8b, 0xdc, 0x56, 0x41, 0x54, 0x41, 0x55,
-    0x41, 0x56, 0x41, 0x57, 0x48, 0x81, 0xec, 0xa0
-  };
-  static const uint8_t sig_preser_loop[45] = {
-    0x45, 0x8b, 0xdd, 0x45, 0x39, 0x6e, 0x18, 0x76, 0x24,
-    0x49, 0x8b, 0xd5, 0x0f, 0x1f, 0x40, 0x00, 0x49, 0x8b,
-    0x46, 0x10, 0x41, 0xff, 0xc3, 0x48, 0x83, 0xc2, 0x08,
-    0x48, 0x8b, 0x4c, 0x02, 0xf8, 0x44, 0x88, 0xa9, 0x78,
-    0x01, 0x00, 0x00, 0x45, 0x3b, 0x5e, 0x18, 0x72, 0xe3
-  };
+  static const uint8_t sig_deref[] = { SJ_WIN_SIG_RM3_DEREFERENCE };
+  static const uint8_t sig_dereflist[] = { SJ_WIN_SIG_RM3_DEREFERENCE_LIST };
+  static const uint8_t sig_preser_loop[] = { SJ_WIN_SIG_RM3_UPDATE_PRESER };
   uintptr_t o_d = 0, o_dl = 0;
   uint8_t *stub;
   uint8_t *target;
@@ -752,12 +740,12 @@ static int sj_srv_install_opt31_rm3_preser(int opt14_clean_ok)
   if (!sj_srv_verify_bytes(g_srv_rvas->rm3.update_preser, sig_preser_loop,
                            sizeof(sig_preser_loop), "RM3::Update_PreSerLoop"))
     return 0;
-  if (!sj_srv_install_detour(g_srv_rvas->rm3.dereference, sig_deref, sizeof(sig_deref), 10,
+  if (!sj_srv_install_detour(g_srv_rvas->rm3.dereference, sig_deref, sizeof(sig_deref), SJ_WIN_STOLEN_RM3_DEREFERENCE,
                              (uintptr_t)sj_srv_rm3_deref_hook, &o_d,
                              "RM3::Dereference"))
     return 0;
   g_srv_orig_rm3_deref = (srv_rm3_deref_fn)o_d;
-  if (!sj_srv_install_detour(g_srv_rvas->rm3.dereference_list, sig_dereflist, sizeof(sig_dereflist), 12,
+  if (!sj_srv_install_detour(g_srv_rvas->rm3.dereference_list, sig_dereflist, sizeof(sig_dereflist), SJ_WIN_STOLEN_RM3_DEREFERENCE_LIST,
                              (uintptr_t)sj_srv_rm3_dereflist_hook, &o_dl,
                              "RM3::DereferenceList"))
     return 0;
@@ -943,35 +931,20 @@ static int sj_srv_install_opt14_rm3(int want_v3, int want_full,
                                     int *out_clean, int *out_ser, int *out_post,
                                     int *out_tags, int *out_bsw)
 {
-  static const uint8_t sig_ss[16] = {
-    0x40, 0x53, 0x56, 0x57, 0x41, 0x55, 0x41, 0x56,
-    0x48, 0x83, 0xec, 0x60, 0x48, 0x8b, 0x32, 0x4c
-  };
-  static const uint8_t sig_ser[16] = {
-    0x48, 0x89, 0x54, 0x24, 0x10, 0x48, 0x89, 0x4c,
-    0x24, 0x08, 0x56, 0x57, 0x48, 0x81, 0xec, 0xa8
-  };
-  static const uint8_t sig_post[16] = {
-    0x40, 0x55, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b,
-    0x05, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8b, 0xe9
-  };
-  static const uint8_t mask_post[16] = {
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff
-  };
-  static const uint8_t sig_ent_ser[8]  = {0x48, 0x89, 0x5c, 0x24, 0x18, 0x48, 0x89, 0x6c};
-  static const uint8_t sig_ent_post[8] = {0x40, 0x53, 0x48, 0x83, 0xec, 0x40, 0x80, 0xb9};
-  static const uint8_t sig_bs_wb[8]    = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c};
-  static const uint8_t sig_bs_rst[8]   = {0x33, 0xc0, 0x89, 0x01, 0x89, 0x41, 0x08, 0xc3};
-  static const uint8_t sig_gn_null[3]  = {0x33, 0xc0, 0xc3};
-  static const uint8_t sig_u32_f[3]    = {0x32, 0xc0, 0xc3};
-  static const uint8_t sig_u32_t[3]    = {0xb0, 0x01, 0xc3};
-  static const uint8_t sig_ser_tags[16] = {
-    0x40, 0x57, 0x41, 0x54, 0x41, 0x55, 0x48, 0x81,
-    0xec, 0xb0, 0x01, 0x00, 0x00, 0x48, 0x8b, 0x05
-  };
-  static const uint8_t sig_bs_reall[8] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x57, 0x48, 0x83};
-  static const uint8_t sig_bs_wbs[8]   = {0x48, 0x83, 0xec, 0x28, 0x44, 0x8b, 0x02, 0x8b};
+  static const uint8_t sig_ss[] = { SJ_WIN_SIG_RM3_SEND_SER_IF_CHG };
+  static const uint8_t sig_ser[] = { SJ_WIN_SIG_RM3_NETCOMP_SERIALIZE };
+  static const uint8_t sig_post[] = { SJ_WIN_SIG_RM3_NETCOMP_POSTSER };
+  static const uint8_t mask_post[] = { SJ_WIN_MASK_RM3_NETCOMP_POSTSER };
+  static const uint8_t sig_ent_ser[] = { SJ_WIN_SIG_RM3_ENT_SERIALIZE_FN };
+  static const uint8_t sig_ent_post[] = { SJ_WIN_SIG_RM3_ENT_POSTSER_FN };
+  static const uint8_t sig_bs_wb[] = { SJ_WIN_SIG_RM3_BS_WRITE_BITS };
+  static const uint8_t sig_bs_rst[] = { SJ_WIN_SIG_RM3_BS_RESET };
+  static const uint8_t sig_gn_null[] = { SJ_WIN_SIG_RM3_COMP_GETNET_NULL };
+  static const uint8_t sig_u32_f[] = { SJ_WIN_SIG_RM3_COMP_USES32_FALSE };
+  static const uint8_t sig_u32_t[] = { SJ_WIN_SIG_RM3_COMP_USES32_TRUE };
+  static const uint8_t sig_ser_tags[] = { SJ_WIN_SIG_RM3_ENT_SERIALIZE_TAGS };
+  static const uint8_t sig_bs_reall[] = { SJ_WIN_SIG_RM3_BS_ADD_BITS_REALLOC };
+  static const uint8_t sig_bs_wbs[] = { SJ_WIN_SIG_RM3_BS_WRITE_BS };
   uintptr_t bsw_rvas[4] = {
     g_srv_rvas->rm3.ssic_bsw_1, g_srv_rvas->rm3.ssic_bsw_2,
     g_srv_rvas->rm3.ssic_bsw_3, g_srv_rvas->rm3.ssic_bsw_4
@@ -999,7 +972,7 @@ static int sj_srv_install_opt14_rm3(int want_v3, int want_full,
     *out_clean = 0; *out_ser = 0; *out_post = 0; *out_tags = 0; *out_bsw = 0;
     return 0;
   }
-  if (sj_srv_install_detour(g_srv_rvas->rm3.send_ser_if_chg, sig_ss, sizeof(sig_ss), 12,
+  if (sj_srv_install_detour(g_srv_rvas->rm3.send_ser_if_chg, sig_ss, sizeof(sig_ss), SJ_WIN_STOLEN_RM3_SEND_SER_IF_CHG,
                             (uintptr_t)sj_srv_rm3_sendser_hook, &orig,
                             "Connection_RM3::SendSerializeIfChanged")) {
     g_srv_orig_rm3_sendser = (srv_rm3_sendser_fn)orig;
@@ -1014,7 +987,7 @@ static int sj_srv_install_opt14_rm3(int want_v3, int want_full,
       sj_srv_verify_bytes(g_srv_rvas->rm3.bs_write_bits, sig_bs_wb, 8, "BitStream::WriteBits") &&
       sj_srv_verify_bytes(g_srv_rvas->rm3.bs_reset, sig_bs_rst, 8, "BitStream::Reset")) {
     orig = 0;
-    if (sj_srv_install_detour(g_srv_rvas->rm3.netcomp_serialize, sig_ser, sizeof(sig_ser), 10,
+    if (sj_srv_install_detour(g_srv_rvas->rm3.netcomp_serialize, sig_ser, sizeof(sig_ser), SJ_WIN_STOLEN_RM3_NETCOMP_SERIALIZE,
                               (uintptr_t)sj_srv_netcomp_serialize_hook, &orig,
                               "cNetworkComponent::Serialize")) {
       g_srv_orig_nc_serialize = (srv_netcomp_ser_fn)orig;
@@ -1024,11 +997,14 @@ static int sj_srv_install_opt14_rm3(int want_v3, int want_full,
     {
       int32_t nm_disp = 0;
       uintptr_t nm_tgt;
-      memcpy(&nm_disp, (const uint8_t *)(g_srv_base + g_srv_rvas->rm3.netcomp_postser) + 9, 4);
-      nm_tgt = (uintptr_t)((intptr_t)(g_srv_rvas->rm3.netcomp_postser + 13) + (intptr_t)nm_disp);
+      memcpy(&nm_disp,
+             (const uint8_t *)(g_srv_base + g_srv_rvas->rm3.netcomp_postser) + SJ_WIN_OFF_RM3_NETCOMP_POSTSER_DISP,
+             4);
+      nm_tgt = (uintptr_t)((intptr_t)(g_srv_rvas->rm3.netcomp_postser + SJ_WIN_END_RM3_NETCOMP_POSTSER_INSN) +
+                           (intptr_t)nm_disp);
       if (nm_tgt == g_srv_rvas->g_netmgr &&
           sj_srv_install_detour_masked(g_srv_rvas->rm3.netcomp_postser, sig_post, mask_post,
-                                       sizeof(sig_post), 6,
+                                       sizeof(sig_post), SJ_WIN_STOLEN_RM3_NETCOMP_POSTSER,
                                        (uintptr_t)sj_srv_netcomp_postser_hook, &orig,
                                        "cNetworkComponent::PostSerialize")) {
         g_srv_orig_nc_postser = (srv_netcomp_postser_fn)orig;
@@ -1043,7 +1019,7 @@ static int sj_srv_install_opt14_rm3(int want_v3, int want_full,
   if (want_full) {
     orig = 0;
     if (sj_srv_verify_bytes(g_srv_rvas->rm3.bs_add_bits_realloc, sig_bs_reall, 8, "BitStream::AddBitsRealloc") &&
-        sj_srv_install_detour(g_srv_rvas->rm3.ent_serialize_tags, sig_ser_tags, sizeof(sig_ser_tags), 13,
+        sj_srv_install_detour(g_srv_rvas->rm3.ent_serialize_tags, sig_ser_tags, sizeof(sig_ser_tags), SJ_WIN_STOLEN_RM3_ENT_SERIALIZE_TAGS,
                               (uintptr_t)sj_srv_ent_serialize_tags_hook, &orig,
                               "cEntity::SerializeTags")) {
       g_srv_orig_ent_ser_tags = (srv_ent_ser_tags_fn)orig;
@@ -1215,31 +1191,20 @@ static void sj_srv_em_wallupdate_fast(void *em_ptr, float dt)
 
 static int sj_srv_install_opt15_em_updates(int *out_upd, int *out_wupd)
 {
-  static const uint8_t sig_upd[16] = {
-    0x40, 0x55, 0x48, 0x83, 0xec, 0x50, 0x48, 0x8b,
-    0xe9, 0x4c, 0x8d, 0x05, 0x00, 0x00, 0x00, 0x00
-  };
-  static const uint8_t mask_upd[16] = {
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00
-  };
-  static const uint8_t sig_wupd[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c,
-    0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57
-  };
-  static const uint8_t sig_flush[8] = {
-    0x40, 0x56, 0x48, 0x83, 0xec, 0x50, 0x48, 0x8b
-  };
+  static const uint8_t sig_upd[] = { SJ_WIN_SIG_CORE_EM_UPDATE };
+  static const uint8_t mask_upd[] = { SJ_WIN_MASK_CORE_EM_UPDATE };
+  static const uint8_t sig_wupd[] = { SJ_WIN_SIG_CORE_EM_WALLUPDATE };
+  static const uint8_t sig_flush[] = { SJ_WIN_SIG_CORE_EM_FLUSH_PENDING };
   int ok_u = 0, ok_w = 0;
 
   if (sj_srv_verify_bytes(g_srv_rvas->core.em_flush_pending, sig_flush, 8, "cEM::FlushPending") &&
       sj_srv_install_detour_masked(g_srv_rvas->core.em_update, sig_upd, mask_upd,
-                                   sizeof(sig_upd), 9,
+                                   sizeof(sig_upd), SJ_WIN_STOLEN_CORE_EM_UPDATE,
                                    (uintptr_t)sj_srv_em_update_fast, NULL,
                                    "cEntityManager::Update")) {
     ok_u = 1;
   }
-  if (sj_srv_install_detour(g_srv_rvas->core.em_wallupdate, sig_wupd, sizeof(sig_wupd), 10,
+  if (sj_srv_install_detour(g_srv_rvas->core.em_wallupdate, sig_wupd, sizeof(sig_wupd), SJ_WIN_STOLEN_CORE_EM_WALLUPDATE,
                             (uintptr_t)sj_srv_em_wallupdate_fast, NULL,
                             "cEntityManager::WallUpdate")) {
     ok_w = 1;
@@ -1348,18 +1313,18 @@ static int sj_srv_nv_set_hook(void *nv, lua_State *L)
 
 static int sj_srv_install_opt16_nv_fast(void)
 {
-  static const uint8_t sig_sl[8] = {0x48, 0x8b, 0x01, 0xff, 0x60, 0x30, 0xcc, 0xcc};
-  static const uint8_t sig_st[8] = {0x48, 0x8b, 0x01, 0xff, 0x60, 0x38, 0xcc, 0xcc};
-  static const uint8_t sig_md[7] = {0xc6, 0x41, 0x08, 0x0b, 0x48, 0x8b, 0x15};
+  static const uint8_t sig_sl[] = { SJ_WIN_SIG_NV_SET_LOCAL_THUNK };
+  static const uint8_t sig_st[] = { SJ_WIN_SIG_NV_SET_THUNK };
+  static const uint8_t sig_md[] = { SJ_WIN_SIG_NV_MARK_DIRTY };
   int ok = 0;
 
   if (!sj_srv_verify_bytes(g_srv_rvas->nv.mark_dirty, sig_md, sizeof(sig_md), "cNetVar::MarkDirty"))
     return 0;
-  if (sj_srv_install_detour(g_srv_rvas->nv.set_local_thunk, sig_sl, sizeof(sig_sl), 6,
+  if (sj_srv_install_detour(g_srv_rvas->nv.set_local_thunk, sig_sl, sizeof(sig_sl), SJ_WIN_STOLEN_NV_SET_LOCAL_THUNK,
                             (uintptr_t)sj_srv_nv_set_local_hook, NULL,
                             "cNetVar::set_local"))
     ok++;
-  if (sj_srv_install_detour(g_srv_rvas->nv.set_thunk, sig_st, sizeof(sig_st), 6,
+  if (sj_srv_install_detour(g_srv_rvas->nv.set_thunk, sig_st, sizeof(sig_st), SJ_WIN_STOLEN_NV_SET_THUNK,
                             (uintptr_t)sj_srv_nv_set_hook, NULL,
                             "cNetVar::set"))
     ok++;

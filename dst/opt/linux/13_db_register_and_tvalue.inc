@@ -53,25 +53,21 @@ static int sj_toarrayornil_hook_r30(lua_State *L)
 
 static int install_opt_direct_hooks_r30(void)
 {
-  static const uint8_t p_map_tile[13] = {
-    0xf3,0x0f,0x1e,0xfa, 0x55, 0x48,0x89,0xf5, 0xbe,0x01,0x00,0x00,0x00
-  };
-  static const uint8_t p_toarrayornil[11] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54, 0x55, 0x48,0x89,0xfd, 0x53
-  };
+  static const uint8_t p_map_tile[] = { SJ_LIN_SIG_MAP_GETTILECOORDS_M };
+  static const uint8_t p_toarrayornil[] = { SJ_LIN_SIG_LUA_TOARRAYORNIL_FN };
   static const uint8_t endbr64[4] = { 0xf3,0x0f,0x1e,0xfa };
   void *o_coords = NULL, *o_xy = NULL;
   int ok = 0;
 
   if (opt_verify_bytes(DST_OFF_MAP_GETTILECOORDS_FN, endbr64, 4, "map_tcoords_fn_73e") &&
-      opt_install_callorig(DST_OFF_MAP_GETTILECOORDS_M, p_map_tile, 9,
+      opt_install_callorig(DST_OFF_MAP_GETTILECOORDS_M, p_map_tile, SJ_LIN_STOLEN_MAP_GETTILECOORDS_M,
                            (void *)sj_map_get_tile_coords_hook_r30, &o_coords,
                            "map_get_tile_coords_73e")) {
     g_orig_map_get_tile_coords_r30 = (sj_map_lua_method_fn)o_coords;
     ok |= 1;
   }
   if (opt_verify_bytes(DST_OFF_MAP_GETTILEXY_FN, endbr64, 4, "map_txy_fn_73e") &&
-      opt_install_callorig(DST_OFF_MAP_GETTILEXY_M, p_map_tile, 9,
+      opt_install_callorig(DST_OFF_MAP_GETTILEXY_M, p_map_tile, SJ_LIN_STOLEN_MAP_GETTILEXY_M,
                            (void *)sj_map_get_tile_xy_hook_r30, &o_xy,
                            "map_get_tile_xy_73e")) {
     g_orig_map_get_tile_xy_r30 = (sj_map_lua_method_fn)o_xy;
@@ -149,16 +145,12 @@ static int sj_sim_proxy_get_light_hook(void *sim_proxy, lua_State *L)
 static int install_opt_sim_get_light_fast(void)
 {
   /* 0x1ccb30: endbr64; push r12 (2B); push rbp (1B); mov rbp, rsi (3B) -> 6B stolen */
-  static const uint8_t p_gl[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x55,0x48,0x89,0xf5, 0xbe,0x04,0x00,0x00,0x00,0x53
-  };
-  static const uint8_t p_em_gl[12] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54
-  };
+  static const uint8_t p_gl[] = { SJ_LIN_SIG_DB_SIM_GETLIGHT_M };
+  static const uint8_t p_em_gl[] = { SJ_LIN_SIG_EM_GET_LIGHT_AT_PT };
   void *o_gl = NULL;
   if (!opt_verify_bytes(DST_OFF_EM_GET_LIGHT_AT_PT, p_em_gl, sizeof(p_em_gl), "em_get_light"))
     return 0;
-  if (opt_install_callorig(DST_OFF_DB_SIM_GETLIGHT_M, p_gl, 6,
+  if (opt_install_callorig(DST_OFF_DB_SIM_GETLIGHT_M, p_gl, SJ_LIN_STOLEN_DB_SIM_GETLIGHT_M,
                            (void *)sj_sim_proxy_get_light_hook, &o_gl,
                            "sim_proxy_get_light")) {
     g_orig_sim_proxy_get_light = (sim_proxy_get_light_fn)o_gl;
@@ -377,7 +369,7 @@ static int verify_opt_direct_bridge(int en_r8, int en_r9)
       DST_OFF_DB_ENTITY_PREFABCOMP_FN,
       DST_OFF_DB_PHYSICS_SETSHAPE_FN,
     };
-    static const uint8_t p_pc_noop[5] = { 0xf3,0x0f,0x1e,0xfa, 0xc3 };
+    static const uint8_t p_pc_noop[] = { SJ_LIN_SIG_COMP_PREFABCOMP_NOOP };
     int r18_ok = opt_verify_bytes(DST_OFF_COMP_PREFABCOMP_NOOP, p_pc_noop,
                                   sizeof(p_pc_noop), "comp_prefabcomp_noop");
     size_t nr18 = sizeof(g_dst_direct_specs_r18) / sizeof(g_dst_direct_specs_r18[0]);

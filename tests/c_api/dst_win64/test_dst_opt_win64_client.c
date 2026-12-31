@@ -2204,7 +2204,7 @@ static void test_sim_catchup_pacer_detour_win64(void)
 
   populate_render_checks(image, sj_anim_tween_checks,
                          sizeof(sj_anim_tween_checks) / sizeof(sj_anim_tween_checks[0]));
-  sim_update_rva = step_chk->rva - SJ_WCLI_SIM_UPDATE_FROM_STEP_OFF;
+  sim_update_rva = g_cli_rvas->sim_update;
   memcpy(image + sim_update_rva, k_sig_sim_update, sizeof(k_sig_sim_update));
 
   CHECK_EQ(sj_install_sim_catchup_pace(), 1);
@@ -2394,18 +2394,9 @@ static void mock_orig_play_sound_local2(void *self, const uint32_t *name_hs,
 
 static void test_fmod_oneshot_coalescer_detour_win64(void)
 {
-  static const uint8_t k_sig_call1[21] = {
-    0x41, 0x80, 0x7c, 0x24, 0x78, 0x00, 0x74, 0x11,
-    0x0f, 0x28, 0xde, 0x4c, 0x8b, 0xc5, 0x49, 0x8b,
-    0xd6, 0x49, 0x8b, 0xcc, 0xe8
-  };
   static const uint8_t k_sig_local1[16] = {
     0x48, 0x89, 0x6c, 0x24, 0x18, 0x56, 0x57, 0x41,
     0x54, 0x48, 0x81, 0xec, 0x80, 0x00, 0x00, 0x00
-  };
-  static const uint8_t k_sig_call2[13] = {
-    0x0f, 0x28, 0xde, 0x4d, 0x8b, 0xc5, 0x49, 0x8b,
-    0xd4, 0x48, 0x8b, 0xcd, 0xe8
   };
   static const uint8_t k_sig_local2[16] = {
     0x40, 0x53, 0x56, 0x41, 0x56, 0x41, 0x57, 0x48,
@@ -2415,15 +2406,11 @@ static void test_fmod_oneshot_coalescer_detour_win64(void)
   uint8_t *saved_island = g_opt_island;
   size_t saved_used = g_opt_island_used;
   size_t saved_cap = g_opt_island_cap;
-  const SjWin64EngineRvas *ER = sj_dst_win64_rvas_for_pe(
-      g_cli_rvas->timestamp, g_cli_rvas->size_of_image,
-      g_cli_rvas->entry_point, 1);
   uint8_t *image = (uint8_t *)VirtualAlloc(NULL, g_cli_rvas->size_of_image,
                                            MEM_RESERVE | MEM_COMMIT,
                                            PAGE_EXECUTE_READWRITE);
-  uintptr_t loc1_rva = 0x0a6dd0UL;
-  uintptr_t loc2_rva = 0x0a7100UL;
-  int32_t rel1, rel2;
+  uintptr_t loc1_rva = g_cli_rvas->play_sound_local1;
+  uintptr_t loc2_rva = g_cli_rvas->play_sound_local2;
   play_sound_local1_fn detoured_local1;
   play_sound_local2_fn detoured_local2;
   uint8_t *net_mgr_ptr = g_fake_net_mgr;
@@ -2433,8 +2420,8 @@ static void test_fmod_oneshot_coalescer_detour_win64(void)
   struct { uint32_t hash; uint32_t pad; const char *str; } named_hs, empty_hs;
   int i;
 
-  CHECK(ER != NULL && image != NULL);
-  if (!ER || !image)
+  CHECK(image != NULL && loc1_rva != 0 && loc2_rva != 0);
+  if (!image || !loc1_rva || !loc2_rva)
     return;
 
   g_opt_exe_base = (uintptr_t)image;
@@ -2444,15 +2431,7 @@ static void test_fmod_oneshot_coalescer_detour_win64(void)
   memcpy(image + g_cli_rvas->g_netmgr, &net_mgr_ptr, sizeof(net_mgr_ptr));
   g_fake_net_mgr[SJ_WCLI_WIN_OFF_NETMGR_DONE_LOADING_MAP] = 1;
 
-  /* Wire call sites inside fn_snd_play1 & fn_snd_play2 -> PlaySoundLocal1 & 2 */
-  memcpy(image + ER->direct.fn_snd_play1 + 0x22dUL, k_sig_call1, sizeof(k_sig_call1));
-  rel1 = (int32_t)((int64_t)loc1_rva - (int64_t)(ER->direct.fn_snd_play1 + 0x22dUL + 25UL));
-  memcpy(image + ER->direct.fn_snd_play1 + 0x22dUL + 21UL, &rel1, sizeof(rel1));
   memcpy(image + loc1_rva, k_sig_local1, sizeof(k_sig_local1));
-
-  memcpy(image + ER->direct.fn_snd_play2 + 0x278UL, k_sig_call2, sizeof(k_sig_call2));
-  rel2 = (int32_t)((int64_t)loc2_rva - (int64_t)(ER->direct.fn_snd_play2 + 0x278UL + 17UL));
-  memcpy(image + ER->direct.fn_snd_play2 + 0x278UL + 13UL, &rel2, sizeof(rel2));
   memcpy(image + loc2_rva, k_sig_local2, sizeof(k_sig_local2));
 
   CHECK_EQ(sj_install_fmod_coalesce(), 1);

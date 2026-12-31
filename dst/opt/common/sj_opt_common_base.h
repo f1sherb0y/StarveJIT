@@ -69,18 +69,18 @@
 #define SJ_DST_TAG_HASH_PLATFORM_WALK   0x383225a1u
 #define SJ_DST_TAG_HASH_CLASSIFIED      0x132477c8u
 
-/* Common cEntityComponent base (`comp->mEntity` @ +0x18 on both SysV & MSVC) */
-#define SJ_COMP_AUX_OFF_OWNER_ENT       0x018u
+/* Common cEntityComponent base (`comp->mEntity`, auto-extracted in meta.inc) */
+#define SJ_COMP_AUX_OFF_OWNER_ENT       SJ_COMP_OFF_OWNER_ENT
 
-/* cTransformComponent::mWorldPos (+0x50/+0x54/+0x58) & client interp queues (+0x1a0/+0x1a8) */
-#define SJ_TR_AUX_OFF_WORLD_POS_X       0x050u
-#define SJ_TR_AUX_OFF_WORLD_POS_Y       0x054u
-#define SJ_TR_AUX_OFF_WORLD_POS_Z       0x058u
-#define SJ_TR_AUX_OFF_INTERP_Q0         0x1a0u
-#define SJ_TR_AUX_OFF_INTERP_Q1         0x1a8u
+/* cTransformComponent::mWorldPos & client interp queues (auto-extracted in meta.inc) */
+#define SJ_TR_AUX_OFF_WORLD_POS_X       SJ_TR_OFF_WORLD_POS_X
+#define SJ_TR_AUX_OFF_WORLD_POS_Y       SJ_TR_OFF_WORLD_POS_Y
+#define SJ_TR_AUX_OFF_WORLD_POS_Z       SJ_TR_OFF_WORLD_POS_Z
+#define SJ_TR_AUX_OFF_INTERP_Q0         SJ_TR_OFF_INTERP_Q0
+#define SJ_TR_AUX_OFF_INTERP_Q1         SJ_TR_OFF_INTERP_Q1
 
 /* cEntity auxiliary spatial/minimap node pointer checked by UpdateEntityPosition */
-#define SJ_ENT_AUX_OFF_SPATIAL_NODE     SJ_ABI_PICK(0x1d0u, 0x1e8u)
+#define SJ_ENT_AUX_OFF_SPATIAL_NODE     SJ_ENT_OFF_SPATIAL_NODE
 
 /* RakNet::BitStream layout (identical across Linux SysV & Win64 MSVC) */
 #define SJ_RAK_BS_OFF_BITS_USED         0x000u
@@ -96,12 +96,12 @@
 
 /* cAnimManager Build/Bank/AnimDef sorted vector entry layouts */
 #define SJ_ANIM_BUILD_ENTRY_BYTES       24u
-#define SJ_ANIM_BUILD_OFF_PTR           0x010u
+#define SJ_ANIM_BUILD_OFF_PTR           SJ_ANIMMGR_OFF_BUILD_PTR
 #define SJ_ANIM_BANK_ENTRY_BYTES        SJ_ABI_PICK(40u, 48u)
-#define SJ_ANIM_BANK_OFF_ANIMS_BEGIN    SJ_ABI_PICK(0x010u, 0x018u)
-#define SJ_ANIM_BANK_OFF_ANIMS_END      SJ_ABI_PICK(0x018u, 0x020u)
+#define SJ_ANIM_BANK_OFF_ANIMS_BEGIN    SJ_ANIMMGR_OFF_BANK_ANIMS_BEGIN
+#define SJ_ANIM_BANK_OFF_ANIMS_END      SJ_ANIMMGR_OFF_BANK_ANIMS_END
 #define SJ_ANIM_DEF_ENTRY_BYTES         80u
-#define SJ_ANIM_DEF_OFF_DATA            0x010u
+#define SJ_ANIM_DEF_OFF_DATA            SJ_ANIMMGR_OFF_ANIM_DEF_DATA
 
 /* Bullet btTransform (64B), btBroadphaseProxy, btDbvtNode & btRigidBody sub-fields */
 #define SJ_BT_TR_OFF_ROW0               0x000u

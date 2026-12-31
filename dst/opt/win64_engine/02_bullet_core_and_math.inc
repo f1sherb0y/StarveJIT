@@ -825,23 +825,11 @@ static int sj_srv_install_opt1_bullet(int want_slab, int *out_adj, int *out_defe
                                       int *out_phys, int *out_sub, int *out_slab)
 {
   /* Byte 7 is the first byte of a RIP-rel disp32 (differs between server & client). */
-  static const uint8_t sig_find_pair[7] = {
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0xff, 0x05
-  };
-  static const uint8_t sig_clean_pair[8] = {
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83
-  };
-  static const uint8_t sig_defer[7] = {
-    0xc6, 0x83, 0x1d, 0x01, 0x00, 0x00, 0x00
-  };
-  static const uint8_t sig_phys_deser[16] = {
-    0x66, 0x39, 0x83, (uint8_t)SJ_PHYS_WIN_OFF_CMASK, 0x00, 0x00, 0x00, 0x74,
-    0x0b, 0x66, 0x89, 0x83, (uint8_t)SJ_PHYS_WIN_OFF_CGROUP, 0x00, 0x00, 0x00
-  };
-  static const uint8_t sig_step_sim[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x74,
-    0x24, 0x18, 0x57, 0x48, 0x83, 0xec, 0x30, 0x33
-  };
+  static const uint8_t sig_find_pair[] = { SJ_WIN_SIG_BULLET_CACHE_FIND_PAIR };
+  static const uint8_t sig_clean_pair[] = { SJ_WIN_SIG_BULLET_CACHE_CLEAN_PAIR };
+  static const uint8_t sig_defer[] = { SJ_WIN_SIG_BULLET_DBVT_RESET_DEFER };
+  static const uint8_t sig_phys_deser[] = { SJ_WIN_SIG_BULLET_PHYS_DESER_TYPO };
+  static const uint8_t sig_step_sim[] = { SJ_WIN_SIG_BULLET_STEP_SIM };
   static const uint8_t byte_01[1] = {0x01};
   static const uint8_t byte_b0[1] = {(uint8_t)SJ_PHYS_WIN_OFF_CGROUP};
 
@@ -1021,13 +1009,10 @@ static void sj_srv_sim_update_gc_hook(void *sim)
 
 static int sj_srv_install_opt2_jit_reset(void)
 {
-  static const uint8_t sig_upd_gc[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x10, 0x57, 0x48, 0x83,
-    0xec, 0x20, 0x45, 0x33, 0xc0, 0x48, 0x8b, 0xf9
-  };
+  static const uint8_t sig_upd_gc[] = { SJ_WIN_SIG_CORE_SIM_UPDATE_GC };
   uintptr_t orig = 0;
 
-  if (!sj_srv_install_detour(g_srv_rvas->core.sim_update_gc, sig_upd_gc, sizeof(sig_upd_gc), 10,
+  if (!sj_srv_install_detour(g_srv_rvas->core.sim_update_gc, sig_upd_gc, sizeof(sig_upd_gc), SJ_WIN_STOLEN_CORE_SIM_UPDATE_GC,
                              (uintptr_t)sj_srv_sim_update_gc_hook, &orig,
                              "cSimulation::UpdateGC"))
     return 0;
@@ -1053,20 +1038,14 @@ SJ_SRV_API float *sj_srv_mat4_transpose(float *out, const float *in)
 
 static int sj_srv_install_opt3_mat4(int *out_mul, int *out_tr)
 {
-  static const uint8_t sig_mul[16] = {
-    0x4c, 0x8b, 0xdc, 0x48, 0x81, 0xec, 0xb8, 0x00,
-    0x00, 0x00, 0xf3, 0x0f, 0x10, 0x5a, 0x34, 0xf3
-  };
-  static const uint8_t sig_tr[16] = {
-    0x4c, 0x8b, 0xdc, 0x48, 0x81, 0xec, 0x98, 0x00,
-    0x00, 0x00, 0x8b, 0x02, 0xf3, 0x0f, 0x10, 0x6a
-  };
+  static const uint8_t sig_mul[] = { SJ_WIN_SIG_CORE_MAT4_MUL };
+  static const uint8_t sig_tr[] = { SJ_WIN_SIG_CORE_MAT4_TRANSPOSE };
   uintptr_t orig_mul = 0, orig_tr = 0;
 
-  *out_mul = sj_srv_install_detour(g_srv_rvas->core.mat4_mul, sig_mul, sizeof(sig_mul), 10,
+  *out_mul = sj_srv_install_detour(g_srv_rvas->core.mat4_mul, sig_mul, sizeof(sig_mul), SJ_WIN_STOLEN_CORE_MAT4_MUL,
                                    (uintptr_t)sj_srv_mat4_mul, &orig_mul,
                                    "Matrix4x4::Multiply");
-  *out_tr  = sj_srv_install_detour(g_srv_rvas->core.mat4_transpose, sig_tr, sizeof(sig_tr), 10,
+  *out_tr  = sj_srv_install_detour(g_srv_rvas->core.mat4_transpose, sig_tr, sizeof(sig_tr), SJ_WIN_STOLEN_CORE_MAT4_TRANSPOSE,
                                    (uintptr_t)sj_srv_mat4_transpose, &orig_tr,
                                    "Matrix4x4::Transpose");
   return (*out_mul || *out_tr);
@@ -1153,12 +1132,9 @@ static inline uint32_t sj_srv_strptr_klei_hash(const char *s)
 
 static int sj_srv_install_opt4_strhash(void)
 {
-  static const uint8_t sig_hash[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83,
-    0xec, 0x20, 0x0f, 0xbe, 0x01, 0x33, 0xdb, 0x48
-  };
+  static const uint8_t sig_hash[] = { SJ_WIN_SIG_CORE_STRING_HASH };
   uintptr_t orig = 0;
-  return sj_srv_install_detour(g_srv_rvas->core.string_hash, sig_hash, sizeof(sig_hash), 10,
+  return sj_srv_install_detour(g_srv_rvas->core.string_hash, sig_hash, sizeof(sig_hash), SJ_WIN_STOLEN_CORE_STRING_HASH,
                                (uintptr_t)sj_srv_string_hash, &orig,
                                "Klei::StringHash");
 }

@@ -23,9 +23,9 @@
 ** ========================================================================= */
 
 /* Opt 3: Bullet / PhysicsWorld / RakPeer / Connection_RM3 / Replica3 */
-#define SJ_WCLI_BT_BODY_OFF_WORLD_ORIGIN     0x040u /* btRigidBody::m_worldTransform.m_origin (0x10 + 0x30) */
-#define SJ_WCLI_BT_MSTATE_OFF_WORLD_ORIGIN   0x040u /* cPhysicsMotionState::m_worldTransform.m_origin (0x1400a61b0) */
-#define SJ_WCLI_PHYS_WORLD_OFF_BT_WORLD      0x030u /* cPhysicsWorld::m_btDynamicsWorld */
+#define SJ_WCLI_BT_BODY_OFF_WORLD_ORIGIN     (SJ_BT_BODY_WIN_OFF_WORLD_TRANSFORM + 0x030u)
+#define SJ_WCLI_BT_MSTATE_OFF_WORLD_ORIGIN   SJ_PHYS_MSTATE_WIN_OFF_WORLD_ORIGIN
+#define SJ_WCLI_PHYS_WORLD_OFF_BT_WORLD      SJ_PHYS_WORLD_WIN_OFF_BT_WORLD
 #define SJ_WCLI_RAKPEER_OFF_PLUGINS1_DATA    0x348u /* RakPeer::pluginListTS.list */
 #define SJ_WCLI_RAKPEER_OFF_PLUGINS1_SIZE    0x350u /* RakPeer::pluginListTS.list_size */
 #define SJ_WCLI_RAKPEER_OFF_PLUGINS2_DATA    0x358u /* RakPeer::pluginListNTS.list */
@@ -39,89 +39,89 @@
 #define SJ_WCLI_REP3_OFF_RM_PTR              0x048u /* Replica3::replicaManager */
 #define SJ_WCLI_RM3_WORLDS_STRIDE            0x008u /* sizeof(RM3World *) in RM3::worlds[] */
 
-/* cSimulation client pause flags (cSimulation::Update, adjacent to SJ_SIM_WIN_OFF_PAUSED 0x48) */
-#define SJ_WCLI_SIM_OFF_SERVER_PAUSED        0x049u
-#define SJ_WCLI_SIM_OFF_DEBUG_PAUSED         0x04au
-#define SJ_WCLI_SIM_OFF_STEP_ONCE            0x04eu
+/* cSimulation client pause flags (auto-extracted in meta.inc) */
+#define SJ_WCLI_SIM_OFF_SERVER_PAUSED        SJ_SIM_WIN_OFF_SERVER_PAUSED
+#define SJ_WCLI_SIM_OFF_DEBUG_PAUSED         SJ_SIM_WIN_OFF_DEBUG_PAUSED
+#define SJ_WCLI_SIM_OFF_STEP_ONCE            SJ_SIM_WIN_OFF_STEP_ONCE
 
-/* cRenderer & cRenderState (verified in DrawPrimitive 0x140379e10 & DrawAnimFrame 0x1400f4f6f) */
-#define SJ_WCLI_RENDERER_OFF_CUR_VBO0        0x010u /* cached stream-0 VBO id */
-#define SJ_WCLI_RENDERER_OFF_RENDER_STATE    0x010u /* embedded cRenderState subobject */
-#define SJ_WCLI_RENDERER_OFF_CUR_VBO1        0x014u /* cached stream-1 VBO id */
-#define SJ_WCLI_RENDERER_OFF_CUR_IBO         0x020u /* cached GL_ELEMENT_ARRAY_BUFFER id */
-#define SJ_WCLI_RENDERER_OFF_CUR_SHADER_ID   0x02cu /* active shader resource handle */
-#define SJ_WCLI_RENDERER_OFF_STENCIL_TEST    0x11cu /* uint8_t stencil test enabled */
-#define SJ_WCLI_RENDERER_OFF_STENCIL_WRITE   0x11du /* uint8_t stencil write enabled */
-#define SJ_WCLI_RENDERER_OFF_STENCIL_FUNC    0x120u /* uint32_t stencil func */
-#define SJ_WCLI_RENDERER_OFF_DEPTH_WRITE     0x13du /* uint8_t depth write mask */
-#define SJ_WCLI_RENDERER_OFF_BLEND_MODE      0x140u /* uint32_t blend preset */
-#define SJ_WCLI_RENDERER_OFF_SCISSOR_W       0x16cu /* uint32_t scissor width */
-#define SJ_WCLI_RENDERER_OFF_SCISSOR_H       0x170u /* uint32_t scissor height */
-#define SJ_WCLI_RENDERER_OFF_CULL_MODE       0x174u /* uint32_t face cull mode */
-#define SJ_WCLI_RENDERER_OFF_RES_MGR_UPLOAD  0x1a8u /* upload resource manager ptr */
-#define SJ_WCLI_RENDERER_OFF_RES_MGR_DRAW    0x1b8u /* draw resource manager ptr */
-#define SJ_WCLI_RSTATE_OFF_APPLIED_PROG      0x018u /* cRenderState::mAppliedProgram */
-#define SJ_WCLI_RSTATE_OFF_DESIRED_PROG      0x01cu /* cRenderState::mDesiredProgram */
+/* cRenderer & cRenderState (auto-extracted in meta.inc) */
+#define SJ_WCLI_RENDERER_OFF_CUR_VBO0        SJ_WCREND_WIN_OFF_RENDERER_CUR_VBO0
+#define SJ_WCLI_RENDERER_OFF_RENDER_STATE    SJ_WCREND_WIN_OFF_RENDERER_RENDER_STATE
+#define SJ_WCLI_RENDERER_OFF_CUR_VBO1        SJ_WCREND_WIN_OFF_RENDERER_CUR_VBO1
+#define SJ_WCLI_RENDERER_OFF_CUR_IBO         SJ_WCREND_WIN_OFF_RENDERER_CUR_IBO
+#define SJ_WCLI_RENDERER_OFF_CUR_SHADER_ID   SJ_WCREND_WIN_OFF_RENDERER_CUR_SHADER_ID
+#define SJ_WCLI_RENDERER_OFF_STENCIL_TEST    SJ_WCREND_WIN_OFF_RENDERER_STENCIL_TEST
+#define SJ_WCLI_RENDERER_OFF_STENCIL_WRITE   SJ_WCREND_WIN_OFF_RENDERER_STENCIL_WRITE
+#define SJ_WCLI_RENDERER_OFF_STENCIL_FUNC    SJ_WCREND_WIN_OFF_RENDERER_STENCIL_FUNC
+#define SJ_WCLI_RENDERER_OFF_DEPTH_WRITE     SJ_WCREND_WIN_OFF_RENDERER_DEPTH_WRITE
+#define SJ_WCLI_RENDERER_OFF_BLEND_MODE      SJ_WCREND_WIN_OFF_RENDERER_BLEND_MODE
+#define SJ_WCLI_RENDERER_OFF_SCISSOR_W       SJ_WCREND_WIN_OFF_RENDERER_SCISSOR_W
+#define SJ_WCLI_RENDERER_OFF_SCISSOR_H       SJ_WCREND_WIN_OFF_RENDERER_SCISSOR_H
+#define SJ_WCLI_RENDERER_OFF_CULL_MODE       SJ_WCREND_WIN_OFF_RENDERER_CULL_MODE
+#define SJ_WCLI_RENDERER_OFF_RES_MGR_UPLOAD  SJ_WCREND_WIN_OFF_RENDERER_RES_MGR_UPLOAD
+#define SJ_WCLI_RENDERER_OFF_RES_MGR_DRAW    SJ_WCREND_WIN_OFF_RENDERER_RES_MGR_DRAW
+#define SJ_WCLI_RSTATE_OFF_APPLIED_PROG      SJ_WCREND_WIN_OFF_RSTATE_APPLIED_PROG
+#define SJ_WCLI_RSTATE_OFF_DESIRED_PROG      SJ_WCREND_WIN_OFF_RSTATE_DESIRED_PROG
 
-/* cRenderAnimData (verified in cRenderAnimData::Render) */
-#define SJ_WCLI_RANIM_OFF_WORLD_MAT          0x018u /* Matrix4x4 mWorldMatrix */
-#define SJ_WCLI_RANIM_OFF_BLOOM_INTENSITY    0x0a8u /* float mBloomIntensity */
-#define SJ_WCLI_RANIM_OFF_ANIM_DEF           0x0b0u /* const cAnimDef *mAnimDef */
-#define SJ_WCLI_RANIM_OFF_PLAY_MODE          0x0c0u /* uint32_t mPlayMode */
-#define SJ_WCLI_RANIM_OFF_RAW_TIME           0x0c4u /* float mAnimTime */
-#define SJ_WCLI_RANIM_OFF_WHILE_PAUSED       0x0c8u /* uint8_t mAnimateWhilePaused */
-#define SJ_WCLI_RANIM_OFF_BLOOM_HANDLE       0x0d0u /* int32_t mBloomHandle (-1 if none) */
-#define SJ_WCLI_RANIM_OFF_DRAWABLE_KEY       0x128u /* uintptr_t source cDrawableAnim* */
-#define SJ_WCLI_RANIM_OFF_DEPTH_WRITE        0x131u /* uint8_t mDepthWrite */
-#define SJ_WCLI_RANIM_OFF_HIDDEN_LAYERS      0x140u /* SjMsvcProxyVec mHiddenLayers (a5 in DrawAnimFrame) */
-#define SJ_WCLI_RANIM_OFF_FLOAT_GUARD_REL    0x0b8u /* (a5 - 0xb8) == render_anim + 0x88 float-FX guard */
-#define SJ_WCLI_RANIM_OFF_HAS_BLOOM_FLAG     0x1c3u /* uint8_t mHasBloom */
-#define SJ_WCLI_RANIM_OFF_BLOOM_SYMS         0x1f8u /* bloom symbol mask / count */
+/* cRenderAnimData (auto-extracted in meta.inc) */
+#define SJ_WCLI_RANIM_OFF_WORLD_MAT          SJ_WCREND_WIN_OFF_RANIM_WORLD_MAT
+#define SJ_WCLI_RANIM_OFF_BLOOM_INTENSITY    SJ_WCREND_WIN_OFF_RANIM_BLOOM_INTENSITY
+#define SJ_WCLI_RANIM_OFF_ANIM_DEF           SJ_WCREND_WIN_OFF_RANIM_ANIM_DEF
+#define SJ_WCLI_RANIM_OFF_PLAY_MODE          SJ_WCREND_WIN_OFF_RANIM_PLAY_MODE
+#define SJ_WCLI_RANIM_OFF_RAW_TIME           SJ_WCREND_WIN_OFF_RANIM_RAW_TIME
+#define SJ_WCLI_RANIM_OFF_WHILE_PAUSED       SJ_WCREND_WIN_OFF_RANIM_WHILE_PAUSED
+#define SJ_WCLI_RANIM_OFF_BLOOM_HANDLE       SJ_WCREND_WIN_OFF_RANIM_BLOOM_HANDLE
+#define SJ_WCLI_RANIM_OFF_DRAWABLE_KEY       SJ_WCREND_WIN_OFF_RANIM_DRAWABLE_KEY
+#define SJ_WCLI_RANIM_OFF_DEPTH_WRITE        SJ_WCREND_WIN_OFF_RANIM_DEPTH_WRITE
+#define SJ_WCLI_RANIM_OFF_HIDDEN_LAYERS      SJ_WCREND_WIN_OFF_RANIM_HIDDEN_LAYERS
+#define SJ_WCLI_RANIM_OFF_FLOAT_GUARD_REL    SJ_WCREND_WIN_OFF_RANIM_FLOAT_GUARD_REL
+#define SJ_WCLI_RANIM_OFF_HAS_BLOOM_FLAG     SJ_WCREND_WIN_OFF_RANIM_HAS_BLOOM_FLAG
+#define SJ_WCLI_RANIM_OFF_BLOOM_SYMS         SJ_WCREND_WIN_OFF_RANIM_BLOOM_SYMS
 
-/* cVFXEffect, cVFXEffectDef, cImageDrawable & cImageDef (verified at 0x1400b4a64) */
-#define SJ_WCLI_VFX_OFF_WORLD_MAT            0x018u
-#define SJ_WCLI_VFX_OFF_DEF_PTR              0x060u
-#define SJ_WCLI_VFX_OFF_PARTICLE_COUNT       0x06cu
-#define SJ_WCLI_VFX_OFF_POSITIONS_PTR        0x080u
-#define SJ_WCLI_VFXDEF_OFF_LOCAL_SPACE       0x041u
-#define SJ_WCLI_VFXDEF_OFF_BLOOM             0x042u
-#define SJ_WCLI_IMGDRAW_OFF_DEF_PTR          0x018u
-#define SJ_WCLI_IMGDEF_OFF_BLOOM             0x035u
+/* cVFXEffect, cVFXEffectDef, cImageDrawable & cImageDef (auto-extracted in meta.inc) */
+#define SJ_WCLI_VFX_OFF_WORLD_MAT            SJ_WCREND_WIN_OFF_VFX_WORLD_MAT
+#define SJ_WCLI_VFX_OFF_DEF_PTR              SJ_WCREND_WIN_OFF_VFX_DEF_PTR
+#define SJ_WCLI_VFX_OFF_PARTICLE_COUNT       SJ_WCREND_WIN_OFF_VFX_PARTICLE_COUNT
+#define SJ_WCLI_VFX_OFF_POSITIONS_PTR        SJ_WCREND_WIN_OFF_VFX_POSITIONS_PTR
+#define SJ_WCLI_VFXDEF_OFF_LOCAL_SPACE       SJ_WCREND_WIN_OFF_VFXDEF_LOCAL_SPACE
+#define SJ_WCLI_VFXDEF_OFF_BLOOM             SJ_WCREND_WIN_OFF_VFXDEF_BLOOM
+#define SJ_WCLI_IMGDRAW_OFF_DEF_PTR          SJ_WCREND_WIN_OFF_IMGDRAW_DEF_PTR
+#define SJ_WCLI_IMGDEF_OFF_BLOOM             SJ_WCREND_WIN_OFF_IMGDEF_BLOOM
 
-/* cAnimDef, cAnimFrame, cChildAnimAttachment (0x120B), cAnimBuild & VC9 override/child maps */
-#define SJ_WCLI_ADEF_OFF_FRAMES_BEGIN        0x008u /* cAnimFrame *frames_begin */
-#define SJ_WCLI_ADEF_OFF_FPS                 0x010u /* float fps */
-#define SJ_WCLI_ADEF_OFF_NUM_FRAMES          0x038u /* uint32_t num_frames */
-#define SJ_WCLI_AFRAME_OFF_ELEMS_PTR         0x018u /* const cAnimElement *elements */
-#define SJ_WCLI_AFRAME_OFF_ELEM_COUNT        0x020u /* uint32_t elem_count */
-#define SJ_WCLI_CANIM_OFF_ANIM_DEF           0x000u /* const cAnimDef *anim_def */
-#define SJ_WCLI_CANIM_OFF_BUILD              0x008u /* const cAnimBuild *build */
-#define SJ_WCLI_CANIM_OFF_PLAY_MODE          0x010u /* uint32_t play_mode */
-#define SJ_WCLI_CANIM_OFF_RAW_TIME           0x014u /* float raw_time */
-#define SJ_WCLI_CANIM_OFF_COLOUR_XF          0x01cu /* 80B lazy colour transform */
-#define SJ_WCLI_CANIM_OFF_HIDDEN_LAYERS      0x070u /* SjMsvcProxyVec hidden_layers (recursive a5) */
-#define SJ_WCLI_CANIM_OFF_SUB_BEGIN          0x078u /* nested child vector begin */
-#define SJ_WCLI_CANIM_OFF_SUB_END            0x080u /* nested child vector end */
-#define SJ_WCLI_CANIM_OFF_OVR_MAP            0x0a0u /* override map ptr */
-#define SJ_WCLI_CANIM_OFF_CUSTOM_PTR         0x0b8u /* custom effect ptr */
-#define SJ_WCLI_CANIM_OFF_ORDER0             0x0c0u
-#define SJ_WCLI_CANIM_OFF_ORDER1             0x0d0u
-#define SJ_WCLI_CANIM_OFF_ORDER2             0x0e0u
-#define SJ_WCLI_CANIM_OFF_ORDER3             0x0f0u
-#define SJ_WCLI_CANIM_OFF_LOCAL_XY           0x100u /* float local_xy[2] */
-#define SJ_WCLI_CANIM_OFF_TAIL_CMP           0x108u /* 18B render-flag tail */
-#define SJ_WCLI_CANIM_OFF_SPEC_FLAG          0x114u
-#define SJ_WCLI_CANIM_OFF_FRAME_RANGE        0x11au /* uint16_t frame_range */
-#define SJ_WCLI_CANIM_OFF_NONPLAIN_FLAG      0x11bu
-#define SJ_WCLI_BUILD_OFF_TEX_BEGIN          0x058u /* atlas texture handles begin */
-#define SJ_WCLI_BUILD_OFF_TEX_END            0x060u /* atlas texture handles end */
-#define SJ_WCLI_BUILD_OFF_VBO_ID             0x080u /* primary POS2D_UV VBO handle */
-#define SJ_WCLI_BUILD_OFF_SEC_VBO_ID         0x084u /* secondary FastAnim VBO handle */
-#define SJ_WCLI_BUILD_OFF_TEX_READY          0x0a8u /* uint8_t textures uploaded */
-#define SJ_WCLI_ASSET_OFF_BUILD_PTR          0x050u /* cAnimAsset::mBuild */
-#define SJ_WCLI_VBUF_OFF_VERT_COUNT          0x008u /* cVertexBuffer::mVertexCount */
-#define SJ_WCLI_VBUF_OFF_VERT_STRIDE         0x00cu /* cVertexBuffer::mStride */
-#define SJ_WCLI_VBUF_OFF_VERT_FORMAT         0x014u /* cVertexBuffer::mFormat */
+/* cAnimDef, cAnimFrame, cChildAnimAttachment, cAnimBuild & VC9 override/child maps (auto-extracted in meta.inc) */
+#define SJ_WCLI_ADEF_OFF_FRAMES_BEGIN        SJ_WCREND_WIN_OFF_ADEF_FRAMES_BEGIN
+#define SJ_WCLI_ADEF_OFF_FPS                 SJ_WCREND_WIN_OFF_ADEF_FPS
+#define SJ_WCLI_ADEF_OFF_NUM_FRAMES          SJ_WCREND_WIN_OFF_ADEF_NUM_FRAMES
+#define SJ_WCLI_AFRAME_OFF_ELEMS_PTR         SJ_WCREND_WIN_OFF_AFRAME_ELEMS_PTR
+#define SJ_WCLI_AFRAME_OFF_ELEM_COUNT        SJ_WCREND_WIN_OFF_AFRAME_ELEM_COUNT
+#define SJ_WCLI_CANIM_OFF_ANIM_DEF           SJ_WCREND_WIN_OFF_CANIM_ANIM_DEF
+#define SJ_WCLI_CANIM_OFF_BUILD              SJ_WCREND_WIN_OFF_CANIM_BUILD
+#define SJ_WCLI_CANIM_OFF_PLAY_MODE          SJ_WCREND_WIN_OFF_CANIM_PLAY_MODE
+#define SJ_WCLI_CANIM_OFF_RAW_TIME           SJ_WCREND_WIN_OFF_CANIM_RAW_TIME
+#define SJ_WCLI_CANIM_OFF_COLOUR_XF          SJ_WCREND_WIN_OFF_CANIM_COLOUR_XF
+#define SJ_WCLI_CANIM_OFF_HIDDEN_LAYERS      SJ_WCREND_WIN_OFF_CANIM_HIDDEN_LAYERS
+#define SJ_WCLI_CANIM_OFF_SUB_BEGIN          SJ_WCREND_WIN_OFF_CANIM_SUB_BEGIN
+#define SJ_WCLI_CANIM_OFF_SUB_END            SJ_WCREND_WIN_OFF_CANIM_SUB_END
+#define SJ_WCLI_CANIM_OFF_OVR_MAP            SJ_WCREND_WIN_OFF_CANIM_OVR_MAP
+#define SJ_WCLI_CANIM_OFF_CUSTOM_PTR         SJ_WCREND_WIN_OFF_CANIM_CUSTOM_PTR
+#define SJ_WCLI_CANIM_OFF_ORDER0             SJ_WCREND_WIN_OFF_CANIM_ORDER0
+#define SJ_WCLI_CANIM_OFF_ORDER1             SJ_WCREND_WIN_OFF_CANIM_ORDER1
+#define SJ_WCLI_CANIM_OFF_ORDER2             SJ_WCREND_WIN_OFF_CANIM_ORDER2
+#define SJ_WCLI_CANIM_OFF_ORDER3             SJ_WCREND_WIN_OFF_CANIM_ORDER3
+#define SJ_WCLI_CANIM_OFF_LOCAL_XY           SJ_WCREND_WIN_OFF_CANIM_LOCAL_XY
+#define SJ_WCLI_CANIM_OFF_TAIL_CMP           (SJ_WCREND_WIN_OFF_CANIM_LOCAL_XY + 0x08u)
+#define SJ_WCLI_CANIM_OFF_SPEC_FLAG          SJ_WCREND_WIN_OFF_CANIM_SPEC_FLAG
+#define SJ_WCLI_CANIM_OFF_FRAME_RANGE        SJ_WCREND_WIN_OFF_CANIM_FRAME_RANGE
+#define SJ_WCLI_CANIM_OFF_NONPLAIN_FLAG      SJ_WCREND_WIN_OFF_CANIM_NONPLAIN_FLAG
+#define SJ_WCLI_BUILD_OFF_TEX_BEGIN          SJ_WCREND_WIN_OFF_BUILD_TEX_BEGIN
+#define SJ_WCLI_BUILD_OFF_TEX_END            SJ_WCREND_WIN_OFF_BUILD_TEX_END
+#define SJ_WCLI_BUILD_OFF_VBO_ID             SJ_WCREND_WIN_OFF_BUILD_VBO_ID
+#define SJ_WCLI_BUILD_OFF_SEC_VBO_ID         SJ_WCREND_WIN_OFF_BUILD_SEC_VBO_ID
+#define SJ_WCLI_BUILD_OFF_TEX_READY          SJ_WCREND_WIN_OFF_BUILD_TEX_READY
+#define SJ_WCLI_ASSET_OFF_BUILD_PTR          SJ_WCREND_WIN_OFF_ASSET_BUILD_PTR
+#define SJ_WCLI_VBUF_OFF_VERT_COUNT          SJ_WCREND_WIN_OFF_VBUF_VERT_COUNT
+#define SJ_WCLI_VBUF_OFF_VERT_STRIDE         SJ_WCREND_WIN_OFF_VBUF_VERT_STRIDE
+#define SJ_WCLI_VBUF_OFF_VERT_FORMAT         SJ_WCREND_WIN_OFF_VBUF_VERT_FORMAT
 #define SJ_WCLI_OVRNODE_OFF_FROM_HASH        0x018u /* VC9 map node _Myval.first.hash */
 #define SJ_WCLI_OVRNODE_OFF_FLAGS            0x028u /* OverrideSymbol flags byte */
 #define SJ_WCLI_OVRNODE_OFF_LIGHT_U8         0x029u /* OverrideSymbol light floor u8 */
@@ -137,28 +137,28 @@ _Static_assert(SJ_WCLI_CMAPNODE_OFF_IS_NIL ==
                SJ_MSVC_TREE_ISNIL_OFF(sizeof(SjDstHashedString) + sizeof(SjMsvcProxyVec)),
                "ChildAttachmentMap VC9 _Isnil offset must equal 0x18 + 48 + 1 (0x49)");
 
-/* Opt 8: cShaderStage, cUniformTable, cUniformStack, cUniformDef & cUniformBinding */
-#define SJ_WCLI_STAGE_OFF_IDX_BEGIN          0x040u /* uint32_t *uniform_indices_begin */
-#define SJ_WCLI_STAGE_OFF_IDX_END            0x048u /* uint32_t *uniform_indices_end */
-#define SJ_WCLI_UTABLE_OFF_STACKS_END        0x8390u /* SJ_WCLI_WIN_OFF_UNIFORM_STACKS_BEGIN + 0x08 */
+/* Opt 8: cShaderStage, cUniformTable, cUniformStack, cUniformDef & cUniformBinding (auto-extracted in meta.inc) */
+#define SJ_WCLI_STAGE_OFF_IDX_BEGIN          SJ_WCREND_WIN_OFF_STAGE_IDX_BEGIN
+#define SJ_WCLI_STAGE_OFF_IDX_END            SJ_WCREND_WIN_OFF_STAGE_IDX_END
+#define SJ_WCLI_UTABLE_OFF_STACKS_END        (SJ_WCLI_WIN_OFF_UNIFORM_STACKS_BEGIN + 0x08u)
 #define SJ_WCLI_USTACK_STRIDE                0x090u /* sizeof(cUniformStack) */
-#define SJ_WCLI_USTACK_OFF_ENTRIES           0x008u /* 16B stack entries base */
-#define SJ_WCLI_USTACK_OFF_DEPTH             0x088u /* uint32_t stack depth */
+#define SJ_WCLI_USTACK_OFF_ENTRIES           SJ_WCREND_WIN_OFF_USTACK_ENTRIES
+#define SJ_WCLI_USTACK_OFF_DEPTH             SJ_WCREND_WIN_OFF_USTACK_DEPTH
 #define SJ_WCLI_UTOP_OFF_VER                 0x000u /* uint32_t value version */
 #define SJ_WCLI_UTOP_OFF_DATA_PTR            0x008u /* const float *value_data */
 #define SJ_WCLI_UDEF_STRIDE                  0x048u /* sizeof(cUniformDef) */
-#define SJ_WCLI_UDEF_OFF_TYPE                0x000u /* int32_t uniform type */
-#define SJ_WCLI_UDEF_OFF_ELEMS_BEGIN         0x010u /* element descriptors begin */
-#define SJ_WCLI_UDEF_OFF_ELEMS_END           0x018u /* element descriptors end */
-#define SJ_WCLI_UDEF_OFF_BINDS_BEGIN         0x030u /* cUniformBinding *begin */
-#define SJ_WCLI_UDEF_OFF_BINDS_END           0x038u /* cUniformBinding *end */
+#define SJ_WCLI_UDEF_OFF_TYPE                SJ_WCREND_WIN_OFF_UDEF_TYPE
+#define SJ_WCLI_UDEF_OFF_ELEMS_BEGIN         SJ_WCREND_WIN_OFF_UDEF_ELEMS_BEGIN
+#define SJ_WCLI_UDEF_OFF_ELEMS_END           SJ_WCREND_WIN_OFF_UDEF_ELEMS_END
+#define SJ_WCLI_UDEF_OFF_BINDS_BEGIN         SJ_WCREND_WIN_OFF_UDEF_BINDS_BEGIN
+#define SJ_WCLI_UDEF_OFF_BINDS_END           SJ_WCREND_WIN_OFF_UDEF_BINDS_END
 #define SJ_WCLI_UBIND_STRIDE                 0x018u /* sizeof(cUniformBinding) */
-#define SJ_WCLI_UBIND_OFF_HASH               0x000u /* uint32_t uniform_hash */
-#define SJ_WCLI_UBIND_OFF_VER                0x010u /* uint32_t last_applied_ver */
-#define SJ_WCLI_UBIND_OFF_GL_LOC             0x014u /* int32_t gl_location */
-#define SJ_WCLI_UNODE_OFF_HASH               0x000u /* uint32_t hash */
-#define SJ_WCLI_UNODE_OFF_SLOT_IDX           0x004u /* uint32_t slot_idx */
-#define SJ_WCLI_UNODE_OFF_NEXT               0x008u /* const cUniformBucketNode *next */
+#define SJ_WCLI_UBIND_OFF_HASH               SJ_WCREND_WIN_OFF_UBIND_HASH
+#define SJ_WCLI_UBIND_OFF_VER                SJ_WCREND_WIN_OFF_UBIND_VER
+#define SJ_WCLI_UBIND_OFF_GL_LOC             SJ_WCREND_WIN_OFF_UBIND_GL_LOC
+#define SJ_WCLI_UNODE_OFF_HASH               SJ_WCREND_WIN_OFF_UNODE_HASH
+#define SJ_WCLI_UNODE_OFF_SLOT_IDX           SJ_WCREND_WIN_OFF_UNODE_SLOT_IDX
+#define SJ_WCLI_UNODE_OFF_NEXT               SJ_WCREND_WIN_OFF_UNODE_NEXT
 
 /* --- Shared state & env helpers ----------------------------------------- */
 

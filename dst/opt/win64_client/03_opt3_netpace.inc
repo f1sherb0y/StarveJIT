@@ -1374,13 +1374,8 @@ static void sj_rm3_dtor_hook(void *rm)
 static int sj_install_opt3_net_pacing(int *out_phys_defer)
 {
   const SjWin64ClientRvas *C = g_cli_rvas;
-  static const uint8_t sig_on_frame[16] = {
-    0x40, 0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41,
-    0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x81, 0xec
-  };
-  static const uint8_t sig_bt_set_com[8] = {
-    0x8b, 0x81, 0xe8, 0x00, 0x00, 0x00, 0xd1, 0xe8
-  };
+  static const uint8_t sig_on_frame[]   = { SJ_WCLI_SIG_RM3_ON_FRAME_PACKET };
+  static const uint8_t sig_bt_set_com[] = { SJ_WCLI_SIG_BT_SET_COM_XFORM };
 
   /* Direct helper 8-byte (4-byte for bs_ignore_bits) signature table */
   const struct {
@@ -1389,28 +1384,28 @@ static int sj_install_opt3_net_pacing(int *out_phys_defer)
     size_t    len;
     const char *name;
   } helpers[] = {
-    { C->rm3_check_flow,   {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x83}, 8, "rm3_check_flow" },
-    { C->raknet_guid_init, {0xb8, 0xff, 0xff, 0x00, 0x00, 0x66, 0x89, 0x41}, 8, "raknet_guid_init" },
-    { C->bs_init_default,  {0x33, 0xc0, 0xc7, 0x41, 0x04, 0x00, 0x08, 0x00}, 8, "bs_init_default" },
-    { C->bs_init_buf,      {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74}, 8, "bs_init_buf" },
-    { C->bs_dtor,          {0x48, 0x83, 0xec, 0x28, 0x80, 0x79, 0x18, 0x00}, 8, "bs_dtor" },
-    { C->bs_reset,         {0x33, 0xc0, 0x89, 0x01, 0x89, 0x41, 0x08, 0xc3}, 8, "bs_reset" },
-    { C->bs_read_bit,      {0x44, 0x8b, 0x49, 0x08, 0x8b, 0x01, 0x4c, 0x8b}, 8, "bs_read_bit" },
-    { C->bs_read_bits,     {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x74}, 8, "bs_read_bits" },
-    { C->bs_ignore_bits,   {0x01, 0x51, 0x08, 0xc3, 0x00, 0x00, 0x00, 0x00}, 4, "bs_ignore_bits" },
-    { C->bs_ignore_bytes,  {0x8d, 0x04, 0xd5, 0x00, 0x00, 0x00, 0x00, 0x01}, 8, "bs_ignore_bytes" },
-    { C->bs_read_bs,       {0x48, 0x83, 0xec, 0x28, 0x44, 0x8b, 0x49, 0x08}, 8, "bs_read_bs" },
-    { C->bs_unread_bits,   {0x8b, 0x51, 0x08, 0x8b, 0x01, 0x3b, 0xd0, 0x76}, 8, "bs_unread_bits" },
-    { C->bs_read_u32,      {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83}, 8, "bs_read_u32" },
-    { C->bs_read_u64,      {0x48, 0x89, 0x5c, 0x24, 0x18, 0x57, 0x48, 0x83}, 8, "bs_read_u64" },
-    { C->netid_get_obj,    {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83}, 8, "netid_get_obj" },
-    { C->conn_set_constr,  {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74}, 8, "conn_set_constr" },
-    { C->rm3_ref_internal, {0x48, 0x89, 0x5c, 0x24, 0x18, 0x48, 0x89, 0x54}, 8, "rm3_ref_internal" },
-    { C->conn_add_constr,  {0x48, 0x89, 0x5c, 0x24, 0x18, 0x48, 0x89, 0x74}, 8, "conn_add_constr" },
-    { C->conn_add_query,   {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c}, 8, "conn_add_query" },
-    { C->rm3_bcast_destr,  {0x4c, 0x8b, 0xdc, 0x56, 0x41, 0x54, 0x41, 0x55}, 8, "rm3_bcast_destr" },
-    { C->rm3_deref,        {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c}, 8, "rm3_deref" },
-    { C->rm3_on_serialize, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x55, 0x56, 0x57}, 8, "rm3_on_serialize" }
+    { C->rm3_check_flow,   { SJ_WCLI_SIG_RM3_CHECK_FLOW },   8, "rm3_check_flow" },
+    { C->raknet_guid_init, { SJ_WCLI_SIG_RAKNET_GUID_INIT }, 8, "raknet_guid_init" },
+    { C->bs_init_default,  { SJ_WCLI_SIG_BS_INIT_DEFAULT },  8, "bs_init_default" },
+    { C->bs_init_buf,      { SJ_WCLI_SIG_BS_INIT_BUF },      8, "bs_init_buf" },
+    { C->bs_dtor,          { SJ_WCLI_SIG_BS_DTOR },          8, "bs_dtor" },
+    { C->bs_reset,         { SJ_WCLI_SIG_BS_RESET },         8, "bs_reset" },
+    { C->bs_read_bit,      { SJ_WCLI_SIG_BS_READ_BIT },      8, "bs_read_bit" },
+    { C->bs_read_bits,     { SJ_WCLI_SIG_BS_READ_BITS },     8, "bs_read_bits" },
+    { C->bs_ignore_bits,   { SJ_WCLI_SIG_BS_IGNORE_BITS },   4, "bs_ignore_bits" },
+    { C->bs_ignore_bytes,  { SJ_WCLI_SIG_BS_IGNORE_BYTES },  8, "bs_ignore_bytes" },
+    { C->bs_read_bs,       { SJ_WCLI_SIG_BS_READ_BS },       8, "bs_read_bs" },
+    { C->bs_unread_bits,   { SJ_WCLI_SIG_BS_UNREAD_BITS },   8, "bs_unread_bits" },
+    { C->bs_read_u32,      { SJ_WCLI_SIG_BS_READ_U32 },      8, "bs_read_u32" },
+    { C->bs_read_u64,      { SJ_WCLI_SIG_BS_READ_U64 },      8, "bs_read_u64" },
+    { C->netid_get_obj,    { SJ_WCLI_SIG_NETID_GET_OBJ },    8, "netid_get_obj" },
+    { C->conn_set_constr,  { SJ_WCLI_SIG_CONN_SET_CONSTR },  8, "conn_set_constr" },
+    { C->rm3_ref_internal, { SJ_WCLI_SIG_RM3_REF_INTERNAL }, 8, "rm3_ref_internal" },
+    { C->conn_add_constr,  { SJ_WCLI_SIG_CONN_ADD_CONSTR },  8, "conn_add_constr" },
+    { C->conn_add_query,   { SJ_WCLI_SIG_CONN_ADD_QUERY },   8, "conn_add_query" },
+    { C->rm3_bcast_destr,  { SJ_WCLI_SIG_RM3_BCAST_DESTR },  8, "rm3_bcast_destr" },
+    { C->rm3_deref,        { SJ_WCLI_SIG_RM3_DEREF },        8, "rm3_deref" },
+    { C->rm3_on_serialize, { SJ_WCLI_SIG_RM3_ON_SERIALIZE }, 8, "rm3_on_serialize" }
   };
 
   size_t i;
@@ -1461,14 +1456,16 @@ static int sj_install_opt3_net_pacing(int *out_phys_defer)
   g_rm3_on_serialize      = (rm3_on_serialize_fn)(g_opt_exe_base + C->rm3_on_serialize);
   g_destruct_min_bits_ptr = (uint32_t *)(g_opt_exe_base + C->destruct_min_bits);
 
-  if (!sj_opt_install_detour(C->rm3_on_frame_packet, sig_on_frame, sizeof(sig_on_frame), 5,
+  if (!sj_opt_install_detour(C->rm3_on_frame_packet, sig_on_frame, sizeof(sig_on_frame),
+                             SJ_WCLI_STOLEN_RM3_ON_FRAME_PACKET,
                              (uintptr_t)sj_on_frame_packet_hook, &o_frame,
                              "RM3::OnFramePacket")) {
     return 0;
   }
   g_orig_on_frame_packet = (rm3_on_frame_packet_fn)o_frame;
 
-  if (!sj_opt_install_detour(C->rm3_dtor, C->sig_rm3_dtor, sizeof(C->sig_rm3_dtor), 6,
+  if (!sj_opt_install_detour(C->rm3_dtor, C->sig_rm3_dtor, sizeof(C->sig_rm3_dtor),
+                             SJ_WCLI_STOLEN_RM3_DTOR,
                              (uintptr_t)sj_rm3_dtor_hook, &o_dtor,
                              "RM3::dtor")) {
     return 0;
@@ -1500,15 +1497,18 @@ static int sj_install_opt3_net_pacing(int *out_phys_defer)
       sj_opt_verify_bytes(C->phys_dtor, C->sig_phys_dtor, sizeof(C->sig_phys_dtor), "Physics::~PhysicsComponent") &&
       sj_opt_verify_bytes(C->bt_set_com_xform, sig_bt_set_com, sizeof(sig_bt_set_com), "btRigidBody::setComXform")) {
     g_bt_set_com_xform = (bt_set_com_xform_fn)(g_opt_exe_base + C->bt_set_com_xform);
-    if (sj_opt_install_detour(C->phys_remove_body, C->sig_phys_remove, sizeof(C->sig_phys_remove), 6,
+    if (sj_opt_install_detour(C->phys_remove_body, C->sig_phys_remove, sizeof(C->sig_phys_remove),
+                              SJ_WCLI_STOLEN_PHYS_REMOVE_BODY,
                               (uintptr_t)sj_phys_remove_rigid_body_hook, &o_phys_rem,
                               "Physics::RemoveRigidBody")) {
       g_orig_phys_remove_body = (phys_rigid_body_fn)o_phys_rem;
-      if (sj_opt_install_detour(C->phys_dtor, C->sig_phys_dtor, sizeof(C->sig_phys_dtor), 6,
+      if (sj_opt_install_detour(C->phys_dtor, C->sig_phys_dtor, sizeof(C->sig_phys_dtor),
+                                SJ_WCLI_STOLEN_PHYS_DTOR,
                                 (uintptr_t)sj_phys_dtor_hook, &o_phys_dtor,
                                 "Physics::~PhysicsComponent")) {
         g_orig_phys_dtor = (phys_dtor_fn)o_phys_dtor;
-        if (sj_opt_install_detour(C->phys_add_body, C->sig_phys_add, sizeof(C->sig_phys_add), 6,
+        if (sj_opt_install_detour(C->phys_add_body, C->sig_phys_add, sizeof(C->sig_phys_add),
+                                  SJ_WCLI_STOLEN_PHYS_ADD_BODY,
                                   (uintptr_t)sj_phys_add_rigid_body_hook, &o_phys_add,
                                   "Physics::AddRigidBody")) {
           g_orig_phys_add_body = (phys_rigid_body_fn)o_phys_add;

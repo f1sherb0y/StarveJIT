@@ -188,6 +188,53 @@ def _luna_mfunc_rva(
     return next(e["mfunc_rva"] for e in (ents or []) if e["name"] == method_name)
 
 
+def extract_simlua_profiler_line(
+    raw_img: Union[ELF64Image, PE64Image],
+    bimg: BinaryImage,
+    luna_role_tables: Dict,
+    prof_push_rva: int,
+    simlua_file_rva: int,
+    is_pe: bool,
+) -> Optional[int]:
+    """
+    Generically extract the `simluaproxy.cpp` `__LINE__` immediate passed to
+    `dst_profiler_push(profiler, name, "simluaproxy.cpp", __LINE__)` inside
+    `Luna<Sim>::ProfilerPush` (`ecx` on SysV, `r9d` on Win64).
+    """
+    if not prof_push_rva or not simlua_file_rva or "Sim" not in luna_role_tables:
+        return None
+    try:
+        fn_rva = _luna_mfunc_rva(raw_img, luna_role_tables, "Sim", "ProfilerPush")
+    except StopIteration:
+        return None
+    insns = bimg.get_function_insns(fn_rva)
+    if not insns:
+        return None
+    line_reg = "r9d" if is_pe else "ecx"
+    file_reg = "r8" if is_pe else "rdx"
+    has_file_ref = False
+    has_push_call = False
+    line_imms: List[int] = []
+    for ins in insns:
+        op_main, _, comment = ins.op.partition("#")
+        op_main = op_main.strip()
+        if ins.mn == "lea" and op_main.startswith(f"{file_reg},") and "[rip" in op_main:
+            mc = RE_RIP_COMMENT.match(comment)
+            if mc and (int(mc.group(1), 16) - bimg.img_base) == simlua_file_rva:
+                has_file_ref = True
+        elif ins.mn == "mov" and op_main.startswith(f"{line_reg},"):
+            rhs = op_main.split(",", 1)[1].strip()
+            if re.fullmatch(r"0x[0-9a-fA-F]+|\d+", rhs):
+                line_imms.append(int(rhs, 0))
+        elif ins.mn == "call":
+            mt = RE_HEX_TARGET.match(op_main)
+            if mt and (int(mt.group(1), 16) - bimg.img_base) == prof_push_rva:
+                has_push_call = True
+    if has_file_ref and has_push_call and len(line_imms) == 1 and line_imms[0] > 0:
+        return line_imms[0]
+    return None
+
+
 def extract_struct_layouts(
     old_bundle: BuildBundle,
     role_paths_new: Dict[str, pathlib.Path],
@@ -271,12 +318,16 @@ def detect_contracts(
 
     wdup = hex_int(nwp["bullet"]["phys_setshape_dup"])
     if wdup:
-        # In 765779 (no related list, body=0x78 disp8), dup len is 39; in 768513+ (related list, body=0xb8 disp32), 46
-        b0 = s_srv.raw_new.read_rva(wdup, 8)
-        if b0:
-            contracts["win64_phys_setshape_dup_len"] = (
-                46 if contracts["phys_setshape_checks_related_list"] else 39
-            )
+        arr_w = s_srv.bin_new.all_insns_sorted_rva
+        pos_w = bisect.bisect_left(arr_w, wdup)
+        direct_calls_w = 0
+        for k in range(pos_w, min(len(arr_w) - 1, pos_w + 16)):
+            ins_w = s_srv.bin_new.insn_by_rva[arr_w[k]]
+            if ins_w.mn == "call" and not ins_w.op.strip().startswith(("QWORD", "*")):
+                direct_calls_w += 1
+                if direct_calls_w == 2:
+                    contracts["win64_phys_setshape_dup_len"] = int(arr_w[k + 1] - wdup)
+                    break
 
     # 6. em_deferred_pos_sleep: check if UpdateEntityPosition loads float 1.6e10f (0x506e6b28) via RIP
     uep_rva = new_lr.get("DST_OFF_EM_UPDATE_ENT_POS_FN", 0)
@@ -304,6 +355,26 @@ def detect_contracts(
                 if s_lin.raw_new.read_cstr_rva(tgt_info[1]) == "Ents":
                     ents_refs += 1
         contracts["addcomp_reuses_existing_proxy"] = ents_refs >= 2
+
+    # 8. simlua_profiler_line: extract __LINE__ immediate from Luna<Sim>::ProfilerPush across all 3 roles
+    prof_lines: Dict[str, Optional[int]] = {}
+    for role in ("linux_server", "windows_server", "windows_client"):
+        sr = solvers[role]
+        if role == "linux_server":
+            hlp = new_bindings["linux_inject_helpers"]
+        else:
+            hlp = new_bindings["win64_inject_helpers"][role]
+        prof_lines[role] = extract_simlua_profiler_line(
+            sr.raw_new,
+            sr.bin_new,
+            new_bindings["luna_tables"][role],
+            hex_int(hlp["dst_profiler_push"]),
+            hex_int(hlp["simlua_file"]),
+            sr.is_pe,
+        )
+    if any(v is None for v in prof_lines.values()) or len(set(prof_lines.values())) != 1:
+        raise ValueError(f"Fail-closed: could not extract unanimous simluaproxy.cpp profiler line across roles: {prof_lines}")
+    contracts["simlua_profiler_line"] = int(next(iter(prof_lines.values())))  # type: ignore[arg-type]
 
     return contracts
 

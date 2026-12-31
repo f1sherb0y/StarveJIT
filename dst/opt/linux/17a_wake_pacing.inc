@@ -5,13 +5,11 @@ typedef void (*em_wall_update_fn)(void *mgr, float dt);
 static em_wall_update_fn g_orig_em_wall_update = NULL;
 static int g_sim_update_clock_hooked = 0;
 
-/* cGame, cEntityManager update-list, RakNet Replica3/SerializeParameters & network vtable ABI */
-#define SJ_GAME_LIN_OFF_RUN_STATE               0x038u /* uint32_t cGame run state (0x1b2608) */
-#define SJ_EM_LIN_OFF_PAUSE_UPDATE_LISTS_BEGIN  0x090u /* cEntityManager::mPauseUpdateLists.begin */
-#define SJ_EM_LIN_OFF_PAUSE_UPDATE_LISTS_END    0x098u /* cEntityManager::mPauseUpdateLists.end */
-#define SJ_COMP_UPD_LIST_LIN_OFF_AWAKE_VEC      0x020u /* SjGccVec mAwakeComps (0x1b2614) */
-#define SJ_COMP_UPD_LIST_LIN_OFF_BATCH_FN       0x038u /* void (*)(float dt) batch wall update */
-#define SJ_COMP_UPD_LIST_LIN_OFF_USE_AWAKE      0x040u /* uint8_t mUseAwakeOnly */
+/* cGame, cEntityManager update-list, RakNet Replica3/SerializeParameters & network vtable ABI (auto-extracted in meta.inc) */
+#define SJ_GAME_LIN_OFF_RUN_STATE               SJ_GAME_LIN_OFF_SIM_STATE
+#define SJ_COMP_UPD_LIST_LIN_OFF_AWAKE_VEC      SJ_CPOOL_LIN_OFF_AWAKE_BEGIN
+#define SJ_COMP_UPD_LIST_LIN_OFF_BATCH_FN       SJ_CPOOL_LIN_OFF_BATCH_FN
+#define SJ_COMP_UPD_LIST_LIN_OFF_USE_AWAKE      SJ_CPOOL_LIN_OFF_IS_SPLIT
 #define SJ_COMP_LIN_VOFF_WALL_UPDATE            0x010u /* vtbl byte off: WallUpdate */
 #define SJ_COMP_LIN_VOFF_UPDATE                 0x018u /* vtbl byte off: Update */
 #define SJ_COMP_LIN_VOFF_PAUSE_UPDATE           0x030u /* vtbl byte off: PauseUpdate */
@@ -19,14 +17,14 @@ static int g_sim_update_clock_hooked = 0;
 #define SJ_NETIF_LIN_VSLOT_USES_U32_SIZE        19u    /* vtbl[0x98 / 8]: Uses32BitSize */
 #define SJ_NETIF_LIN_VSLOT_SERIALIZE            20u    /* vtbl[0xa0 / 8]: Serialize */
 #define SJ_NETIF_LIN_VSLOT_POST_SERIALIZE       22u    /* vtbl[0xb0 / 8]: PostSerialize */
-#define SJ_NM_LIN_OFF_SHUTTING_DOWN             0x2d0u /* uint8_t NetworkManager::mShuttingDown */
+#define SJ_NM_LIN_OFF_SHUTTING_DOWN             SJ_NETMGR_LIN_OFF_IS_CLIENT
 #define SJ_RAK_BS_LIN_OFF_READ_OFF              0x008u /* uint32_t BitStream::readOffset (0x2ecde0) */
 #define SJ_RAK_REPLICA3_LIN_OFF_NETID           0x008u /* uint64_t NetworkIDObject::networkID */
 #define SJ_RAK_REPLICA3_LIN_OFF_FORCE_SEND      0x178u /* uint8_t Replica3::forceSendUntilNextUpdate */
 #define SJ_RAK_SERPARAM_LIN_OFF_RELIABILITY     0x134u /* uint32_t SerializeParameters::pro[0].reliability */
 #define SJ_RAK_SERPARAM_LIN_OFF_ORDER_CHAN      0x13cu /* uint32_t SerializeParameters::pro[0].orderingChannel */
 #define SJ_RAK_SERPARAM_LIN_OFF_WHEN_LAST_SER   0x150u /* uint64_t SerializeParameters::whenLastSerialized */
-#define SJ_ENT_LIN_OFF_PREV_SER_TAGS_VEC        0x170u /* const SjGccVec* mPrevSerializedTags (0x1aa7e0) */
+#define SJ_ENT_LIN_OFF_PREV_SER_TAGS_VEC        SJ_ENT_LIN_OFF_PREV_SER_TAGS
 #define SJ_NETCOMP_LIN_VTBL_OFF_REPLICA3        0x150UL /* Replica3 secondary vtable inside cNetworkComponent */
 #define SJ_REPLICA3_LIN_VOFF_GET_NETID          0x020UL
 #define SJ_REPLICA3_LIN_VOFF_QUERY_SER          0x0a0UL
@@ -1239,7 +1237,7 @@ static int install_opt_em_update_r19(void)
 {
   static const uint8_t p_emu[16] = { SJ_LIN_SIG_EM_UPDATE };
   static const uint8_t p_wall[16] = { SJ_LIN_SIG_EM_WALL_UPDATE };
-  static const uint8_t p_noop[5] = { 0xf3,0x0f,0x1e,0xfa, 0xc3 };
+  static const uint8_t p_noop[] = { SJ_LIN_SIG_COMP_UPD2_NOOP };
   static const uint8_t endbr64[4] = { 0xf3,0x0f,0x1e,0xfa };
   void *o_emu = NULL;
   int ok = 0;
@@ -1698,28 +1696,14 @@ static void sj_bs_write_bs_fast_r28(void *dst_ptr, void *src_ptr)
 static int install_opt_rm3_serialize_fast(void)
 {
   /* 0x30bb70: endbr64; push r15 (2B); push r14 (2B); mov r14, rdx (3B) -> 7B stolen */
-  static const uint8_t p_ssic[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x49,0x89,0xd6, 0x41,0x55,0x4d,0x89,0xcd
-  };
-  static const uint8_t p_getnet_null[7] = {
-    0xf3,0x0f,0x1e,0xfa, 0x31,0xc0,0xc3
-  };
-  static const uint8_t p_getnet_self[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x89,0xf8,0xc3
-  };
-  static const uint8_t p_nc_postser[13] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x83,0xef,0x20, 0xe9,0x13,0xff,0xff,0xff
-  };
+  static const uint8_t p_ssic[] = { SJ_LIN_SIG_RM3_SEND_SERIALIZE };
+  static const uint8_t p_getnet_null[] = { SJ_LIN_SIG_COMP_GETNET_NULL };
+  static const uint8_t p_getnet_self[] = { SJ_LIN_SIG_COMP_GETNET_SELF };
+  static const uint8_t p_nc_postser[] = { SJ_LIN_SIG_RM3_NETCOMP_POSTSER };
   /* 0x0e3a50: endbr64; push r15 (2B); push r14 (2B); push r13 (2B) -> 6B stolen */
-  static const uint8_t p_nc_ser[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x53,0x48,0x83
-  };
-  static const uint8_t p_u32_false[7] = {
-    0xf3,0x0f,0x1e,0xfa, 0x31,0xc0,0xc3
-  };
-  static const uint8_t p_u32_true[10] = {
-    0xf3,0x0f,0x1e,0xfa, 0xb8,0x01,0x00,0x00,0x00,0xc3
-  };
+  static const uint8_t p_nc_ser[] = { SJ_LIN_SIG_NETCOMP_SERIALIZE_IMPL };
+  static const uint8_t p_u32_false[] = { SJ_LIN_SIG_COMP_USES32_FALSE };
+  static const uint8_t p_u32_true[] = { SJ_LIN_SIG_COMP_USES32_TRUE };
   const uintptr_t rep3_vtbl = DST_OFF_NETCOMP_VTBL + SJ_NETCOMP_LIN_VTBL_OFF_REPLICA3;
   void *o_ssic = NULL;
   int ok = 0;
@@ -1729,32 +1713,32 @@ static int install_opt_rm3_serialize_fast(void)
                               DST_OFF_RM3_NETCOMP_QSER, "rm3_nc_qser") ||
       !opt_verify_vtable_slot(rep3_vtbl + SJ_REPLICA3_LIN_VOFF_SERIALIZE,
                               DST_OFF_RM3_NETCOMP_SER, "rm3_nc_ser") ||
-      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_TRANSFORM + 0x88UL,
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_TRANSFORM + SJ_LA_COMP_VTBL_OFF_AS_NET,
                               DST_OFF_COMP_GETNET_SELF, "rm3_tr_getnet") ||
-      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_ANIMSTATE + 0x88UL,
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_ANIMSTATE + SJ_LA_COMP_VTBL_OFF_AS_NET,
                               DST_OFF_COMP_GETNET_SELF, "rm3_anim_getnet") ||
-      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_PHYSICS + 0x88UL,
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_PHYSICS + SJ_LA_COMP_VTBL_OFF_AS_NET,
                               DST_OFF_COMP_GETNET_SELF, "rm3_phys_getnet") ||
-      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_SOUNDEMITTER + 0x88UL,
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_SOUNDEMITTER + SJ_LA_COMP_VTBL_OFF_AS_NET,
                               DST_OFF_COMP_GETNET_SELF, "rm3_snd_getnet") ||
-      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_MINIMAP + 0x88UL,
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_MINIMAP + SJ_LA_COMP_VTBL_OFF_AS_NET,
                               DST_OFF_COMP_GETNET_SELF, "rm3_mm_getnet") ||
-      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_LIGHT + 0x88UL,
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_LIGHT + SJ_LA_COMP_VTBL_OFF_AS_NET,
                               DST_OFF_COMP_GETNET_SELF, "rm3_lgt_getnet") ||
-      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_DYNSHADOW + 0x88UL,
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_DYNSHADOW + SJ_LA_COMP_VTBL_OFF_AS_NET,
                               DST_OFF_COMP_GETNET_SELF, "rm3_dsh_getnet") ||
-      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_NET7148 + 0x88UL,
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_NET7148 + SJ_LA_COMP_VTBL_OFF_AS_NET,
                               DST_OFF_COMP_GETNET_SELF, "rm3_lw_getnet") ||
-      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_NET7BF8 + 0x88UL,
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_NET7BF8 + SJ_LA_COMP_VTBL_OFF_AS_NET,
                               DST_OFF_COMP_GETNET_SELF, "rm3_gc_getnet") ||
-      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_NET6C28 + 0x88UL,
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_NET6C28 + SJ_LA_COMP_VTBL_OFF_AS_NET,
                               DST_OFF_COMP_GETNET_SELF, "rm3_me_getnet") ||
-      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_SHARDCLIENT + 0x88UL,
+      !opt_verify_vtable_slot(DST_OFF_VTBL_COMP_SHARDCLIENT + SJ_LA_COMP_VTBL_OFF_AS_NET,
                               DST_OFF_COMP_GETNET_SELF, "rm3_shardcli_getnet") ||
       !opt_verify_bytes(DST_OFF_COMP_GETNET_NULL, p_getnet_null, sizeof(p_getnet_null), "comp_getnet_null") ||
       !opt_verify_bytes(DST_OFF_COMP_GETNET_SELF, p_getnet_self, sizeof(p_getnet_self), "comp_getnet_self"))
     return 0;
-  if (opt_install_callorig(DST_OFF_RM3_SEND_SERIALIZE, p_ssic, 7,
+  if (opt_install_callorig(DST_OFF_RM3_SEND_SERIALIZE, p_ssic, SJ_LIN_STOLEN_RM3_SEND_SERIALIZE,
                            (void *)sj_rm3_send_serialize_hook, &o_ssic,
                            "rm3_send_serialize")) {
     g_orig_rm3_send_serialize = (rm3_send_serialize_fn)o_ssic;
@@ -1781,7 +1765,7 @@ static int install_opt_rm3_serialize_fast(void)
       opt_verify_bytes(DST_OFF_COMP_USES32_FALSE, p_u32_false, sizeof(p_u32_false), "comp_u32_false") &&
       opt_verify_bytes(DST_OFF_COMP_USES32_TRUE, p_u32_true, sizeof(p_u32_true), "comp_u32_true")) {
     void *o_ser = NULL;
-    if (opt_install_callorig(DST_OFF_NETCOMP_SERIALIZE_IMPL, p_nc_ser, 6,
+    if (opt_install_callorig(DST_OFF_NETCOMP_SERIALIZE_IMPL, p_nc_ser, SJ_LIN_STOLEN_NETCOMP_SERIALIZE_IMPL,
                              (void *)sj_netcomp_serialize_hook, &o_ser,
                              "rm3_nc_ser_r24")) {
       g_orig_netcomp_serialize = (netcomp_ser_impl_fn)o_ser;
@@ -1791,10 +1775,8 @@ static int install_opt_rm3_serialize_fast(void)
   /* Opt 71E-3 & 71E-4: Hook cEntity::SerializeTags (0x1aa7e0) + patch 4
      SendSerializeIfChanged BitStream::Write(BitStream*) call sites. */
   if (g_opt_rm3_full_r28) {
-    static const uint8_t p_ser_tags[16] = {
-      0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x48,0x89,0xf5
-    };
-    static const uint8_t endbr64_4[4] = { 0xf3,0x0f,0x1e,0xfa };
+    static const uint8_t p_ser_tags[] = { SJ_LIN_SIG_ENT_SERIALIZE_TAGS_FN };
+    static const uint8_t endbr64_4[] = { SJ_LIN_SIG_BS_ADD_BITS_REALLOC_FN };
     static const uint8_t p_bsw1[5] = {
       0xe8, SJ_REL32_BYTES(DST_OFF_BS_WRITE_BS_FN, DST_OFF_RM3_SSIC_BSWRITE_1 + 5UL)
     };
@@ -1809,7 +1791,7 @@ static int install_opt_rm3_serialize_fast(void)
     };
     void *o_tags = NULL;
     if (opt_verify_bytes(DST_OFF_BS_ADD_BITS_REALLOC_FN, endbr64_4, 4, "bs_realloc_r28") &&
-        opt_install_callorig(DST_OFF_ENT_SERIALIZE_TAGS_FN, p_ser_tags, 8,
+        opt_install_callorig(DST_OFF_ENT_SERIALIZE_TAGS_FN, p_ser_tags, SJ_LIN_STOLEN_ENT_SERIALIZE_TAGS_FN,
                              (void *)sj_ent_serialize_tags_hook, &o_tags,
                              "ent_ser_tags_r28")) {
       g_orig_ent_serialize_tags = (ent_serialize_tags_fn)o_tags;

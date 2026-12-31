@@ -920,24 +920,12 @@ static int sj_srv_install_phys_update_active(void)
      mov [rsp+8],rbx (5B); push rdi; sub rsp,0x20; mov rdi,rcx;
      mov rcx,[rcx+SJ_PHYS_WIN_OFF_BODY]; movzx ebx,dl; test rcx,rcx.
      Stolen prefix = 5B (0 RIP-rel). */
-#if SJ_PHYS_WIN_OFF_BODY >= 0x80u
-  static const uint8_t sig_phys_upd_act[26] = {
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83,
-    0xec, 0x20, 0x48, 0x8b, 0xf9, 0x48, 0x8b, 0x89,
-    (uint8_t)SJ_PHYS_WIN_OFF_BODY, 0x00, 0x00, 0x00, 0x0f, 0xb6, 0xda,
-    0x48, 0x85, 0xc9
-  };
-#else
-  static const uint8_t sig_phys_upd_act[23] = {
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83,
-    0xec, 0x20, 0x48, 0x8b, 0xf9, 0x48, 0x8b, 0x49,
-    (uint8_t)SJ_PHYS_WIN_OFF_BODY, 0x0f, 0xb6, 0xda, 0x48, 0x85, 0xc9
-  };
-#endif
+  static const uint8_t sig_phys_upd_act[] = { SJ_WIN_SIG_BULLET_PHYS_UPDATE_ACTIVE };
   uintptr_t orig_upd = 0;
 
   if (!sj_srv_install_detour(g_srv_rvas->bullet.phys_update_active,
-                             sig_phys_upd_act, sizeof(sig_phys_upd_act), 5,
+                             sig_phys_upd_act, sizeof(sig_phys_upd_act),
+                             SJ_WIN_STOLEN_BULLET_PHYS_UPDATE_ACTIVE,
                              (uintptr_t)sj_srv_phys_update_active_hook,
                              &orig_upd, "cPhys::UpdateActiveState")) {
     return 0;

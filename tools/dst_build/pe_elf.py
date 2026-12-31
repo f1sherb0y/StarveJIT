@@ -58,10 +58,25 @@ class PE64Image:
         if ".pdata" in self.sec_map:
             pva, pvsz, proff, prsz = self.sec_map[".pdata"]
             lim = min(pvsz, prsz)
+            frag_bounds: Dict[int, int] = {}
+            parents: Dict[int, int] = {}
             for off in range(0, lim - (lim % 12), 12):
-                b, e, _ = struct.unpack_from("<III", self.data, proff + off)
+                b, e, unw = struct.unpack_from("<III", self.data, proff + off)
                 if b and e > b:
-                    self.fn_ends[b] = e
+                    frag_bounds[b] = e
+                    hdr = self.read_rva(unw, 4)
+                    if hdr and (hdr[0] & (4 << 3)):
+                        chain_b = self.read_rva(unw + 4 + ((hdr[2] + 1) & ~1) * 2, 4)
+                        if chain_b:
+                            parents[b] = struct.unpack("<I", chain_b)[0]
+            for beg in sorted(frag_bounds):
+                root = beg
+                while root in parents and parents[root] < root:
+                    root = parents[root]
+                if self.fn_ends.get(root) == beg:
+                    self.fn_ends[root] = frag_bounds[beg]
+                else:
+                    self.fn_ends[beg] = frag_bounds[beg]
 
         self._iat_by_rva: Optional[Dict[int, Tuple[str, Optional[int], Optional[str]]]] = None
 

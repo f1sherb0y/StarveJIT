@@ -52,6 +52,7 @@
 #include "sj_dst_oracle_sj.h"
 #endif
 
+#include "../builds/active_meta.inc"
 #include "../builds/active_linux_hooks.inc"
 
 static uintptr_t g_pie_base = 0;
@@ -65,7 +66,8 @@ static uintptr_t g_updategc_collect_ret = 0;
 
 static void sj_dst_prof_push(void *self, const char *name, const char *file, int line)
 {
-  unsigned char cat = (line == 198 && file == (const char *)(g_pie_base + DST_OFF_SIMLUA_FILE)) ? 1 : 0;
+  unsigned char cat = (line == SJ_DST_SIMLUA_PROF_LINE &&
+                       file == (const char *)(g_pie_base + DST_OFF_SIMLUA_FILE)) ? 1 : 0;
   (void)self;
   starvejit_profiler_zone_push(name, file, line, cat);
 }
@@ -314,7 +316,7 @@ static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
 #endif
 #ifdef STARVEJIT_HAS_RODATA_RANGE
   if (L && g_pie_base)
-    starvejit_set_rodata_range(L, g_pie_base + 0x43d000UL, 0x0d68e8UL);
+    starvejit_set_rodata_range(L, g_pie_base + DST_OFF_RODATA_BASE, DST_OFF_RODATA_SIZE);
 #endif
 #ifdef STARVEJIT_HAS_DIRECT_CFUNC
   if (L && g_pie_base)
@@ -624,6 +626,7 @@ typedef struct HookEntry {
 } HookEntry;
 
 #define SJ_EMIT_LINUX_HOOK_TABLE 1
+#include "../builds/active_meta.inc"
 #include "../builds/active_linux_hooks.inc"
 #undef SJ_EMIT_LINUX_HOOK_TABLE
 
@@ -875,12 +878,12 @@ static void starvejit_dst_inject_init(void)
       int enabled;
     } SjPassHook;
     SjPassHook ph[2] = {
-      { "luaL_loadfile", DST_OFF_LUAL_LOADFILE, 10,
-        { 0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x41,0x54,0x55,0x53 },
+      { "luaL_loadfile", DST_OFF_LUAL_LOADFILE, 4 + SJ_LIN_STOLEN_INJ_LUAL_LOADFILE,
+        { SJ_LIN_SIG_INJ_LUAL_LOADFILE },
         (void *)sj_trace_klei_loadfile_hook, (void **)&g_sj_tramp_klei_loadfile,
         sj_oracle_wants_load_or_dump() },
-      { "ll_require", DST_OFF_LL_REQUIRE, 13,
-        { 0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x31,0xd2,0xbe,0x01,0x00,0x00,0x00 },
+      { "ll_require", DST_OFF_LL_REQUIRE, 4 + SJ_LIN_STOLEN_INJ_LL_REQUIRE,
+        { SJ_LIN_SIG_INJ_LL_REQUIRE },
         (void *)sj_trace_klei_require_hook, (void **)&g_sj_tramp_klei_require,
         sj_oracle_wants(SJ_ORACLE_EV_COMPAT) },
     };

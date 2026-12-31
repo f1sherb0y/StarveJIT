@@ -30,7 +30,7 @@
     "anim_find_has_log_flag": false, "linux_register_netvar_returns_bool": false,
     "transform_wrappers_validate_proxy": false, "phys_setshape_checks_related_list": false,
     "linux_phys_setshape_dup_len": 40, "win64_phys_setshape_dup_len": 39, "em_deferred_pos_sleep": false,
-    "addcomp_reuses_existing_proxy": false
+    "addcomp_reuses_existing_proxy": false, "simlua_profiler_line": 198
   },
   "layouts": {
     "cPhysicsComponent": {
@@ -58,7 +58,8 @@
         "paused": "0x099", "prior_rep_flags": "0x09c", "dirty_rep_flags": "0x0a0", "rep_time": "0x0a4",
         "add_colour": "0x0ac", "mult_colour": "0x0b0", "hue": "0x0b4", "saturation": "0x0b6", "brightness": "0x0b8",
         "override_flags": "0x0e0", "drawable": "0x0f0", "facing": "0x110", "animate_while_paused": "0x128",
-        "hidden_begin": "0x130", "hidden_end": "0x138", "hidden_cap": "0x140", "sort_order": "0x17a"
+        "hidden_begin": "0x130", "hidden_end": "0x138", "hidden_cap": "0x140", "sort_order": "0x17a",
+        "ovr_mult_colour": "0x0c0"
       },
       "win64_msvc": {
         "owner_ent": "0x018", "time": "0x028", "dt_multiplier": "0x02c", "cur_anim_hash": "0x030", "bank_hash": "0x040",
@@ -66,7 +67,8 @@
         "paused": "0x099", "prior_rep_flags": "0x09c", "dirty_rep_flags": "0x0a0", "rep_time": "0x0a4",
         "add_colour": "0x0ac", "mult_colour": "0x0b0", "hue": "0x0b4", "saturation": "0x0b6", "brightness": "0x0b8",
         "override_flags": "0x0e0", "drawable": "0x0f0", "facing": "0x118", "animate_while_paused": "0x130",
-        "hidden_begin": "0x140", "hidden_end": "0x148", "hidden_cap": "0x150", "sort_order": "0x172"
+        "hidden_begin": "0x140", "hidden_end": "0x148", "hidden_cap": "0x150", "sort_order": "0x172",
+        "ovr_mult_colour": "0x0c0"
       }
     },
     "cDrawableAnim": {
@@ -83,17 +85,35 @@
         "ents_end": "0x0b0", "new_ents_begin": "0x0d8", "new_ents_end": "0x0e0", "awake_ents_begin": "0x0f8",
         "awake_ents_end": "0x100", "complist_begin": "0x110", "complist_end": "0x118", "factory_mutex": "0x130",
         "factories_begin": "0x160", "factories_end": "0x168", "ent_chunks": "0x180", "ent_chunk_cnt": "0x190",
-        "spatial_hash": "0x1b0", "awake_spatial_hash": "0x1b8", "sleep_on": "0x220", "sleep_dirty": "0x221"
+        "spatial_hash": "0x1b0", "awake_spatial_hash": "0x1b8", "sleep_on": "0x220", "sleep_dirty": "0x221",
+        "comp_pools_vec": "0x018", "pause_update_lists_begin": "0x090", "pause_update_lists_end": "0x098",
+        "rem_ents_begin": "0x0c0", "rem_ents_end": "0x0c8"
       },
       "win64_msvc": {
         "next_guid": "0x008", "next_local_guid": "0x00c", "sim": "0x010", "update_lists_begin": "0x040",
         "update_lists_end": "0x048", "wall_update_lists_begin": "0x060", "wall_update_lists_end": "0x068",
         "post_update_lists_begin": "0x0a0", "post_update_lists_end": "0x0a8", "ents_begin": "0x0e0",
         "ents_end": "0x0e8", "new_ents_begin": "0x120", "new_ents_end": "0x128", "spatial_hash": "0x208",
-        "sleep_on": "0x268", "sleep_dirty": "0x269"
+        "sleep_on": "0x268", "sleep_dirty": "0x269", "pause_update_lists_begin": "0x0c0",
+        "pause_update_lists_end": "0x0c8"
       }
     },
-    "cEntity": "@common",
+    "cEntity": {
+      "linux_x64": {
+        "guid": "0x008", "name_str": "0x010", "prefab_str": "0x030", "prefab_hash": "0x050", "children_begin": "0x070",
+        "children_end": "0x078", "parent": "0x088", "platform_children_begin": "0x090",
+        "platform_children_end": "0x098", "platform": "0x0a8", "sim": "0x0c8", "comps_begin": "0x0d0",
+        "comps_end": "0x0d8", "scene_node": "0x0e8", "ui_node": "0x0f0", "visible": "0x0f8", "selected": "0x0f9",
+        "tagset": "0x120", "tags_dirty": "0x168", "netvars_tree": "0x180", "nv_ever_dirty": "0x1a8",
+        "nv_dirty_rearm": "0x1a9", "sleeping": "0x1ac", "can_sleep": "0x1ae", "in_limbo": "0x1b0",
+        "in_spatial_hash": "0x1b1", "has_local_dirty_nv": "0x1b3", "net_comp": "0x1b8", "transform_comp": "0x1c0",
+        "animstate_comp": "0x1c8", "pos_source_comp": "0x1d8", "cached_pos_x": "0x1e8", "cached_pos_y": "0x1ec",
+        "cached_pos_z": "0x1f0", "retired": "0x1f4", "followers_begin": "0x0b0", "followers_end": "0x0b8",
+        "spawn_step": "0x0fc", "reg_tag_ids": "0x100", "reg_tag_vals": "0x110", "prev_ser_tags": "0x170",
+        "post_flushed": "0x1aa", "clickable": "0x1af", "spatial_node": "0x1b8", "sleep_check_state": "0x1f8"
+      },
+      "win64_msvc": "@common"
+    },
     "cTransformComponent": "@common",
     "cNetworkComponent": "@common",
     "cNetVar": "@common",
@@ -120,7 +140,33 @@
     "btRigidBody": "@common",
     "btDiscreteDynamicsWorld": "@common",
     "btBroadphaseProxy": "@common",
-    "cWin64Client": "@common"
+    "cWin64Client": "@common",
+    "cComponent": "@common",
+    "cComponentPool": "@common",
+    "cAnimManager": "@common",
+    "cPhysicsWaker": "@common",
+    "cPhysicsWorld": "@common",
+    "cPhysicsMotionState": "@common",
+    "cDynamicShadowComponent": "@common",
+    "cLightWatcherComponent": "@common",
+    "cMapExplorerComponent": "@common",
+    "cShardClientComponent": "@common",
+    "cMap": "@common",
+    "cMapGrid": "@common",
+    "cPathfinder": "@common",
+    "cGame": "@common",
+    "cNode": "@common",
+    "cSceneNode": "@common",
+    "cScene": "@common",
+    "cNetworkManager": "@common",
+    "NetSession": "@common",
+    "NetClient": "@common",
+    "cNetworkTileChunk": "@common",
+    "cTileGrid": "@common",
+    "cFile": "@common",
+    "cZipFileSystem": "@common",
+    "cDiskFileSystem": "@common",
+    "cWin64Renderer": "@common"
   },
   "check_c_allowlist": [
     {

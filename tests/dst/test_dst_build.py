@@ -25,6 +25,7 @@ from tools.dst_build.codegen import (  # noqa: E402
     check_active_build_drift,
     generate_profiles,
     render_meta_inc,
+    render_prologues_inc,
     render_win64_client_inc,
 )
 from tools.dst_build.compare_builds import compare_build_bundles  # noqa: E402
@@ -38,6 +39,7 @@ from tools.dst_build.pe_elf import ELF64Image, PE64Image  # noqa: E402
 from tools.dst_build.port import port_dst_build  # noqa: E402
 from tools.dst_build.prologues import (  # noqa: E402
     LINUX_PROLOGUE_SPECS,
+    WIN64_CLIENT_PROLOGUE_SPECS,
     WIN64_PROLOGUE_SPECS,
     compute_safe_stolen_len,
     verify_stolen_window,
@@ -290,17 +292,28 @@ class DstBuildToolTests(TestCase):
     def test_all_checked_in_builds_define_verified_prologues(self) -> None:
         lin_names = {sp.name for sp in LINUX_PROLOGUE_SPECS}
         win_names = {sp.name for sp in WIN64_PROLOGUE_SPECS}
+        wcli_names = {sp.name for sp in WIN64_CLIENT_PROLOGUE_SPECS}
         for bid in list_known_builds(ROOT):
             bundle = load_build(bid, repo=ROOT)
             prols = bundle.bindings.get("prologues", {})
-            self.assertEqual(set(prols.get("linux", {}).keys()), lin_names, bid)
+            exp_lin = lin_names - (
+                {"ENT_GETCOMP"} if bundle.meta["contracts"].get("addcomp_reuses_existing_proxy") else set()
+            )
+            self.assertEqual(set(prols.get("linux", {}).keys()), exp_lin, bid)
             self.assertEqual(set(prols.get("win64", {}).keys()), win_names, bid)
-            rendered = render_meta_inc(bundle)
-            self.assertEqual(rendered, (bundle.build_dir / "meta.inc").read_text(encoding="utf-8"), bid)
-            self.assertIn("#define SJ_LIN_SIG_EM_UPD_ENT_POS", rendered)
-            self.assertIn("#define SJ_LIN_STOLEN_EM_UPD_ENT_POS", rendered)
-            self.assertIn("#define SJ_WIN_SIG_EM_UPD_ENT_POS", rendered)
-            self.assertIn("#define SJ_WIN_STOLEN_EM_UPD_ENT_POS", rendered)
+            self.assertEqual(set(prols.get("win64_client", {}).keys()), wcli_names, bid)
+            rendered_meta = render_meta_inc(bundle)
+            rendered_prol = render_prologues_inc(bundle)
+            self.assertEqual(rendered_meta, (bundle.build_dir / "meta.inc").read_text(encoding="utf-8"), bid)
+            self.assertEqual(rendered_prol, (bundle.build_dir / "prologues.inc").read_text(encoding="utf-8"), bid)
+            self.assertIn('#include "prologues.inc"', rendered_meta)
+            self.assertIn("#define SJ_DST_SIMLUA_PROF_LINE", rendered_meta)
+            self.assertIn("#define SJ_LIN_SIG_EM_UPD_ENT_POS", rendered_prol)
+            self.assertIn("#define SJ_LIN_STOLEN_EM_UPD_ENT_POS", rendered_prol)
+            self.assertIn("#define SJ_WIN_SIG_EM_UPD_ENT_POS", rendered_prol)
+            self.assertIn("#define SJ_WIN_STOLEN_EM_UPD_ENT_POS", rendered_prol)
+            self.assertIn("#define SJ_WCLI_SIG_SIM_UPDATE", rendered_prol)
+            self.assertIn("#define SJ_WCLI_STOLEN_SIM_UPDATE", rendered_prol)
 
     def test_stolen_window_verifier_rejects_mid_insn_rip_rel_and_branches(self) -> None:
         # Clean SysV prologue after 4B endbr64 at 0x1004: push rbp (1); mov rax,rsi (3); push rbx (1); sub rsp,0x38 (4)

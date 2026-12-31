@@ -159,15 +159,18 @@ static int sj_install_anim_playback(void)
                                 (uintptr_t)sj_anim_read_hook, &orig, "AnimState::Deserialize"))
     return 0;
   g_orig_anim_read = (void (*)(void *, void *))orig;
-  if (!sj_opt_install_detour(pause->rva, pause->sig, sizeof(pause->sig), 6,
+  if (!sj_opt_install_detour(pause->rva, pause->sig, sizeof(pause->sig),
+                             SJ_WCLI_STOLEN_FN_ANIM_SET_PAUSED,
                              (uintptr_t)sj_anim_pause_hook, &orig, pause->name))
     return 0;
   g_orig_anim_pause = (void (*)(void *, uint8_t))orig;
-  if (!sj_opt_install_detour(speed->rva, speed->sig, sizeof(speed->sig), 5,
+  if (!sj_opt_install_detour(speed->rva, speed->sig, sizeof(speed->sig),
+                             SJ_WCLI_STOLEN_FN_ANIM_SET_DTMULT,
                              (uintptr_t)sj_anim_speed_hook, &orig, speed->name))
     return 0;
   g_orig_anim_speed = (void (*)(void *, float))orig;
-  if (!sj_opt_install_detour(allow->rva, allow->sig, sizeof(allow->sig), 6,
+  if (!sj_opt_install_detour(allow->rva, allow->sig, sizeof(allow->sig),
+                             SJ_WCLI_STOLEN_ANIM_WHILE_PAUSED,
                              (uintptr_t)sj_anim_while_paused_hook, &orig, allow->name))
     return 0;
   g_orig_anim_while_paused = (void (*)(void *, uint8_t))orig;

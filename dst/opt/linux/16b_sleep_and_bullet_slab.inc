@@ -375,14 +375,10 @@ static void sj_ent_wake_comps_r28(void *ent_ptr)
 static int install_opt_empu_phase_a_r28(void)
 {
   /* 71B-3: 0x2747c0: endbr64; push r15(2); push r14(2); push r13(2); mov rdi, r13(3) -> 9B stolen */
-  static const uint8_t p_ssp[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x49,0x89,0xfd, 0x41,0x54,0x55
-  };
+  static const uint8_t p_ssp[] = { SJ_LIN_SIG_SERVER_SLEEP_PRED_FN };
   /* 71B-4: 0x1aa760: cmp 0xd8(%rbx), %rbp (7B); je 0x1aa787 (2B); nopl 0(%rax) (7B) */
-  static const uint8_t p_wloop[16] = {
-    0x48,0x3b,0xab,0xd8,0x00,0x00,0x00, 0x74,0x1e, 0x0f,0x1f,0x80,0x00,0x00,0x00,0x00
-  };
-  static const uint8_t p_noop[5] = { 0xf3,0x0f,0x1e,0xfa, 0xc3 };
+  static const uint8_t p_wloop[] = { SJ_LIN_SIG_ENT_WAKE_COMPS_LOOP };
+  static const uint8_t p_noop[] = { SJ_LIN_SIG_COMP_ONWAKE_NOOP };
   static const uint8_t endbr64[4] = { 0xf3,0x0f,0x1e,0xfa };
   void *orig = NULL;
   int ok = 0;
@@ -390,7 +386,7 @@ static int install_opt_empu_phase_a_r28(void)
   if (opt_verify_bytes(DST_OFF_GET_CONN_CLIENTS_FN, endbr64, 4, "get_conn_clients_71b") &&
       opt_verify_bytes(DST_OFF_NETCOMP_SET_VISMASK_FN, endbr64, 4, "net_set_vismask_71b") &&
       opt_verify_bytes(DST_OFF_EM_SET_SLEEPING, endbr64, 4, "em_set_sleep_71b") &&
-      opt_install_callorig(DST_OFF_SERVER_SLEEP_PRED_FN, p_ssp, 9,
+      opt_install_callorig(DST_OFF_SERVER_SLEEP_PRED_FN, p_ssp, SJ_LIN_STOLEN_SERVER_SLEEP_PRED_FN,
                            (void *)sj_server_sleep_pred_hook, &orig,
                            "server_sleep_pred_71b")) {
     g_orig_server_sleep_pred = (server_sleep_pred_fn)orig;
@@ -451,9 +447,7 @@ static void sj_rm3_set_vismask_r29_hook(void *rm_ptr, void *replica,
 
 static int install_opt_empu_flush_r29(void)
 {
-  static const uint8_t p_vm[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57, 0x41,0xbf,0x01,0x00,0x00,0x00, 0x41,0x56, 0x49,0x89
-  };
+  static const uint8_t p_vm[] = { SJ_LIN_SIG_RM3_SET_VISMASK_FN };
   static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
   int ok = 1;
   if (!g_opt_empu_flush_r29)

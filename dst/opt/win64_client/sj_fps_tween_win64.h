@@ -79,11 +79,10 @@ static uintptr_t g_fps_last_jit_G = 0;
 static uint32_t  g_fps_last_jit_budget_us = UINT32_MAX;
 static int       g_fps_last_soft_collect = -1;
 
-/* cSimulation::Update catch-up pacer & FMOD one-shot coalescer state */
-#define SJ_WCLI_SIM_OFF_PENDING_STEP_ONCE 0x04du
-#define SJ_WCLI_SIM_OFF_STATIC_SIM_ACC    0x23cu
-#define SJ_WCLI_SIM_OFF_SHUTTING_DOWN     0x250u
-#define SJ_WCLI_SIM_UPDATE_FROM_STEP_OFF  0x3f5UL
+/* cSimulation::Update catch-up pacer & FMOD one-shot coalescer state (auto-extracted in meta.inc) */
+#define SJ_WCLI_SIM_OFF_PENDING_STEP_ONCE SJ_SIM_WIN_OFF_PENDING_STEP_ONCE
+#define SJ_WCLI_SIM_OFF_STATIC_SIM_ACC    SJ_SIM_WIN_OFF_STATIC_SIM_ACC
+#define SJ_WCLI_SIM_OFF_SHUTTING_DOWN     SJ_SIM_WIN_OFF_SHUTTING_DOWN
 
 typedef uint8_t (*sim_update_fn)(void *sim, float dt, uintptr_t r8, uintptr_t r9);
 typedef void (*play_sound_local1_fn)(void *self, const char *sound_path,
@@ -754,13 +753,8 @@ static const SjRenderCheck *sj_find_anim_tween_check(const char *name)
 
 static int sj_install_sim_catchup_pace(void)
 {
-  /* 16-byte prologue of cSimulation::Update verified across builds
-     770015 / 768999 / 768736 / 768513 / 765779 (stolen_len = 7:
-     `48 8b c4` mov rax, rsp; `48 89 58 18` mov [rax+18h], rbx). */
-  static const uint8_t sig_sim_update[16] = {
-    0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x18, 0x48,
-    0x89, 0x70, 0x20, 0xf3, 0x0f, 0x11, 0x48, 0x10
-  };
+  static const uint8_t sig_sim_update[] = { SJ_WCLI_SIG_SIM_UPDATE };
+  const SjWin64ClientRvas *C = g_cli_rvas;
   const SjRenderCheck *step_chk = sj_find_anim_tween_check("sim_frame_step");
   const SjRenderCheck *pause_chk = sj_find_anim_tween_check("sim_pause_flags");
   uintptr_t sim_update_rva;
@@ -770,12 +764,10 @@ static int sj_install_sim_catchup_pace(void)
   g_orig_sim_update = NULL;
   sj_sim_catchup_reset(&g_sim_catchup_state);
   g_sim_catchup_enabled = !sj_opt_env_is_disabled("STARVEJIT_DST_OPT_SIM_CATCHUP_PACE");
-  if (!g_sim_catchup_enabled || !step_chk || !pause_chk)
+  if (!g_sim_catchup_enabled || !C || !C->sim_update || !step_chk || !pause_chk)
     return 0;
 
-  if (step_chk->rva <= SJ_WCLI_SIM_UPDATE_FROM_STEP_OFF)
-    return 0;
-  sim_update_rva = step_chk->rva - SJ_WCLI_SIM_UPDATE_FROM_STEP_OFF;
+  sim_update_rva = C->sim_update;
 
   /* Silent skip when running against minimal unit-test mock images that only
      populate sj_fps_unlock_checks. */
@@ -789,7 +781,7 @@ static int sj_install_sim_catchup_pace(void)
   }
 
   if (!sj_opt_install_detour(sim_update_rva, sig_sim_update,
-                             sizeof(sig_sim_update), 7U,
+                             sizeof(sig_sim_update), SJ_WCLI_STOLEN_SIM_UPDATE,
                              (uintptr_t)sj_sim_update_hook, &orig,
                              "cSimulation::Update")) {
     return 0;
@@ -870,54 +862,11 @@ static void sj_play_sound_local2_hook(void *self, const uint32_t *name_hs,
   g_orig_play_sound_local2(self, name_hs, sound_path, volume);
 }
 
-static int sj_resolve_rel32_call_target(uintptr_t site_rva,
-                                        const uint8_t *prefix_and_e8,
-                                        size_t prefix_and_e8_len,
-                                        uint32_t size_of_image,
-                                        uintptr_t *out_target_rva)
-{
-  const uint8_t *p;
-  int32_t rel = 0;
-  int64_t target;
-
-  if (!out_target_rva || prefix_and_e8_len < 1U ||
-      site_rva + prefix_and_e8_len + 4U > (uintptr_t)size_of_image)
-    return 0;
-  p = (const uint8_t *)(g_opt_exe_base + site_rva);
-  if (memcmp(p, prefix_and_e8, prefix_and_e8_len) != 0)
-    return 0;
-  memcpy(&rel, p + prefix_and_e8_len, sizeof(rel));
-  target = (int64_t)(site_rva + prefix_and_e8_len + 4U) + (int64_t)rel;
-  if (target <= 0x1000LL || target + 16LL > (int64_t)size_of_image)
-    return 0;
-  *out_target_rva = (uintptr_t)target;
-  return 1;
-}
-
 static int sj_install_fmod_coalesce(void)
 {
-  /* Verified across all 5 builds (770015 / 768999 / 768736 / 768513 / 765779):
-     fn_snd_play1 + 0x22d -> call PlaySoundLocal1 at +0x241 (stolen_len = 5)
-     fn_snd_play2 + 0x278 -> call PlaySoundLocal2 at +0x284 (stolen_len = 5) */
-  static const uint8_t sig_call1[21] = {
-    0x41, 0x80, 0x7c, 0x24, 0x78, 0x00, 0x74, 0x11,
-    0x0f, 0x28, 0xde, 0x4c, 0x8b, 0xc5, 0x49, 0x8b,
-    0xd6, 0x49, 0x8b, 0xcc, 0xe8
-  };
-  static const uint8_t sig_local1[16] = {
-    0x48, 0x89, 0x6c, 0x24, 0x18, 0x56, 0x57, 0x41,
-    0x54, 0x48, 0x81, 0xec, 0x80, 0x00, 0x00, 0x00
-  };
-  static const uint8_t sig_call2[13] = {
-    0x0f, 0x28, 0xde, 0x4d, 0x8b, 0xc5, 0x49, 0x8b,
-    0xd4, 0x48, 0x8b, 0xcd, 0xe8
-  };
-  static const uint8_t sig_local2[16] = {
-    0x40, 0x53, 0x56, 0x41, 0x56, 0x41, 0x57, 0x48,
-    0x81, 0xec, 0x88, 0x00, 0x00, 0x00, 0x48, 0x8b
-  };
+  static const uint8_t sig_local1[] = { SJ_WCLI_SIG_PLAY_SOUND_LOCAL1 };
+  static const uint8_t sig_local2[] = { SJ_WCLI_SIG_PLAY_SOUND_LOCAL2 };
   const SjWin64ClientRvas *C = g_cli_rvas;
-  const SjWin64EngineRvas *ER;
   uintptr_t loc1_rva = 0, loc2_rva = 0;
   uintptr_t orig1 = 0, orig2 = 0;
 
@@ -929,23 +878,11 @@ static int sj_install_fmod_coalesce(void)
   sj_fmod_coalesce_reset(&g_fmod_coal_table);
 
   g_fmod_coal_enabled = !sj_opt_env_is_disabled("STARVEJIT_DST_OPT_FMOD_COALESCE");
-  if (!g_fmod_coal_enabled || !C)
+  if (!g_fmod_coal_enabled || !C || !C->play_sound_local1 || !C->play_sound_local2)
     return 0;
 
-  ER = sj_dst_win64_rvas_for_pe(C->timestamp, C->size_of_image, C->entry_point, 1);
-  if (!ER || !ER->direct.fn_snd_play1 || !ER->direct.fn_snd_play2)
-    return 0;
-
-  if (!sj_resolve_rel32_call_target(ER->direct.fn_snd_play1 + 0x22dUL,
-                                    sig_call1, sizeof(sig_call1),
-                                    C->size_of_image, &loc1_rva) ||
-      !sj_resolve_rel32_call_target(ER->direct.fn_snd_play2 + 0x278UL,
-                                    sig_call2, sizeof(sig_call2),
-                                    C->size_of_image, &loc2_rva)) {
-    if (g_opt_log)
-      g_opt_log("EngineOpt skip FmodCoalesce: PlaySoundLocal call-site mismatch");
-    return 0;
-  }
+  loc1_rva = C->play_sound_local1;
+  loc2_rva = C->play_sound_local2;
 
   /* Verify both target prologues before patching PlaySoundLocal1. */
   if (!sj_opt_verify_bytes(loc1_rva, sig_local1, sizeof(sig_local1),
@@ -955,14 +892,16 @@ static int sj_install_fmod_coalesce(void)
     return 0;
   }
 
-  if (!sj_opt_install_detour(loc1_rva, sig_local1, sizeof(sig_local1), 5U,
+  if (!sj_opt_install_detour(loc1_rva, sig_local1, sizeof(sig_local1),
+                             SJ_WCLI_STOLEN_PLAY_SOUND_LOCAL1,
                              (uintptr_t)sj_play_sound_local1_hook, &orig1,
                              "cSoundEmitterComponent::PlaySoundLocal1")) {
     return 0;
   }
   g_orig_play_sound_local1 = (play_sound_local1_fn)orig1;
 
-  if (sj_opt_install_detour(loc2_rva, sig_local2, sizeof(sig_local2), 5U,
+  if (sj_opt_install_detour(loc2_rva, sig_local2, sizeof(sig_local2),
+                            SJ_WCLI_STOLEN_PLAY_SOUND_LOCAL2,
                             (uintptr_t)sj_play_sound_local2_hook, &orig2,
                             "cSoundEmitterComponent::PlaySoundLocal2")) {
     g_orig_play_sound_local2 = (play_sound_local2_fn)orig2;
@@ -1144,7 +1083,7 @@ typedef void (*tween_mesh_matrix_fn)(float *out16, const uint8_t *el,
 static tween_mesh_symbol_fn g_tween_mesh_symbol = NULL;
 static tween_mesh_matrix_fn g_orig_mesh_matrix = NULL;
 static const volatile uint32_t *g_tween_mesh_tick = NULL;
-static uint8_t              g_matrix_redirect[5] = {0};
+static uint8_t              g_matrix_redirect[SJ_WCLI_STOLEN_MESH_MATRIX] = {0};
 static DWORD                g_tween_tls_idx = TLS_OUT_OF_INDEXES;
 
 static int           g_tween_installed = 0;

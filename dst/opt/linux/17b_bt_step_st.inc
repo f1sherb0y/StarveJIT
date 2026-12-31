@@ -258,45 +258,37 @@ static void sj_bt_uf_sort_islands_hook(void *uf_ptr)
 static int install_opt_bt_step_fast(void)
 {
   /* 0x36e6e0: endbr64; push rbx (1B); movaps xmm1,xmm0 (3B); mov rbx,rdi (3B) -> 7B stolen */
-  static const uint8_t p_damp[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x53,0x0f,0x28,0xc8,0x48,0x89,0xfb, 0x48,0x83,0xec,0x10,0xf3
-  };
+  static const uint8_t p_damp[] = { SJ_LIN_SIG_BT_APPLY_DAMPING };
   /* 0x36d5d0: endbr64; push r15 (2B); movaps xmm5,xmm0 (3B) -> 5B stolen */
-  static const uint8_t p_pred_i[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x0f,0x28,0xe8, 0x66,0x0f,0xef,0xdb,0x41,0x56,0x41
-  };
+  static const uint8_t p_pred_i[] = { SJ_LIN_SIG_BT_PREDICT_INTEGRATED };
   /* 0x366f60: endbr64; push r15 (2B); push r14 (2B); push r13 (2B) -> 6B stolen */
-  static const uint8_t p_pred_c[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55, 0x41,0x54,0x55,0x31,0xed,0x53
-  };
+  static const uint8_t p_pred_c[] = { SJ_LIN_SIG_BT_PRED_CONTACTS };
   /* 0x3c5830: endbr64; push r15 (2B); push r14 (2B); push r13 (2B) -> 6B stolen */
-  static const uint8_t p_uf[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55, 0x41,0x54,0x55,0x53,0x48,0x83
-  };
+  static const uint8_t p_uf[] = { SJ_LIN_SIG_BT_UF_SORT_ISLANDS };
   void *orig = NULL;
   int ok = 0;
 
   memset(&g_bt_damp_cache, 0, sizeof(g_bt_damp_cache));
-  if (opt_install_callorig(DST_OFF_BT_APPLY_DAMPING, p_damp, 7,
+  if (opt_install_callorig(DST_OFF_BT_APPLY_DAMPING, p_damp, SJ_LIN_STOLEN_BT_APPLY_DAMPING,
                            (void *)sj_bt_apply_damping_hook, &orig, "bt_apply_damping_67b")) {
     g_orig_bt_apply_damping = (bt_apply_damping_fn)orig;
     ok |= 1;
   }
   orig = NULL;
-  if (opt_install_callorig(DST_OFF_BT_PREDICT_INTEGRATED, p_pred_i, 5,
+  if (opt_install_callorig(DST_OFF_BT_PREDICT_INTEGRATED, p_pred_i, SJ_LIN_STOLEN_BT_PREDICT_INTEGRATED,
                            (void *)sj_bt_pred_integ_hook, &orig, "bt_pred_integ_67b")) {
     g_orig_bt_pred_integ = (bt_pred_integ_fn)orig;
     ok |= 2;
   }
   orig = NULL;
-  if (opt_install_callorig(DST_OFF_BT_PRED_CONTACTS, p_pred_c, 6,
+  if (opt_install_callorig(DST_OFF_BT_PRED_CONTACTS, p_pred_c, SJ_LIN_STOLEN_BT_PRED_CONTACTS,
                            (void *)sj_bt_create_pred_contacts_hook, &orig, "bt_create_pred_67b")) {
     g_orig_bt_create_pred = (bt_create_pred_fn)orig;
     g_bt_pred_contacts_hooked = 1;
     ok |= 4;
   }
   orig = NULL;
-  if (opt_install_callorig(DST_OFF_BT_UF_SORT_ISLANDS, p_uf, 6,
+  if (opt_install_callorig(DST_OFF_BT_UF_SORT_ISLANDS, p_uf, SJ_LIN_STOLEN_BT_UF_SORT_ISLANDS,
                            (void *)sj_bt_uf_sort_islands_hook, &orig, "bt_uf_sort_67b")) {
     g_orig_bt_uf_sort = (bt_uf_sort_fn)orig;
     ok |= 8;
@@ -481,23 +473,17 @@ static void sj_bt_update_activation_hook(void *world_ptr, float dt)
 static int install_opt_bt_integ_fast(void)
 {
   /* 69B-1: 0x3662f0: endbr64; push r15 (2B); mov r15, rdi (3B) -> 5B stolen */
-  static const uint8_t p_integ[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x49,0x89,0xff, 0x41,0x56,0x41,0x55,0x41,0x54,0x55
-  };
+  static const uint8_t p_integ[] = { SJ_LIN_SIG_BT_INTEG_TRANSFORMS };
   /* 69B-2: 0x36ed70: endbr64; movss xmm1, [rdi+0x18] (5B) -> 5B stolen */
-  static const uint8_t p_inert[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0xf3,0x0f,0x10,0x4f,0x18, 0xf3,0x0f,0x10,0x77,0x1c,0xc7,0x87
-  };
+  static const uint8_t p_inert[] = { SJ_LIN_SIG_BT_UPDATE_INERTIA };
   /* 69B-3: 0x364210: endbr64; push r12 (2B); push rbp (1B); push rbx (1B); sub rsp, 0x10 (4B) -> 8B stolen */
-  static const uint8_t p_act[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x55,0x53,0x48,0x83,0xec,0x10, 0x8b,0x87,0x44,0x01
-  };
+  static const uint8_t p_act[] = { SJ_LIN_SIG_BT_UPDATE_ACT_STATE };
   static const uint8_t endbr64[4] = { 0xf3,0x0f,0x1e,0xfa };
   void *orig = NULL;
   int ok = 0;
 
   if (opt_verify_bytes(DST_OFF_BT_PROCEED_TO_TR, endbr64, 4, "bt_proceed_69b") &&
-      opt_install_callorig(DST_OFF_BT_INTEG_TRANSFORMS, p_integ, 5,
+      opt_install_callorig(DST_OFF_BT_INTEG_TRANSFORMS, p_integ, SJ_LIN_STOLEN_BT_INTEG_TRANSFORMS,
                            (void *)sj_bt_integrate_transforms_hook, &orig,
                            "bt_integ_tr_69b")) {
     g_orig_bt_integrate_transforms = (bt_integ_tr_fn)orig;
@@ -505,14 +491,14 @@ static int install_opt_bt_integ_fast(void)
     ok |= 1;
   }
   orig = NULL;
-  if (opt_install_callorig(DST_OFF_BT_UPDATE_INERTIA, p_inert, 5,
+  if (opt_install_callorig(DST_OFF_BT_UPDATE_INERTIA, p_inert, SJ_LIN_STOLEN_BT_UPDATE_INERTIA,
                            (void *)sj_bt_update_inertia_hook, &orig,
                            "bt_upd_inert_69b")) {
     g_orig_bt_update_inertia = (bt_upd_inert_fn)orig;
     ok |= 2;
   }
   orig = NULL;
-  if (opt_install_callorig(DST_OFF_BT_UPDATE_ACT_STATE, p_act, 8,
+  if (opt_install_callorig(DST_OFF_BT_UPDATE_ACT_STATE, p_act, SJ_LIN_STOLEN_BT_UPDATE_ACT_STATE,
                            (void *)sj_bt_update_activation_hook, &orig,
                            "bt_upd_act_69b")) {
     g_orig_bt_update_activation = (bt_upd_act_fn)orig;
@@ -856,11 +842,7 @@ static int install_opt_bt_phys_r27(void)
   static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
   static const uint8_t p_upd_epos[16] = { SJ_LIN_SIG_EM_UPD_ENT_POS };
   /* 70A-4: 0x3949d2: xor r13d, r13d (3B); nopl (%rax) (3B); mov 0x114(%rbp), %eax (6B); add %r13d, %eax (3B) */
-  static const uint8_t p_dbvt_clean[15] = {
-    0x45,0x31,0xed, 0x0f,0x1f,0x00,
-    0x8b,0x85,0x14,0x01,0x00,0x00,
-    0x44,0x01,0xe8
-  };
+  static const uint8_t p_dbvt_clean[] = { SJ_LIN_SIG_BT_DBVT_CLEANUP_SITE };
   void *orig = NULL;
   int ok = 0;
 
@@ -949,17 +931,11 @@ static void sj_ent_notify_parent_changed_r26(void *ent_ptr)
 
 static int install_opt_setparent_noop_skip(void)
 {
-  static const uint8_t p_noop[5] = { 0xf3,0x0f,0x1e,0xfa, 0xc3 };
-  static const uint8_t p_l1[16] = {
-    0x4c,0x8b,0xa5,0xd0,0x00,0x00,0x00,
-    0x4c,0x3b,0xa5,0xd8,0x00,0x00,0x00,
-    0x74,0x26
-  };
-  static const uint8_t p_l2[16] = {
-    0x48,0x8b,0x9d,0xd0,0x00,0x00,0x00,
-    0x48,0x3b,0x9d,0xd8,0x00,0x00,0x00,
-    0x74,0x1d
-  };
+  static const uint8_t p_noop[] = { SJ_LIN_SIG_COMP_ONPARENT_NOOP };
+  static const uint8_t p_l1[] = { SJ_LIN_SIG_ENT_SETPARENT_LOOP1 };
+  static const uint8_t p_l2[] = { SJ_LIN_SIG_ENT_SETPARENT_LOOP2 };
+  _Static_assert(sizeof(p_l1) == 16 && sizeof(p_l2) == 16,
+                 "ENT_SETPARENT_LOOP1/2 signature width");
   static const uintptr_t sites[2] = { DST_OFF_ENT_SETPARENT_LOOP1, DST_OFF_ENT_SETPARENT_LOOP2 };
   static const uintptr_t ends[2]  = { DST_OFF_ENT_SETPARENT_LOOP1_END, DST_OFF_ENT_SETPARENT_LOOP2_END };
   const uint8_t *pats[2] = { p_l1, p_l2 };
@@ -1025,9 +1001,7 @@ static int install_sleep_transition(uintptr_t site, const uint8_t *pattern, size
 static int install_opt_wake_hooks(int with_sleep)
 {
   /* 0x1aa6e9: pop rbx; pop rbp; pop r12; ret (5B) */
-  static const uint8_t p_ret[5] = {
-    0x5b,0x5d,0x41,0x5c,0xc3
-  };
+  static const uint8_t p_ret[] = { SJ_LIN_SIG_ENT_SETSLEEP_RET };
   static const uint8_t p_sleep[9] = {
     0x48,0x8d,0x15, SJ_REL32_BYTES(DST_OFF_STR_ON_ENTITY_SLEEP, DST_OFF_ENT_SLEEP_BRANCH + 7UL), 0xeb,0x35
   };
@@ -2121,9 +2095,7 @@ static int install_opt_bullet_narrow(void)
 
   /* 21C: SSE2 btDbvtBroadphase::collideTT at 0x394b18 */
   {
-    static const uint8_t p_dbvt[16] = {
-      0x48,0x8b,0x5d,0x08, 0x4c,0x8b,0x65,0x68, 0x48,0x85,0xdb, 0x0f,0x84,0x44,0xfe,0xff
-    };
+    static const uint8_t p_dbvt[] = { SJ_LIN_SIG_BT_DBVT_COLLIDE_SITE };
     if (opt_verify_bytes(DST_OFF_BT_DBVT_COLLIDE_SITE, p_dbvt, sizeof(p_dbvt), "bt_dbvt_collide")) {
       uint8_t *stub = opt_tramp_alloc(32);
       if (stub) {
@@ -2158,11 +2130,9 @@ static int install_opt_bullet_narrow(void)
     ok |= 8;
   {
     /* 0x388200: endbr64; push r13; push r12; push rbp (5B stolen) */
-    static const uint8_t p_usa[12] = {
-      0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x41,0x54,0x55, 0x48,0x89,0xf5
-    };
+    static const uint8_t p_usa[] = { SJ_LIN_SIG_BT_UPD_SINGLE_AABB };
     void *orig_usa = NULL;
-    if (opt_install_callorig(DST_OFF_BT_UPD_SINGLE_AABB, p_usa, 5,
+    if (opt_install_callorig(DST_OFF_BT_UPD_SINGLE_AABB, p_usa, SJ_LIN_STOLEN_BT_UPD_SINGLE_AABB,
                              (void *)sj_bt_upd_single_aabb_hook, &orig_usa,
                              "bt_upd_single_aabb")) {
       g_orig_bt_upd_single_aabb = (bt_upd_single_aabb_fn)orig_usa;

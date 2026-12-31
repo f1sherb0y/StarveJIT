@@ -16,6 +16,7 @@ from .schema import BuildBundle, DEFAULT_REPO, get_supported_build_ids, hex_int,
 NON_RVA_LINUX_MACROS = {"DST_OFF_NETCOMP_TYPEID", "DST_OFF_RODATA_SIZE"}
 ACTIVE_INC_MAP = {
     "active_meta.inc": "meta.inc",
+    "active_prologues.inc": "prologues.inc",
     "active_linux_rvas.inc": "linux_rvas.inc",
     "active_linux_hooks.inc": "linux_hooks.inc",
     "active_win64_rvas.inc": "win64_rvas.inc",
@@ -109,10 +110,14 @@ def extract_c_int_defines(src: str) -> Dict[str, int]:
 
 def preprocess_sj_conditionals(src: str, defs: Dict[str, int]) -> str:
     """Evaluate `#if / #elif / #else / #endif` blocks referencing `SJ_*` build/layout macros
-    and expand `SJ_(LIN|WIN)_SIG_*` comma-separated prologue byte-list macros."""
+    and expand `SJ_(LIN|WIN|WCLI)_*(SIG|MASK)_*` comma-separated prologue byte-list macros."""
     sig_macros: Dict[str, str] = {
         m.group(1): m.group(2).strip()
-        for m in re.finditer(r"^\s*#define\s+(SJ_(?:LIN|WIN)_SIG_\w+)\s+([^\n\\]+)", src, re.M)
+        for m in re.finditer(
+            r"^\s*#define\s+(SJ_(?:LIN|WIN|WCLI)_(?:SRV_|CLI_)?(?:SIG|MASK)_\w+)\s+([^\n\\]+)",
+            src,
+            re.M,
+        )
     }
 
     def eval_cond(expr: str) -> Optional[bool]:
@@ -185,7 +190,7 @@ def preprocess_sj_conditionals(src: str, defs: Dict[str, int]) -> str:
         if parent_active:
             if sig_macros and not line.lstrip().startswith("#"):
                 line = re.sub(
-                    r"\bSJ_(?:LIN|WIN)_SIG_\w+\b",
+                    r"\bSJ_(?:LIN|WIN|WCLI)_(?:SRV_|CLI_)?(?:SIG|MASK)_\w+\b",
                     lambda mm: sig_macros.get(mm.group(0), mm.group(0)),
                     line,
                 )
@@ -495,6 +500,37 @@ def verify_win64_client_exclusive(
         errors.append(f"windows_client destruct_min_bits 0x{rvas['destruct_min_bits']:x} not in .data")
     checks += 1
 
+    # Verify promoted FPS/audio target functions (sim_update encloses sim_frame_step; PlaySoundLocal1/2 in .pdata)
+    if "sim_update" in rvas and "sim_frame_step" in rvas:
+        su = rvas["sim_update"]
+        sf = rvas["sim_frame_step"]
+        su_end = cli_img.fn_ends.get(su, 0)
+        if cli_img.sec_of_rva(su) != ".text" or not (su < sf < su_end):
+            errors.append(
+                f"windows_client sim_update (0x{su:x}..0x{su_end:x}) does not enclose sim_frame_step (0x{sf:x})"
+            )
+        checks += 1
+    cli_dir = bundle.bindings["win64_engine_profiles"]["windows_client"]["direct"]
+    for loc_key, caller_key in (
+        ("play_sound_local1", "fn_snd_play1"),
+        ("play_sound_local2", "fn_snd_play2"),
+    ):
+        if loc_key in rvas:
+            loc_rva = rvas[loc_key]
+            caller_rva = hex_int(cli_dir[caller_key])
+            caller_end = cli_img.fn_ends.get(caller_rva, caller_rva + 0x300)
+            caller_bytes = cli_img.read_rva(caller_rva, caller_end - caller_rva) or b""
+            has_call = any(
+                caller_bytes[i] == 0xE8
+                and caller_rva + i + 5 + struct.unpack_from("<i", caller_bytes, i + 1)[0] == loc_rva
+                for i in range(max(0, len(caller_bytes) - 5))
+            )
+            if cli_img.sec_of_rva(loc_rva) != ".text" or loc_rva not in cli_img.fn_ends or not has_call:
+                errors.append(
+                    f"windows_client {loc_key} (0x{loc_rva:x}) invalid or not called by {caller_key} (0x{caller_rva:x})"
+                )
+            checks += 1
+
     # Verify GLESv2 IAT slots by exact DLL name + ordinal in PE Import Directory!
     iat = cli_img.iat_map()
     for field_nm, spec in cfg["iat_imports"].items():
@@ -530,7 +566,7 @@ def verify_linux_engine_opt(
     errors: List[str] = []
     checks = 0
     lin_c_path = repo / "dst" / "opt" / "sj_dst_opt_linux.c"
-    meta_src = (bundle.build_dir / "meta.inc").read_text(encoding="utf-8")
+    meta_src = _read_expanded_inc(bundle.build_dir / "meta.inc", bundle=bundle)
     raw_expanded = _strip_comments(meta_src + "\n" + _read_expanded_inc(lin_c_path, bundle=bundle))
     sj_defs = extract_c_int_defines(raw_expanded)
     full_src = preprocess_sj_conditionals(raw_expanded, sj_defs)
@@ -570,6 +606,31 @@ def verify_linux_engine_opt(
         sec = lin_img.sec_of_rva(v)
         if sec not in (".text", ".rodata", ".data.rel.ro", ".data", ".bss", ".plt", ".plt.sec", ".got"):
             errors.append(f"linux_engine {k} (0x{v:x}): unexpected ELF section {sec!r}")
+
+    if "DST_OFF_NV_SMALLARRAY_BASE_VTBL" in defs and "DST_OFF_NV_DTOR1_SMALLBYTEARRAY" in defs:
+        checks += 1
+        dt1 = defs["DST_OFF_NV_DTOR1_SMALLBYTEARRAY"]
+        b11 = lin_img.read_rva(dt1, 11)
+        exp_vt = (
+            dt1 + 11 + struct.unpack_from("<i", b11, 7)[0]
+            if b11 and len(b11) == 11 and b11[:7] == b"\xf3\x0f\x1e\xfa\x48\x8d\x05"
+            else None
+        )
+        if exp_vt != defs["DST_OFF_NV_SMALLARRAY_BASE_VTBL"]:
+            errors.append(
+                f"linux_engine DST_OFF_NV_SMALLARRAY_BASE_VTBL (0x{defs['DST_OFF_NV_SMALLARRAY_BASE_VTBL']:x}) "
+                f"!= dtor1 RIP target {hex(exp_vt) if exp_vt else None}"
+            )
+    if "DST_OFF_ENT_CLEAR_NV_OWNERS_TAIL" in defs and "DST_OFF_NV_CLEAR_DIRTY_QUEUE" in defs:
+        checks += 1
+        tsite = defs["DST_OFF_ENT_CLEAR_NV_OWNERS_TAIL"]
+        b5 = lin_img.read_rva(tsite, 5)
+        ttgt = tsite + 5 + struct.unpack_from("<i", b5, 1)[0] if b5 and len(b5) == 5 and b5[0] == 0xE9 else None
+        if ttgt != defs["DST_OFF_NV_CLEAR_DIRTY_QUEUE"]:
+            errors.append(
+                f"linux_engine DST_OFF_ENT_CLEAR_NV_OWNERS_TAIL (0x{tsite:x}) "
+                f"does not tail-jmp to DST_OFF_NV_CLEAR_DIRTY_QUEUE (got {hex(ttgt) if ttgt else None})"
+            )
 
     # 2. Verify all static byte arrays passed to opt_verify_bytes / opt_install_* / opt_patch_*
     arrays: Dict[str, List[Tuple[int, bytes]]] = {}
@@ -736,9 +797,10 @@ def verify_linux_engine_opt(
             )
 
     # Table-driven Linux hook & vtable checks (g_luna_slots, g_addcomp_slots, k_nv_ctor_specs, cComponentProxy, SetParent loops)
-    p_luna10 = bytes.fromhex("f30f1efa55be01000000")
-    p_addcomp11 = bytes.fromhex("f30f1efa4157be01000000")
-    p_nv_ctor11 = bytes.fromhex("f30f1efa4154be01000000")
+    lin_prol = bundle.bindings.get("prologues", {}).get("linux", {})
+    p_luna10 = bytes.fromhex(lin_prol.get("LUNA_THUNK_UNIVERSAL", {}).get("sig", "f30f1efa55be01000000"))[:10]
+    p_addcomp11 = bytes.fromhex(lin_prol.get("ENT_ADD_TRANSFORM", {}).get("sig", "f30f1efa4157be01000000"))[:11]
+    p_nv_ctor11 = bytes.fromhex(lin_prol.get("NV_CTOR_FLOAT", {}).get("sig", "f30f1efa4154be01000000"))[:11]
     for k, v in sorted(defs.items()):
         if not k.startswith("DST_OFF_"):
             continue
@@ -782,13 +844,14 @@ def verify_linux_engine_opt(
                         errors.append(
                             f"linux_engine {k}+0x{off:x} (0x{v + off:x}): got {hex(got_fn) if got_fn is not None else None} != 0x{defs[pk]:x} ({pk})"
                         )
-    for loop_k, exp_hex in (
-        ("DST_OFF_ENT_SETPARENT_LOOP1", "4c8ba5d00000004c3ba5d80000007426"),
-        ("DST_OFF_ENT_SETPARENT_LOOP2", "488b9dd0000000483b9dd8000000741d"),
+    for loop_k, prol_k in (
+        ("DST_OFF_ENT_SETPARENT_LOOP1", "ENT_SETPARENT_LOOP1"),
+        ("DST_OFF_ENT_SETPARENT_LOOP2", "ENT_SETPARENT_LOOP2"),
     ):
-        if loop_k in defs:
+        if loop_k in defs and prol_k in lin_prol:
+            exp_hex = lin_prol[prol_k]["sig"]
             checks += 1
-            got = lin_img.read_rva(defs[loop_k], 16)
+            got = lin_img.read_rva(defs[loop_k], len(bytes.fromhex(exp_hex)))
             if got != bytes.fromhex(exp_hex):
                 errors.append(
                     f"linux_engine {loop_k} (0x{defs[loop_k]:x}): got {got.hex() if got else None} != {exp_hex}"
@@ -990,6 +1053,47 @@ def run_full_build_verification(
         if bundle.bindings.get("prologues")
         else (0, [])
     )
+
+    # Verify simlua_profiler_line contract across all 3 binaries
+    exp_simlua_line = bundle.meta.get("contracts", {}).get("simlua_profiler_line")
+    if exp_simlua_line is not None:
+        for role_nm, r_img in (
+            ("linux_server", lin_img),
+            ("windows_server", srv_img),
+            ("windows_client", cli_img),
+        ):
+            hlp = (
+                bundle.bindings["linux_inject_helpers"]
+                if role_nm == "linux_server"
+                else bundle.bindings["win64_inject_helpers"][role_nm]
+            )
+            prof_push = hex_int(hlp["dst_profiler_push"])
+            simlua_f = hex_int(hlp["simlua_file"])
+            reg_rva = hex_int(bundle.bindings["luna_tables"][role_nm]["Sim"]["reg_table_rva"])
+            ents, _ = r_img.parse_luna_reg_table(reg_rva)
+            pp_fn = next((e["mfunc_rva"] for e in (ents or []) if e["name"] == "ProfilerPush"), 0)
+            fn_bytes = r_img.read_rva(pp_fn, 96) or b""
+            has_simlua = any(
+                fn_bytes[j] in (0x48, 0x4C)
+                and fn_bytes[j + 1] == 0x8D
+                and (fn_bytes[j + 2] & 0xC7) == 0x05
+                and pp_fn + j + 7 + struct.unpack_from("<i", fn_bytes, j + 3)[0] == simlua_f
+                for j in range(max(0, len(fn_bytes) - 7))
+            )
+            has_push = any(
+                fn_bytes[j] == 0xE8
+                and pp_fn + j + 5 + struct.unpack_from("<i", fn_bytes, j + 1)[0] == prof_push
+                for j in range(max(0, len(fn_bytes) - 5))
+            )
+            imm_bytes = (
+                struct.pack("<BI", 0xB9, int(exp_simlua_line))
+                if role_nm == "linux_server"
+                else struct.pack("<BBI", 0x41, 0xB9, int(exp_simlua_line))
+            )
+            if not (pp_fn and has_simlua and has_push and imm_bytes in fn_bytes):
+                errors.append(
+                    f"{role_nm} Luna<Sim>::ProfilerPush (0x{pp_fn:x}) does not match simlua_profiler_line={exp_simlua_line}"
+                )
 
     report["checks"] = {
         "luna_tables_verified": n_luna,

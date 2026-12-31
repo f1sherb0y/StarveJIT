@@ -321,10 +321,17 @@ static inline int sj_tween_is_active_for_mode(int tween_mode, float effective_fp
    +0x10: cHashedString symbol (uint32_t hash @ +0x10)
    +0x20: uint32_t frame_num
    +0x24: uint16_t affine_fp16[6] (m00, m10, m01, m11, tx, ty) */
+#ifdef SJ_WCREND_WIN_OFF_AELEM_LAYER_HASH
+#define SJ_ANIM_ELEM_OFF_LAYER_HASH     SJ_WCREND_WIN_OFF_AELEM_LAYER_HASH
+#define SJ_ANIM_ELEM_OFF_SYMBOL_HASH    SJ_WCREND_WIN_OFF_AELEM_SYMBOL_HASH
+#define SJ_ANIM_ELEM_OFF_FRAME_NUM      SJ_WCREND_WIN_OFF_AELEM_FRAME_NUM
+#define SJ_ANIM_ELEM_OFF_AFFINE_FP16    SJ_WCREND_WIN_OFF_AELEM_AFFINE_FP16
+#else
 #define SJ_ANIM_ELEM_OFF_LAYER_HASH     0x00u
 #define SJ_ANIM_ELEM_OFF_SYMBOL_HASH    0x10u
 #define SJ_ANIM_ELEM_OFF_FRAME_NUM      0x20u
 #define SJ_ANIM_ELEM_OFF_AFFINE_FP16    0x24u
+#endif
 #define SJ_ANIM_FLOAT_FX_SYM_HASH       0x64c0fbafu
 
 #define SJ_FP16_EXP_BIAS_SHIFTED        0x1c000U

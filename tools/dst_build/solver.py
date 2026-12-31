@@ -198,6 +198,8 @@ class RoleSolver:
         self.stats: Dict[str, int] = {}
         self._fn_align_cache: Dict[Tuple[int, int], Dict[int, int]] = {}
         self._new_fn_norm24: Dict[bytes, List[int]] = collections.defaultdict(list)
+        self._mapped_new_cache: Set[int] = set()
+        self._mapped_new_len: int = -1
 
         self._seed_and_propagate(luna_class_order)
 
@@ -251,7 +253,7 @@ class RoleSolver:
                 eb = map_b.get(key)
                 if eb is None:
                     continue
-                for fk in ("mfunc_rva", "sfunc_rva"):
+                for fk in ("entry_rva", "mfunc_rva", "sfunc_rva"):
                     if ea.get(fk) and eb.get(fk):
                         self.mapping[ea[fk]] = eb[fk]
                         strong_anchors.add(ea[fk])
@@ -311,6 +313,25 @@ class RoleSolver:
             new_fns = strs_new.get(st_key, [])
             if len(old_fns) == 1 and len(new_fns) == 1:
                 fo, fn_t = old_fns[0], new_fns[0]
+                if fo not in self.mapping and fn_t not in used_new:
+                    self.mapping[fo] = fn_t
+                    used_new.add(fn_t)
+                    str_paired += 1
+        # Secondary single-string xref match (survives cold error-log block reordering!)
+        single_old: Dict[str, Set[int]] = collections.defaultdict(set)
+        single_new: Dict[str, Set[int]] = collections.defaultdict(set)
+        for st_key, old_fns in strs_old.items():
+            for s in st_key:
+                if len(s) >= 12:
+                    single_old[s].update(old_fns)
+        for st_key, new_fns in strs_new.items():
+            for s in st_key:
+                if len(s) >= 12:
+                    single_new[s].update(new_fns)
+        for s, old_set in single_old.items():
+            new_set = single_new.get(s, set())
+            if len(old_set) == 1 and len(new_set) == 1:
+                fo, fn_t = next(iter(old_set)), next(iter(new_set))
                 if fo not in self.mapping and fn_t not in used_new:
                     self.mapping[fo] = fn_t
                     used_new.add(fn_t)
@@ -390,16 +411,27 @@ class RoleSolver:
                             and votes == total
                         ):
                             self.mapping[tgt_a] = best_b
+                            self._mapped_new_len = -1
                             self._fn_align_cache.clear()
                             added += 1
                         continue
                     if votes == total or (votes >= 3 and votes * 4 >= total * 3):
                         self.mapping[tgt_a] = best_b
+                        self._mapped_new_len = -1
                         added += 1
                 if added == 0:
                     break
             _match_vtables_by_tuples(self.raw_old, self.raw_new, vt_sec, self.mapping)
+            self._mapped_new_len = -1
+        self._mapped_new_cache = set(self.mapping.values())
+        self._mapped_new_len = len(self.mapping)
         self.stats["total_mapped"] = len(self.mapping)
+
+    def is_mapped_new_rva(self, rva: int) -> bool:
+        if len(self.mapping) != self._mapped_new_len:
+            self._mapped_new_cache = set(self.mapping.values())
+            self._mapped_new_len = len(self.mapping)
+        return rva in self._mapped_new_cache
 
     def _insn_target(self, bimg: BinaryImage, rva: int) -> Optional[Tuple[str, int]]:
         ins = bimg.insn_by_rva.get(rva)
@@ -426,9 +458,12 @@ class RoleSolver:
             kind, tgt = tgt_info
             if fn_start <= tgt < fn_end:
                 return f"{mn} LOCAL_{kind}"
-            mapped = self.mapping.get(tgt) if is_old else tgt
-            if mapped is not None and (not is_old or tgt in self.mapping):
-                return f"{mn} {kind}:0x{mapped:x}"
+            if is_old:
+                mapped = self.mapping.get(tgt)
+                if mapped is not None:
+                    return f"{mn} {kind}:0x{mapped:x}"
+            elif self.is_mapped_new_rva(tgt):
+                return f"{mn} {kind}:0x{tgt:x}"
             return f"{mn} {kind}_EXT"
         op_norm = RE_MEM_DISP.sub(r"\1+DISP]", op_main)
         op_norm = re.sub(r"\[rip[+-]0x[0-9a-fA-F]+\]", "[rip+DISP]", op_norm)
@@ -558,9 +593,44 @@ class RoleSolver:
                     return ResolutionRecord(symbol, self.role, old_rva, cand, f"rel_fn_exact(0x{parent_old:x})", 0.99)
                 # 2. Structural instruction-sequence alignment inside modified parent function!
                 imap = self.align_function_insns(parent_old, parent_new)
-                if old_rva in imap:
+                aligned_new = imap.get(old_rva)
+                old_ti = self._insn_target(self.bin_old, old_rva)
+                if old_ti is not None and old_ti[0] == "BR" and old_ti[1] in self.mapping:
+                    exp_tgt = self.mapping[old_ti[1]]
+                    if aligned_new is None or self._insn_target(self.bin_new, aligned_new) != ("BR", exp_tgt):
+                        old_mn = self.bin_old.insn_by_rva[old_rva].mn
+                        p_end_new = self.fn_end_new.get(parent_new, parent_new + 0x800)
+                        callee_sites = [
+                            rb
+                            for rb in self._slice_insn_rvas(self.bin_new, parent_new, p_end_new)
+                            if self.bin_new.insn_by_rva[rb].mn == old_mn
+                            and self._insn_target(self.bin_new, rb) == ("BR", exp_tgt)
+                        ]
+                        if len(callee_sites) == 1:
+                            return ResolutionRecord(
+                                symbol,
+                                self.role,
+                                old_rva,
+                                callee_sites[0],
+                                f"mid_fn_callee_exact(0x{parent_old:x}->0x{exp_tgt:x})",
+                                0.98,
+                            )
+                        if len(callee_sites) > 1:
+                            old_span = max(1, self.fn_end_old.get(parent_old, old_rva + 1) - parent_old)
+                            new_span = max(1, p_end_new - parent_new)
+                            old_rel = (old_rva - parent_old) / old_span
+                            best_rb = min(callee_sites, key=lambda rb: abs(((rb - parent_new) / new_span) - old_rel))
+                            return ResolutionRecord(
+                                symbol,
+                                self.role,
+                                old_rva,
+                                best_rb,
+                                f"mid_fn_callee_rel(0x{parent_old:x}->0x{exp_tgt:x})",
+                                0.96,
+                            )
+                if aligned_new is not None:
                     return ResolutionRecord(
-                        symbol, self.role, old_rva, imap[old_rva], f"mid_fn_aligned(0x{parent_old:x})", 0.95
+                        symbol, self.role, old_rva, aligned_new, f"mid_fn_aligned(0x{parent_old:x})", 0.95
                     )
 
             # 3. Relative to nearest anchored neighbor function if byte-normalized 24B span matches
@@ -650,6 +720,7 @@ def derive_linux_structural_rvas(
     vslot_get_type: int = 0x38,
     vslot_on_added: int = 0x90,
     excluded_type_id: int = 0xD74DAE38,
+    bin_lin: Optional[BinaryImage] = None,
 ) -> Tuple[Dict[str, Tuple[int, str]], Optional[int]]:
     """
     Re-derive table-driven / vtable-slot function RVAs structurally from resolved vtable bases
@@ -692,6 +763,86 @@ def derive_linux_structural_rvas(
             fn = lin_img.read_ptr_rva(rva_map[base_k] + off)
             if fn and lin_img.sec_of_rva(fn) == ".text":
                 overrides[dst_k] = (fn, f"vtable_slot({base_k}+0x{off:x})")
+
+    # Derive duplicate-NetVar logger symbols from cNetVar::cNetVar when contract is active
+    nv_ctor = rva_map.get("DST_OFF_NETVAR_CTOR", 0)
+    if nv_ctor and bin_lin is not None:
+        nv_insns = bin_lin.fn_insns.get(nv_ctor, [])
+        for idx, ins in enumerate(nv_insns):
+            op_main, _, comment = ins.op.partition("#")
+            if "rip" in op_main.lower() and comment:
+                mc = RE_RIP_COMMENT.search(comment)
+                if mc:
+                    cand_str_rva = int(mc.group(1), 16) - bin_lin.img_base
+                    if lin_img.sec_of_rva(cand_str_rva) == ".rodata":
+                        s = lin_img.read_cstr_rva(cand_str_rva, max_len=128) or ""
+                        if s.startswith("[Net] duplicate lua network variable"):
+                            glogger_rva = 0
+                            for prev in reversed(nv_insns[max(0, idx - 12) : idx]):
+                                pm, _, pc = prev.op.partition("#")
+                                if prev.mn == "mov" and "rip" in pm.lower() and pc:
+                                    mg = RE_RIP_COMMENT.search(pc)
+                                    if mg:
+                                        glogger_rva = int(mg.group(1), 16) - bin_lin.img_base
+                                        break
+                            clogger_rva = 0
+                            for nxt in nv_insns[idx + 1 : idx + 8]:
+                                if nxt.mn == "call":
+                                    mt = RE_HEX_TARGET.match(nxt.op.partition("#")[0].strip())
+                                    if mt:
+                                        clogger_rva = int(mt.group(1), 16) - bin_lin.img_base
+                                        break
+                            if glogger_rva and clogger_rva:
+                                overrides["DST_OFF_GLOGGER_PTR"] = (
+                                    glogger_rva,
+                                    "netvar_ctor_dup_log(glogger_ptr)",
+                                )
+                                overrides["DST_OFF_CLOGGER_LOG"] = (
+                                    clogger_rva,
+                                    "netvar_ctor_dup_log(clogger_log)",
+                                )
+                                overrides["DST_OFF_STR_DUP_NETVAR_FMT"] = (
+                                    cand_str_rva,
+                                    "netvar_ctor_dup_log(dup_netvar_fmt)",
+                                )
+                            break
+
+    # Derive cNetSmallArray<uint8_t> intermediate base vtable from net_smallbytearray::~net_smallbytearray
+    sba_dtor1 = overrides.get(
+        "DST_OFF_NV_DTOR1_SMALLBYTEARRAY",
+        (rva_map.get("DST_OFF_NV_DTOR1_SMALLBYTEARRAY", 0), ""),
+    )[0]
+    if sba_dtor1:
+        b11 = lin_img.read_rva(sba_dtor1, 11)
+        if b11 and len(b11) == 11 and b11[:7] == b"\xf3\x0f\x1e\xfa\x48\x8d\x05":
+            base_vt = sba_dtor1 + 11 + struct.unpack_from("<i", b11, 7)[0]
+            if lin_img.sec_of_rva(base_vt) == ".data.rel.ro":
+                overrides["DST_OFF_NV_SMALLARRAY_BASE_VTBL"] = (
+                    base_vt,
+                    "dtor1_rip_lea(DST_OFF_NV_DTOR1_SMALLBYTEARRAY)",
+                )
+
+    # Derive ClearNetVarOwners -> ClearNetVarDirtyQueue tail-jump site on instruction boundaries
+    cnv_fn = rva_map.get("DST_OFF_ENT_CLEAR_NV_OWNERS", 0)
+    cdq_fn = rva_map.get("DST_OFF_NV_CLEAR_DIRTY_QUEUE", 0)
+    if cnv_fn and cdq_fn:
+        tail_sites: List[int] = []
+        if bin_lin is not None:
+            for site, tgt, kind in bin_lin.cg_direct.get(cnv_fn, []):
+                if kind == "tail_jmp" and tgt == cdq_fn:
+                    tail_sites.append(site)
+        else:
+            raw_cnv = lin_img.read_rva(cnv_fn, 160) or b""
+            for off in range(max(0, len(raw_cnv) - 5)):
+                if raw_cnv[off] == 0xE9:
+                    disp = struct.unpack_from("<i", raw_cnv, off + 1)[0]
+                    if cnv_fn + off + 5 + disp == cdq_fn:
+                        tail_sites.append(cnv_fn + off)
+        if len(tail_sites) == 1:
+            overrides["DST_OFF_ENT_CLEAR_NV_OWNERS_TAIL"] = (
+                tail_sites[0],
+                "tail_jmp(DST_OFF_ENT_CLEAR_NV_OWNERS->DST_OFF_NV_CLEAR_DIRTY_QUEUE)",
+            )
 
     # Discover cUITransform::OnAddedToEntity (TypeID 0xd74dae38) from component vtables
     ui_on_added: Optional[int] = None
@@ -763,4 +914,109 @@ def derive_win64_phys_motion_vtbl(pe_img: PE64Image, threaded_flag_rva: int) -> 
                     cands.append(va_r + off)
                     break
     return cands[0] if len(cands) == 1 else None
+
+
+def chunk_owner_rva(bimg: BinaryImage, rva: int) -> Optional[int]:
+    """Return the `.pdata` / `.eh_frame` enclosing root function RVA for `rva`, or None."""
+    if not rva:
+        return None
+    idx = bisect.bisect_right(bimg.chunk_starts, rva) - 1
+    if idx >= 0:
+        cs, ce, root = bimg.chunks[idx]
+        if cs <= rva < ce:
+            return root
+    return None
+
+
+def derive_win64_query_vis_call(
+    bimg: BinaryImage,
+    query_rva: int,
+    vis_rva: int,
+) -> Optional[int]:
+    """
+    Structurally locate the unique direct `call rel32` site inside `.pdata`-bounded
+    `query_rva` targeting `vis_rva` (zero hardcoded call-site displacement).
+    """
+    if not query_rva or not vis_rva:
+        return None
+    hits = [
+        site
+        for site, tgt, kind in bimg.cg_direct.get(query_rva, [])
+        if kind == "call" and tgt == vis_rva
+    ]
+    return hits[0] if len(hits) == 1 else None
+
+
+def derive_win64_build_and_proc_islands(
+    pe_img: PE64Image,
+    bimg: BinaryImage,
+    ddw_vtable_rva: int,
+) -> Optional[int]:
+    """
+    Structurally locate `btSimulationIslandManager::buildAndProcessIslands` inside
+    `.pdata`-bounded `ddw_vtable[25]` (`solveConstraints`), where `rcx` is loaded from
+    `[rsi+<m_islandManager>]` and `r8` receives `this` (`rsi`).
+    """
+    if not ddw_vtable_rva:
+        return None
+    sc_rva = pe_img.read_ptr_rva(ddw_vtable_rva + 25 * 8)
+    if not sc_rva or pe_img.sec_of_rva(sc_rva) != ".text":
+        return None
+    insns = bimg.fn_insns.get(sc_rva, [])
+    rva_to_idx = {ins.rva: idx for idx, ins in enumerate(insns)}
+    cands: List[int] = []
+    for site, tgt, kind in bimg.cg_direct.get(sc_rva, []):
+        if kind != "call":
+            continue
+        idx = rva_to_idx.get(site, -1)
+        if idx < 2:
+            continue
+        window = [insns[j] for j in range(max(0, idx - 4), idx)]
+        has_r8_rsi = any(w.mn == "mov" and re.match(r"^r8,\s*rsi\b", w.op) for w in window)
+        has_rcx_rsi = any(w.mn == "mov" and re.match(r"^rcx,\s*QWORD PTR \[rsi\+0x", w.op) for w in window)
+        if has_r8_rsi and has_rcx_rsi:
+            cands.append(tgt)
+    return cands[0] if len(cands) == 1 else None
+
+
+def derive_win64_client_fps_rvas(
+    bimg: BinaryImage,
+    sim_frame_step_rva: int,
+    fn_snd_play1_rva: int,
+    fn_snd_play2_rva: int,
+) -> Dict[str, int]:
+    """
+    Structurally derive Win64 Client FPS/audio target function RVAs from `.pdata`
+    function bounds and Win64 x64 ABI call-graph edges:
+      - `sim_update`: enclosing `.pdata` root function of `sim_frame_step`.
+      - `play_sound_local1`: unique callee of `fn_snd_play1` receiving float `volume` in `xmm3`.
+      - `play_sound_local2`: unique callee of `fn_snd_play2` receiving float `volume` in `xmm3`.
+    """
+    out: Dict[str, int] = {}
+    sim_upd = chunk_owner_rva(bimg, sim_frame_step_rva)
+    if sim_upd:
+        out["sim_update"] = sim_upd
+
+    for caller_rva, out_key in (
+        (fn_snd_play1_rva, "play_sound_local1"),
+        (fn_snd_play2_rva, "play_sound_local2"),
+    ):
+        if not caller_rva:
+            continue
+        insns = bimg.fn_insns.get(caller_rva, [])
+        rva_to_idx = {ins.rva: idx for idx, ins in enumerate(insns)}
+        cands: List[int] = []
+        for site, tgt, kind in bimg.cg_direct.get(caller_rva, []):
+            if kind != "call":
+                continue
+            idx = rva_to_idx.get(site, -1)
+            if idx < 0:
+                continue
+            prev_ops = [insns[j].op for j in range(max(0, idx - 6), idx)]
+            if any("xmm3" in op for op in prev_ops):
+                cands.append(tgt)
+        if len(cands) == 1:
+            out[out_key] = cands[0]
+    return out
+
 

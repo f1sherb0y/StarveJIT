@@ -57,24 +57,10 @@ DEFAULT_HDR = os.path.join(REPO_ROOT, "dst", "opt", "sj_dst_win64_rvas.h")
 DEFAULT_SRV_C = os.path.join(REPO_ROOT, "dst", "opt", "sj_dst_opt_win64_server.c")
 DEFAULT_INJ_C = os.path.join(REPO_ROOT, "dst", "inject", "sj_dst_inject_win64.c")
 
-LUNA_THUNK_SIG = bytes([
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83,
-    0xec, 0x20, 0xba, 0x01, 0x00, 0x00, 0x00, 0x48,
-])
-
-# 6 functions whose client prologue legitimately saves extra callee-saved regs
-# due to client-only KLEI_ASSERT checks (body semantics verified identical).
-CLIENT_ASSERT_PROLOGUES = {
-    "bullet.phys_set_cmask_cpp": bytes.fromhex("48895c2408574883ec200fb7fa488bd9"),
-    "bullet.phys_set_cgroup_cpp": bytes.fromhex("48895c2408574883ec200fb7fa488bd9"),
-    "direct.fn_phys_set_cmask": bytes.fromhex("48895c2408574883ec200fb7fa488bd9"),
-    "direct.fn_phys_set_cgroup": bytes.fromhex("48895c2408574883ec200fb7fa488bd9"),
-    "spatial.tagset_add_tag": bytes.fromhex("48895c240848896c2410488974241857"),
-    "direct.fn_pf_add_wall": bytes.fromhex("48895c241048896c2418565741544155"),
-}
-
 # Mid-function patch sites (valid .text addresses inside enclosing functions)
 MID_FN_FIELDS = {
+    "spatial.query_cached_vis_call",
+    "spatial.query_raw_vis_call",
     "bullet.dbvt_ctor_defer",
     "bullet.dbvt_reset_defer",
     "bullet.phys_deser_typo",
@@ -416,7 +402,7 @@ def parse_srv_c_metadata(srv_c_path, header_path, bundle=None):
     """Read the same profile fields, expected bytes and masks as the installer."""
     hdr_src = read_c_with_includes(header_path, bundle=bundle)
     meta_src = (
-        (bundle.build_dir / "meta.inc").read_text(encoding="utf-8")
+        read_c_with_includes(str(bundle.build_dir / "meta.inc"), bundle=bundle)
         if bundle is not None
         else read_c_with_includes(os.path.join(REPO_ROOT, "dst", "builds", "active_meta.inc"))
     )
@@ -458,7 +444,7 @@ def parse_srv_c_metadata(srv_c_path, header_path, bundle=None):
     for m in re.finditer(
         r"sj_srv_(?:install_detour|verify_bytes|patch_bytes)(?:_masked)?\(\s*"
         r"g_srv_rvas->(\w+\.\w+)\s*,\s*(sig_\w+)\s*,\s*(?:(mask_\w+)\s*,\s*)?"
-        r"(sizeof\(\w+\)|\d+)", src,
+        r"(sizeof\(\w+\)|\d+[uUlL]*|SJ_\w+)", src,
     ):
         field, sig, mask, length = m.groups()
 
@@ -467,7 +453,8 @@ def parse_srv_c_metadata(srv_c_path, header_path, bundle=None):
 
         expected = lookup(sig)
         server, client = expected if isinstance(expected, tuple) else (expected, expected)
-        n = int(length) if length.isdigit() else len(server)
+        lt = length.rstrip("uUlL")
+        n = int(lt) if lt.isdigit() else (int(sj_defs[length]) if length in sj_defs else len(server))
         mask_bytes = lookup(mask) if mask else b"\xff" * n
         if not n or min(len(server), len(client), len(mask_bytes)) < n:
             raise ValueError(f"Invalid signature length for {field}")
@@ -482,9 +469,9 @@ def parse_srv_c_metadata(srv_c_path, header_path, bundle=None):
 
 
 def parse_srv_detour_stolen_lens(srv_c_path, bundle=None):
-    """Extract `(field, stolen_len)` for every `sj_srv_install_detour*` call in Win64 engine C."""
+    """Extract `(field, srv_stolen_len, cli_stolen_len)` for every `sj_srv_install_detour*` call."""
     meta_src = (
-        (bundle.build_dir / "meta.inc").read_text(encoding="utf-8")
+        read_c_with_includes(str(bundle.build_dir / "meta.inc"), bundle=bundle)
         if bundle is not None
         else read_c_with_includes(os.path.join(REPO_ROOT, "dst", "builds", "active_meta.inc"))
     )
@@ -496,22 +483,59 @@ def parse_srv_detour_stolen_lens(srv_c_path, bundle=None):
     )
     sj_defs = extract_c_int_defines(raw_src)
     src = preprocess_sj_conditionals(raw_src, sj_defs)
+
+    def eval_tok(tok):
+        t = tok.strip().rstrip("uUlL")
+        if t.isdigit():
+            return int(t)
+        return int(sj_defs[tok.strip()])
+
+    dual_vars = {}
+    for mv in re.finditer(
+        r"size_t\s+(\w+)\s*=\s*g_srv_rvas->is_client\s*\?\s*(\d+[uUlL]*|SJ_WIN_\w+)\s*:\s*(\d+[uUlL]*|SJ_WIN_\w+)\s*;",
+        src,
+    ):
+        vnm, c_tok, s_tok = mv.groups()
+        dual_vars[vnm] = (eval_tok(s_tok), eval_tok(c_tok))
+
     out = []
     for m in re.finditer(
         r"sj_srv_install_detour(?:_masked)?\(\s*"
         r"g_srv_rvas->(\w+\.\w+)\s*,\s*sig_\w+\s*,\s*(?:mask_\w+\s*,\s*)?"
-        r"(?:sizeof\(\w+\)|\d+)\s*,\s*(\d+|SJ_WIN_STOLEN_\w+)",
+        r"(?:sizeof\(\w+\)|\d+)\s*,\s*([^,]+)",
         src,
     ):
-        fld, st_tok = m.groups()
-        st = int(st_tok) if st_tok.isdigit() else int(sj_defs[st_tok])
-        out.append((fld, st))
+        fld, st_expr = m.group(1), m.group(2).strip()
+        mt = re.match(
+            r"^\(?\s*g_srv_rvas->is_client\s*\?\s*(\d+[uUlL]*|SJ_WIN_\w+)\s*:\s*(\d+[uUlL]*|SJ_WIN_\w+)\s*\)?$",
+            st_expr,
+        )
+        if mt:
+            out.append((fld, eval_tok(mt.group(2)), eval_tok(mt.group(1))))
+        elif st_expr in dual_vars:
+            s_st, c_st = dual_vars[st_expr]
+            out.append((fld, s_st, c_st))
+        elif st_expr.rstrip("uUlL").isdigit() or st_expr in sj_defs:
+            v = eval_tok(st_expr)
+            out.append((fld, v, v))
     return out
 
 
 def parse_inject_c_metadata(inj_c_path, bundle=None):
     """Read stdlib RVA references and prologue signatures from sj_dst_inject_win64.c."""
-    src = re.sub(r"/\*.*?\*/|//[^\n]*", "", read_c_with_includes(inj_c_path, bundle=bundle), flags=re.S)
+    meta_src = (
+        read_c_with_includes(str(bundle.build_dir / "meta.inc"), bundle=bundle)
+        if bundle is not None
+        else read_c_with_includes(os.path.join(REPO_ROOT, "dst", "builds", "active_meta.inc"))
+    )
+    raw_src = re.sub(
+        r"/\*.*?\*/|//[^\n]*",
+        "",
+        meta_src + "\n" + read_c_with_includes(inj_c_path, bundle=bundle),
+        flags=re.S,
+    )
+    sj_defs = extract_c_int_defines(raw_src)
+    src = preprocess_sj_conditionals(raw_src, sj_defs)
     refs = set(re.findall(r"g_rvas->(\w+\.\w+)", src))
     signatures = {}
     for m in re.finditer(
@@ -521,9 +545,9 @@ def parse_inject_c_metadata(inj_c_path, bundle=None):
         label, field, raw_bytes, length = m.groups()
         if label != field:
             raise ValueError(f"Mismatched stdlib sig entry: {label} vs {field}")
-        data = bytes(int(b.strip(), 0) for b in raw_bytes.split(",") if b.strip())
+        data = parse_c_byte_list(raw_bytes, sj_defs)
         n = int(length)
-        if not n or len(data) < n:
+        if not data or not n or len(data) < n:
             raise ValueError(f"Invalid stdlib signature length for {field}")
         signatures[field] = (data[:n], data[:n], b"\xff" * n)
     if not refs or refs != signatures.keys():
@@ -534,13 +558,13 @@ def parse_inject_c_metadata(inj_c_path, bundle=None):
 
 
 def query_candidates(pe, prologue, visitor):
-    """Match the complete query signature AND the typed visitor call."""
+    """Match the complete query signature AND the typed visitor call on disassembled .pdata bounds."""
+    target_call = f"call 0x{pe.img_base + visitor:x}"
     for start, end in pe.fn_ends.items():
-        call = start + 0x239
-        if call + 5 > end or pe.read_rva(start, len(prologue)) != prologue:
+        if end - start < len(prologue) or pe.read_rva(start, len(prologue)) != prologue:
             continue
-        code = pe.read_rva(call, 5)
-        if code and code[0] == 0xe8 and call + 5 + struct.unpack_from("<i", code, 1)[0] == visitor:
+        _, raw_insns = pe.disasm_norm(start, end - start)
+        if any(ins.strip() == target_call for ins in raw_insns):
             yield start
 
 
@@ -730,27 +754,27 @@ def main():
             got = pe.read_rva(rva, len(expected))
             if not got or any(m and a != b for a, b, m in zip(got, expected, mask)):
                 fail(f"{role} signature mismatch on {field} @ {rva:#x}: expected {expected.hex()}, got {got!r}")
-    for field, expected in CLIENT_ASSERT_PROLOGUES.items():
-        if cli.read_rva(cli_s[field], len(expected)) != expected:
-            fail(f"Client KLEI_ASSERT prologue mismatch on {field}")
 
     # Verify exact instruction boundaries & relocation safety on all Win64 detour stolen windows
     detour_stolen = parse_srv_detour_stolen_lens(args.server_c, bundle=bundle)
     if detour_stolen:
         srv_dis = disassemble_windows_batch(
-            os.path.abspath(args.server), srv.img_base, [(srv_s[f], st + 12) for f, st in detour_stolen]
+            os.path.abspath(args.server), srv.img_base, [(srv_s[f], st_s + 12) for f, st_s, _ in detour_stolen]
         )
         cli_dis = disassemble_windows_batch(
-            os.path.abspath(args.client), cli.img_base, [(cli_s[f], st + 12) for f, st in detour_stolen]
+            os.path.abspath(args.client), cli.img_base, [(cli_s[f], st_c + 12) for f, _, st_c in detour_stolen]
         )
-        for fld, st in detour_stolen:
-            for rlbl, rmap, dmap in (("server", srv_s, srv_dis), ("client", cli_s, cli_dis)):
+        for fld, st_s, st_c in detour_stolen:
+            for rlbl, rmap, dmap, st in (
+                ("server", srv_s, srv_dis, st_s),
+                ("client", cli_s, cli_dis, st_c),
+            ):
                 rva = rmap[fld]
                 verr = verify_stolen_window(dmap.get(rva, []), rva, st)
                 if verr is not None:
                     fail(f"{rlbl} detour {fld} (0x{rva:x}) stolen_len={st}: {verr}")
 
-    # Verify all 10 mid-function patch sites explicitly
+    # Verify all mid-function patch & call sites explicitly
     mid_ok = 0
     for field in sorted(MID_FN_FIELDS):
         sv, cv = srv_s[field], cli_s[field]
@@ -759,7 +783,28 @@ def main():
         if not s_enc or not c_enc:
             fail(f"Mid-function patch {field} has no enclosing .pdata fn (srv={s_enc}, cli={c_enc})")
             continue
-        if field.startswith("rm3.ssic_bsw_"):
+        if field in ("spatial.query_cached_vis_call", "spatial.query_raw_vis_call"):
+            vis_key = "spatial.vis_cached" if "cached" in field else "spatial.vis_raw"
+            q_key = "spatial.query_cached" if "cached" in field else "spatial.query_raw"
+            s_q, c_q = srv_s[q_key], cli_s[q_key]
+            if not (s_q < sv < srv.fn_ends.get(s_q, 0)) or not (c_q < cv < cli.fn_ends.get(c_q, 0)):
+                fail(
+                    f"{field}: not inside joined .pdata bounds of {q_key} "
+                    f"(srv=0x{sv:x} vs 0x{s_q:x}..0x{srv.fn_ends.get(s_q, 0):x}, "
+                    f"cli=0x{cv:x} vs 0x{c_q:x}..0x{cli.fn_ends.get(c_q, 0):x})"
+                )
+                continue
+            for lbl, pe, site, target in [
+                ("srv", srv, sv, srv_s[vis_key]),
+                ("cli", cli, cv, cli_s[vis_key]),
+            ]:
+                b5 = pe.read_rva(site, 5)
+                if not b5 or b5[0] != 0xE8 or site + 5 + struct.unpack_from("<i", b5, 1)[0] != target:
+                    fail(f"{field} ({lbl}): expected call 0xe8 -> 0x{target:06x} at 0x{site:06x}")
+                    break
+            else:
+                mid_ok += 1
+        elif field.startswith("rm3.ssic_bsw_"):
             # Must be `e8 <rel32>` calling bs_write_bs on BOTH EXEs!
             for lbl, pe, site, target in [
                 ("srv", srv, sv, srv_s["rm3.bs_write_bs"]),
@@ -892,6 +937,28 @@ def main():
             else:
                 vt_checks += 1
 
+        # Direct-bridge collision mask/group C++ callee aliases must match Bullet RVAs
+        for dir_f, bul_f in (
+            ("direct.fn_phys_set_cmask", "bullet.phys_set_cmask_cpp"),
+            ("direct.fn_phys_set_cgroup", "bullet.phys_set_cgroup_cpp"),
+        ):
+            if sc.get(dir_f) != sc.get(bul_f):
+                fail(f"{nm} {dir_f} (0x{sc.get(dir_f, 0):x}) != {bul_f} (0x{sc.get(bul_f, 0):x})")
+            else:
+                vt_checks += 1
+
+        # ddw_vtable[25] (solveConstraints) must call bullet.build_and_proc_islands if present
+        if "bullet.build_and_proc_islands" in sc:
+            sc_va = pe.read_u64(sc["bullet.ddw_vtable"] + 25 * 8)
+            sc_rva = (sc_va - pe.img_base) if sc_va else 0
+            sc_end = pe.fn_ends.get(sc_rva, sc_rva + 0x450)
+            bpi_rva = sc["bullet.build_and_proc_islands"]
+            _, sc_ins = pe.disasm_norm(sc_rva, sc_end - sc_rva)
+            if f"call 0x{pe.img_base + bpi_rva:x}" not in [s.strip() for s in sc_ins]:
+                fail(f"{nm} bullet.ddw_vtable[25] (0x{sc_rva:x}) does not call bullet.build_and_proc_islands (0x{bpi_rva:x})")
+            else:
+                vt_checks += 1
+
         # Bullet aligned alloc/free pointer table in .data
         if pe.read_u64(sc["bullet.aligned_alloc_ptr"]) != pe.img_base + sc["bullet.aligned_alloc_def"]:
             fail(f"{nm} aligned_alloc_ptr does not point to aligned_alloc_def")
@@ -994,12 +1061,20 @@ def main():
     srv_methods_by_cls = {}
     cli_methods_by_cls = {}
 
+    luna_thunk_hex = (
+        bundle.bindings.get("prologues", {})
+        .get("win64", {})
+        .get("LUNA_THUNK_UNIVERSAL", {})
+        .get("sig", "48895c2408574883ec20ba0100000048")
+    )
+    luna_thunk_sig = bytes.fromhex(luna_thunk_hex)[:16]
+
     for se, ce in zip(srv_l, cli_l):
         cn = se["class_name"]
         assert cn == ce["class_name"]
         for nm, pe, ent, m_out in [("srv", srv, se, srv_methods_by_cls), ("cli", cli, ce, cli_methods_by_cls)]:
-            if pe.read_rva(ent["thunk_rva"], 16) != LUNA_THUNK_SIG:
-                fail(f"{nm} luna[{cn}].thunk_rva 0x{ent['thunk_rva']:06x} fails 16B universal thunk sig")
+            if pe.read_rva(ent["thunk_rva"], len(luna_thunk_sig)) != luna_thunk_sig:
+                fail(f"{nm} luna[{cn}].thunk_rva 0x{ent['thunk_rva']:06x} fails {len(luna_thunk_sig)}B universal thunk sig")
             tag_str = pe.read_cstr(pe.read_u64(ent["tag_rva"]))
             if tag_str != cn:
                 fail(f"{nm} luna[{cn}].tag_rva 0x{ent['tag_rva']:06x} -> {tag_str!r} != {cn!r}")

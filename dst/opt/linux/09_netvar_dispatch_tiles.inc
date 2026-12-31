@@ -1514,36 +1514,20 @@ static int install_opt_netvar(void)
   };
 
   /* Verified Build-765779 exact prologues and stolen-byte boundaries. */
-  static const uint8_t p_ser[10] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x56,0x41,0x55,0x41,0x54
-  };
-  static const uint8_t p_ser_lua[10] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55
-  };
-  static const uint8_t p_post_ser[9] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x41,0x54,0x55
-  };
-  static const uint8_t p_pristine[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x55,0x48,0x89,0xfd,0x53,0x48,0x83,0xec,0x08,0x48,0x8b,0x15
-  };
-  static const uint8_t p_mark_all[15] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x55,0x53,0x48,0x8b,0xaf,0x90,0x01,0x00,0x00
-  };
-  static const uint8_t p_reg_nv[15] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x4c,0x8d,0xb7,0x80,0x01,0x00,0x00
-  };
-  static const uint8_t p_push_ev[10] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55
-  };
+  static const uint8_t p_ser[] = { SJ_LIN_SIG_ENT_SERIALIZE };
+  static const uint8_t p_ser_lua[] = { SJ_LIN_SIG_ENT_SERIALIZE_LUA };
+  static const uint8_t p_post_ser[] = { SJ_LIN_SIG_ENT_POST_SERIALIZE };
+  static const uint8_t p_pristine[] = { SJ_LIN_SIG_ENT_SET_PRISTINE };
+  static const uint8_t p_mark_all[] = { SJ_LIN_SIG_ENT_MARK_ALL_DIRTY };
+  static const uint8_t p_reg_nv[] = { SJ_LIN_SIG_ENT_REGISTER_NV };
+  static const uint8_t p_push_ev[] = { SJ_LIN_SIG_ENT_PUSH_DIRTY_EV };
   static const uint8_t p_wall_upd[16] = { SJ_LIN_SIG_NET_COMP_WALL_UPD };
   static const uint8_t p_clr_q[16] = { SJ_LIN_SIG_NV_CLEAR_DIRTY_Q };
-  static const uint8_t p_dtor[11] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x55,0x53,0x48,0x89,0xfb
-  };
+  static const uint8_t p_dtor[] = { SJ_LIN_SIG_ENT_DTOR };
   /* Confirm ClearNetVarOwners still unconditionally tail-jumps to ClearNetVarDirtyQueue. */
   static const uint8_t p_clr_own_tail[5] = {
     0xe9, SJ_REL32_BYTES(DST_OFF_NV_CLEAR_DIRTY_QUEUE,
-                         DST_OFF_ENT_CLEAR_NV_OWNERS + SJ_LA_CLEAR_NV_OWNERS_TAIL_OFF + 5UL)
+                         DST_OFF_ENT_CLEAR_NV_OWNERS_TAIL + 5UL)
   };
 
   int i;
@@ -1563,21 +1547,21 @@ static int install_opt_netvar(void)
       !opt_verify_bytes(DST_OFF_NET_COMP_WALL_UPDATE, p_wall_upd, sizeof(p_wall_upd), "net_comp_wall_update") ||
       !opt_verify_bytes(DST_OFF_ENT_DTOR, p_dtor, sizeof(p_dtor), "ent_dtor") ||
       !opt_verify_bytes(DST_OFF_NV_CLEAR_DIRTY_QUEUE, p_clr_q, sizeof(p_clr_q), "nv_clear_dirty_queue") ||
-      !opt_verify_bytes(DST_OFF_ENT_CLEAR_NV_OWNERS + SJ_LA_CLEAR_NV_OWNERS_TAIL_OFF,
+      !opt_verify_bytes(DST_OFF_ENT_CLEAR_NV_OWNERS_TAIL,
                         p_clr_own_tail, sizeof(p_clr_own_tail), "ent_clear_nv_owners_tail"))
     return 0;
 
   void *o_ser = NULL, *o_ser_lua = NULL, *o_post = NULL, *o_prist = NULL;
   void *o_mark = NULL, *o_reg = NULL, *o_push = NULL, *o_dtor = NULL;
 
-  if (!opt_install_callorig(DST_OFF_ENT_SERIALIZE, p_ser, 6, (void *)sj_ent_serialize_hook, &o_ser, "ent_serialize") ||
-      !opt_install_callorig(DST_OFF_ENT_SERIALIZE_LUA, p_ser_lua, 6, (void *)sj_ent_serialize_lua_hook, &o_ser_lua, "ent_serialize_lua") ||
-      !opt_install_callorig(DST_OFF_ENT_POST_SERIALIZE, p_post_ser, 5, (void *)sj_ent_post_serialize_hook, &o_post, "ent_post_serialize") ||
-      !opt_install_callorig(DST_OFF_ENT_SET_PRISTINE, p_pristine, 5, (void *)sj_ent_set_pristine_hook, &o_prist, "ent_set_pristine") ||
-      !opt_install_callorig(DST_OFF_ENT_MARK_ALL_DIRTY, p_mark_all, 11, (void *)sj_ent_mark_all_dirty_hook, &o_mark, "ent_mark_all_dirty") ||
-      !opt_install_callorig(DST_OFF_ENT_REGISTER_NV, p_reg_nv, 11, (void *)sj_ent_register_nv_hook, &o_reg, "ent_register_nv") ||
-      !opt_install_callorig(DST_OFF_ENT_PUSH_DIRTY_EV, p_push_ev, 6, (void *)sj_ent_push_dirty_events_hook, &o_push, "ent_push_dirty_ev") ||
-      !opt_install_callorig(DST_OFF_ENT_DTOR, p_dtor, 7, (void *)sj_ent_dtor_hook, &o_dtor, "ent_dtor") ||
+  if (!opt_install_callorig(DST_OFF_ENT_SERIALIZE, p_ser, SJ_LIN_STOLEN_ENT_SERIALIZE, (void *)sj_ent_serialize_hook, &o_ser, "ent_serialize") ||
+      !opt_install_callorig(DST_OFF_ENT_SERIALIZE_LUA, p_ser_lua, SJ_LIN_STOLEN_ENT_SERIALIZE_LUA, (void *)sj_ent_serialize_lua_hook, &o_ser_lua, "ent_serialize_lua") ||
+      !opt_install_callorig(DST_OFF_ENT_POST_SERIALIZE, p_post_ser, SJ_LIN_STOLEN_ENT_POST_SERIALIZE, (void *)sj_ent_post_serialize_hook, &o_post, "ent_post_serialize") ||
+      !opt_install_callorig(DST_OFF_ENT_SET_PRISTINE, p_pristine, SJ_LIN_STOLEN_ENT_SET_PRISTINE, (void *)sj_ent_set_pristine_hook, &o_prist, "ent_set_pristine") ||
+      !opt_install_callorig(DST_OFF_ENT_MARK_ALL_DIRTY, p_mark_all, SJ_LIN_STOLEN_ENT_MARK_ALL_DIRTY, (void *)sj_ent_mark_all_dirty_hook, &o_mark, "ent_mark_all_dirty") ||
+      !opt_install_callorig(DST_OFF_ENT_REGISTER_NV, p_reg_nv, SJ_LIN_STOLEN_ENT_REGISTER_NV, (void *)sj_ent_register_nv_hook, &o_reg, "ent_register_nv") ||
+      !opt_install_callorig(DST_OFF_ENT_PUSH_DIRTY_EV, p_push_ev, SJ_LIN_STOLEN_ENT_PUSH_DIRTY_EV, (void *)sj_ent_push_dirty_events_hook, &o_push, "ent_push_dirty_ev") ||
+      !opt_install_callorig(DST_OFF_ENT_DTOR, p_dtor, SJ_LIN_STOLEN_ENT_DTOR, (void *)sj_ent_dtor_hook, &o_dtor, "ent_dtor") ||
       !opt_install_dropin(DST_OFF_NET_COMP_WALL_UPDATE, p_wall_upd, sizeof(p_wall_upd), (void *)sj_net_comp_wall_update_hook, "net_comp_wall_update") ||
       !opt_install_dropin(DST_OFF_NV_CLEAR_DIRTY_QUEUE, p_clr_q, sizeof(p_clr_q), (void *)sj_nv_clear_dirty_queue_hook, "nv_clear_dirty_queue"))
     return 0;
@@ -1797,9 +1781,7 @@ static int sj_tilechunk_serialize_hook(void *chunk, void *sp)
 
 static int install_opt_tilechunk(void)
 {
-  static const uint8_t p_tc[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x49,0x89,0xf6,0x41,0x55,0x41,0x54,0x55
-  };
+  static const uint8_t p_tc[] = { SJ_LIN_SIG_TC_SERIALIZE_FN };
   void *old_fn = NULL;
 
   if (!opt_verify_vtable_slot(DST_OFF_TC_SERIALIZE_SLOT, DST_OFF_TC_SERIALIZE_FN, "tilechunk_serialize") ||
@@ -1821,12 +1803,8 @@ static int install_opt_tilechunk(void)
 
 static int install_opt_anim(void)
 {
-  static const uint8_t p_haunt[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0xf3,0x0f,0x10,0x8f,0xe8,0x00,0x00,0x00, 0x0f,0x28,0xd0,0xf3
-  };
-  static const uint8_t p_cs_build[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x45,0x31,0xc0,0x55,0x53,0x48, 0x83,0xec,0x20,0x64
-  };
+  static const uint8_t p_haunt[] = { SJ_LIN_SIG_ANIM_UPDATE_HAUNT };
+  static const uint8_t p_cs_build[] = { SJ_LIN_SIG_ANIM_CHECK_CS_BUILD };
   static const uint8_t patch_ret[5] = {
     0xf3,0x0f,0x1e,0xfa, 0xc3
   };

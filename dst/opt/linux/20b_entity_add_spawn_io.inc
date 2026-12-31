@@ -7,14 +7,14 @@
    @ 0x0e48a0, 0x0f5620, 0x1b40f0, 0x1d20d0, 0x1ca160, 0x41cd90, 0x329e40, 0x32b6b0). */
 #define SJ_L20B_VTBL_OFF_DEL_DTOR            0x008UL /* Itanium C++ ABI vtable +0x08: deleting dtor */
 #define SJ_L20B_COMP_OFF_VTBL                0x000u  /* cComponent vptr */
-#define SJ_L20B_COMP_OFF_BASE_FLAG           0x008u  /* cComponent base byte @ +0x08 */
-#define SJ_L20B_COMP_OFF_FIELD10             0x010u  /* cComponent base qword @ +0x10 */
-#define SJ_L20B_COMP_OFF_OWNER_ENT           0x018u  /* cComponent::mEntity (cEntity*) */
+#define SJ_L20B_COMP_OFF_BASE_FLAG           SJ_COMP_LIN_OFF_AWAKE
+#define SJ_L20B_COMP_OFF_FIELD10             SJ_COMP_LIN_OFF_AWAKE_VEC
+#define SJ_L20B_COMP_OFF_OWNER_ENT           SJ_COMP_LIN_OFF_OWNER_ENT
 #define SJ_L20B_COMP_VSLOT_GET_TYPE_ID       (0x38u / sizeof(void *)) /* cComponent vtable +0x38: GetTypeId */
 #define SJ_L20B_COMP_VSLOT_ON_ATTACH         (0x90u / sizeof(void *)) /* cComponent vtable +0x90: OnAttach */
 #define SJ_L20B_FACTORY_VSLOT_CREATE         (0x10u / sizeof(void *)) /* cComponentFactory vtable +0x10: Create */
-#define SJ_L20B_COMPLIST_OFF_VEC             0x008u  /* cComponentList::mComponents (SjGccVec @ +0x08) */
-#define SJ_L20B_ENT_LIN_OFF_LIGHT_COMP       0x1d0u  /* cEntity::mLightComponent (cached cLightComponent*) */
+#define SJ_L20B_COMPLIST_OFF_VEC             SJ_CPOOL_LIN_OFF_ALL_BEGIN
+#define SJ_L20B_ENT_LIN_OFF_LIGHT_COMP       SJ_ENT_LIN_OFF_SPATIAL_NODE
 #define SJ_L20B_NETCOMP_REP3_VTBL_OFF        0x150UL /* cNetworkComponent secondary Replica3 vtable disp */
 #define SJ_L20B_NETCOMP_OFF_NET_ID           0x028u  /* Replica3/NetworkIDObject::networkID (uint64_t) */
 #define SJ_L20B_NETCOMP_OFF_NETID_MGR        0x030u  /* NetworkIDObject::networkIDManager */
@@ -28,20 +28,20 @@
 #define SJ_L20B_NETCOMP_OFF_REP3_FIELD1A0    0x1a0u  /* Replica3 qword @ +0x1a0 */
 #define SJ_L20B_NETCOMP_OFF_REP3_ALLOC_ID    0x1a8u  /* Replica3 allocationNumber (uint32_t) */
 #define SJ_L20B_NETCOMP_OFF_REP3_RM_GEN      0x1acu  /* Opt 75A-2 g_rm_set generation stamp (uint32_t) */
-#define SJ_L20B_NETCOMP_OFF_NET_FLAGS        0x1b8u  /* cNetworkComponent flags (uint16_t) */
-#define SJ_L20B_NETCOMP_OFF_FIELD1C0         0x1c0u  /* cNetworkComponent qword @ +0x1c0 */
-#define SJ_L20B_NETCOMP_OFF_SYS_ADDR0        0x1c8u  /* cNetworkComponent SystemAddress #0 (16B) */
-#define SJ_L20B_NETCOMP_OFF_SYS_ADDR1        0x1d8u  /* cNetworkComponent SystemAddress #1 (16B) */
+#define SJ_L20B_NETCOMP_OFF_NET_FLAGS        SJ_NETCOMP_LIN_OFF_NET_FLAGS
+#define SJ_L20B_NETCOMP_OFF_FIELD1C0         SJ_NETCOMP_LIN_OFF_CLI_HIDDEN_MASK
+#define SJ_L20B_NETCOMP_OFF_SYS_ADDR0        SJ_NETCOMP_LIN_OFF_CLIENT_SYSADDR
+#define SJ_L20B_NETCOMP_OFF_SYS_ADDR1        SJ_NETCOMP_LIN_OFF_CLASSIFY_ADDR
 #define SJ_L20B_BITSTREAM_OFF_BITS_HDR       0x000u  /* RakNet::BitStream bitsUsed + bitsAllocated (uint64_t) */
 #define SJ_L20B_BITSTREAM_OFF_READ_OFF       0x008u  /* RakNet::BitStream::readOffset (uint32_t) */
 #define SJ_L20B_BITSTREAM_OFF_DATA_PTR       0x010u  /* RakNet::BitStream::data (uint8_t*) */
 #define SJ_L20B_BITSTREAM_OFF_COPY_DATA      0x018u  /* RakNet::BitStream::copyData (uint8_t) */
 #define SJ_L20B_BITSTREAM_OFF_STACK_DATA     0x019u  /* RakNet::BitStream::stackData[256] */
-#define SJ_L20B_NETMGR_LIN_OFF_RM3           0x250u  /* cNetworkManager::mReplicaManager (ReplicaManager3*) */
-#define SJ_L20B_NETMGR_LIN_OFF_IS_SERVER     0x2d1u  /* cNetworkManager::mIsServer (uint8_t) */
-#define SJ_L20B_GAME_LIN_OFF_SHUTDOWN_STATE  0x038u  /* cScene/cGame shutdown state (int; 2 = shutting down) */
-#define SJ_L20B_SIM_LIN_OFF_SIM_SUBTICK      0x0bcu  /* cSimulation::mSimTimeSubTick (float, after SIM_TICK @ 0xb8) */
-#define SJ_L20B_SIM_LIN_OFF_ERR_REF          0x21cu  /* cSimulation::mErrorHandlerRef (int Lua registry ref) */
+#define SJ_L20B_NETMGR_LIN_OFF_RM3           SJ_NETMGR_LIN_OFF_REPLICA_MGR
+#define SJ_L20B_NETMGR_LIN_OFF_IS_SERVER     SJ_NETMGR_LIN_OFF_IS_SERVER
+#define SJ_L20B_GAME_LIN_OFF_SHUTDOWN_STATE  SJ_GAME_LIN_OFF_SIM_STATE
+#define SJ_L20B_SIM_LIN_OFF_SIM_SUBTICK      SJ_SIM_LIN_OFF_SIM_SUBTICK
+#define SJ_L20B_SIM_LIN_OFF_ERR_REF          SJ_SIM_LIN_OFF_ERR_HANDLER_REF
 #define SJ_L20B_TMOTION_LIN_ALLOC_SIZE       0x050u  /* sizeof(cTransformMotionState) = 80B */
 #define SJ_L20B_ZIPHT_OFF_BUCKETS_BEGIN      0x008u  /* zip_hashtable buckets._M_start */
 #define SJ_L20B_ZIPHT_OFF_BUCKETS_END        0x010u  /* zip_hashtable buckets._M_finish */
@@ -49,16 +49,16 @@
 #define SJ_L20B_ZIPNODE_OFF_KEY              0x008u  /* zip_hashnode::name._M_p */
 #define SJ_L20B_ZIPNODE_OFF_LEN              0x010u  /* zip_hashnode::name._M_string_length */
 #define SJ_L20B_ZIPNODE_OFF_IDX              0x028u  /* zip_hashnode::index (int32_t) */
-#define SJ_L20B_CFILE_OFF_STATUS             0x004u  /* cFile::mStatus (int; 2=loading,3=loaded,6=enoent,7=err) */
-#define SJ_L20B_CFILE_OFF_REL_PATH           0x00cu  /* cFile::mFilename (inline char[]) */
-#define SJ_L20B_CFILE_OFF_MODE               0x120u  /* cFile::mOpenMode (int) */
-#define SJ_L20B_CFILE_OFF_SIZE               0x128u  /* cFile::mSize (int32_t) */
-#define SJ_L20B_CFILE_OFF_DATA               0x130u  /* cFile::mData (uint8_t*) */
-#define SJ_L20B_CFILE_OFF_CB0                0x148u  /* cFile::mCallback word 0 */
-#define SJ_L20B_CFILE_OFF_CB1                0x150u  /* cFile::mCallback word 1 */
-#define SJ_L20B_CFILE_OFF_OWNS_DATA          0x178u  /* cFile::mOwnsData (uint8_t) */
-#define SJ_L20B_ZIPFS_OFF_ARCHIVE            0x120u  /* cZipFileSystem::mZip (struct zip*) */
-#define SJ_L20B_DISKFS_OFF_BASE_STR          0x120u  /* cDiskFileSystem::mBasePath (SjGccSsoStr) */
+#define SJ_L20B_CFILE_OFF_STATUS             SJ_CFILE_LIN_OFF_STATUS
+#define SJ_L20B_CFILE_OFF_REL_PATH           SJ_CFILE_LIN_OFF_REL_PATH
+#define SJ_L20B_CFILE_OFF_MODE               SJ_CFILE_LIN_OFF_MODE
+#define SJ_L20B_CFILE_OFF_SIZE               SJ_CFILE_LIN_OFF_SIZE
+#define SJ_L20B_CFILE_OFF_DATA               SJ_CFILE_LIN_OFF_DATA
+#define SJ_L20B_CFILE_OFF_CB0                SJ_CFILE_LIN_OFF_CB0
+#define SJ_L20B_CFILE_OFF_CB1                SJ_CFILE_LIN_OFF_CB1
+#define SJ_L20B_CFILE_OFF_OWNS_DATA          SJ_CFILE_LIN_OFF_OWNS_DATA
+#define SJ_L20B_ZIPFS_OFF_ARCHIVE            SJ_ZIPFS_LIN_OFF_ARCHIVE
+#define SJ_L20B_DISKFS_OFF_BASE_STR          SJ_DISKFS_LIN_OFF_BASE_STR
 #define SJ_L20B_ZIPSTAT_OFF_SIZE             0x018u  /* struct zip_stat::size (uint64_t) */
 #define SJ_L20B_ZIPSTAT_BUF_SIZE             80u     /* sizeof(struct zip_stat) = 0x50B */
 
@@ -760,17 +760,11 @@ static void *const k_dir_addcomp_r28_fns[SJ_ADDCOMP_NUM_SLOTS] = {
 static int install_opt_fast_addnet(int ok_vismask, int ok_netvar)
 {
   /* 0xe48a0: cNetworkComponent::cNetworkComponent (16B) */
-  static const uint8_t p_nc_ctor[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x55,0x53,0x48,0x89,0xfb,0x48,0x8d,0x6b,0x20,0x48,0x83,0xec
-  };
+  static const uint8_t p_nc_ctor[] = { SJ_LIN_SIG_NETCOMP_CTOR };
   /* 0x26ee00: DataStructures::List<SjOrderedPair>::RemoveAtIndex (no endbr64, 16B) */
-  static const uint8_t p_ol_rem[16] = {
-    0x8b,0x47,0x08,0x83,0xe8,0x01,0x39,0xc6,0x73,0x37,0x66,0x0f,0x1f,0x44,0x00,0x00
-  };
+  static const uint8_t p_ol_rem[] = { SJ_LIN_SIG_OL_REMOVE_AT_INDEX };
   /* 0xf5620: Entity:AddNetwork (endbr64 + push r15 + mov esi, 1 -> 7B stolen) */
-  static const uint8_t p_addnet[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0xbe,0x01,0x00,0x00,0x00, 0x41,0x56,0x41,0x55,0x41
-  };
+  static const uint8_t p_addnet[] = { SJ_LIN_SIG_ENT_ADD_NETWORK };
   static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
   int any_ok = 0;
 
@@ -818,7 +812,7 @@ static int install_opt_fast_addnet(int ok_vismask, int ok_netvar)
         opt_verify_bytes(DST_OFF_ENT_COMPLIST_PUSH, endbr64, 4, "ent_complist_push") &&
         opt_verify_bytes(DST_OFF_MUTEX_LOCK, endbr64, 4, "mutex_lock") &&
         opt_verify_bytes(DST_OFF_MUTEX_UNLOCK, endbr64, 4, "mutex_unlock") &&
-        opt_install_callorig(DST_OFF_ENT_ADD_NETWORK, p_addnet, 7,
+        opt_install_callorig(DST_OFF_ENT_ADD_NETWORK, p_addnet, SJ_LIN_STOLEN_ENT_ADD_NETWORK,
                              (void *)sj_ent_add_network_hook, &o_addnet,
                              "ent_add_network")) {
       g_orig_ent_add_comp[0] = (ent_addnet_lua_fn)o_addnet;
@@ -836,13 +830,9 @@ static int install_opt_fast_addnet(int ok_vismask, int ok_netvar)
 static int install_opt_anim_tag_addcomp(void)
 {
 #ifndef STARVEJIT_OPT_UNIT_TEST
-  static const uint8_t p_addcomp[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0xbe,0x01,0x00,0x00,0x00, 0x41,0x56,0x41,0x55,0x41
-  };
+  static const uint8_t p_addcomp[] = { SJ_LIN_SIG_ENT_ADD_TRANSFORM };
 #if !SJ_DST_CONTRACT_ADDCOMP_REUSES_PROXY
-  static const uint8_t p_getcomp[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0x55,0x53,0x48,0x89
-  };
+  static const uint8_t p_getcomp[] = { SJ_LIN_SIG_ENT_GETCOMP };
 #endif
   static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
   static ent_addnet_lua_fn const k_hooks[8] = {
@@ -872,7 +862,7 @@ static int install_opt_anim_tag_addcomp(void)
   for (i = 0; i < n_hooks; i++) {
     void *o_fn = NULL;
     SjAddCompSlot *sl = &g_addcomp_slots[i + 1];
-    if (opt_install_callorig(sl->fn_rva, p_addcomp, 7,
+    if (opt_install_callorig(sl->fn_rva, p_addcomp, SJ_LIN_STOLEN_ENT_ADD_TRANSFORM,
                              (void *)k_hooks[i], &o_fn, sl->name)) {
       g_orig_ent_add_comp[i + 1] = (ent_addnet_lua_fn)o_fn;
       installed++;
@@ -1116,12 +1106,8 @@ static int install_opt_fast_spawn_sim(void)
 {
 #ifndef STARVEJIT_OPT_UNIT_TEST
   /* 0x1d20d0: endbr64; push r15 (2B); push r14 (2B); push r13 (2B) -> 6B stolen */
-  static const uint8_t p_sp_proxy[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x48,0x89,0xf5
-  };
-  static const uint8_t p_rm3_ref[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x44,0x0f,0xb6,0xc2,0x0f,0xb6,0xd2,0x41,0x56,0x41
-  };
+  static const uint8_t p_sp_proxy[] = { SJ_LIN_SIG_SIM_PROXY_SPAWN_PREFAB };
+  static const uint8_t p_rm3_ref[] = { SJ_LIN_SIG_RM3_REFERENCE };
   static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
   void *o_sp = NULL;
 
@@ -1129,7 +1115,7 @@ static int install_opt_fast_spawn_sim(void)
       !opt_verify_bytes(DST_OFF_RM3_REFERENCE, p_rm3_ref, sizeof(p_rm3_ref), "rm3_reference_r8"))
     return 0;
 
-  if (opt_install_callorig(DST_OFF_SIM_PROXY_SPAWN_PREFAB, p_sp_proxy, 6,
+  if (opt_install_callorig(DST_OFF_SIM_PROXY_SPAWN_PREFAB, p_sp_proxy, SJ_LIN_STOLEN_SIM_PROXY_SPAWN_PREFAB,
                            (void *)sj_sim_proxy_spawn_prefab_hook, &o_sp,
                            "sim_proxy_spawn_prefab")) {
     g_orig_sim_proxy_spawn_prefab = (sim_proxy_spawn_fn)o_sp;
@@ -1944,15 +1930,11 @@ static int install_opt_spawn_entity_v2(void)
   int ok = 0;
 #ifndef STARVEJIT_OPT_UNIT_TEST
   /* 54B: SimProxy::CreateEntity (0x1ca160, 6B stolen after endbr64). */
-  static const uint8_t p_ce[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x55,0x48,0x89,0xf5, 0x31,0xf6,0x53,0x48,0x8b,0x07
-  };
-  static const uint8_t p_em_ce[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x89,0xf5,0x53,0x48,0x89
-  };
+  static const uint8_t p_ce[] = { SJ_LIN_SIG_SIM_PROXY_CREATE_ENTITY };
+  static const uint8_t p_em_ce[] = { SJ_LIN_SIG_EM_CREATE_ENTITY };
   void *o_ce = NULL;
   if (opt_verify_bytes(DST_OFF_EM_CREATE_ENTITY, p_em_ce, sizeof(p_em_ce), "em_create_ent") &&
-      opt_install_callorig(DST_OFF_SIM_PROXY_CREATE_ENTITY, p_ce, 6,
+      opt_install_callorig(DST_OFF_SIM_PROXY_CREATE_ENTITY, p_ce, SJ_LIN_STOLEN_SIM_PROXY_CREATE_ENTITY,
                            (void *)sj_sim_proxy_create_entity_hook, &o_ce,
                            "sim_proxy_create_entity")) {
     g_orig_sim_proxy_create_entity = (sim_proxy_ce_fn)o_ce;
@@ -2047,7 +2029,7 @@ static int install_opt_spawn_entity_v2(void)
 static int install_opt_postspawn(int ok_fast_spawn_sim)
 {
 #if !defined(STARVEJIT_OPT_UNIT_TEST) && defined(STARVEJIT_HAS_DIRECT_CFUNC)
-  static const uint8_t p_ps_noop[5] = { 0xf3,0x0f,0x1e,0xfa,0xc3 };
+  static const uint8_t p_ps_noop[] = { SJ_LIN_SIG_COMP_POSTSPAWN_NOOP };
   g_opt_postspawn_fast = ok_fast_spawn_sim &&
     opt_verify_bytes(DST_OFF_COMP_POSTSPAWN_NOOP, p_ps_noop, sizeof(p_ps_noop),
                      "comp_postspawn_noop");
@@ -2503,18 +2485,10 @@ static int sj_sim_get_file_mod_time_hook(void *sim_proxy, lua_State *L)
 
 static int install_opt_loadlua_fast(void)
 {
-  static const uint8_t p_zip_ht[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x53,0x48,0x83,0xec,0x40
-  };
-  static const uint8_t p_zip_open[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x4c,0x8d,0x6e,0x0c,0x31,0xd2,0x41,0x54,0x55,0x48
-  };
-  static const uint8_t p_disk_open[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x4c,0x8d,0x66,0x0c
-  };
-  static const uint8_t p_get_mtime[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x31,0xd2,0x55,0x48,0x89,0xf5,0xbe,0x01,0x00,0x00
-  };
+  static const uint8_t p_zip_ht[] = { SJ_LIN_SIG_ZIP_HT_LOOKUP };
+  static const uint8_t p_zip_open[] = { SJ_LIN_SIG_ZIP_FS_OPEN_FILE };
+  static const uint8_t p_disk_open[] = { SJ_LIN_SIG_DISK_FS_OPEN_FILE };
+  static const uint8_t p_get_mtime[] = { SJ_LIN_SIG_SIM_GET_FILE_MOD_TIME };
   static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
   void *o_zip = NULL, *o_disk = NULL, *o_mtime = NULL;
   int mask = 0;
@@ -2534,7 +2508,7 @@ static int install_opt_loadlua_fast(void)
       opt_verify_bytes(DST_OFF_ZIP_FREAD, endbr64, 4, "zip_fread_60e") &&
       opt_verify_bytes(DST_OFF_ZIP_FCLOSE, endbr64, 4, "zip_fclose_60e") &&
       opt_verify_bytes(DST_OFF_OP_NEW_ARR, endbr64, 4, "op_new_arr_60e") &&
-      opt_install_callorig(DST_OFF_ZIP_FS_OPEN_FILE, p_zip_open, 8,
+      opt_install_callorig(DST_OFF_ZIP_FS_OPEN_FILE, p_zip_open, SJ_LIN_STOLEN_ZIP_FS_OPEN_FILE,
                            (void *)sj_zip_fs_open_file_hook, &o_zip,
                            "zip_fs_open_60e")) {
     g_orig_zip_fs_open_file = (zip_fs_open_fn)o_zip;
@@ -2542,7 +2516,7 @@ static int install_opt_loadlua_fast(void)
   }
 
   /* 60E-3: cDiskFileSystem::OpenFile (0x32b6b0) zero-alloc ENOENT fast-path (6B stolen). */
-  if (opt_install_callorig(DST_OFF_DISK_FS_OPEN_FILE, p_disk_open, 6,
+  if (opt_install_callorig(DST_OFF_DISK_FS_OPEN_FILE, p_disk_open, SJ_LIN_STOLEN_DISK_FS_OPEN_FILE,
                            (void *)sj_disk_fs_open_file_hook, &o_disk,
                            "disk_fs_open_60e")) {
     g_orig_disk_fs_open_file = (disk_fs_open_fn)o_disk;
@@ -2550,7 +2524,7 @@ static int install_opt_loadlua_fast(void)
   }
 
   /* 60E-4: SimProxy::GetFileModificationTime (0x1cc240) direct stat fast-path (8B stolen). */
-  if (opt_install_callorig(DST_OFF_SIM_GET_FILE_MOD_TIME, p_get_mtime, 8,
+  if (opt_install_callorig(DST_OFF_SIM_GET_FILE_MOD_TIME, p_get_mtime, SJ_LIN_STOLEN_SIM_GET_FILE_MOD_TIME,
                            (void *)sj_sim_get_file_mod_time_hook, &o_mtime,
                            "sim_get_mtime_60e")) {
     g_orig_sim_get_file_mod_time = (sim_get_mtime_fn)o_mtime;
@@ -2559,9 +2533,7 @@ static int install_opt_loadlua_fast(void)
 
   /* Opt 63A: Mmap + MADV_WILLNEED + reusable raw-DEFLATE inflate + zip_close hook. */
   if (g_opt_loadlua_v2 && (mask & 2)) {
-    static const uint8_t p_zip_close[16] = {
-      0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x53,0x48,0x81
-    };
+    static const uint8_t p_zip_close[] = { SJ_LIN_SIG_ZIP_CLOSE };
     void *o_zclose = NULL;
     if (opt_verify_bytes(DST_OFF_ZLIB_INFLATE_INIT2, endbr64, 4, "zlib_init2_63a") &&
         opt_verify_bytes(DST_OFF_ZLIB_INFLATE_RESET, endbr64, 4, "zlib_reset_63a") &&
@@ -2569,7 +2541,7 @@ static int install_opt_loadlua_fast(void)
         opt_verify_bytes(DST_OFF_ZLIB_INFLATE_END, endbr64, 4, "zlib_end_63a") &&
         opt_verify_bytes(DST_OFF_ZLIB_VERSION, endbr64, 4, "zlib_ver_63a") &&
         opt_verify_bytes(DST_OFF_OP_DEL_ARR, endbr64, 4, "op_del_arr_63a") &&
-        opt_install_callorig(DST_OFF_ZIP_CLOSE, p_zip_close, 6,
+        opt_install_callorig(DST_OFF_ZIP_CLOSE, p_zip_close, SJ_LIN_STOLEN_ZIP_CLOSE,
                              (void *)sj_zip_close_hook, &o_zclose,
                              "zip_close_63a")) {
       g_orig_zip_close = (zip_close_fn)o_zclose;

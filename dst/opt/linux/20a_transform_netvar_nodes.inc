@@ -7,9 +7,9 @@
    @ 0x150420, 0x195e30, 0x1ab910, 0x09a970, 0x099700, 0x2e8aa0, 0x1b0030). */
 #define SJ_L20A_COMP_VSLOT_ON_TRANSFORM   (0x28u / sizeof(void *)) /* cComponent listener vtable +0x28 */
 #define SJ_L20A_GLOGGER_OFF_LOGGER        0x008u /* cGlobalLogger embedded cLogger subobject */
-#define SJ_L20A_NETMGR_LIN_OFF_GAME       0x2d8u /* cNetworkManager::mGame (cGame*) */
-#define SJ_L20A_GAME_LIN_OFF_SIM          0x040u /* cGame::mSimulation (cSimulation*) */
-#define SJ_L20A_ENT_LIN_OFF_PRISTINE      0x1aau /* cEntity::mPristine (uint8_t @ 0x1ab910) */
+#define SJ_L20A_NETMGR_LIN_OFF_GAME       SJ_NETMGR_LIN_OFF_GAME
+#define SJ_L20A_GAME_LIN_OFF_SIM          SJ_GAME_LIN_OFF_SIM
+#define SJ_L20A_ENT_LIN_OFF_PRISTINE      SJ_ENT_LIN_OFF_POST_FLUSHED
 #define SJ_L20A_NV_OFF_VTBL               0x000u /* cNetVar vptr */
 #define SJ_L20A_NV_VTBL_OFF_DTOR0         0x000UL /* cNetVar vtable +0x00: complete dtor */
 #define SJ_L20A_NV_VTBL_OFF_DESER         0x018UL /* cNetVar vtable +0x18: Deserialize */
@@ -18,13 +18,13 @@
 #define SJ_L20A_NV_RBNODE_OFF_VAL         0x028u /* SjGccRbNode (32B) + pair.second (cNetVar*) */
 #define SJ_L20A_BT_ALGO_VTBL_OFF_PROCESS  0x010UL /* btCollisionAlgorithm vtable +0x10: processCollision */
 #define SJ_L20A_CNODE_LIN_ALLOC_SIZE      0x0c8u /* sizeof(cNode) = 200B (@ 0x1b00ad) */
-#define SJ_L20A_CNODE_LIN_OFF_HIDDEN      0x008u /* cNode::mHidden (uint8_t) */
-#define SJ_L20A_CNODE_LIN_OFF_LAYER       0x04cu /* cNode::mLayer (uint32_t) */
-#define SJ_L20A_CNODE_LIN_OFF_CHILDREN    0x058u /* cNode::mChildren (SjGccVec: 0x58/0x60/0x68) */
-#define SJ_L20A_CNODE_LIN_OFF_PARENT      0x088u /* cNode::mParent (cNode*) */
+#define SJ_L20A_CNODE_LIN_OFF_HIDDEN      SJ_CNODE_LIN_OFF_HIDDEN
+#define SJ_L20A_CNODE_LIN_OFF_LAYER       SJ_CNODE_LIN_OFF_LAYER
+#define SJ_L20A_CNODE_LIN_OFF_CHILDREN    SJ_CNODE_LIN_OFF_CHILDREN_BEGIN
+#define SJ_L20A_CNODE_LIN_OFF_PARENT      SJ_CNODE_LIN_OFF_PARENT
 #define SJ_L20A_CNODE_VSLOT_ADD_CHILD     (0x50u / sizeof(void *)) /* cNode vtable +0x50: AddChild */
 #define SJ_L20A_CNODE_VSLOT_REM_CHILD     (0x58u / sizeof(void *)) /* cNode vtable +0x58: RemoveChild */
-#define SJ_L20A_SCENE_LIN_OFF_ROOT_NODE   0x078u /* cScene::mRootNode (cNode*) */
+#define SJ_L20A_SCENE_LIN_OFF_ROOT_NODE   SJ_SCENE_LIN_OFF_ROOT_NODE
 #define SJ_L20A_NETIDOBJ_OFF_ID           0x008u /* RakNet::NetworkIDObject::networkID (uint64_t) */
 #define SJ_L20A_NETIDOBJ_OFF_NEXT         0x020u /* RakNet::NetworkIDObject::nextInstanceForNetworkIDManager */
 #define SJ_L20A_NETIDOBJ_VSLOT_GET_ID     (0x20u / sizeof(void *)) /* NetworkIDObject vtable +0x20: GetNetworkID */
@@ -145,13 +145,9 @@ static void sj_transform_update_matrices_hook(void *tr)
 static int install_opt_transform_mat(void)
 {
   /* 0x150420: endbr64; push r14; push r13; push r12; lea r12, [rdi+0x90] */
-  static const uint8_t p_upd[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x56,0x41,0x55,0x41,0x54, 0x4c,0x8d,0xa7,0x90,0x00,0x00
-  };
+  static const uint8_t p_upd[] = { SJ_LIN_SIG_TRANSFORM_UPD_MAT };
   /* 0x0b5ba0: endbr64; movss xmm7, [rsi]; movss xmm5, [rsi+4]; mov rax, rdi */
-  static const uint8_t p_inv[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0xf3,0x0f,0x10,0x3e, 0xf3,0x0f,0x10,0x6e,0x04, 0x48,0x89,0xf8
-  };
+  static const uint8_t p_inv[] = { SJ_LIN_SIG_MAT4_INV };
   int ok = 0;
 
   if (opt_install_dropin(DST_OFF_MAT4_INV, p_inv, sizeof(p_inv),
@@ -191,11 +187,9 @@ static void sj_em_attach_comp_hook(void *mgr, void *ent, void *comp)
 static int install_opt_comp_reserve(void)
 {
   /* 0x1b40f0: endbr64; push r12; mov rdi, rdx (5B stolen) */
-  static const uint8_t p_att[14] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54, 0x48,0x89,0xd7, 0x55, 0x53, 0x48,0x89,0xf3
-  };
+  static const uint8_t p_att[] = { SJ_LIN_SIG_EM_ATTACH_COMP };
   void *orig_att = NULL;
-  if (!opt_install_callorig(DST_OFF_EM_ATTACH_COMP, p_att, 5,
+  if (!opt_install_callorig(DST_OFF_EM_ATTACH_COMP, p_att, SJ_LIN_STOLEN_EM_ATTACH_COMP,
                             (void *)sj_em_attach_comp_hook, &orig_att,
                             "em_attach_comp"))
     return 0;
@@ -334,14 +328,10 @@ static void sj_netvar_ctor_hook(void *nv_ptr, lua_State *L)
 static int install_opt_netvar_pool(void)
 {
   /* 0x34bbf0: StringHash prologue (16B) */
-  static const uint8_t p_strhash[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x45,0x31,0xe4,0x53,0x48,0x8d,0x5f,0x01,0x48,0x83
-  };
+  static const uint8_t p_strhash[] = { SJ_LIN_SIG_STRING_HASH };
   static const uint8_t p_rb_plt[16] = { SJ_LIN_SIG_RBTREE_INS_REBAL_PLT };
   /* 0x1ae9b0: cEntity::RegisterNetVar (15B, 11B stolen after endbr64) */
-  static const uint8_t p_reg_nv[15] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x4c,0x8d,0xb7,0x80,0x01,0x00,0x00
-  };
+  static const uint8_t p_reg_nv[] = { SJ_LIN_SIG_ENT_REGISTER_NV };
   int any_ok = 0;
 
   /* 25A: Drop-in fast ASCII StringHash */
@@ -355,7 +345,7 @@ static int install_opt_netvar_pool(void)
                        "rbtree_ins_rebal_plt")) {
     if (!g_ent_register_nv_hooked) {
       void *o_reg = NULL;
-      if (opt_install_callorig(DST_OFF_ENT_REGISTER_NV, p_reg_nv, 11,
+      if (opt_install_callorig(DST_OFF_ENT_REGISTER_NV, p_reg_nv, SJ_LIN_STOLEN_ENT_REGISTER_NV,
                                (void *)sj_ent_register_nv_hook, &o_reg,
                                "ent_register_nv_opt25")) {
         g_orig_ent_register_nv = (ent_reg_nv_fn)o_reg;
@@ -461,7 +451,7 @@ static const SjNvCtorSpec k_nv_ctor_specs[SJ_NV_NUM_TYPES] = {
     SJ_NVI_ARRAY_U16, DST_OFF_NV_VTBL_USHORTARRAY },
   { "net_smallbytearray", 0x58u, DST_OFF_NV_VTBL_SMALLBYTEARRAY, DST_OFF_NV_CN_SMALLBYTEARRAY,
     DST_OFF_NV_CNT_SMALLBYTEARRAY, DST_OFF_NV_CTOR_SMALLBYTEARRAY, DST_OFF_NV_DTOR1_SMALLBYTEARRAY,
-    SJ_NVI_ARRAY_U8, (DST_OFF_NV_VTBL_SMALLBYTEARRAY - 0x60UL) }
+    SJ_NVI_ARRAY_U8, DST_OFF_NV_SMALLARRAY_BASE_VTBL }
 };
 
 static inline void sj_nv_build_dtor1_sig(const SjNvCtorSpec *sp, uint8_t out_sig[11])
@@ -1073,26 +1063,14 @@ static nv_lua_ctor_fn const k_nv_lua_ctor_hooks[SJ_NV_NUM_TYPES] = {
 
 static int install_opt_netvar_slab_db(int ok_netvar)
 {
-  static const uint8_t p_rb_erase[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x85,0xf6,0x74,0x37,0x55,0x48,0x89,0xfd,0x53,0x48,0x89
-  };
-  static const uint8_t p_isvis[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x49,0x89,0xfc,0x55,0x48,0x89,0xf5,0x48,0x83,0xec
-  };
+  static const uint8_t p_rb_erase[] = { SJ_LIN_SIG_RBTREE_MNETVARS_ERASE };
+  static const uint8_t p_isvis[] = { SJ_LIN_SIG_NETCOMP_IS_VIS_CLI };
   static const uint8_t p_isvis_in[16] = { SJ_LIN_SIG_NETCOMP_IS_VIS_INNER };
-  static const uint8_t p_asnet_null[7] = {
-    0xf3,0x0f,0x1e,0xfa, 0x31,0xc0,0xc3
-  };
-  static const uint8_t p_asnet_this[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x89,0xf8,0xc3
-  };
-  static const uint8_t p_tagcopy[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x89,0xf8,0x48
-  };
+  static const uint8_t p_asnet_null[] = { SJ_LIN_SIG_COMP_ASNET_NULL1 };
+  static const uint8_t p_asnet_this[] = { SJ_LIN_SIG_COMP_ASNET_THIS };
+  static const uint8_t p_tagcopy[] = { SJ_LIN_SIG_SET_PRISTINE_TAGCOPY };
   static const uint8_t p_rak_ctor[8] = { SJ_LIN_SIG_RAKSTR_CTOR };
-  static const uint8_t p_rak_dtor[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0xe9,0x47,0xff,0xff
-  };
+  static const uint8_t p_rak_dtor[] = { SJ_LIN_SIG_RAKSTR_DTOR };
   int any_ok = 0;
 
   /* 39A-1: Enable 1-entry GUID MRU (invalidated in ~cEntity, FlushPending, Clear, ~EM). */
@@ -1213,13 +1191,11 @@ static int install_opt_netvar_slab_db(int ok_netvar)
 #ifndef STARVEJIT_OPT_UNIT_TEST
     {
       /* All 15 net_* Lua ctors share the exact 12B prologue (7B stolen after endbr64). */
-      static const uint8_t p_nv_lua_ctor[12] = {
-        0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0xbe,0x01,0x00,0x00,0x00, 0x55
-      };
+      static const uint8_t p_nv_lua_ctor[] = { SJ_LIN_SIG_NV_CTOR_FLOAT };
       int ctors_ok = 0;
       for (i = 0; i < SJ_NV_NUM_TYPES; i++) {
         void *o_fn = NULL;
-        if (opt_install_callorig(k_nv_ctor_specs[i].ctor_rva, p_nv_lua_ctor, 7,
+        if (opt_install_callorig(k_nv_ctor_specs[i].ctor_rva, p_nv_lua_ctor, SJ_LIN_STOLEN_NV_CTOR_FLOAT,
                                  (void *)k_nv_lua_ctor_hooks[i], &o_fn,
                                  k_nv_ctor_specs[i].name)) {
           g_orig_nv_lua_ctor[i] = (nv_lua_ctor_fn)o_fn;
@@ -1302,14 +1278,12 @@ static uint8_t sj_sim_update_hook(void *sim, float dt, int force)
 static int ensure_sim_update_clock_hooked(void)
 {
   /* 0x1a3100: endbr64; push rbp (1B); mov rbp, rsp (3B); push r15 (2B) -> 6B stolen */
-  static const uint8_t p_sim_upd[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54
-  };
+  static const uint8_t p_sim_upd[] = { SJ_LIN_SIG_SIM_UPDATE };
   void *o_upd = NULL;
 
   if (g_sim_update_clock_hooked)
     return 1;
-  if (opt_install_callorig(DST_OFF_SIM_UPDATE, p_sim_upd, 6,
+  if (opt_install_callorig(DST_OFF_SIM_UPDATE, p_sim_upd, SJ_LIN_STOLEN_SIM_UPDATE,
                            (void *)sj_sim_update_hook, &o_upd,
                            "sim_update_jit_reset")) {
     g_orig_sim_update = (sim_update_fn)o_upd;
@@ -1391,10 +1365,7 @@ static int install_opt_spawn_bullet(int ok_bullet_narrow, int bt_iters)
   static const uint8_t p_dbvt_site[20] = { SJ_LIN_SIG_SETSHAPE_DBVT_SITE };
   static const uint8_t endbr64[4] = { 0xf3,0x0f,0x1e,0xfa };
   /* 28B: 0x366cc3: movabs rax, 0xa00000000; mov [rbx+0xa0], rax */
-  static const uint8_t p_bt_iters[16] = {
-    0x48,0xb8,0x00,0x00,0x00,0x00,0x0a,0x00,0x00,0x00,
-    0x48,0x89,0x83,0xa0,0x00,0x00
-  };
+  static const uint8_t p_bt_iters[] = { SJ_LIN_SIG_BT_SOLVER_ITERS_SITE };
   int any_ok = 0;
 
   /* 28A: Skip btDbvt allocation on SetShape (protected by lazy ensure in bt_cc_process!) */
@@ -1857,13 +1828,9 @@ static void sj_cnode_dtor_hook(void *node)
 static int install_opt_cnode_index(void)
 {
   /* 0x9a970: endbr64; push r13; push r12; push rbp; mov rbp, rdi (4+8=12B) */
-  static const uint8_t p_add[12] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x41,0x54,0x55,0x48,0x89,0xfd
-  };
+  static const uint8_t p_add[] = { SJ_LIN_SIG_CNODE_ADD_CHILD };
   /* 0x9aaa0: endbr64; push rbp; push rbx; mov rbx, rdi (4+5=9B) */
-  static const uint8_t p_rem[9] = {
-    0xf3,0x0f,0x1e,0xfa, 0x55,0x53,0x48,0x89,0xfb
-  };
+  static const uint8_t p_rem[] = { SJ_LIN_SIG_CNODE_REMOVE_CHILD };
   static const uint8_t p_dtor[15] = { SJ_LIN_SIG_CNODE_DTOR };
   static const uint8_t endbr64[4] = { 0xf3,0x0f,0x1e,0xfa };
   void *o_add = NULL, *o_rem = NULL;
@@ -1875,10 +1842,10 @@ static int install_opt_cnode_index(void)
       !opt_verify_bytes(DST_OFF_CNODE_VEC_REALLOC, endbr64, 4, "cnode_vec_realloc"))
     return 0;
 
-  if (!opt_install_callorig(DST_OFF_CNODE_ADD_CHILD, p_add, 8,
+  if (!opt_install_callorig(DST_OFF_CNODE_ADD_CHILD, p_add, SJ_LIN_STOLEN_CNODE_ADD_CHILD,
                             (void *)sj_cnode_add_child_hook, &o_add,
                             "cnode_add_child") ||
-      !opt_install_callorig(DST_OFF_CNODE_REMOVE_CHILD, p_rem, 5,
+      !opt_install_callorig(DST_OFF_CNODE_REMOVE_CHILD, p_rem, SJ_LIN_STOLEN_CNODE_REMOVE_CHILD,
                             (void *)sj_cnode_remove_child_hook, &o_rem,
                             "cnode_remove_child") ||
       !opt_install_dropin(DST_OFF_CNODE_DTOR, p_dtor, sizeof(p_dtor),
@@ -2293,35 +2260,22 @@ static void sj_netidmgr_stop_track_hook(void *mgr, void *obj)
 static int install_opt_netid_mgr(void)
 {
   /* 0x2e8a80: endbr64; ret; nop... (16B) */
-  static const uint8_t p_dtor[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0xc3,0x66,0x2e,0x0f,0x1f,0x84,0x00,0x00,0x00,0x00,0x00,0x90
-  };
+  static const uint8_t p_dtor[] = { SJ_LIN_SIG_NETIDMGR_DTOR };
   static const uint8_t p_del_dtor[16] = {
     0xf3,0x0f,0x1e,0xfa, 0xe9, SJ_REL32_BYTES(DST_OFF_OP_DELETE, DST_OFF_NETIDMGR_DEL_DTOR + 9UL),
     0x0f,0x1f,0x80,0x00,0x00,0x00,0x00
   };
   static const uint8_t p_ctor[16] = { SJ_LIN_SIG_NETIDMGR_CTOR };
   /* 0x2e8b00: endbr64; push r12; mov rax,rsi; push rbx; and eax,0x3ff (15B) */
-  static const uint8_t p_get_obj[15] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54, 0x48,0x89,0xf0, 0x53, 0x25,0xff,0x03,0x00,0x00
-  };
+  static const uint8_t p_get_obj[] = { SJ_LIN_SIG_NETIDMGR_GET_OBJ };
   /* 0x2e8b60: endbr64; push r12; mov r12,rdi; push rbp; push rbx; mov rax,[rdi+0x2008] (18B) */
-  static const uint8_t p_get_new[18] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54, 0x49,0x89,0xfc, 0x55,0x53,
-    0x48,0x8b,0x87,0x08,0x20,0x00,0x00
-  };
+  static const uint8_t p_get_new[] = { SJ_LIN_SIG_NETIDMGR_GET_NEW_ID };
   /* 0x2e8c70: endbr64; push rbp; mov rbp,rdi; mov rdi,rsi; push rbx; mov rbx,rsi (15B) */
-  static const uint8_t p_track[15] = {
-    0xf3,0x0f,0x1e,0xfa, 0x55, 0x48,0x89,0xfd, 0x48,0x89,0xf7, 0x53, 0x48,0x89,0xf3
-  };
+  static const uint8_t p_track[] = { SJ_LIN_SIG_NETIDMGR_TRACK };
   /* 0x2e8cd0: endbr64; push rbp; mov rbp,rdi; mov rdi,rsi; push rbx; mov rbx,rsi (15B) */
-  static const uint8_t p_stop[15] = {
-    0xf3,0x0f,0x1e,0xfa, 0x55, 0x48,0x89,0xfd, 0x48,0x89,0xf7, 0x53, 0x48,0x89,0xf3
-  };
+  static const uint8_t p_stop[] = { SJ_LIN_SIG_NETIDMGR_STOP_TRACK };
   /* 0x2e6780: endbr64; mov rax,[rdi+0x8]; ret (9B) */
-  static const uint8_t p_obj_getid[9] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x8b,0x47,0x08, 0xc3
-  };
+  static const uint8_t p_obj_getid[] = { SJ_LIN_SIG_NETIDOBJ_GET_ID };
 
   if (!opt_verify_bytes(DST_OFF_NETIDMGR_DTOR, p_dtor, sizeof(p_dtor), "netidmgr_dtor") ||
       !opt_verify_bytes(DST_OFF_NETIDMGR_DEL_DTOR, p_del_dtor, sizeof(p_del_dtor), "netidmgr_del_dtor") ||
@@ -2427,14 +2381,10 @@ static void sj_ent_create_scenenode_hook(void *ent)
 static int install_opt_fast_scenenode(void)
 {
   /* 0x1aa110: endbr64; push r13; push r12; push rbp; push rbx; sub rsp,0x38 (14B) */
-  static const uint8_t p_create[14] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x55,0x41,0x54,0x55,0x53, 0x48,0x83,0xec,0x38
-  };
+  static const uint8_t p_create[] = { SJ_LIN_SIG_ENT_CREATE_SCENENODE };
   static const uint8_t p_ctor[16] = { SJ_LIN_SIG_CNODE_CTOR };
   /* 0x998b0: endbr64; movdqu xmm0,[rdx]; mov byte [rdi+8],0 (12B) */
-  static const uint8_t p_init[12] = {
-    0xf3,0x0f,0x1e,0xfa, 0xf3,0x0f,0x6f,0x02, 0xc6,0x47,0x08,0x00
-  };
+  static const uint8_t p_init[] = { SJ_LIN_SIG_CNODE_INIT };
 
   if (!opt_verify_bytes(DST_OFF_CNODE_CTOR, p_ctor, sizeof(p_ctor), "cnode_ctor") ||
       !opt_verify_bytes(DST_OFF_CNODE_INIT, p_init, sizeof(p_init), "cnode_init"))

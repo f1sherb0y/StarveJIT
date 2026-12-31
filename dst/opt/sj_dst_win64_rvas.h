@@ -145,6 +145,8 @@ typedef struct SjWin64Rvas_Spatial {
   uintptr_t ent_upd_cached_pos;
   uintptr_t em_upd_ent_pos;
   uintptr_t sh_upd_ent_pos;
+  uintptr_t query_cached_vis_call;
+  uintptr_t query_raw_vis_call;
 } SjWin64Rvas_Spatial;
 
 /* Phase 2 — Opts 1A-1E & 17-22/25: Bullet Physics & Transform Sync */
@@ -198,6 +200,8 @@ typedef struct SjWin64Rvas_Bullet {
   uintptr_t phys_threaded_flag;
   uintptr_t tr_setpos_inner;
   uintptr_t tr_set_listener;
+  uintptr_t build_and_proc_islands;
+  uintptr_t disp_get_new_manifold;
 } SjWin64Rvas_Bullet;
 
 /* Phase 3 — Opt 16: Fast Scalar & net_string Lua set/set_local */

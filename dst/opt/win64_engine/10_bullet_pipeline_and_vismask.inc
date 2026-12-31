@@ -148,48 +148,36 @@ static void sj_srv_bt_uf_sort_islands_hook(void *uf_ptr)
 
 static int sj_srv_install_opt17_bt_step_fast(void)
 {
-  static const uint8_t sig_damp[16] = {
-    0x40, 0x53, 0x48, 0x81, 0xec, 0x80, 0x00, 0x00,
-    0x00, 0x0f, 0x29, 0x74, 0x24, 0x70, 0x44, 0x0f
-  };
-  static const uint8_t sig_pred_i[16] = {
-    0x48, 0x83, 0xec, 0x38, 0x49, 0x8b, 0xc0, 0x48,
-    0x8d, 0x91, 0x60, 0x01, 0x00, 0x00, 0x4c, 0x8d
-  };
-  static const uint8_t sig_pred_c[16] = {
-    0x40, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x57,
-    0x48, 0x81, 0xec, 0x30, 0x03, 0x00, 0x00, 0x45
-  };
-  static const uint8_t sig_uf[16] = {
-    0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x63,
-    0x59, 0x04, 0x45, 0x33, 0xc0, 0x4c, 0x8b, 0xd1
-  };
+  static const uint8_t sig_damp[] = { SJ_WIN_SIG_BULLET_APPLY_DAMPING };
+  static const uint8_t sig_pred_i[] = { SJ_WIN_SIG_BULLET_PREDICT_INTEGRATED };
+  static const uint8_t sig_pred_c[] = { SJ_WIN_SIG_BULLET_CREATE_PRED_CONT };
+  static const uint8_t sig_uf[] = { SJ_WIN_SIG_BULLET_UF_SORT_ISLANDS };
   uintptr_t orig = 0;
   int n = 0;
 
   memset(&g_srv_bt_damp_cache, 0, sizeof(g_srv_bt_damp_cache));
-  if (sj_srv_install_detour(g_srv_rvas->bullet.apply_damping, sig_damp, sizeof(sig_damp), 9,
+  if (sj_srv_install_detour(g_srv_rvas->bullet.apply_damping, sig_damp, sizeof(sig_damp), SJ_WIN_STOLEN_BULLET_APPLY_DAMPING,
                             (uintptr_t)sj_srv_bt_apply_damping_hook, &orig,
                             "btRigidBody::applyDamping")) {
     g_srv_orig_bt_apply_damp = (srv_bt_apply_damp_fn)orig;
     n++;
   }
   orig = 0;
-  if (sj_srv_install_detour(g_srv_rvas->bullet.predict_integrated, sig_pred_i, sizeof(sig_pred_i), 7,
+  if (sj_srv_install_detour(g_srv_rvas->bullet.predict_integrated, sig_pred_i, sizeof(sig_pred_i), SJ_WIN_STOLEN_BULLET_PREDICT_INTEGRATED,
                             (uintptr_t)sj_srv_bt_pred_integ_hook, &orig,
                             "btRigidBody::predictIntegratedTransform")) {
     g_srv_orig_bt_pred_integ = (srv_bt_pred_integ_fn)orig;
     n++;
   }
   orig = 0;
-  if (sj_srv_install_detour(g_srv_rvas->bullet.create_pred_cont, sig_pred_c, sizeof(sig_pred_c), 8,
+  if (sj_srv_install_detour(g_srv_rvas->bullet.create_pred_cont, sig_pred_c, sizeof(sig_pred_c), SJ_WIN_STOLEN_BULLET_CREATE_PRED_CONT,
                             (uintptr_t)sj_srv_bt_create_pred_contacts_hook, &orig,
                             "btDiscreteDynamicsWorld::createPredictiveContacts")) {
     g_srv_orig_bt_create_pred = (srv_bt_create_pred_fn)orig;
     n++;
   }
   orig = 0;
-  if (sj_srv_install_detour(g_srv_rvas->bullet.uf_sort_islands, sig_uf, sizeof(sig_uf), 6,
+  if (sj_srv_install_detour(g_srv_rvas->bullet.uf_sort_islands, sig_uf, sizeof(sig_uf), SJ_WIN_STOLEN_BULLET_UF_SORT_ISLANDS,
                             (uintptr_t)sj_srv_bt_uf_sort_islands_hook, &orig,
                             "btUnionFind::sortIslands")) {
     g_srv_orig_bt_uf_sort = (srv_bt_uf_sort_fn)orig;
@@ -381,41 +369,30 @@ static void sj_srv_bt_update_activation_hook(void *world_ptr, float dt)
 
 static int sj_srv_install_opt18_bt_integ_fast(void)
 {
-  static const uint8_t sig_integ[16] = {
-    0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x08, 0x48,
-    0x89, 0x68, 0x10, 0x48, 0x89, 0x70, 0x18, 0x57
-  };
-  static const uint8_t sig_proceed[5] = {
-    0xe9, 0x0b, 0xfa, 0xff, 0xff
-  };
-  static const uint8_t sig_inert[16] = {
-    0x48, 0x8b, 0xc4, 0x48, 0x81, 0xec, 0xd8, 0x00,
-    0x00, 0x00, 0x0f, 0x29, 0x70, 0xe8, 0x0f, 0x29
-  };
-  static const uint8_t sig_act[16] = {
-    0x48, 0x89, 0x6c, 0x24, 0x18, 0x48, 0x89, 0x7c,
-    0x24, 0x20, 0x41, 0x54, 0x48, 0x83, 0xec, 0x60
-  };
+  static const uint8_t sig_integ[] = { SJ_WIN_SIG_BULLET_INTEG_TRANSFORMS };
+  static const uint8_t sig_proceed[] = { SJ_WIN_SIG_BULLET_PROCEED_TO_TR };
+  static const uint8_t sig_inert[] = { SJ_WIN_SIG_BULLET_UPDATE_INERTIA };
+  static const uint8_t sig_act[] = { SJ_WIN_SIG_BULLET_UPDATE_ACT_STATE };
   uintptr_t orig = 0;
   int n = 0;
 
   if (sj_srv_verify_bytes(g_srv_rvas->bullet.proceed_to_tr, sig_proceed, sizeof(sig_proceed),
                           "btRigidBody::proceedToTransform") &&
-      sj_srv_install_detour(g_srv_rvas->bullet.integ_transforms, sig_integ, sizeof(sig_integ), 11,
+      sj_srv_install_detour(g_srv_rvas->bullet.integ_transforms, sig_integ, sizeof(sig_integ), SJ_WIN_STOLEN_BULLET_INTEG_TRANSFORMS,
                             (uintptr_t)sj_srv_bt_integrate_transforms_hook, &orig,
                             "btDDW::integrateTransforms")) {
     g_srv_orig_bt_integ_tr = (srv_bt_integ_tr_fn)orig;
     n++;
   }
   orig = 0;
-  if (sj_srv_install_detour(g_srv_rvas->bullet.update_inertia, sig_inert, sizeof(sig_inert), 10,
+  if (sj_srv_install_detour(g_srv_rvas->bullet.update_inertia, sig_inert, sizeof(sig_inert), SJ_WIN_STOLEN_BULLET_UPDATE_INERTIA,
                             (uintptr_t)sj_srv_bt_update_inertia_hook, &orig,
                             "btRigidBody::updateInertiaTensor")) {
     g_srv_orig_bt_upd_inert = (srv_bt_upd_inert_fn)orig;
     n++;
   }
   orig = 0;
-  if (sj_srv_install_detour(g_srv_rvas->bullet.update_act_state, sig_act, sizeof(sig_act), 10,
+  if (sj_srv_install_detour(g_srv_rvas->bullet.update_act_state, sig_act, sizeof(sig_act), SJ_WIN_STOLEN_BULLET_UPDATE_ACT_STATE,
                             (uintptr_t)sj_srv_bt_update_activation_hook, &orig,
                             "btDDW::updateActivationState")) {
     g_srv_orig_bt_upd_act = (srv_bt_upd_act_fn)orig;
@@ -474,31 +451,14 @@ static void sj_srv_bt_compound_calc_inertia_hook(const void *shape, float mass,
 
 static int sj_srv_install_opt19_phys_setshape_fast(void)
 {
+  static const uint8_t sig_dup_srv[SJ_DST_WIN64_PHYS_SETSHAPE_DUP_LEN] = {
+    SJ_WIN_SRV_SIG_BULLET_PHYS_SETSHAPE_DUP
+  };
+  static const uint8_t sig_dup_cli[SJ_DST_WIN64_PHYS_SETSHAPE_DUP_LEN] = {
+    SJ_WIN_CLI_SIG_BULLET_PHYS_SETSHAPE_DUP
+  };
+  const uint8_t *sig_dup = g_srv_rvas->is_client ? sig_dup_cli : sig_dup_srv;
 #if SJ_DST_WIN64_PHYS_SETSHAPE_DUP_LEN == 46u
-  static const uint8_t exp_dup_tmpl[46] = {
-    0x48, 0x8b, 0x8b, (uint8_t)SJ_PHYS_WIN_OFF_SHAPE, 0x00, 0x00, 0x00, /* mov rcx, [rbx+0xc8] */
-    0x48, 0x8b, 0x01,                                                   /* mov rax, [rcx] */
-    0xff, 0x50, 0x38,                                                   /* call [rax+0x38] */
-    0x48, 0x8b, 0x8b, (uint8_t)SJ_PHYS_WIN_OFF_BODY, 0x00, 0x00, 0x00,  /* mov rcx, [rbx+0xb8] */
-    0x4c, 0x8d, 0x44, 0x24, 0x20,                                       /* lea r8, [rsp+0x20] */
-    0x41, 0x0f, 0x28, 0xc9,                                             /* movaps xmm1, xmm9 */
-    0xe8, 0x00, 0x00, 0x00, 0x00,                                       /* call btRigidBody::setMassProps (masked) */
-    0x48, 0x8b, 0x8b, (uint8_t)SJ_PHYS_WIN_OFF_BODY, 0x00, 0x00, 0x00,  /* mov rcx, [rbx+0xb8] */
-    0xe8, 0x00, 0x00, 0x00, 0x00                                        /* call btRigidBody::updateInertiaTensor (computed) */
-  };
-  static const uint8_t mask_dup[46] = {
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff,
-    0xff, 0x00, 0x00, 0x00, 0x00,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff
-  };
-  uint8_t exp_dup[46];
-  int32_t rel_upd_iner;
   static const uint8_t patch_dup[46] = {
     0x48, 0x8b, 0x8b, (uint8_t)SJ_PHYS_WIN_OFF_BODY, 0x00, 0x00, 0x00, /* mov rcx, [rbx+0xb8] */
     0x8b, 0x81, 0xe8, 0x00, 0x00, 0x00,                                /* mov eax, [rcx+0xe8] */
@@ -512,30 +472,6 @@ static int sj_srv_install_opt19_phys_setshape_fast(void)
     0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90               /* 9 NOPs */
   };
 #else
-  static const uint8_t exp_dup_tmpl[39] = {
-    0x48, 0x8b, 0x8b, 0x88, 0x00, 0x00, 0x00, /* mov rcx, [rbx+0x88] */
-    0x48, 0x8b, 0x01,                         /* mov rax, [rcx] */
-    0xff, 0x50, 0x38,                         /* call [rax+0x38] */
-    0x48, 0x8b, 0x4b, 0x78,                   /* mov rcx, [rbx+0x78] */
-    0x4c, 0x8d, 0x44, 0x24, 0x20,             /* lea r8, [rsp+0x20] */
-    0x0f, 0x28, 0xcf,                         /* movaps xmm1, xmm7 */
-    0xe8, 0x00, 0x00, 0x00, 0x00,             /* call btRigidBody::setMassProps (masked) */
-    0x48, 0x8b, 0x4b, 0x78,                   /* mov rcx, [rbx+0x78] */
-    0xe8, 0x00, 0x00, 0x00, 0x00              /* call btRigidBody::updateInertiaTensor (computed) */
-  };
-  static const uint8_t mask_dup[39] = {
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff,
-    0xff, 0x00, 0x00, 0x00, 0x00,
-    0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff
-  };
-  uint8_t exp_dup[39];
-  int32_t rel_upd_iner;
   static const uint8_t patch_dup[39] = {
     0x48, 0x8b, 0x4b, 0x78,                   /* mov rcx, [rbx+0x78] */
     0x8b, 0x81, 0xe8, 0x00, 0x00, 0x00,       /* mov eax, [rcx+0xe8] */
@@ -552,14 +488,9 @@ static int sj_srv_install_opt19_phys_setshape_fast(void)
   uintptr_t orig = 0;
   int n = 0;
 
-  memcpy(exp_dup, exp_dup_tmpl, sizeof(exp_dup));
-  rel_upd_iner = (int32_t)((intptr_t)g_srv_rvas->bullet.update_inertia -
-                           (intptr_t)(g_srv_rvas->bullet.phys_setshape_dup + SJ_DST_WIN64_PHYS_SETSHAPE_DUP_LEN));
-  memcpy(exp_dup + SJ_DST_WIN64_PHYS_SETSHAPE_DUP_LEN - 4u, &rel_upd_iner, 4);
-
-  if (sj_srv_patch_bytes_masked(g_srv_rvas->bullet.phys_setshape_dup, exp_dup, mask_dup,
-                                sizeof(exp_dup), 0, patch_dup, sizeof(patch_dup),
-                                "cPhysics::SetShape_dup"))
+  if (sj_srv_patch_bytes(g_srv_rvas->bullet.phys_setshape_dup, sig_dup,
+                         sizeof(sig_dup_srv), 0, patch_dup, sizeof(patch_dup),
+                         "cPhysics::SetShape_dup"))
     n++;
 
   if (sj_srv_verify_vtable_slot(g_srv_rvas->bullet.comp_shape_vtbl, 1,
@@ -1396,19 +1327,10 @@ SJ_SRV_API void sj_srv_emit_bt_dbvt_cleanup_midjmp(uint8_t *stub,
 
 static int sj_srv_install_opt20_bt_phys_w5(void)
 {
-  static const uint8_t sig_pred_u[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x18, 0x56, 0x48, 0x83,
-    0xec, 0x30, 0x33, 0xdb, 0x0f, 0x29, 0x74, 0x24
-  };
+  static const uint8_t sig_pred_u[] = { SJ_WIN_SIG_BULLET_PRED_UNCON };
   static const uint8_t sig_em_pos[16] = { SJ_WIN_SIG_EM_UPD_ENT_POS };
-  static const uint8_t sig_sh_pos[16] = {
-    0x48, 0x89, 0x54, 0x24, 0x10, 0x53, 0x55, 0x56,
-    0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57
-  };
-  static const uint8_t sig_dbvt_cln[16] = {
-    0x85, 0xf6, 0x7e, 0x6a, 0x0f, 0x1f, 0x40, 0x00,
-    0x8b, 0x87, 0x14, 0x01, 0x00, 0x00, 0x03, 0xc3
-  };
+  static const uint8_t sig_sh_pos[] = { SJ_WIN_SIG_SPATIAL_SH_UPD_ENT_POS };
+  static const uint8_t sig_dbvt_cln[] = { SJ_WIN_SIG_BULLET_DBVT_CLEAN_SITE };
   uintptr_t orig = 0;
   int n = 0;
 
@@ -1426,7 +1348,7 @@ static int sj_srv_install_opt20_bt_phys_w5(void)
 
   /* 20B: SpatialHash::UpdateEntityPosition + cEntityManager::UpdateEntityPosition */
   orig = 0;
-  if (sj_srv_install_detour(g_srv_rvas->spatial.sh_upd_ent_pos, sig_sh_pos, sizeof(sig_sh_pos), 10,
+  if (sj_srv_install_detour(g_srv_rvas->spatial.sh_upd_ent_pos, sig_sh_pos, sizeof(sig_sh_pos), SJ_WIN_STOLEN_SPATIAL_SH_UPD_ENT_POS,
                             (uintptr_t)sj_srv_sh_update_ent_pos_hook, &orig,
                             "SpatialHash::UpdateEntityPosition")) {
     g_srv_orig_sh_upd_pos = (srv_sh_upd_pos_fn)orig;
@@ -1473,8 +1395,8 @@ static int sj_srv_install_opt20_bt_phys_w5(void)
 
   /* 20D (Opt 55A Win64): btDbvtBroadphase::calculateOverlappingPairs (dbvt_bp_vtbl[7]) */
   if (g_srv_dbvt_clean_midjmp_ok && g_srv_rvas->bullet.dbvt_bp_vtbl != 0) {
-    static const uint8_t sig_calc_pairs[10] = {
-      0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20
+    static const uint8_t sig_calc_pairs[] = {
+      SJ_WIN_SIG_BULLET_DBVT_CALC_OVERLAPPING_PAIRS
     };
     uintptr_t *vt = (uintptr_t *)(g_srv_base + g_srv_rvas->bullet.dbvt_bp_vtbl);
     uintptr_t target = vt[7];
@@ -1847,40 +1769,19 @@ static void sj_srv_phys_cpp_set_cgroup_hook(void *comp_ptr, uint16_t grp)
 
 static int sj_srv_install_opt21_phys_mask_inplace(void)
 {
-  static const uint8_t sig_cm_srv[16] = {
-    0x40,0x53, 0x48,0x83,0xec,0x20, 0x48,0x8b,0xd9, 0x66,0x39,0x91,(uint8_t)SJ_PHYS_WIN_OFF_CMASK,0x00,0x00,0x00
-  };
-  static const uint8_t sig_cm_cli[16] = {
-    0x48,0x89,0x5c,0x24,0x08, 0x57, 0x48,0x83,0xec,0x20, 0x0f,0xb7,0xfa, 0x48,0x8b,0xd9
-  };
-  static const uint8_t sig_co[16] = {
-    0x40,0x53, 0x48,0x83,0xec,0x20, 0x48,0x8b,0xd9, 0x66,0x39,0x91,(uint8_t)SJ_PHYS_WIN_OFF_LOCAL_CMASK,0x00,0x00,0x00
-  };
-  static const uint8_t sig_cg_srv[16] = {
-    0x40,0x53, 0x48,0x83,0xec,0x20, 0x48,0x8b,0xd9, 0x66,0x39,0x91,(uint8_t)SJ_PHYS_WIN_OFF_CGROUP,0x00,0x00,0x00
-  };
-  static const uint8_t sig_cg_cli[16] = {
-    0x48,0x89,0x5c,0x24,0x08, 0x57, 0x48,0x83,0xec,0x20, 0x0f,0xb7,0xfa, 0x48,0x8b,0xd9
-  };
-#if SJ_PHYS_WIN_OFF_BODY >= 0x80u
-  static const uint8_t sig_add[16] = {
-    0x40,0x53, 0x48,0x83,0xec,0x20, 0x48,0x8b,0x91,(uint8_t)SJ_PHYS_WIN_OFF_BODY,0x00,0x00,0x00, 0x48,0x8b,0xd9
-  };
-  static const uint8_t sig_rem[16] = {
-    0x40,0x53, 0x48,0x83,0xec,0x20, 0x48,0x8b,0x81,(uint8_t)SJ_PHYS_WIN_OFF_BODY,0x00,0x00,0x00, 0x48,0x8b,0xd9
-  };
-#else
-  static const uint8_t sig_add[16] = {
-    0x40,0x53, 0x48,0x83,0xec,0x20, 0x48,0x8b,0x51,(uint8_t)SJ_PHYS_WIN_OFF_BODY, 0x48,0x8b,0xd9, 0x48,0x85,0xd2
-  };
-  static const uint8_t sig_rem[16] = {
-    0x40,0x53, 0x48,0x83,0xec,0x20, 0x48,0x8b,0x41,(uint8_t)SJ_PHYS_WIN_OFF_BODY, 0x48,0x8b,0xd9, 0x48,0x85,0xc0
-  };
-#endif
+  static const uint8_t sig_cm_srv[] = { SJ_WIN_SRV_SIG_BULLET_PHYS_SET_CMASK_CPP };
+  static const uint8_t sig_cm_cli[] = { SJ_WIN_CLI_SIG_BULLET_PHYS_SET_CMASK_CPP };
+  static const uint8_t sig_co[] = { SJ_WIN_SIG_BULLET_PHYS_SET_COLLIDES_CPP };
+  static const uint8_t sig_cg_srv[] = { SJ_WIN_SRV_SIG_BULLET_PHYS_SET_CGROUP_CPP };
+  static const uint8_t sig_cg_cli[] = { SJ_WIN_CLI_SIG_BULLET_PHYS_SET_CGROUP_CPP };
+  static const uint8_t sig_add[] = { SJ_WIN_SIG_BULLET_PHYS_ADD_TO_WORLD };
+  static const uint8_t sig_rem[] = { SJ_WIN_SIG_BULLET_PHYS_REM_FROM_WORLD };
   const uint8_t *sig_cm = g_srv_rvas->is_client ? sig_cm_cli : sig_cm_srv;
   const uint8_t *sig_cg = g_srv_rvas->is_client ? sig_cg_cli : sig_cg_srv;
-  size_t len_cm = g_srv_rvas->is_client ? 10u : 9u;
-  size_t len_cg = g_srv_rvas->is_client ? 10u : 9u;
+  size_t len_cm = g_srv_rvas->is_client ? SJ_WIN_CLI_STOLEN_BULLET_PHYS_SET_CMASK_CPP
+                                        : SJ_WIN_SRV_STOLEN_BULLET_PHYS_SET_CMASK_CPP;
+  size_t len_cg = g_srv_rvas->is_client ? SJ_WIN_CLI_STOLEN_BULLET_PHYS_SET_CGROUP_CPP
+                                        : SJ_WIN_SRV_STOLEN_BULLET_PHYS_SET_CGROUP_CPP;
   uintptr_t o1 = 0, o2 = 0, o3 = 0;
   int n = 0;
 
@@ -1892,7 +1793,7 @@ static int sj_srv_install_opt21_phys_mask_inplace(void)
                             (uintptr_t)sj_srv_phys_cpp_set_cmask_hook, &o1,
                             "cPhys::SetCollisionMask"))
     n++;
-  if (sj_srv_install_detour(g_srv_rvas->bullet.phys_set_collides_cpp, sig_co, sizeof(sig_co), 9,
+  if (sj_srv_install_detour(g_srv_rvas->bullet.phys_set_collides_cpp, sig_co, sizeof(sig_co), SJ_WIN_STOLEN_BULLET_PHYS_SET_COLLIDES_CPP,
                             (uintptr_t)sj_srv_phys_cpp_set_collides_hook, &o2,
                             "cPhys::SetCollidesMask"))
     n++;
@@ -2080,20 +1981,10 @@ static void sj_srv_bt_sync_motion_states_hook(void *world)
 
 static int sj_srv_install_opt22_bt_sync_motion(void)
 {
-  static const uint8_t sig_sms[16] = {
-    0x48,0x89,0x5c,0x24,0x08, 0x48,0x89,0x74,0x24,0x10,
-    0x57, 0x48,0x83,0xec,0x20, 0x33
-  };
-  static const uint8_t sig_ssm[16] = {
-    0x40,0x53, 0x48,0x83,0xec,0x70, 0x48,0x83,0xba,0x18,0x02,0x00,0x00,0x00, 0x48,0x8b
-  };
-  static const uint8_t sig_pos[16] = {
-    0x48,0x89,0x5c,0x24,0x08, 0x57, 0x48,0x83,0xec,0x30,
-    0xf3,0x0f,0x10,0x41,0x38, 0x33
-  };
-  static const uint8_t sig_lst[12] = {
-    0x8b,0x02, 0x89,0x41,0x0c, 0x8b,0x42,0x04, 0x89,0x41,0x10, 0x8b
-  };
+  static const uint8_t sig_sms[] = { SJ_WIN_SIG_BULLET_SYNC_MOTION_STATES };
+  static const uint8_t sig_ssm[] = { SJ_WIN_SIG_BULLET_SYNC_SINGLE_MOTION };
+  static const uint8_t sig_pos[] = { SJ_WIN_SIG_BULLET_TR_SETPOS_INNER };
+  static const uint8_t sig_lst[] = { SJ_WIN_SIG_BULLET_TR_SET_LISTENER };
   uintptr_t orig = 0;
 
   if (!sj_srv_verify_vtable_slot(g_srv_rvas->bullet.ddw_vtable, 7, g_srv_rvas->bullet.sync_motion_states, "btDDW::syncMotionStates_vt") ||
@@ -2102,7 +1993,7 @@ static int sj_srv_install_opt22_bt_sync_motion(void)
       !sj_srv_verify_bytes(g_srv_rvas->bullet.tr_set_listener, sig_lst, sizeof(sig_lst), "cTransform::SetListener"))
     return 0;
 
-  if (!sj_srv_install_detour(g_srv_rvas->bullet.sync_motion_states, sig_sms, sizeof(sig_sms), 15,
+  if (!sj_srv_install_detour(g_srv_rvas->bullet.sync_motion_states, sig_sms, sizeof(sig_sms), SJ_WIN_STOLEN_BULLET_SYNC_MOTION_STATES,
                              (uintptr_t)sj_srv_bt_sync_motion_states_hook, &orig,
                              "btDDW::synchronizeMotionStates"))
     return 0;
@@ -2209,20 +2100,10 @@ static int sj_srv_install_opt23_rm3_vismask(int want_rm3_vismask,
                                             int *out_vismask,
                                             int *out_clivis)
 {
-  static const uint8_t sig_vm[16] = {
-    0x48,0x89,0x5c,0x24,0x08, 0x48,0x89,0x6c,0x24,0x18,
-    0x48,0x89,0x74,0x24,0x20, 0x57
-  };
-  static const uint8_t sig_rm_maps[16] = {
-    0x48,0x89,0x5c,0x24,0x08, 0x48,0x89,0x54,0x24,0x10,
-    0x57, 0x48,0x83,0xec,0x20, 0x48
-  };
-  static const uint8_t sig_rem[12] = {
-    0x48,0x89,0x5c,0x24,0x08, 0x48,0x89,0x74,0x24,0x10, 0x48,0x89
-  };
-  static const uint8_t sig_ins[12] = {
-    0x48,0x89,0x5c,0x24,0x08, 0x48,0x89,0x6c,0x24,0x10, 0x48,0x89
-  };
+  static const uint8_t sig_vm[] = { SJ_WIN_SIG_RM3_SET_VISMASK };
+  static const uint8_t sig_rm_maps[] = { SJ_WIN_SIG_RM3_REMOVE_ALL_MAPS };
+  static const uint8_t sig_rem[] = { SJ_WIN_SIG_RM3_VIS_REMOVE };
+  static const uint8_t sig_ins[] = { SJ_WIN_SIG_RM3_VIS_INSERT };
   uintptr_t orig_vm = 0, orig_rm = 0;
   int vis_ready = 0, clivis_ready = 0;
   int vm_ok = 0, rm_ok = 0;
@@ -2239,7 +2120,7 @@ static int sj_srv_install_opt23_rm3_vismask(int want_rm3_vismask,
   }
 
   if (vis_ready || clivis_ready) {
-    if (sj_srv_install_detour(g_srv_rvas->rm3.set_vismask, sig_vm, sizeof(sig_vm), 15,
+    if (sj_srv_install_detour(g_srv_rvas->rm3.set_vismask, sig_vm, sizeof(sig_vm), SJ_WIN_STOLEN_RM3_SET_VISMASK,
                               (uintptr_t)sj_srv_rm3_set_vismask_hook, &orig_vm,
                               "RM3::SetVisibilityMask")) {
       g_srv_orig_rm3_set_vismask = (srv_rm3_set_vismask_fn)orig_vm;
@@ -2247,7 +2128,7 @@ static int sj_srv_install_opt23_rm3_vismask(int want_rm3_vismask,
     }
   }
   if (vm_ok && clivis_ready) {
-    if (sj_srv_install_detour(g_srv_rvas->rm3.remove_all_maps, sig_rm_maps, sizeof(sig_rm_maps), 10,
+    if (sj_srv_install_detour(g_srv_rvas->rm3.remove_all_maps, sig_rm_maps, sizeof(sig_rm_maps), SJ_WIN_STOLEN_RM3_REMOVE_ALL_MAPS,
                               (uintptr_t)sj_srv_rm3_remove_all_maps_hook, &orig_rm,
                               "RemoveReplicaFromAllMaps")) {
       g_srv_orig_rm3_remove_all_maps = (srv_rm3_remove_all_maps_fn)orig_rm;

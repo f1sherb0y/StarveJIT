@@ -325,7 +325,7 @@ static int sj_dst_has_error(void)
 
 static void sj_dst_prof_push(void *self, const char *name, const char *file, int line)
 {
-  unsigned char cat = (line == 198 && g_profile &&
+  unsigned char cat = (line == SJ_DST_SIMLUA_PROF_LINE && g_profile &&
                        file == (const char *)(g_exe_base + g_profile->off_simlua_file)) ? 1 : 0;
   (void)self;
   starvejit_profiler_zone_push(name, file, line, cat);
@@ -977,16 +977,16 @@ static void sj_start_profile(uintptr_t exe_base, const DstProfile *prof)
     typedef struct StdlibSigCheck {
       const char *name;
       uintptr_t rva;
-      uint8_t sig[4];
+      uint8_t sig[16];
       size_t len;
     } StdlibSigCheck;
     const StdlibSigCheck checks[6] = {
-      { "stdlib.luaopen_io",      g_rvas->stdlib.luaopen_io,      {0x48, 0x89, 0x5c, 0x24}, 4 },
-      { "stdlib.luaopen_os",      g_rvas->stdlib.luaopen_os,      {0x48, 0x83, 0xec, 0x28}, 4 },
-      { "stdlib.luaopen_package", g_rvas->stdlib.luaopen_package, {0x48, 0x89, 0x5c, 0x24}, 4 },
-      { "stdlib.db_errorfb",      g_rvas->stdlib.db_errorfb,      {0x48, 0x89, 0x5c, 0x24}, 4 },
-      { "stdlib.lua_geterror",    g_rvas->stdlib.lua_geterror,    {0x48, 0x8b, 0x05, 0x00}, 3 },
-      { "stdlib.lual_loadfile",   g_rvas->stdlib.lual_loadfile,   {0x40, 0x53, 0x56, 0x57}, 4 }
+      { "stdlib.luaopen_io",      g_rvas->stdlib.luaopen_io,      { SJ_WIN_SIG_STDLIB_LUAOPEN_IO },      4 },
+      { "stdlib.luaopen_os",      g_rvas->stdlib.luaopen_os,      { SJ_WIN_SIG_STDLIB_LUAOPEN_OS },      4 },
+      { "stdlib.luaopen_package", g_rvas->stdlib.luaopen_package, { SJ_WIN_SIG_STDLIB_LUAOPEN_PACKAGE }, 4 },
+      { "stdlib.db_errorfb",      g_rvas->stdlib.db_errorfb,      { SJ_WIN_SIG_STDLIB_DB_ERRORFB },      4 },
+      { "stdlib.lua_geterror",    g_rvas->stdlib.lua_geterror,    { SJ_WIN_SIG_STDLIB_LUA_GETERROR },    3 },
+      { "stdlib.lual_loadfile",   g_rvas->stdlib.lual_loadfile,   { SJ_WIN_SIG_STDLIB_LUAL_LOADFILE },   4 }
     };
     for (i = 0; i < 6; i++) {
       const uint8_t *p = (const uint8_t *)(g_exe_base + checks[i].rva);
@@ -1160,12 +1160,13 @@ static void sj_start_profile(uintptr_t exe_base, const DstProfile *prof)
       int enabled;
     } SjWinPassHook;
     SjWinPassHook ph[2] = {
-      { g_rvas->stdlib.lual_loadfile, 11,
-        { 0x40,0x53,0x56,0x57, 0x48,0x81,0xec,0x40,0x02,0x00,0x00 },
+      { g_rvas->stdlib.lual_loadfile, SJ_WIN_STOLEN_STDLIB_LUAL_LOADFILE,
+        { SJ_WIN_SIG_STDLIB_LUAL_LOADFILE },
         (void *)sj_trace_klei_loadfile_hook, (void **)&g_sj_tramp_klei_loadfile,
         sj_oracle_wants_load_or_dump() },
-      { prof->is_client ? DST_WIN_RVA_LL_REQUIRE_CLI : DST_WIN_RVA_LL_REQUIRE_SRV, 5,
-        { 0x48,0x89,0x5c,0x24,0x08 },
+      { prof->is_client ? DST_WIN_RVA_LL_REQUIRE_CLI : DST_WIN_RVA_LL_REQUIRE_SRV,
+        SJ_WIN_STOLEN_INJ_LL_REQUIRE,
+        { SJ_WIN_SIG_INJ_LL_REQUIRE },
         (void *)sj_trace_klei_require_hook, (void **)&g_sj_tramp_klei_require,
         sj_oracle_wants(SJ_ORACLE_EV_COMPAT) },
     };

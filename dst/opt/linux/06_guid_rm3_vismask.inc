@@ -1639,24 +1639,12 @@ static void sj_autoconstruct_by_query_hook(void *conn_ptr, void *rm3_ptr,
 static int install_opt_autoconstruct(void)
 {
   /* 0x3103b0: endbr64; push r15 (6B stolen) */
-  static const uint8_t p_ac[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x49,0x89,0xfd,0x41,0x54,0x55
-  };
-  static const uint8_t p_olr[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0x55,0x53,0x48,0x89
-  };
-  static const uint8_t p_rem[8] = {
-    0x8b,0x47,0x08,0x83,0xe8,0x01,0x39,0xc6
-  };
-  static const uint8_t p_gidx[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56
-  };
-  static const uint8_t p_new[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0x48,0x83,0xec,0x10
-  };
-  static const uint8_t p_del[8] = {
-    0xf3,0x0f,0x1e,0xfa, 0xe9,0xc7,0xff,0xff
-  };
+  static const uint8_t p_ac[] = { SJ_LIN_SIG_RM3_AUTOCONSTRUCT_QUERY };
+  static const uint8_t p_olr[] = { SJ_LIN_SIG_RM3_ON_LOCAL_REF };
+  static const uint8_t p_rem[] = { SJ_LIN_SIG_RM3_OL_REMOVE_AT };
+  static const uint8_t p_gidx[] = { SJ_LIN_SIG_RM3_OL_GET_IDX };
+  static const uint8_t p_new[] = { SJ_LIN_SIG_OP_NEW };
+  static const uint8_t p_del[] = { SJ_LIN_SIG_OP_DEL_ARR };
   void *orig_ac = NULL;
 
   if (!opt_verify_bytes(DST_OFF_RM3_ON_LOCAL_REF, p_olr, sizeof(p_olr), "rm3_on_local_ref") ||
@@ -1666,7 +1654,7 @@ static int install_opt_autoconstruct(void)
       !opt_verify_bytes(DST_OFF_OP_DEL_ARR, p_del, sizeof(p_del), "op_del_arr_r10"))
     return 0;
 
-  if (opt_install_callorig(DST_OFF_RM3_AUTOCONSTRUCT_QUERY, p_ac, 6,
+  if (opt_install_callorig(DST_OFF_RM3_AUTOCONSTRUCT_QUERY, p_ac, SJ_LIN_STOLEN_RM3_AUTOCONSTRUCT_QUERY,
                            (void *)sj_autoconstruct_by_query_hook, &orig_ac,
                            "rm3_autoconstruct_by_query")) {
     g_orig_autoconstruct_by_query = (autoconstruct_by_query_fn)orig_ac;
@@ -1715,18 +1703,10 @@ static void sj_query_replica_list_hook(void *conn, void *out_construct,
 static int install_opt_vismask(void)
 {
   /* 0x26f4c0: endbr64; push r15; mov ecx, 0xb4 (7B stolen) */
-  static const uint8_t p_qrl[11] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0xb9,0xb4,0x00,0x00,0x00
-  };
-  static const uint8_t p_remall[12] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x54,0x4c,0x8d, 0xa7,0xa8,0x1c,0x00
-  };
-  static const uint8_t p_vis[12] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0xbf, 0x01,0x00,0x00,0x00
-  };
-  static const uint8_t p_reset[12] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x31,0xc9, 0xba,0x01,0x00,0x00
-  };
+  static const uint8_t p_qrl[] = { SJ_LIN_SIG_QUERY_REP_LIST };
+  static const uint8_t p_remall[] = { SJ_LIN_SIG_RM_REM_ALL };
+  static const uint8_t p_vis[] = { SJ_LIN_SIG_RM_UPDATE_VIS };
+  static const uint8_t p_reset[] = { SJ_LIN_SIG_RM_RESET_SLOTS };
 
   if (!opt_verify_bytes(DST_OFF_QUERY_REP_LIST, p_qrl, sizeof(p_qrl), "query_replica_list"))
     return 0;
@@ -1739,7 +1719,7 @@ static int install_opt_vismask(void)
     return 0;
 
   void *orig_qrl = NULL;
-  if (!opt_install_callorig(DST_OFF_QUERY_REP_LIST, p_qrl, 7,
+  if (!opt_install_callorig(DST_OFF_QUERY_REP_LIST, p_qrl, SJ_LIN_STOLEN_QUERY_REP_LIST,
                             (void *)sj_query_replica_list_hook, &orig_qrl,
                             "query_replica_list"))
     return 0;

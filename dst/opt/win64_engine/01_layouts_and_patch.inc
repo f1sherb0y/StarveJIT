@@ -180,60 +180,58 @@ typedef struct SjSrvBtHashedCache {
 **  Direct-Bridge guard offsets statically.)
 ** ========================================================================= */
 
-/* Common cEntityComponent base (`comp->mEntity` @ +0x18 across all components) */
-#define SJ_WIN_COMP_OFF_OWNER_ENT              0x018u
+/* Common cEntityComponent base (`comp->mEntity`, auto-extracted in meta.inc) */
+#define SJ_WIN_COMP_OFF_OWNER_ENT              SJ_COMP_WIN_OFF_OWNER_ENT
 
-/* Additional cEntity fields not in meta.inc (verified in cEntity::Retire,
-   cEntity::SetSleeping, cEntity::SerializeTags & UpdateEntityPosition) */
-#define SJ_WIN_ENT_OFF_FOLLOWERS_BEGIN         0x0d8u /* mFollowers._Myfirst */
-#define SJ_WIN_ENT_OFF_FOLLOWERS_END           0x0e0u /* mFollowers._Mylast */
-#define SJ_WIN_ENT_OFF_SPAWN_TICK              0x12cu /* mSpawnStep (SetSleeping +0x12c) */
-#define SJ_WIN_ENT_OFF_PREV_SER_TAGS_PTR       0x1a0u /* mPrevSerializedTags (SjMsvcProxyVec*) */
-#define SJ_WIN_ENT_OFF_NETVARS_COUNT           0x1b8u /* mNetVars._Mysize (NETVARS_TREE + 0x08) */
-#define SJ_WIN_ENT_OFF_CLICKABLE               0x1c7u /* mClickable */
-#define SJ_WIN_ENT_OFF_LIGHT_OR_MAP_NODE       0x1e8u /* mLightWatcher / map spatial node */
+/* Additional cEntity fields (auto-extracted in meta.inc) */
+#define SJ_WIN_ENT_OFF_FOLLOWERS_BEGIN         SJ_ENT_WIN_OFF_FOLLOWERS_BEGIN
+#define SJ_WIN_ENT_OFF_FOLLOWERS_END           SJ_ENT_WIN_OFF_FOLLOWERS_END
+#define SJ_WIN_ENT_OFF_SPAWN_TICK              SJ_ENT_WIN_OFF_SPAWN_STEP
+#define SJ_WIN_ENT_OFF_PREV_SER_TAGS_PTR       SJ_ENT_WIN_OFF_PREV_SER_TAGS
+#define SJ_WIN_ENT_OFF_NETVARS_COUNT           (SJ_ENT_WIN_OFF_NETVARS_TREE + 0x08u)
+#define SJ_WIN_ENT_OFF_CLICKABLE               SJ_ENT_WIN_OFF_CLICKABLE
+#define SJ_WIN_ENT_OFF_LIGHT_OR_MAP_NODE       SJ_ENT_WIN_OFF_SPATIAL_NODE
 
-/* Additional cTransformComponent fields (verified in SetPosition_inner & SetFacingModel) */
-#define SJ_WIN_TR_OFF_POS_PROVIDER_SUBOBJ      0x020u /* ITransform / cNode position subobject */
-#define SJ_WIN_TR_OFF_PHYS_COMP                0x028u /* cached sibling cPhysicsComponent* */
-#define SJ_WIN_TR_OFF_WORLD_POS_X              0x050u /* mWorldPos.x */
-#define SJ_WIN_TR_OFF_WORLD_POS_Y              0x054u /* mWorldPos.y */
-#define SJ_WIN_TR_OFF_WORLD_POS_Z              0x058u /* mWorldPos.z */
-#define SJ_WIN_TR_OFF_FACING_MODEL             0x194u /* mFacingModel */
+/* Additional cTransformComponent fields (auto-extracted in meta.inc) */
+#define SJ_WIN_TR_OFF_POS_PROVIDER_SUBOBJ      SJ_TR_WIN_OFF_POS_PROVIDER_SUBOBJ
+#define SJ_WIN_TR_OFF_PHYS_COMP                SJ_TR_WIN_OFF_PHYSICS_COMP
+#define SJ_WIN_TR_OFF_WORLD_POS_X              SJ_TR_WIN_OFF_WORLD_POS_X
+#define SJ_WIN_TR_OFF_WORLD_POS_Y              SJ_TR_WIN_OFF_WORLD_POS_Y
+#define SJ_WIN_TR_OFF_WORLD_POS_Z              SJ_TR_WIN_OFF_WORLD_POS_Z
+#define SJ_WIN_TR_OFF_FACING_MODEL             SJ_TR_WIN_OFF_FACING_MODEL
 
-/* cPhysicsWaker, cPhysicsWorld & cPhysicsMotionState sub-structs */
-#define SJ_WIN_PHYS_WAKER_OFF_ENABLED          0x050u /* cPhysicsWaker::mEnabled (WakePhysicsWaker) */
-#define SJ_WIN_PHYS_WORLD_OFF_BT_WORLD         0x030u /* cPhysicsWorld::mDynamicsWorld */
-#define SJ_WIN_PHYS_MSTATE_OFF_TRANSFORM       0x008u /* cPhysicsMotionState::mTransform */
+/* cPhysicsWaker, cPhysicsWorld & cPhysicsMotionState (auto-extracted in meta.inc) */
+#define SJ_WIN_PHYS_WAKER_OFF_ENABLED          SJ_PHYS_WAKER_WIN_OFF_ENABLED
+#define SJ_WIN_PHYS_WORLD_OFF_BT_WORLD         SJ_PHYS_WORLD_WIN_OFF_BT_WORLD
+#define SJ_WIN_PHYS_MSTATE_OFF_TRANSFORM       SJ_PHYS_MSTATE_WIN_OFF_TRANSFORM
 
-/* Additional cAnimStateComponent & cAnimManager fields */
-#define SJ_WIN_ANIM_OFF_OVR_MULT_COLOUR        0x0c0u /* mOverrideMultColour */
-#define SJ_WIN_ANIMMGR_OFF_BANKS_BEGIN         0x0c0u /* cAnimManager::mBanks._Myfirst */
-#define SJ_WIN_ANIMMGR_OFF_BANKS_END           0x0c8u /* cAnimManager::mBanks._Mylast */
-#define SJ_WIN_ANIMMGR_OFF_BUILDS_BEGIN        0x0e0u /* cAnimManager::mBuilds._Myfirst */
-#define SJ_WIN_ANIMMGR_OFF_BUILDS_END          0x0e8u /* cAnimManager::mBuilds._Mylast */
+/* Additional cAnimStateComponent & cAnimManager fields (auto-extracted in meta.inc) */
+#define SJ_WIN_ANIM_OFF_OVR_MULT_COLOUR        SJ_ANIM_WIN_OFF_OVR_MULT_COLOUR
+#define SJ_WIN_ANIMMGR_OFF_BANKS_BEGIN         SJ_ANIMMGR_WIN_OFF_BANKS_BEGIN
+#define SJ_WIN_ANIMMGR_OFF_BANKS_END           SJ_ANIMMGR_WIN_OFF_BANKS_END
+#define SJ_WIN_ANIMMGR_OFF_BUILDS_BEGIN        SJ_ANIMMGR_WIN_OFF_BUILDS_BEGIN
+#define SJ_WIN_ANIMMGR_OFF_BUILDS_END          SJ_ANIMMGR_WIN_OFF_BUILDS_END
 
-/* cSimulation, cGame/cSimState & cEntityManager ComponentPool sub-structs */
-#define SJ_WIN_SIM_OFF_ERR_HANDLER_REF         0x1a4u /* cSimulation Lua error-handler ref */
-#define SJ_WIN_SIM_OFF_AMBIENT_RGBA            0x1ccu /* cSimulation::mAmbientColour */
-#define SJ_WIN_GAME_OFF_SIM_STATE              0x020u /* cGame::mSimState (1=paused, 2=shutdown) */
-#define SJ_WIN_EM_OFF_PAUSED_WUPD_BEGIN        0x0c0u /* paused wall-update pool vector begin */
-#define SJ_WIN_EM_OFF_PAUSED_WUPD_END          0x0c8u /* paused wall-update pool vector end */
-#define SJ_WIN_CPOOL_OFF_ALL_BEGIN             0x010u /* ComponentPool unsplit vector begin */
-#define SJ_WIN_CPOOL_OFF_ALL_END               0x018u /* ComponentPool unsplit vector end */
-#define SJ_WIN_CPOOL_OFF_ACTIVE_BEGIN          0x030u /* ComponentPool awake-split vector begin */
-#define SJ_WIN_CPOOL_OFF_ACTIVE_END            0x038u /* ComponentPool awake-split vector end */
-#define SJ_WIN_CPOOL_OFF_BATCH_FN              0x048u /* ComponentPool batch update fn */
-#define SJ_WIN_CPOOL_OFF_IS_SPLIT              0x050u /* ComponentPool awake-split flag */
+/* cSimulation, cGame/cSimState & cEntityManager ComponentPool (auto-extracted in meta.inc) */
+#define SJ_WIN_SIM_OFF_ERR_HANDLER_REF         SJ_SIM_WIN_OFF_ERR_HANDLER_REF
+#define SJ_WIN_SIM_OFF_AMBIENT_RGBA            SJ_SIM_WIN_OFF_AMBIENT_RGBA
+#define SJ_WIN_GAME_OFF_SIM_STATE              SJ_GAME_WIN_OFF_SIM_STATE
+#define SJ_WIN_EM_OFF_PAUSED_WUPD_BEGIN        SJ_EM_WIN_OFF_PAUSE_UPDATE_LISTS_BEGIN
+#define SJ_WIN_EM_OFF_PAUSED_WUPD_END          SJ_EM_WIN_OFF_PAUSE_UPDATE_LISTS_END
+#define SJ_WIN_CPOOL_OFF_ALL_BEGIN             SJ_CPOOL_WIN_OFF_ALL_BEGIN
+#define SJ_WIN_CPOOL_OFF_ALL_END               SJ_CPOOL_WIN_OFF_ALL_END
+#define SJ_WIN_CPOOL_OFF_ACTIVE_BEGIN          SJ_CPOOL_WIN_OFF_AWAKE_BEGIN
+#define SJ_WIN_CPOOL_OFF_ACTIVE_END            SJ_CPOOL_WIN_OFF_AWAKE_END
+#define SJ_WIN_CPOOL_OFF_BATCH_FN              SJ_CPOOL_WIN_OFF_BATCH_FN
+#define SJ_WIN_CPOOL_OFF_IS_SPLIT              SJ_CPOOL_WIN_OFF_IS_SPLIT
 
-/* SpatialHash::QueryCircle visitor context & call-site displacement */
+/* SpatialHash::QueryCircle visitor context */
 #define SJ_WIN_SH_QCTX_OFF_RESULTS             0x000u /* SjMsvcPtrVec *results */
 #define SJ_WIN_SH_QCTX_OFF_MUST_TAGS           0x008u /* const SjMsvcTagSet *must */
 #define SJ_WIN_SH_QCTX_OFF_ONEOF_TAGS          0x010u /* const SjMsvcTagSet *oneof */
 #define SJ_WIN_SH_QCTX_OFF_CANT_TAGS           0x018u /* const SjMsvcTagSet *cant */
 #define SJ_WIN_SH_QCTX_OFF_RADIUS_SQ           0x020u /* float radius_sq */
 #define SJ_WIN_SH_QCTX_OFF_CENTER_POS          0x028u /* const float *center_xyz */
-#define SJ_WIN_SH_QUERY_VISITOR_CALL_DISP      0x239u /* QueryCircle visitor rel32 call site */
 
 /* cNetworkComponent, RakNet Replica3 / BitStream / RM3 & NetVar auxiliary fields */
 #define SJ_WIN_NETCOMP_OFF_NET_ID              0x028u /* Replica3::allocationNumber on cNetworkComponent */
@@ -257,29 +255,29 @@ typedef struct SjSrvBtHashedCache {
 #define SJ_WIN_NETVAR_OFF_HASH_DEBUG_STR       0x048u /* net_hash debug string ptr */
 #define SJ_WIN_RAKSTR_SHARED_OFF_CSTR          0x020u /* RakString::SharedString::c_str */
 
-/* RM3 non-meta.inc networked component dirty-flag offsets (verified in Opt 14) */
-#define SJ_WIN_DYNSHADOW_OFF_PRIOR_REP_FLAGS   0x029u /* cDynamicShadowComponent prior rep flags */
-#define SJ_WIN_DYNSHADOW_OFF_DIRTY_REP_FLAGS   0x02au /* cDynamicShadowComponent dirty rep flags */
+/* RM3 networked component dirty-flag offsets (auto-extracted in meta.inc) */
+#define SJ_WIN_DYNSHADOW_OFF_PRIOR_REP_FLAGS   SJ_DYNSHADOW_WIN_OFF_PRIOR_REP_FLAGS
+#define SJ_WIN_DYNSHADOW_OFF_DIRTY_REP_FLAGS   SJ_DYNSHADOW_WIN_OFF_DIRTY_REP_FLAGS
 #define SJ_WIN_FOLLOWER_NET_OFF_REP_FLAGS      0x020u /* cFollowerComponent IReplica subobj rep flags */
-#define SJ_WIN_LIGHTWATCH_OFF_IN_LIGHT         0x020u /* cLightWatcherComponent::mInLight */
-#define SJ_WIN_LIGHTWATCH_OFF_PRIOR_REP_FLAGS  0x04cu /* cLightWatcherComponent prior rep flags */
-#define SJ_WIN_LIGHTWATCH_OFF_DIRTY_REP_FLAGS  0x04du /* cLightWatcherComponent dirty rep flags */
-#define SJ_WIN_MAPEXPL_OFF_DIRTY_REP_FLAGS     0x110u /* cMapExplorerComponent dirty rep flags */
-#define SJ_WIN_MINIMAP_OFF_ALWAYS_OUTSIDE_VRS  0x03du /* cMiniMapEntityComponent::mAlwaysOutsideVRS */
+#define SJ_WIN_LIGHTWATCH_OFF_IN_LIGHT         SJ_LIGHTWATCH_WIN_OFF_IN_LIGHT
+#define SJ_WIN_LIGHTWATCH_OFF_PRIOR_REP_FLAGS  SJ_LIGHTWATCH_WIN_OFF_PRIOR_REP_FLAGS
+#define SJ_WIN_LIGHTWATCH_OFF_DIRTY_REP_FLAGS  SJ_LIGHTWATCH_WIN_OFF_DIRTY_REP_FLAGS
+#define SJ_WIN_MAPEXPL_OFF_DIRTY_REP_FLAGS     SJ_MAPEXPL_WIN_OFF_DIRTY_REP_FLAGS
+#define SJ_WIN_MINIMAP_OFF_ALWAYS_OUTSIDE_VRS  SJ_MINIMAP_WIN_OFF_ALWAYS_OUTSIDE_VRS
 
-/* cMap, cMapGrid, cNetworkClient & ServerListing Direct-Bridge read-only fields */
-#define SJ_WIN_MAP_OFF_GRID_PTR                0x1a0u /* cMap::mGrid */
-#define SJ_WIN_MAPGRID_OFF_WIDTH               0x010u /* cMapGrid::mWidth */
-#define SJ_WIN_MAPGRID_OFF_HEIGHT              0x014u /* cMapGrid::mHeight */
-#define SJ_WIN_NETCLI_OFF_USER_FLAGS           0x244u /* ClientTableEntry::user_flags */
-#define SJ_WIN_NETCLI_OFF_PLAYER_AGE           0x246u /* ClientTableEntry::player_age */
-#define SJ_WIN_NETCLI_OFF_IS_ADMIN             0x248u /* ClientTableEntry::is_admin */
-#define SJ_WIN_NETCLI_OFF_IS_CONSEC_MATCH      0x350u /* ClientTableEntry::is_consecutive_match */
-#define SJ_WIN_NETCLI_OFF_IS_FRIENDS           0x351u /* ClientTableEntry::is_playing_with_friends */
-#define SJ_WIN_SRVLIST_OFF_MAX_PLAYERS         0x262u /* ServerListing::max_players */
-#define SJ_WIN_SRVLIST_OFF_IS_DEDICATED        0x2dcu /* ServerListing::is_dedicated */
-#define SJ_WIN_SRVLIST_OFF_IS_CLIENT_HOST      0x2ddu /* ServerListing::is_client_hosted */
-#define SJ_WIN_SRVLIST_OFF_PVP_ENABLED         0x2deu /* ServerListing::pvp_enabled */
+/* cMap, cMapGrid, cNetworkClient & ServerListing Direct-Bridge read-only fields (auto-extracted in meta.inc) */
+#define SJ_WIN_MAP_OFF_GRID_PTR                SJ_MAP_WIN_OFF_GRID_PTR
+#define SJ_WIN_MAPGRID_OFF_WIDTH               SJ_MAPGRID_WIN_OFF_WIDTH
+#define SJ_WIN_MAPGRID_OFF_HEIGHT              SJ_MAPGRID_WIN_OFF_HEIGHT
+#define SJ_WIN_NETCLI_OFF_USER_FLAGS           SJ_NETCLI_WIN_OFF_USER_FLAGS
+#define SJ_WIN_NETCLI_OFF_PLAYER_AGE           SJ_NETCLI_WIN_OFF_PLAYER_AGE
+#define SJ_WIN_NETCLI_OFF_IS_ADMIN             SJ_NETCLI_WIN_OFF_IS_ADMIN
+#define SJ_WIN_NETCLI_OFF_IS_CONSEC_MATCH      SJ_NETCLI_WIN_OFF_IS_CONSEC_MATCH
+#define SJ_WIN_NETCLI_OFF_IS_FRIENDS           SJ_NETCLI_WIN_OFF_IS_FRIENDS
+#define SJ_WIN_SRVLIST_OFF_MAX_PLAYERS         SJ_NETSESS_WIN_OFF_MAX_PLAYERS
+#define SJ_WIN_SRVLIST_OFF_IS_DEDICATED        SJ_NETSESS_WIN_OFF_IS_DEDICATED
+#define SJ_WIN_SRVLIST_OFF_IS_CLIENT_HOST      SJ_NETSESS_WIN_OFF_IS_CLIENT_HOSTED
+#define SJ_WIN_SRVLIST_OFF_PVP_ENABLED         SJ_NETSESS_WIN_OFF_PVP_ENABLED
 
 /* Bullet Physics sub-struct offsets (btTransform, btDbvtBroadphase, btDbvtNode,
    btUnionFind, btCompoundShape, btAlignedObjectArray & auxiliary body/world fields) */

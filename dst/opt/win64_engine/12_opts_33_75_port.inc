@@ -1563,12 +1563,10 @@ SJ_SRV_API void sj_srv_bt_merge_worker_deltas(uint8_t *main_bodies,
 
 static int sj_srv_install_opt61d_tagset_has(void)
 {
-  static const uint8_t sig_thas[8] = {
-    0x8b, 0x41, 0x40, 0x85, 0xc0, 0x74, 0x5a, 0x4c
-  };
+  static const uint8_t sig_thas[] = { SJ_WIN_SIG_SPATIAL_TAGSET_HAS_TAG };
   uintptr_t orig = 0;
   if (!sj_srv_install_detour(g_srv_rvas->spatial.tagset_has_tag,
-                             sig_thas, sizeof(sig_thas), 5,
+                             sig_thas, sizeof(sig_thas), SJ_WIN_STOLEN_SPATIAL_TAGSET_HAS_TAG,
                              (uintptr_t)sj_srv_ts_has_hook, &orig,
                              "cTagSet::HasTag_sse2"))
     return 0;
@@ -1578,13 +1576,10 @@ static int sj_srv_install_opt61d_tagset_has(void)
 
 static int sj_srv_install_opt59d_sync_single(void)
 {
-  static const uint8_t sig_ssm[16] = {
-    0x40, 0x53, 0x48, 0x83, 0xec, 0x70, 0x48, 0x83,
-    0xba, 0x18, 0x02, 0x00, 0x00, 0x00, 0x48, 0x8b
-  };
+  static const uint8_t sig_ssm[] = { SJ_WIN_SIG_BULLET_SYNC_SINGLE_MOTION };
   uintptr_t orig = 0;
   if (!sj_srv_install_detour(g_srv_rvas->bullet.sync_single_motion,
-                             sig_ssm, sizeof(sig_ssm), 6,
+                             sig_ssm, sizeof(sig_ssm), SJ_WIN_STOLEN_BULLET_SYNC_SINGLE_MOTION,
                              (uintptr_t)sj_srv_bt_sync_single_motion_hook,
                              &orig, "btDDW::syncSingleMotion_fast"))
     return 0;
@@ -2543,10 +2538,8 @@ static void sj_srv_bt_mt_reset_world_bindings(void)
 
 static void sj_srv_bt_lazy_bind_world_mt(void *world)
 {
-  static const uint8_t sig_gnm_mid[14] = {
-    0xf6, 0x41, 0x08, 0x02, 0x0f, 0x29, 0x74,
-    0x24, 0x40, 0x0f, 0x29, 0x7c, 0x24, 0x30
-  };
+  static const uint8_t sig_gnm[]  = { SJ_WIN_SIG_BULLET_DISP_GET_NEW_MANIFOLD };
+  static const uint8_t mask_gnm[] = { SJ_WIN_MASK_BULLET_DISP_GET_NEW_MANIFOLD };
   uint8_t *w = (uint8_t *)world;
   uint8_t *disp, *cf_cc, *cf_comp;
   uintptr_t *disp_vt, *cc_vt = NULL, *comp_vt = NULL, *mr_vt;
@@ -2573,10 +2566,13 @@ static void sj_srv_bt_lazy_bind_world_mt(void *world)
     return;
 
   /* 1. Verify getNewManifold (disp_vt[2]) -> gNumManifold & gContactBreakingThreshold. */
+  if (disp_vt[2] != g_srv_base + g_srv_rvas->bullet.disp_get_new_manifold ||
+      !sj_srv_verify_bytes_masked(g_srv_rvas->bullet.disp_get_new_manifold,
+                                  sig_gnm, mask_gnm, sizeof(sig_gnm),
+                                  "btCollisionDispatcher::getNewManifold"))
+    return;
   gnm = (const uint8_t *)disp_vt[2];
-  if (gnm[8] != 0xffu || gnm[9] != 0x05u ||
-      memcmp(gnm + 14, sig_gnm_mid, sizeof(sig_gnm_mid)) != 0 ||
-      gnm[0x7b] != 0xf3u || gnm[0x7c] != 0x0fu || gnm[0x7d] != 0x10u || gnm[0x7e] != 0x35u)
+  if (gnm[0x7b] != 0xf3u || gnm[0x7c] != 0x0fu || gnm[0x7d] != 0x10u || gnm[0x7e] != 0x35u)
     return;
   g_num_man = (int32_t *)sj_srv_rel32_target(gnm + 8, 6u, 2u);
   g_brk     = (const float *)sj_srv_rel32_target(gnm + 0x7b, 8u, 4u);

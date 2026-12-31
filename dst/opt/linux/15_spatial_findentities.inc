@@ -97,12 +97,8 @@ static void sj_sim_find_entities_fill(lua_State *L, int ents_idx,
 static int install_opt_find_entities(void)
 {
   /* 0x1be95c in cEntityManager::FindEntities (zero-copy SpatialHash cell) */
-  static const uint8_t p_fe_copy[16] = {
-    0x48,0x8b,0x43,0x10,0x48,0x8b,0x73,0x08,0x48,0x89,0xc7,0x48,0x29,0xf7,0x48,0x89
-  };
-  static const uint8_t p_fe_post[12] = {
-    0x48,0x85,0xed,0x0f,0x84,0x47,0xfd,0xff,0xff,0x48,0x89,0xef
-  };
+  static const uint8_t p_fe_copy[] = { SJ_LIN_SIG_EM_FIND_ENT_COPY };
+  static const uint8_t p_fe_post[] = { SJ_LIN_SIG_EM_FIND_ENT_POST_DEL };
   /* 0x1be95c inline zero-copy replacement (38 bytes):
        mov rbp, [rbx+0x08]           ; cell->begin
        mov rcx, [rbx+0x10]           ; cell->end
@@ -124,9 +120,7 @@ static int install_opt_find_entities(void)
   };
 
   /* 0x1b6f52 in UpdateEntitySleepState / CheckSleepers (zero-copy cell) */
-  static const uint8_t p_cs_copy[16] = {
-    0x48,0x8b,0x45,0x10,0x48,0x8b,0x75,0x08,0x48,0x89,0xc7,0x48,0x29,0xf7,0x48,0x89
-  };
+  static const uint8_t p_cs_copy[] = { SJ_LIN_SIG_EM_SLEEP_CHECK_COPY };
   /* 0x1b6f52 inline zero-copy replacement (27 bytes):
        mov r15, [rbp+0x08]           ; cur = cell->begin
        mov rax, [rbp+0x10]           ; end = cell->end
@@ -181,9 +175,7 @@ static int install_opt_find_entities(void)
   {
     /* Opt 20B: patch at 0x1ce89e (before stock lua_createtable at 0x1ce8b4)
        so starvejit_table_gather_ints creates the result table once. */
-    static const uint8_t p_sfe_create[16] = {
-      0x48,0x8b,0x74,0x24,0x38,0x31,0xd2,0x48,0x89,0xef,0x48,0x2b,0x74,0x24,0x30,0x41
-    };
+    static const uint8_t p_sfe_create[] = { SJ_LIN_SIG_SIM_FIND_ENT_CREATE };
     static const uint8_t p_sfe_after[12] = { SJ_LIN_SIG_SIM_FIND_ENT_AFTER };
     if (opt_verify_bytes(DST_OFF_SIM_FIND_ENT_CREATE, p_sfe_create, sizeof(p_sfe_create), "sim_find_ent_create") &&
         opt_verify_bytes(DST_OFF_SIM_FIND_ENT_AFTER, p_sfe_after, sizeof(p_sfe_after), "sim_find_ent_after")) {
@@ -1490,33 +1482,27 @@ static void sj_ent_upd_cached_pos_hook_r31(void *ent_ptr)
 static int install_opt_findents_v5_r31(void)
 {
   /* 0x3463f0: endbr64; push r14 (2B); push r13 (2B); push r12 (2B) -> 6B stolen */
-  static const uint8_t p_ts_add[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x56,0x41,0x55,0x41,0x54, 0x49,0x89,0xfc, 0x41,0x8b,0x44
-  };
+  static const uint8_t p_ts_add[] = { SJ_LIN_SIG_DB_TAGSET_ADD };
   /* 0x346230: endbr64; mov edx,[rdi+0x40] (3B); mov r9,rsi (3B) -> 6B stolen */
-  static const uint8_t p_ts_rem[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x8b,0x57,0x40, 0x49,0x89,0xf1, 0x48,0x8b,0x47,0x30, 0x41,0x8b
-  };
+  static const uint8_t p_ts_rem[] = { SJ_LIN_SIG_TAGSET_REM_FN };
   /* 0x1aa4d0: endbr64; push rbx (1B); mov rbx,rdi (3B); mov rdi,[rdi+0x1d8] (7B) -> 11B stolen */
-  static const uint8_t p_ucp[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x53, 0x48,0x89,0xfb, 0x48,0x8b,0xbf,0xd8,0x01,0x00,0x00, 0x48
-  };
+  static const uint8_t p_ucp[] = { SJ_LIN_SIG_ENT_UPD_CACHED_POS_FN };
   void *o_add = NULL, *o_rem = NULL, *o_ucp = NULL;
   int ok_cnt = 0;
 
   if (!g_opt_findents_v5_r31)
     return 0;
-  if (opt_install_callorig(DST_OFF_DB_TAGSET_ADD, p_ts_add, 6,
+  if (opt_install_callorig(DST_OFF_DB_TAGSET_ADD, p_ts_add, SJ_LIN_STOLEN_DB_TAGSET_ADD,
                            (void *)sj_tagset_add_hook_r31, &o_add, "tagset_add_74d")) {
     g_orig_tagset_add_r31 = (tagset_mut_fn)o_add;
     ok_cnt++;
   }
-  if (opt_install_callorig(DST_OFF_TAGSET_REM_FN, p_ts_rem, 6,
+  if (opt_install_callorig(DST_OFF_TAGSET_REM_FN, p_ts_rem, SJ_LIN_STOLEN_TAGSET_REM_FN,
                            (void *)sj_tagset_rem_hook_r31, &o_rem, "tagset_rem_74d")) {
     g_orig_tagset_rem_r31 = (tagset_mut_fn)o_rem;
     ok_cnt++;
   }
-  if (opt_install_callorig(DST_OFF_ENT_UPD_CACHED_POS_FN, p_ucp, 11,
+  if (opt_install_callorig(DST_OFF_ENT_UPD_CACHED_POS_FN, p_ucp, SJ_LIN_STOLEN_ENT_UPD_CACHED_POS_FN,
                            (void *)sj_ent_upd_cached_pos_hook_r31, &o_ucp, "ent_ucp_74d")) {
     g_orig_ent_upd_cached_pos_r31 = (ent_upd_cached_pos_fn)o_ucp;
     ok_cnt++;
@@ -1532,11 +1518,9 @@ static int install_opt_findents_v5_r31(void)
 static int install_opt_find_entities_v2(void)
 {
   /* 0x1ce700: endbr64; push r15 (2B); push r14 (2B); push r13 (2B) -> 6B stolen */
-  static const uint8_t p_sfe[16] = {
-    0xf3,0x0f,0x1e,0xfa, 0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x49,0x89,0xfc,0x48
-  };
+  static const uint8_t p_sfe[] = { SJ_LIN_SIG_SIM_PROXY_FIND_ENTITIES };
   void *o_sfe = NULL;
-  if (opt_install_callorig(DST_OFF_SIM_PROXY_FIND_ENTITIES, p_sfe, 6,
+  if (opt_install_callorig(DST_OFF_SIM_PROXY_FIND_ENTITIES, p_sfe, SJ_LIN_STOLEN_SIM_PROXY_FIND_ENTITIES,
                            (void *)sj_sim_proxy_find_entities_hook, &o_sfe,
                            "sim_proxy_find_entities")) {
     g_orig_sim_proxy_find_ent = (sim_proxy_find_ent_fn)o_sfe;

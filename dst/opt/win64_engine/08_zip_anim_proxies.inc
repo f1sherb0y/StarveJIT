@@ -367,14 +367,11 @@ static int sj_srv_kleiloadlua_hook(lua_State *L)
 
 static int sj_srv_install_opt11_loadlua(void)
 {
-  static const uint8_t sig_reset[8]   = {0x48, 0x85, 0xc9, 0x74, 0x5a, 0x48, 0x8b, 0x51};
-  static const uint8_t sig_init2[8]   = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x57, 0x48, 0x83};
-  static const uint8_t sig_inflate[8] = {0x89, 0x54, 0x24, 0x10, 0x53, 0x41, 0x55, 0x41};
-  static const uint8_t sig_end[8]     = {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b};
-  static const uint8_t sig_kll[16]    = {
-    0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c,
-    0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57
-  };
+  static const uint8_t sig_reset[] = { SJ_WIN_SIG_ZIP_ZLIB_INFLATE_RESET };
+  static const uint8_t sig_init2[] = { SJ_WIN_SIG_ZIP_ZLIB_INFLATE_INIT2 };
+  static const uint8_t sig_inflate[] = { SJ_WIN_SIG_ZIP_ZLIB_INFLATE };
+  static const uint8_t sig_end[] = { SJ_WIN_SIG_ZIP_ZLIB_INFLATE_END };
+  static const uint8_t sig_kll[] = { SJ_WIN_SIG_ZIP_KLEILOADLUA };
   uintptr_t orig = 0;
 
   if (!sj_srv_verify_bytes(g_srv_rvas->zip.zlib_inflate_reset, sig_reset, 8, "zlib::inflateReset") ||
@@ -389,7 +386,7 @@ static int sj_srv_install_opt11_loadlua(void)
   g_srv_z_end     = (srv_z_inflate_end_fn)(g_srv_base + g_srv_rvas->zip.zlib_inflate_end);
   g_srv_zlib_verified = 1;
 
-  if (!sj_srv_install_detour(g_srv_rvas->zip.kleiloadlua, sig_kll, sizeof(sig_kll), 10,
+  if (!sj_srv_install_detour(g_srv_rvas->zip.kleiloadlua, sig_kll, sizeof(sig_kll), SJ_WIN_STOLEN_ZIP_KLEILOADLUA,
                              (uintptr_t)sj_srv_kleiloadlua_hook, &orig,
                              "kleiloadlua")) {
     return 0;
@@ -597,36 +594,22 @@ static void *sj_srv_find_anim_fast(void *mgr, const SjMsvcHashedString *bank,
 
 static int sj_srv_install_opt12_anim_cache(int *out_build, int *out_anim)
 {
-#if SJ_DST_CONTRACT_ANIM_FIND_HAS_LOG_FLAG
-  static const uint8_t sig_fb[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74,
-    0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x30, 0x4c
-  };
-#else
-  static const uint8_t sig_fb[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83,
-    0xec, 0x30, 0x4c, 0x8b, 0x89, 0xe8, 0x00, 0x00
-  };
-#endif
-  static const uint8_t sig_fa[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c,
-    0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57
-  };
-  static const uint8_t sig_gf[8] = {
-    0x83, 0xfa, 0x08, 0x77, 0x3e, 0x4c, 0x8d, 0x05
-  };
+  static const uint8_t sig_fb[] = { SJ_WIN_SIG_ANIM_FIND_BUILD };
+  static const uint8_t sig_fa[] = { SJ_WIN_SIG_ANIM_FIND_ANIM };
+  static const uint8_t sig_gf[] = { SJ_WIN_SIG_ANIM_GET_FACING };
   uintptr_t o_fb = 0, o_fa = 0;
   int ok_b = 0, ok_a = 0;
 
   sj_srv_anim_cache_reset();
-  if (sj_srv_install_detour(g_srv_rvas->anim.find_build, sig_fb, sizeof(sig_fb), 10,
+  if (sj_srv_install_detour(g_srv_rvas->anim.find_build, sig_fb, sizeof(sig_fb),
+                            SJ_WIN_STOLEN_ANIM_FIND_BUILD,
                             (uintptr_t)sj_srv_find_build_fast, &o_fb,
                             "cAnimManager::FindBuild")) {
     g_srv_orig_find_build = (srv_find_build_fn)o_fb;
     ok_b = 1;
   }
   if (sj_srv_verify_bytes(g_srv_rvas->anim.get_facing, sig_gf, 8, "cAnimBank::GetFacing") &&
-      sj_srv_install_detour(g_srv_rvas->anim.find_anim, sig_fa, sizeof(sig_fa), 10,
+      sj_srv_install_detour(g_srv_rvas->anim.find_anim, sig_fa, sizeof(sig_fa), SJ_WIN_STOLEN_ANIM_FIND_ANIM,
                             (uintptr_t)sj_srv_find_anim_fast, &o_fa,
                             "cAnimManager::FindAnim")) {
     g_srv_orig_find_anim = (srv_find_anim_fn)o_fa;
@@ -1173,65 +1156,39 @@ static int sj_srv_sim_find_ents_reg_hook(void *proxy, lua_State *L)
 
 static int sj_srv_install_opt13_proxies(void)
 {
-  static const uint8_t sig_any[16] = {
-    0x40, 0x56, 0x57, 0x41, 0x55, 0x48, 0x83, 0xec,
-    0x40, 0x48, 0x8b, 0xf9, 0x48, 0x8b, 0x49, 0x08
-  };
-  static const uint8_t sig_all[16] = {
-    0x40, 0x56, 0x57, 0x41, 0x54, 0x48, 0x83, 0xec,
-    0x40, 0x48, 0x8b, 0xf9, 0x48, 0x8b, 0x49, 0x08
-  };
-  static const uint8_t sig_cm[16] = {
-    0x48, 0x89, 0x6c, 0x24, 0x20, 0x56, 0x48, 0x83,
-    0xec, 0x20, 0x48, 0x8b, 0xf2, 0x48, 0x8b, 0xe9
-  };
-  static const uint8_t sig_sp[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x10, 0x56, 0x48, 0x83,
-    0xec, 0x20, 0x48, 0x8b, 0xd9, 0x48, 0x8b, 0x49
-  };
-  static const uint8_t sig_sp_cpp[8] = {
-    0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74
-  };
-  static const uint8_t sig_pf[16] = {
-    0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x10, 0x48,
-    0x89, 0x70, 0x18, 0x57, 0x48, 0x81, 0xec, 0xb0
-  };
-  static const uint8_t sig_w2t[8] = {
-    0x48, 0x8b, 0x41, 0x20, 0xf3, 0x0f, 0x10, 0x25
-  };
-  static const uint8_t sig_pfc[8] = {
-    0x4c, 0x89, 0x4c, 0x24, 0x20, 0x48, 0x89, 0x4c
-  };
-  static const uint8_t sig_fer[16] = {
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74,
-    0x24, 0x10, 0x57, 0x48, 0x81, 0xec, 0x80, 0x00
-  };
-  static const uint8_t sig_emfer[8] = {
-    0x40, 0x57, 0x48, 0x83, 0xec, 0x60, 0x0f, 0xb7
-  };
+  static const uint8_t sig_any[] = { SJ_WIN_SIG_PROXIES_ENT_HAS_ANY_TAG };
+  static const uint8_t sig_all[] = { SJ_WIN_SIG_PROXIES_ENT_HAS_ALL_TAGS };
+  static const uint8_t sig_cm[] = { SJ_WIN_SIG_PROXIES_PHYS_SET_CMASK_PROXY };
+  static const uint8_t sig_sp[] = { SJ_WIN_SIG_PROXIES_ENT_SET_PARENT_PROXY };
+  static const uint8_t sig_sp_cpp[] = { SJ_WIN_SIG_PROXIES_ENT_SET_PARENT_CPP };
+  static const uint8_t sig_pf[] = { SJ_WIN_SIG_PROXIES_PF_IS_CLEAR_PROXY };
+  static const uint8_t sig_w2t[] = { SJ_WIN_SIG_PROXIES_PF_WORLD_TO_TILE };
+  static const uint8_t sig_pfc[] = { SJ_WIN_SIG_PROXIES_PF_IS_CLEAR_CPP };
+  static const uint8_t sig_fer[] = { SJ_WIN_SIG_PROXIES_SIM_FIND_ENTS_REG };
+  static const uint8_t sig_emfer[] = { SJ_WIN_SIG_PROXIES_EM_FIND_ENTS_REG };
   uintptr_t orig = 0;
   int n = 0;
 
-  if (sj_srv_install_detour(g_srv_rvas->proxies.ent_has_any_tag, sig_any, sizeof(sig_any), 9,
+  if (sj_srv_install_detour(g_srv_rvas->proxies.ent_has_any_tag, sig_any, sizeof(sig_any), SJ_WIN_STOLEN_PROXIES_ENT_HAS_ANY_TAG,
                             (uintptr_t)sj_srv_ent_has_any_tag_hook, &orig,
                             "EntityProxy::HasAnyTag")) {
     g_srv_orig_has_any_tag = (srv_proxy_mfn_t)orig;
     n++;
   }
-  if (sj_srv_install_detour(g_srv_rvas->proxies.ent_has_all_tags, sig_all, sizeof(sig_all), 9,
+  if (sj_srv_install_detour(g_srv_rvas->proxies.ent_has_all_tags, sig_all, sizeof(sig_all), SJ_WIN_STOLEN_PROXIES_ENT_HAS_ALL_TAGS,
                             (uintptr_t)sj_srv_ent_has_all_tags_hook, &orig,
                             "EntityProxy::HasAllTags")) {
     g_srv_orig_has_all_tags = (srv_proxy_mfn_t)orig;
     n++;
   }
-  if (sj_srv_install_detour(g_srv_rvas->proxies.phys_set_cmask_proxy, sig_cm, sizeof(sig_cm), 10,
+  if (sj_srv_install_detour(g_srv_rvas->proxies.phys_set_cmask_proxy, sig_cm, sizeof(sig_cm), SJ_WIN_STOLEN_PROXIES_PHYS_SET_CMASK_PROXY,
                             (uintptr_t)sj_srv_phys_set_cmask_hook, &orig,
                             "PhysicsProxy::SetCollisionMask")) {
     g_srv_orig_set_cmask = (srv_proxy_mfn_t)orig;
     n++;
   }
   if (sj_srv_verify_bytes(g_srv_rvas->proxies.ent_set_parent_cpp, sig_sp_cpp, 8, "cEntity::SetParent") &&
-      sj_srv_install_detour(g_srv_rvas->proxies.ent_set_parent_proxy, sig_sp, sizeof(sig_sp), 10,
+      sj_srv_install_detour(g_srv_rvas->proxies.ent_set_parent_proxy, sig_sp, sizeof(sig_sp), SJ_WIN_STOLEN_PROXIES_ENT_SET_PARENT_PROXY,
                             (uintptr_t)sj_srv_ent_set_parent_hook, &orig,
                             "EntityProxy::SetParent")) {
     g_srv_orig_set_parent = (srv_proxy_mfn_t)orig;
@@ -1239,14 +1196,14 @@ static int sj_srv_install_opt13_proxies(void)
   }
   if (sj_srv_verify_bytes(g_srv_rvas->proxies.pf_world_to_tile, sig_w2t, 8, "cPF::WorldToTile") &&
       sj_srv_verify_bytes(g_srv_rvas->proxies.pf_is_clear_cpp, sig_pfc, 8, "cPF::IsClear") &&
-      sj_srv_install_detour(g_srv_rvas->proxies.pf_is_clear_proxy, sig_pf, sizeof(sig_pf), 7,
+      sj_srv_install_detour(g_srv_rvas->proxies.pf_is_clear_proxy, sig_pf, sizeof(sig_pf), SJ_WIN_STOLEN_PROXIES_PF_IS_CLEAR_PROXY,
                             (uintptr_t)sj_srv_pf_isclear_hook, &orig,
                             "PathfinderProxy::IsClear")) {
     g_srv_orig_pf_isclear = (srv_proxy_mfn_t)orig;
     n++;
   }
   if (sj_srv_verify_bytes(g_srv_rvas->proxies.em_find_ents_reg, sig_emfer, 8, "cEM::FindEntsReg") &&
-      sj_srv_install_detour(g_srv_rvas->proxies.sim_find_ents_reg, sig_fer, sizeof(sig_fer), 10,
+      sj_srv_install_detour(g_srv_rvas->proxies.sim_find_ents_reg, sig_fer, sizeof(sig_fer), SJ_WIN_STOLEN_PROXIES_SIM_FIND_ENTS_REG,
                             (uintptr_t)sj_srv_sim_find_ents_reg_hook, &orig,
                             "SimProxy::FindEntities_Registered")) {
     g_srv_orig_find_ents_reg = (srv_proxy_mfn_t)orig;
@@ -1254,44 +1211,28 @@ static int sj_srv_install_opt13_proxies(void)
   }
   /* Opt 13 v2 (R30B Opt 73E): Fast zero-Lua-API TValue hooks (+3 -> 9 total) */
   {
-    static const uint8_t sig_mtc[16] = {
-      0x48,0x89,0x5c,0x24,0x10, 0x57, 0x48,0x83,0xec,0x40,
-      0x48,0x8b,0xfa, 0x48,0x8b,0xd9
-    };
-    static const uint8_t sig_mtc_cpp[8] = {
-      0x4c,0x8b,0x89,0xa0,0x01,0x00,0x00, 0xf3
-    };
-    static const uint8_t sig_mtxy[16] = {
-      0x48,0x89,0x5c,0x24,0x10, 0x57, 0x48,0x83,0xec,0x30,
-      0x48,0x8b,0xfa, 0x48,0x8b,0xd9
-    };
-    static const uint8_t sig_mtxy_cpp[8] = {
-      0x48,0x8b,0x81,0xa0,0x01,0x00,0x00, 0xf3
-    };
-    static const uint8_t sig_taon[16] = {
-      0x48,0x89,0x5c,0x24,0x08, 0x57, 0x48,0x83,0xec,0x20,
-      0x48,0x8b,0xf9, 0xe8,0x00,0x00
-    };
-    static const uint8_t mask_taon[16] = {
-      0xff,0xff,0xff,0xff,0xff, 0xff, 0xff,0xff,0xff,0xff,
-      0xff,0xff,0xff, 0xff,0x00,0x00
-    };
+    static const uint8_t sig_mtc[] = { SJ_WIN_SIG_PROXIES_MAP_GET_TCOORDS_PROXY };
+    static const uint8_t sig_mtc_cpp[] = { SJ_WIN_SIG_DIRECT_FN_MAP_GET_TCOORDS };
+    static const uint8_t sig_mtxy[] = { SJ_WIN_SIG_PROXIES_MAP_GET_TXY_PROXY };
+    static const uint8_t sig_mtxy_cpp[] = { SJ_WIN_SIG_DIRECT_FN_MAP_GET_TXY };
+    static const uint8_t sig_taon[] = { SJ_WIN_SIG_PROXIES_LUA_TOARRAYORNIL };
+    static const uint8_t mask_taon[] = { SJ_WIN_MASK_PROXIES_LUA_TOARRAYORNIL };
     if (sj_srv_verify_bytes(g_srv_rvas->direct.fn_map_get_tcoords, sig_mtc_cpp, 8, "Map::GetTileCoords_cpp") &&
-        sj_srv_install_detour(g_srv_rvas->proxies.map_get_tcoords_proxy, sig_mtc, sizeof(sig_mtc), 10,
+        sj_srv_install_detour(g_srv_rvas->proxies.map_get_tcoords_proxy, sig_mtc, sizeof(sig_mtc), SJ_WIN_STOLEN_PROXIES_MAP_GET_TCOORDS_PROXY,
                               (uintptr_t)sj_srv_map_get_tcoords_hook, &orig,
                               "MapProxy::GetTileCoordsAtPoint")) {
       g_srv_orig_map_tcoords = (srv_proxy_mfn_t)orig;
       n++;
     }
     if (sj_srv_verify_bytes(g_srv_rvas->direct.fn_map_get_txy, sig_mtxy_cpp, 8, "Map::GetTileXY_cpp") &&
-        sj_srv_install_detour(g_srv_rvas->proxies.map_get_txy_proxy, sig_mtxy, sizeof(sig_mtxy), 10,
+        sj_srv_install_detour(g_srv_rvas->proxies.map_get_txy_proxy, sig_mtxy, sizeof(sig_mtxy), SJ_WIN_STOLEN_PROXIES_MAP_GET_TXY_PROXY,
                               (uintptr_t)sj_srv_map_get_txy_hook, &orig,
                               "MapProxy::GetTileXYAtPoint")) {
       g_srv_orig_map_txy = (srv_proxy_mfn_t)orig;
       n++;
     }
     if (sj_srv_install_detour_masked(g_srv_rvas->proxies.lua_toarrayornil, sig_taon, mask_taon,
-                                     sizeof(sig_taon), 10,
+                                     sizeof(sig_taon), SJ_WIN_STOLEN_PROXIES_LUA_TOARRAYORNIL,
                                      (uintptr_t)sj_srv_toarrayornil_hook, &orig,
                                      "toarrayornil")) {
       n++;
