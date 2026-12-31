@@ -1,7 +1,7 @@
 [h1]StarveJIT[/h1]
 
 [i]Don't Starve Together[/i]를 위한 고성능 최적화 엔진 — 프레임 레이트와 안정성을 크게 높이고, 암호화/대형 콘텐츠 모드 및 주요 LuaJIT 플러그인과 폭넓게 호환됩니다.
-지원 빌드: [b]DST Build 770015 / 768999 / 768736 / 768513 / 765779 (64-bit)[/b] (Windows 클라이언트 및 로컬 호스트 / Linux & Steam Deck / Linux 전용 서버) | 현재 버전: [b]v1.3.0[/b]
+지원 빌드: [b]DST Build 770015 / 768999 / 768736 / 768513 / 765779 (64-bit)[/b] (Windows 클라이언트 및 로컬 호스트 / Linux & Steam Deck / Linux 전용 서버) | 현재 버전: [b]v1.3.1[/b]
 
 [h2]성능 비교[/h2]
 지속 부하 테스트: 화면 내 상시 활성 엔티티 1,504개 (무적 다진영 전투 생물 781마리, 연속 발사 하운디우스 슈티우스 50기, 동력 공급 투석기 38기, 이동 생물 375마리, 용파리 화로 50기 및 수풀/꽃 — 소화·빙결·사망 없음). 10초 워밍업 후 동일 스크립트로 20초 정상 상태 측정 (3회 중앙값):
@@ -94,8 +94,8 @@
 오류 보고는 기본적으로 활성화됩니다. 오류 발생 시 필터링되지 않은 로그, Lua 지역 변수, 모드, 하드웨어, 텔레메트리 및 Windows / Proton 미니덤프 또는 Linux 호출 스택이 Sentry로 전송되며 채팅이나 개인정보가 포함될 수 있습니다. 비활성화하려면 [b]STARVEJIT_REPORTS=0[/b] (Proton 시작 옵션: [b]STARVEJIT_REPORTS=0 %command%[/b])을 설정하세요. 자세한 안내: [url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
 
 [h2]최근 업데이트[/h2]
-[b]v1.3.0[/b] — 2026-12-30
-최신 [b]DST Build 770015[/b] (및 768999 / 768736 / 768513 / 765779) 완벽 지원, 인라인 캐시 기반 [b]Clang preserve_none + musttail CVM[/b] 및 [b]Copy-and-Patch Tier-1/1.5 Method JIT[/b] 도입, 그리고 Linux 핵심 C++ 엔진 최적화(Opts 33–75D, Win32 멀티스레드 Bullet 물리 풀, EMPU v6, FindEntities v6)를 Windows 클라이언트·로컬 호스트·전용 서버에 전면 적용했습니다. 다운로드 후 게임과 로컬 서버를 종료하고 설치 스크립트를 다시 실행해 주세요.
+[b]v1.3.1[/b] — 2026-12-31
+[b]DST Build 770015[/b] 완벽 지원. 다수 겹친 바위/나무 벌목·채광 물리 스파이크 제거 및 Win64 멀티스레드 Bullet 적용, 120~240+ FPS 1% Low 프레임 저하(소프트 GC, 정밀 JIT 해제, 비동기 주사율 조회, FMOD 병합) 제거, [b]ReplicaManager3[/b] 동기화·클로저 호환성 및 온라인 설치기 수정. 다운로드 후 게임 종료 뒤 설치 스크립트를 다시 실행하세요.
 전체 변경 내역: [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url] | 소스 코드 및 문의: [url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]
 
 [h2]감사의 글[/h2]

@@ -1,7 +1,7 @@
 [h1]StarveJIT[/h1]
 
 面向《饑荒聯機版》的高效能最佳化引擎——顯著提升幀率與穩定性，相容主流加密模組、超大型模組與常見 LuaJIT 外掛生態。
-適配版本：[b]DST Build 770015 / 768999 / 768736 / 768513 / 765779（64位元）[/b]（Windows 用戶端及自建房 / Linux & Steam Deck / Linux 專用伺服器）｜目前版本：[b]v1.3.0[/b]
+適配版本：[b]DST Build 770015 / 768999 / 768736 / 768513 / 765779（64位元）[/b]（Windows 用戶端及自建房 / Linux & Steam Deck / Linux 專用伺服器）｜目前版本：[b]v1.3.1[/b]
 
 [h2]效能對比[/h2]
 測試場景：同畫面常駐 1,504 個持續活躍實體（781 隻多陣營無敵混戰生物、50 座持續開火的眼球砲塔、38 台供電運作的投石機、375 隻高頻移動生物、50 座龍蠅火爐及漿果叢/花叢；無滅火、無冰凍、零減員）。生成後預熱 10 秒，連續採集 20 秒純穩態資料，同腳本各測 3 輪取中位數：
@@ -71,7 +71,7 @@
 [h2]相容性[/h2]
 [list]
 [*]內建用戶端高更新率幀率解鎖（跟隨顯示器垂直同步 / 75~240 幀 / 無上限，保持 30Hz 世界邏輯不變）與原生 C++ 骨骼/圖層子幀動畫補幀，可於模組設定中一鍵開關。
-[*]相容加密/混淆模組與超大型內容模組，無需額外開關；實測可正常執行《島嶼冒險》《璇兒》《登仙》《能力勳章》《熱帶體驗》《行為排隊》《連鎖採集》等模組。
+[*]相容加密/混淆模組與超大型內容模組，無需額外開關；實測可正常執行《島嶼冒險》《璇兒》《登仙》《能力勳章》《明與晦》《熱帶體驗》《獨行長路》《行為排隊》等模組。
 [*]原生相容常見 DontStarveLuaJIT2 外掛生態，用戶端即裝即用《快速載入》《中文輸入法相容》《DST動畫補幀》《FmodLimit》等熱門外掛（專用伺服器預設關閉，可透過環境變數開關）。
 [*][b]暫不相容（請勿混裝）：[/b]其他底層引擎/幀率注入器，包括 [b]DontStarveLuaJIT2[/b]、[b]HyperSmooth[/b]（Pure / Pro）、[b]HyperCore[/b]（使用 StarveJIT 前請先關閉對應模組並刪除遊戲 [b]bin64/[/b] 目錄殘留的 [b]dinput8.dll[/b]、[b]winmm.dll[/b]、[b]iphlpapi.dll[/b] 等代理檔案，混裝易導致 Hook 衝突、掉幀或閃退）；以及外掛 [b]《無卡頓載入》[/b]（會自動安全跳過）。
 [*]世界種子與存檔格式和原版一致，隨時安裝或移除皆不影響既有存檔。
@@ -96,8 +96,8 @@
 詳細說明與關閉方法：[url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
 
 [h2]更新日誌[/h2]
-[b]v1.3.0[/b] — 2026-12-30
-新增對《饑荒聯機版》最新正式版 [b]Build 770015[/b]（及 768999 / 768736 / 768513 / 765779）的完整支援；引入全新 [b]Clang preserve_none + musttail CVM[/b] 尾呼叫直譯器（含逐指令表內聯快取）與 [b]Copy-and-Patch Tier-1 / Tier-1.5 模板方法 JIT[/b]；將 Linux 全部核心引擎加速（Opts 33–75D，含原生 Win32 多執行緒 Bullet 物理工作池、EMPU v6、FindEntities v6 與 5 級對齊物理物件池）完整同步至 Windows 用戶端、自建房與專用伺服器。請等 Steam 下載完成，離開遊戲並停止本機伺服器，再重新執行一次安裝指令碼。
+[b]v1.3.1[/b] — 2026-12-31
+支援 [b]DST Build 770015[/b]（及 768999~765779）。消除疊放巨石枝等批次砍伐/開採物理與音效卡頓並打通 Win64/《獨行長路》多執行緒 Bullet；消除 120~240+ 高更新率 1% Low 掉幀尖峰（增量軟 GC、精準 JIT 退棧、非同步更新率輪詢與 FMOD 音效合併）；修復專服連線玩家清單/自動暫停同步（ReplicaManager3）、《明與晦》閉包相容及 Windows 線上安裝指令。結束遊戲後重跑一次安裝指令碼即可更新。
 歷史版本記錄請查看 [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url]｜專案原始碼與回報：[url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]
 
 [h2]致謝[/h2]

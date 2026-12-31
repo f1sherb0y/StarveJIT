@@ -1,7 +1,7 @@
 [h1]StarveJIT[/h1]
 
 A high-performance engine replacement for [i]Don't Starve Together[/i] — dramatically higher frame rates, lower frame spikes, broad encrypted/giant mod compatibility, and drop-in LuaJIT plugin support.
-Supported builds: [b]DST Build 770015 / 768999 / 768736 / 768513 / 765779 (64-bit)[/b] (Windows Client & Self-Hosted / Linux & Steam Deck / Linux Dedicated Server) | Current version: [b]v1.3.0[/b]
+Supported builds: [b]DST Build 770015 / 768999 / 768736 / 768513 / 765779 (64-bit)[/b] (Windows Client & Self-Hosted / Linux & Steam Deck / Linux Dedicated Server) | Current version: [b]v1.3.1[/b]
 
 [h2]Performance Comparison[/h2]
 Sustained stress test: 1,504 persistent active entities on screen (781 invincible multi-faction fighting mobs, 50 continuously firing Houndius Shootius turrets, 38 powered Winona's Catapults, 375 active critters, and 50 Scaled Furnaces plus bushes/flowers — zero extinguishing, zero freezing, zero deaths). 10s warmup followed by 20s pure steady-state recording using the same probe script (median of 3 runs):
@@ -71,7 +71,7 @@ Tested builds (all default settings): Vanilla DST (Build 765779), HyperCore Serv
 [h2]Compatibility[/h2]
 [list]
 [*]Built-in client high-refresh FPS unlock (Monitor VSync / 75–240 FPS / Uncapped while keeping 30 Hz game logic 100% intact) and native C++ sub-frame skeletal/element animation interpolation, configurable directly in mod settings.
-[*]Supports encrypted, obfuscated, and giant content mods (such as [i]Island Adventures[/i], [i]Xuan'er[/i], [i]Dengxian[/i], [i]Functional Medal[/i], and [i]Tropical Experience[/i]) out of the box.
+[*]Supports encrypted, obfuscated, and giant content mods (such as [i]Island Adventures[/i], [i]Xuan'er[/i], [i]Dengxian[/i], [i]Functional Medal[/i], [i]Day & Night Shadows[/i], [i]Don't Starve Alone[/i], and [i]Tropical Experience[/i]) out of the box.
 [*]Drop-in client compatibility with popular DontStarveLuaJIT2 plugins — including Fast Loading, Chinese IME Compat, DST Animation Interpolation, and FmodLimit (off by default on dedicated servers; configurable via [b]STARVEJIT_DST_PLUGINS=0|1[/b]).
 [*][b]Not currently compatible (do not co-install):[/b] other native engines or DLL injectors ([b]DontStarveLuaJIT2[/b], [b]HyperSmooth[/b], [b]HyperCore[/b] — disable their mods and remove leftover [b]dinput8.dll[/b], [b]winmm.dll[/b], or [b]iphlpapi.dll[/b] from [b]bin64/[/b]); as well as the [b]Stutter-Free Loading[/b] plugin (auto-skipped safely).
 [*]Same world generation and save format as Vanilla; safe to install or remove at any time.
@@ -96,8 +96,8 @@ Crash reporting is on by default. Sentry receives unfiltered logs, Lua locals, m
 Details & opt-out guide: [url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
 
 [h2]Recent Updates[/h2]
-[b]v1.3.0[/b] — 2026-12-30
-Added full support for [b]DST Build 770015[/b] (alongside 768999, 768736, 768513, and 765779); introduced the [b]Clang preserve_none + musttail CVM[/b] interpreter with per-PC inline table caches and [b]Copy-and-Patch Tier-1 / Tier-1.5 stencil Method JIT[/b]; and brought full flagship C++ engine optimization parity (Opts 33–75D, including the native Win32 multi-threaded Bullet physics worker pool, EMPU v6, FindEntities v6, and 5-class aligned Bullet slabs) to Windows Client, Self-Hosted worlds, and Dedicated Servers. Quit DST, stop local servers, and rerun the installer after Steam finishes downloading.
+[b]v1.3.1[/b] — 2026-12-31
+Full [b]DST Build 770015[/b] (768999–765779) support. Eliminated 120+ stacked boulder/tree chop/mine physics spikes and completed Win64 / [i]Don't Starve Alone[/i] multi-threaded Bullet parity; eliminated 120–240+ FPS 1%-low spikes (gameplay GC soft-collect, per-function trace eviction, async monitor-Hz worker, FMOD burst coalescing); fixed multiplayer [b]ReplicaManager3[/b] sync, [i]Day & Night Shadows[/i] closure JIT parity, and the Windows one-line installer. Quit DST and rerun the installer after downloading.
 For earlier releases and full technical details, see [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url].
 
 Source & issues: [url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]

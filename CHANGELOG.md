@@ -2,10 +2,21 @@
 
 All notable changes to **StarveJIT** will be documented in this file.
 
-## [Unreleased]
+## [1.3.1] - 2026-12-31
 
-- Fixed the recommended Windows one-line install (`irm ... | iex`), which failed with a red parse error in Windows PowerShell 5.1 since v1.1.0. The matching online uninstall command is fixed too.
-- The Windows and Linux online installers no longer call `api.github.com`, so they no longer fail with `403 rate limit exceeded` on shared or VPN addresses.
+- Eliminated **120+ stacked boulder/tree (`tree_rock`) bulk chop/mine physics lag spikes** and completed **Win64 / *Don't Starve Alone* (`DSA`) multi-threaded Bullet pipeline parity** (`dst/opt/common/sj_opt_bullet_*.h`, `dst/opt/linux/`, `dst/opt/win64_engine/`):
+  - Single-pass deferred tombstone compaction across `removeCollisionObject` and `cleanProxyFromPairs`, eliminating quadratic `btHashedOverlappingPairCache` shifting when dozens of stacked rigid bodies are destroyed or spawned in a single tick.
+  - Extended Bullet slab allocator to 6 classes including **`896 B` `btPersistentManifold` slabs**, parallelized narrowphase Phase 3B contact manifold updates, pre-masked parallel `btDbvt` collision culling (`Opt 55A`), hooked Win64 `ddw_vtable[25]` parallel island solving, and added a Client-Host / *Don't Starve Alone* `maxSubSteps = 2` catch-up cap to prevent physics spiral-of-death stalls.
+- Eliminated **Win64 / Proton Unlocked-FPS (`120–240+ FPS`) 1%-low frame spikes** and gameplay GC pauses (`dst/opt/win64_client/`, `vm/src/lj_gc.c`, `vm/src/lj_trace.c`):
+  - Bounded `collectgarbage("collect")` during active gameplay into `256 KiB` incremental soft-collect slices and sub-stepped `GCStrmark` `grayagain` atomic traversal (`~500 ms -> ~1.0 ms`), while preserving full synchronous collections on world load/save/reset.
+  - Replaced global 900+-trace JIT flushes on C-closure hot-swaps with surgical per-`lua_CFunction` trace eviction, moved Auto-Hz `EnumDisplaySettingsW` monitor polling to an asynchronous background worker thread, added a `cSimulation::Update` catch-up pacer and Win64 `starvejit_prefault_reserve` arena pre-faulting, and introduced a per-frame FMOD one-shot sound burst coalescer (`125` simultaneous chop/hit sounds: `~14 ms -> 0.33 ms`).
+- Fixed **Multiplayer `ReplicaManager3` `ShardClient` & `Follower` state synchronization** (`dst/opt/common/sj_opt_caches_rm3.h`, fixing remote dedicated server player-table / auto-pause sync) by guarding clean `PostSerialize` skips with `BitStream` cookie verification and `ShardClient`/`Follower` dirty checks.
+- Fixed **VM closure, upvalue, bitmask, unlimited-thread Win64 SEH, and DST mod parity bugs** (including *Day & Night Shadows (Client) / 明与晦（客户端版）* `workshop-3835974651` compatibility):
+  - Fixed dead `SLOAD #0` (`DCE` + `LJ_TRERR_GFAIL` `loop_undo`) trace recording, restricted `PROTO_UV_PRECLOSE` to post-close-dead slots with `lua_setupvalue` flag clearing, enforced unconditional function-environment guards on Tier-2 & MJIT property proxies across `setfenv`, added mandatory `lj_trace_flushall` + flag clearing in `lua_upvaluejoin` (preventing `asm_uref` Heap UAF), and hardened `\x1bLuaQ` `OP_CLOSURE` pseudo-op bounds verification.
+  - Eliminated magic VM/allocator heuristics: separated overlapping `GCtab` `sj_fb_slot`/`colo` bitmasks, unified `!LJ_HASJIT` slab table allocation, paged `SJDirectTable` dynamically beyond 384 C bindings, replaced the 256-thread Win64 CVM SEH unwind table with a lock-free stack-canary frame slot + Win32 TLS (supporting unlimited threads), added `SJAllocBridge` multi-switch `lua_setallocf` safety, and tightened case-insensitive `HashedString`/tag/FMOD hash collision guards.
+- Fixed the recommended Windows one-line online installer (`irm ... | iex`) in Windows PowerShell 5.1 (removing the UTF-8 BOM from `tools/install.ps1`) and removed `api.github.com` calls from the Windows and Linux online installers so shared/VPN addresses never hit `403 rate limit exceeded`.
+- Added a generic, zero-overfit multi-build RVA, prologue, and struct-offset auto-port generator (`tools/dst_build/`) verified across all 5 supported DST builds (`770015`, `768999`, `768736`, `768513`, `765779`).
+- After updating, quit DST, stop any local dedicated servers, and rerun the installer to replace `dbghelp.dll` / `libstarvejit_dst.so`.
 
 ## [1.3.0] - 2026-12-30
 
