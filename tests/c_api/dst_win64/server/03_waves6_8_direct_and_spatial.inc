@@ -489,9 +489,10 @@ static void test_opt28_rehash_and_idle_prefault(void)
     CHECK(all_ok, "all 64 rehashed keys read back exact userdata values");
     lua_pop(L, 1);
 
-    /* Verify live starvejit_prefault_reserve(L, 256 KB) on Win64 */
+    /* Verify live starvejit_prefault_reserve(L, 256 KB) on Win64 (rounds up to
+       64 KB blocks / >= SJ_SLAB_RESERVE_REFILL or 32 MB boot reserve). */
     prefaulted = starvejit_prefault_reserve(L, 256u * 1024u);
-    CHECK(prefaulted <= 256u * 1024u + 65536u,
+    CHECK(prefaulted >= 256u * 1024u && (prefaulted & 65535u) == 0u,
           "live starvejit_prefault_reserve(L, 256KB) completed cleanly on Win64");
 
     lua_close(L);
