@@ -1914,19 +1914,23 @@ static void test_adaptive_jit_frame_budget_win64(void)
   CHECK(L1 != NULL);
   luaL_openlibs(L1);
 
-  /* 1. Loading screen / worldgen (done_loading_map == 0): unlimited (0 ns) even at 240 FPS */
+  /* 1. Loading screen / worldgen (done_loading_map == 0): unlimited (0 ns) even at 240 FPS,
+        and soft-collect disabled (full synchronous collect during load). */
   g_fake_net_mgr[SJ_WCLI_WIN_OFF_NETMGR_DONE_LOADING_MAP] = 0;
   CHECK_EQ(sj_dst_opt_win64_set_target_fps(240, 0), 1);
   sj_client_on_sim_update_gc(mock_sim, L1);
   CHECK_EQ(L2J(L1)->sj_frame_budget_ns, 0ULL);
+  CHECK_EQ(starvejit_gc_get_soft_collect(L1), 0);
 
   /* 2. Active gameplay (done_loading_map == 1):
+        - soft-collect enabled (1)
         - 240 FPS (>= 180) -> 750 us
         - 144 FPS (>= 100) -> 1200 us
         - 60  FPS (<  100) -> 2000 us */
   g_fake_net_mgr[SJ_WCLI_WIN_OFF_NETMGR_DONE_LOADING_MAP] = 1;
   sj_client_on_sim_update_gc(mock_sim, L1);
   CHECK_EQ(L2J(L1)->sj_frame_budget_ns, 750000ULL);
+  CHECK_EQ(starvejit_gc_get_soft_collect(L1), 1);
 
   CHECK_EQ(sj_dst_opt_win64_set_target_fps(144, 0), 1);
   sj_client_on_sim_update_gc(mock_sim, L1);
@@ -1936,10 +1940,11 @@ static void test_adaptive_jit_frame_budget_win64(void)
   sj_client_on_sim_update_gc(mock_sim, L1);
   CHECK_EQ(L2J(L1)->sj_frame_budget_ns, 2000000ULL);
 
-  /* 3. Returning to loading screen resets budget to 0 (unlimited) */
+  /* 3. Returning to loading screen resets budget to 0 (unlimited) and soft-collect to 0 */
   g_fake_net_mgr[SJ_WCLI_WIN_OFF_NETMGR_DONE_LOADING_MAP] = 0;
   sj_client_on_sim_update_gc(mock_sim, L1);
   CHECK_EQ(L2J(L1)->sj_frame_budget_ns, 0ULL);
+  CHECK_EQ(starvejit_gc_get_soft_collect(L1), 0);
 
   /* 4. Explicit env override STARVEJIT_DST_JIT_FRAME_BUDGET_US=1500:
         still 0 while loading, 1500 us during active gameplay */
@@ -1971,20 +1976,36 @@ static void test_adaptive_jit_frame_budget_win64(void)
   g_sj_test_win_override = 0;
 }
 
+static void wait_for_async_hz_req_done(void)
+{
+  int spins;
+  for (spins = 0; spins < 500; spins++) {
+    if (sj_load_control(&g_fps_hz_done_seq) == sj_load_control(&g_fps_hz_req_seq))
+      return;
+    Sleep(2);
+  }
+}
+
 static void test_enum_display_settings_skip_win64(void)
 {
   uintptr_t saved_base = g_opt_exe_base;
+  DWORD saved_poll_ms = g_fps_hz_async_poll_ms;
+  DWORD main_tid = GetCurrentThreadId();
   uint8_t *image = (uint8_t *)VirtualAlloc(NULL, g_cli_rvas->size_of_image,
                                            MEM_RESERVE | MEM_COMMIT,
                                            PAGE_EXECUTE_READWRITE);
   egl_swap_buffers_fn  *iat_swap;
   egl_swap_interval_fn *iat_iv;
   SjWin64ClientFpsStatus st;
-  int i, base_enum, base_info;
+  int i;
+  LONG base_enum, base_info, epoch_before;
 
   CHECK(image != NULL);
   if (!image)
     return;
+
+  sj_fps_stop_hz_worker_for_test();
+  __atomic_store_n(&g_fps_hz_async_poll_ms, 2000U, __ATOMIC_RELAXED);
 
   g_opt_exe_base = (uintptr_t)image;
   populate_render_checks(image, sj_fps_unlock_checks,
@@ -2003,22 +2024,25 @@ static void test_enum_display_settings_skip_win64(void)
   g_sj_test_disp_rect.right = 2020; g_sj_test_disp_rect.bottom = 1180;
   g_sj_test_disp_is_popup = 0;
   g_sj_test_disp_iconic = 0;
-  g_sj_test_disp_hz = 144;
-  g_sj_test_mon_from_wnd_calls = 0;
-  g_sj_test_mon_info_calls = 0;
-  g_sj_test_enum_disp_calls = 0;
+  __atomic_store_n(&g_sj_test_disp_hz, 144, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_sj_test_mon_from_wnd_calls, 0, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_sj_test_mon_info_calls, 0, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_sj_test_enum_disp_calls, 0, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_sj_test_enum_disp_last_tid, 0U, __ATOMIC_RELEASE);
 
-  /* Install queries initial Hz once (force=1) */
+  /* Install queries initial Hz once (cold bootstrap) and does NOT spawn worker
+     while in default SJ_FPS_MODE_STOCK (60 FPS). */
   CHECK_EQ(sj_install_opt9_fps_unlock(), 1);
-  CHECK_EQ(g_sj_test_enum_disp_calls, 1);
-  CHECK_EQ(g_fps_monitor_hz, 144);
+  CHECK_EQ(__atomic_load_n(&g_sj_test_enum_disp_calls, __ATOMIC_ACQUIRE), 1L);
+  CHECK_EQ(sj_load_control(&g_fps_monitor_hz), 144L);
+  CHECK(g_fps_hz_worker_thread == NULL);
 
   /* 1. Fixed FPS modes (60, 120, 144, 240) and UNCAPPED (0):
         periodic 2.0s polls MUST skip MonitorFromWindow, GetMonitorInfoW, and
-        EnumDisplaySettingsW completely! */
-  g_sj_test_mon_from_wnd_calls = 0;
-  g_sj_test_mon_info_calls = 0;
-  g_sj_test_enum_disp_calls = 0;
+        EnumDisplaySettingsW completely (and keep worker unspawned)! */
+  __atomic_store_n(&g_sj_test_mon_from_wnd_calls, 0, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_sj_test_mon_info_calls, 0, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_sj_test_enum_disp_calls, 0, __ATOMIC_RELEASE);
   {
     static const int k_modes[] = { 60, 120, 144, 240, SJ_FPS_MODE_UNCAPPED };
     size_t mi;
@@ -2030,46 +2054,87 @@ static void test_enum_display_settings_skip_win64(void)
       }
     }
   }
-  CHECK_EQ(g_sj_test_enum_disp_calls, 0);
-  CHECK_EQ(g_sj_test_mon_info_calls, 0);
-  CHECK_EQ(g_sj_test_mon_from_wnd_calls, 0);
+  CHECK_EQ(__atomic_load_n(&g_sj_test_enum_disp_calls, __ATOMIC_ACQUIRE), 0L);
+  CHECK_EQ(__atomic_load_n(&g_sj_test_mon_info_calls, __ATOMIC_ACQUIRE), 0L);
+  CHECK_EQ(__atomic_load_n(&g_sj_test_mon_from_wnd_calls, __ATOMIC_ACQUIRE), 0L);
+  CHECK(g_fps_hz_worker_thread == NULL);
 
-  /* 2. Switch to SJ_FPS_MODE_AUTO (-1): refreshes once on explicit switch,
-        then makes ZERO EnumDisplaySettingsW calls across 10 periodic 2.0s polls
-        (even when dragging windowed DST on the same monitor)! */
+  /* 2. Switch to SJ_FPS_MODE_AUTO (-1): spawns off-thread async worker, queries
+        EnumDisplaySettingsW OFF the main simulation thread, and dragging the
+        window on the same monitor triggers ZERO extra wake requests! */
+  __atomic_store_n(&g_sj_test_enum_disp_last_tid, 0U, __ATOMIC_RELEASE);
   CHECK_EQ(sj_dst_opt_win64_set_target_fps(SJ_FPS_MODE_AUTO, 1), 1);
-  base_enum = g_sj_test_enum_disp_calls;
-  base_info = g_sj_test_mon_info_calls;
-  CHECK_EQ(base_enum, 1);
+  CHECK(g_fps_hz_worker_thread != NULL);
+  wait_for_async_hz_req_done();
+  base_enum = __atomic_load_n(&g_sj_test_enum_disp_calls, __ATOMIC_ACQUIRE);
+  base_info = __atomic_load_n(&g_sj_test_mon_info_calls, __ATOMIC_ACQUIRE);
+  CHECK_EQ(base_enum, 1L);
+  CHECK(__atomic_load_n(&g_sj_test_enum_disp_last_tid, __ATOMIC_ACQUIRE) != 0U);
+  CHECK(__atomic_load_n(&g_sj_test_enum_disp_last_tid, __ATOMIC_ACQUIRE) != main_tid);
   for (i = 0; i < 10; i++) {
     g_sj_test_disp_rect.left += 15;
     g_sj_test_disp_rect.right += 15;
     mock_clock_advance_ms(2000.0);
     sj_fps_poll_window_state(0);
   }
-  CHECK_EQ(g_sj_test_enum_disp_calls, base_enum);
-  CHECK_EQ(g_sj_test_mon_info_calls, base_info);
+  CHECK_EQ(__atomic_load_n(&g_sj_test_enum_disp_calls, __ATOMIC_ACQUIRE), base_enum);
+  CHECK_EQ(__atomic_load_n(&g_sj_test_mon_info_calls, __ATOMIC_ACQUIRE), base_info);
 
-  /* 3. Moving window to Monitor #2 (240 Hz) triggers exactly ONE refresh */
+  /* 3. Moving window to Monitor #2 (240 Hz) wakes async worker off-thread */
   g_sj_test_disp_hmon = (HMONITOR)(uintptr_t)0x56780002UL;
-  g_sj_test_disp_hz = 240;
+  __atomic_store_n(&g_sj_test_disp_hz, 240, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_sj_test_enum_disp_last_tid, 0U, __ATOMIC_RELEASE);
   mock_clock_advance_ms(2000.0);
   sj_fps_poll_window_state(0);
+  wait_for_async_hz_req_done();
   sj_dst_opt_win64_get_fps_status(&st);
-  CHECK_EQ(g_sj_test_enum_disp_calls, base_enum + 1);
+  CHECK_EQ(__atomic_load_n(&g_sj_test_enum_disp_calls, __ATOMIC_ACQUIRE), base_enum + 1L);
+  CHECK(__atomic_load_n(&g_sj_test_enum_disp_last_tid, __ATOMIC_ACQUIRE) != main_tid);
   CHECK_EQ(st.monitor_hz, 240);
   CHECK(sj_fabsf(st.effective_fps - 240.0f) < 1e-4f);
 
-  /* 4. Fullscreen popup transition (WS_POPUP, 165 Hz) triggers exactly ONE refresh */
+  /* 4. Fullscreen popup transition (WS_POPUP, 165 Hz) wakes async worker off-thread */
   g_sj_test_disp_is_popup = 1;
-  g_sj_test_disp_hz = 165;
+  __atomic_store_n(&g_sj_test_disp_hz, 165, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_sj_test_enum_disp_last_tid, 0U, __ATOMIC_RELEASE);
   mock_clock_advance_ms(2000.0);
   sj_fps_poll_window_state(0);
+  wait_for_async_hz_req_done();
   sj_dst_opt_win64_get_fps_status(&st);
-  CHECK_EQ(g_sj_test_enum_disp_calls, base_enum + 2);
+  CHECK_EQ(__atomic_load_n(&g_sj_test_enum_disp_calls, __ATOMIC_ACQUIRE), base_enum + 2L);
+  CHECK(__atomic_load_n(&g_sj_test_enum_disp_last_tid, __ATOMIC_ACQUIRE) != main_tid);
   CHECK_EQ(st.monitor_hz, 165);
 
+  /* 5. In-place live refresh-rate drop (165 Hz -> 60 Hz on SAME HMONITOR,
+        SAME RECT, SAME WS_POPUP, e.g. laptop unplugging AC power): periodic
+        background worker catches 60 Hz off-thread with ZERO main-thread stall,
+        and returns to INFINITE sleep when switched back to fixed 144 FPS! */
+  __atomic_store_n(&g_fps_hz_async_poll_ms, 25U, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_sj_test_disp_hz, 60, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_sj_test_enum_disp_last_tid, 0U, __ATOMIC_RELEASE);
+  epoch_before = sj_load_control(&g_fps_hz_sample_epoch);
+  (void)SetEvent(g_fps_hz_wake_event);
+  for (i = 0; i < 200; i++) {
+    if (sj_load_control(&g_fps_hz_sample_epoch) >= epoch_before + 2L &&
+        sj_load_control(&g_fps_monitor_hz) == 60L)
+      break;
+    Sleep(5);
+  }
+  sj_dst_opt_win64_get_fps_status(&st);
+  CHECK(__atomic_load_n(&g_sj_test_enum_disp_last_tid, __ATOMIC_ACQUIRE) != main_tid);
+  CHECK_EQ(st.monitor_hz, 60);
+  CHECK(sj_fabsf(st.effective_fps - 60.0f) < 1e-4f);
+
+  /* Switch back to fixed 144 FPS -> worker enters INFINITE sleep (0 polls) */
+  CHECK_EQ(sj_dst_opt_win64_set_target_fps(144, 1), 1);
+  Sleep(40);
+  base_enum = __atomic_load_n(&g_sj_test_enum_disp_calls, __ATOMIC_ACQUIRE);
+  Sleep(80);
+  CHECK_EQ(__atomic_load_n(&g_sj_test_enum_disp_calls, __ATOMIC_ACQUIRE), base_enum);
+
   g_fps_installed = 0;
+  sj_fps_stop_hz_worker_for_test();
+  __atomic_store_n(&g_fps_hz_async_poll_ms, saved_poll_ms, __ATOMIC_RELEASE);
   g_sj_test_disp_mock = 0;
   InterlockedExchange(&g_fps_target_mode, SJ_FPS_MODE_STOCK);
   g_opt_exe_base = saved_base;

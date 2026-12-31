@@ -101,6 +101,7 @@ Client-Exclusive Hooks: `dst/opt/sj_dst_opt_win64.c` (`dst/opt/sj_dst_opt_win64.
 | **Static CFG, RVA & Repo Invariants** | `tools/verify_bin_cfg.py` → `tools/bin_cfg/{c_parser,rva_specs,binary_disasm,check_a_abi,check_b_nofpr,check_c_reentry,runner}.py`; `tools/verify_win64_rvas.py`; `tools/check_repo_invariants.py` (versions, `.bat`/`.ps1` encodings, Workshop BBCode, modularity budgets) |
 | **Profiler & Codegen Tooling** | `tools/sjprof.py` (`tools/starvejit-prof`) → `tools/sjprof_lib/{models,parser,analytics,report,cli}.py` + `exporters/`; `tools/sjcode.py` |
 | **Release, PGO & Workshop Tooling** | `tools/release/` (`build_pgo.sh`, `build_reporter.ps1`, `stage_reporter.sh`, `package_release.sh`, `package_workshop.sh`, `publish_workshop.py`, `reporter_symbols.py`) |
+| **Community Feedback CLI (Zero Browser)** | `tools/community/fetch_feedback.py` (Steam Workshop `3853257361` discussions/comments + Bilibili WBI video comments/sub-replies & whisper DMs + silent RSA-OAEP cookie refresh via `~/.config/starvejit/bilibili_auth.json`) |
 
 ## 6. Test Suite Hierarchy (`tests/`)
 

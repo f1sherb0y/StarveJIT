@@ -23,13 +23,13 @@ For mandatory compatibility and performance contracts, see [REQUIREMENTS.md](REQ
 | `dst/plugins/` | `DontStarveLuaJIT2` 3.6.x isolated Lua plugin host (`sj_dst_plugins.{h,c}` → `01_fs_discovery.inc`..`05_loader.inc`; client ON / server OFF via `STARVEJIT_DST_PLUGINS`). | Private-registry runtime surface; zero `_G` leakage. |
 | `dst/reporter/`, `dst/telemetry/`, `dst/oracle/` | Out-of-process C++17 Sentry crash reporter (`dst/reporter/`), signal/VEH crash recorders & telemetry (`dst/telemetry/sj_{telemetry,reporter_*,*_crash}.h`), and differential oracle tracer (`dst/oracle/`). | Modular C++17 reporter & C headers; build objs live in `build/dst/`. |
 | `dst/scripts/` | Launch/Proton wrappers (`starvejit-dst-launch`, `starvejit-dst-win64-{install,uninstall}`) and Windows `.bat` installers + polyglot diagnostic tool (`starvejit-dst-win64-{install,uninstall,diagnose}.bat`). | Strict `.bat` encoding rules (see §2.7). |
-| `tools/` | `verify_bin_cfg.py` (`tools/bin_cfg/`), `sjprof.py` (`tools/sjprof_lib/`), `verify_win64_rvas.py`, `check_repo_invariants.py`, `oracle_{diff,run}.py`, `install.{sh,ps1}`, `sjcode.py`, `starvejit-prof`, plus `tools/release/` (`build_pgo.sh`, `build_reporter.ps1`, `stage_reporter.sh`, `package_{release,workshop}.sh`, `publish_workshop.py`, `reporter_symbols.py`). | Release, Workshop, RVA, binary CFG, invariant, oracle & profiler tooling. |
+| `tools/` | `verify_bin_cfg.py` (`tools/bin_cfg/`), `sjprof.py` (`tools/sjprof_lib/`), `verify_win64_rvas.py`, `check_repo_invariants.py`, `oracle_{diff,run}.py`, `install.{sh,ps1}`, `sjcode.py`, `starvejit-prof`, `tools/community/fetch_feedback.py` (browser-free Steam Workshop + Bilibili WBI comments/DMs CLI using `~/.config/starvejit/bilibili_auth.json`), plus `tools/release/` (`build_pgo.sh`, `build_reporter.ps1`, `stage_reporter.sh`, `package_{release,workshop}.sh`, `publish_workshop.py`, `reporter_symbols.py`). | Release, Workshop, community feedback, RVA, binary CFG, invariant, oracle & profiler tooling. |
 | `workshop/` | Client-only Steam Workshop companion mod (`modinfo.lua` is the single source of truth for version). | Never edits Klei Lua scripts. |
 | `tests/` | `conformance/{core,gc,jit,mjit,rounds}/`, `c_api/{vm,dst_linux,dst_win64,plugins}/`, `dst/`, `fuzz/` (`diff_fuzz.py`), `reporter/`, `upstream/luajit/`, `dst_gameplay/` (incl. `stress/{scripts,analysis}/`). | See [tests/README.md](tests/README.md) & §3 Test Matrix. |
 
 ---
 
-## 2. Nine Non-Negotiable Footguns (Read Before Editing!)
+## 2. Ten Non-Negotiable Footguns (Read Before Editing!)
 
 1. **Out-of-Tree Parallel VM Builds (`build/vm/<target>`) — Keep `vm/src/` Free of Build Objects:**
    Top-level `Makefile` builds Linux (`build/vm/linux`), MinGW Win64 (`build/vm/win64`), verifier (`build/verifier/vm`), and ASan/UBSan (`build/san/vm`) out-of-tree via `BUILD_DIR=...`, so `make -j4 dst dst-win64` (and `verify-vm` / `verify-san`) run safely in parallel with zero `.o`/`.a`/`.so`/`.exe`/`.target` files in `vm/src/`. Only the target-independent public C-API header `vm/src/luajit.h` is atomically staged for standalone `-Ivm/src` callers (and cleaned by `make clean`). Never run bare in-tree `make -C vm/src` without `BUILD_DIR=...` alongside out-of-tree builds, as leftover in-tree `lj_*def.h` headers in `vm/src/` would shadow `build/vm/<target>/`.
@@ -75,6 +75,8 @@ For mandatory compatibility and performance contracts, see [REQUIREMENTS.md](REQ
    - **ALWAYS** publish through **`python3 tools/release/publish_workshop.py`** (`--dry-run` first; `--tags-only` to repair tags). It uses the Steamworks flat C API (`ISteamUGC_v016` + `ISteamUtils_v010`, `SteamAppId=322330`) via the already-running Steam desktop client, sets exact tags `["client_only_mod", "tweak", "utility", "version:<ver>"]`, and verifies `version:<ver>` live against `GetPublishedFileDetails`.
    - **Workshop BBCode rules (`workshop/description_*.txt`):** NEVER use `[code]` / `[/code]` tags (Steam renders them as full-width block boxes that shatter inline sentences) and keep UTF-8 size `<= 8,000` bytes (Steam's `k_EResultInvalidParam` limit). Enforced by `tools/check_repo_invariants.py`.
    - **NEVER** leave a duplicate `<DST>/mods/StarveJIT` dev copy alongside the subscribed `workshop-3853257361` folder in local DST installations.
+10. **Long-Running Subagent Tasks — Mandatory 5-Minute Progress Reports:**
+   - Whenever one or more subagents are executing long-running investigations, reviews, builds, or test suites, **the main agent MUST report concrete live progress to the user every 5 minutes** (using a `300`-second `schedule` wakeup timer while subagents are running, inspecting `manage_subagents` + recent subagent transcript steps, and re-arming the 5-minute timer until all active subagents finish). Never leave the user waiting in silence for more than 5 minutes.
 
 ---
 

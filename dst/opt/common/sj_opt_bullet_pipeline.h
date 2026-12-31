@@ -746,20 +746,21 @@ typedef struct SjCommonBtColorMask128 {
 } SjCommonBtColorMask128;
 
 SJ_OPT_UNUSED_INLINE void
-sj_common_bt_merge_worker_deltas(uint8_t *main_bodies,
-                                 const uint8_t *const *worker_bodies,
-                                 int nw, int32_t n_bodies)
+sj_common_bt_merge_worker_deltas_ex(uint8_t *main_bodies,
+                                    const uint8_t *const *worker_bodies,
+                                    int nw, int32_t n_bodies,
+                                    size_t body_stride)
 {
   int w;
   int32_t i;
-  if (!main_bodies || !worker_bodies || nw <= 0 || n_bodies <= 0)
+  if (!main_bodies || !worker_bodies || nw <= 0 || n_bodies <= 0 || body_stride == 0u)
     return;
   for (w = 0; w < nw; w++) {
     const uint8_t *wb = worker_bodies[w];
     if (!wb) continue;
     for (i = 0; i < n_bodies; i++) {
-      uint8_t *dst = main_bodies + (size_t)i * (size_t)SJ_BT_SBODY_BYTES;
-      const uint8_t *src = wb + (size_t)i * (size_t)SJ_BT_SBODY_BYTES;
+      uint8_t *dst = main_bodies + (size_t)i * body_stride;
+      const uint8_t *src = wb + (size_t)i * body_stride;
       float *dl = SJ_ABI_PTR(float, dst, SJ_BT_SBODY_OFF_DLIN);
       const float *sl = SJ_ABI_CPTR(float, src, SJ_BT_SBODY_OFF_DLIN);
       float *da = SJ_ABI_PTR(float, dst, SJ_BT_SBODY_OFF_DANG);
@@ -777,23 +778,45 @@ sj_common_bt_merge_worker_deltas(uint8_t *main_bodies,
 }
 
 SJ_OPT_UNUSED_INLINE void
+sj_common_bt_merge_worker_deltas(uint8_t *main_bodies,
+                                 const uint8_t *const *worker_bodies,
+                                 int nw, int32_t n_bodies)
+{
+  sj_common_bt_merge_worker_deltas_ex(main_bodies, worker_bodies, nw, n_bodies,
+                                      (size_t)SJ_BT_SBODY_BYTES);
+}
+
+SJ_OPT_UNUSED_INLINE void
+sj_common_bt_merge_worker_frics_ex(uint8_t *dst_frics,
+                                   const uint8_t *src_frics,
+                                   int32_t n_frics,
+                                   int32_t contact_base_off,
+                                   size_t constr_stride,
+                                   size_t fric_idx_off)
+{
+  int32_t i;
+  if (!dst_frics || !src_frics || n_frics <= 0 || constr_stride == 0u)
+    return;
+  memcpy(dst_frics, src_frics, (size_t)n_frics * constr_stride);
+  if (contact_base_off != 0) {
+    for (i = 0; i < n_frics; i++) {
+      uint8_t *fc = dst_frics + (size_t)i * constr_stride;
+      int32_t *fi = SJ_ABI_PTR(int32_t, fc, fric_idx_off);
+      if (*fi >= 0)
+        *fi += contact_base_off;
+    }
+  }
+}
+
+SJ_OPT_UNUSED_INLINE void
 sj_common_bt_merge_worker_frics(uint8_t *dst_frics,
                                 const uint8_t *src_frics,
                                 int32_t n_frics,
                                 int32_t contact_base_off)
 {
-  int32_t i;
-  if (!dst_frics || !src_frics || n_frics <= 0)
-    return;
-  memcpy(dst_frics, src_frics, (size_t)n_frics * (size_t)SJ_BT_SCONSTR_BYTES);
-  if (contact_base_off != 0) {
-    for (i = 0; i < n_frics; i++) {
-      uint8_t *fc = dst_frics + (size_t)i * (size_t)SJ_BT_SCONSTR_BYTES;
-      int32_t *fi = SJ_ABI_PTR(int32_t, fc, SJ_BT_SCONSTR_OFF_FRIC_IDX);
-      if (*fi >= 0)
-        *fi += contact_base_off;
-    }
-  }
+  sj_common_bt_merge_worker_frics_ex(dst_frics, src_frics, n_frics, contact_base_off,
+                                     (size_t)SJ_BT_SCONSTR_BYTES,
+                                     (size_t)SJ_BT_SCONSTR_OFF_FRIC_IDX);
 }
 
 SJ_OPT_NO_SSE
@@ -1114,6 +1137,380 @@ sj_common_bt_color_constraints_128_min(int32_t n_bodies,
   if (heap_masks) free(used_masks);
   if (heap_ccol) free(c_color);
   return 1;
+}
+
+/* =========================================================================
+** 5. Portable btHashedOverlappingPairCache Hash, Lock-Free Probe &
+**    Single-Pass Deterministic Bulk Tombstone Compaction (Linux GCC & Win64 MSVC)
+**
+** Verified identical ABI offsets across Linux GCC and Win64 MSVC:
+**   - btBroadphasePair (0x20 = 32B): pProxy0 @ +0x00, pProxy1 @ +0x08,
+**     m_algorithm @ +0x10, m_internalInfo1 @ +0x18 (stored with uid(p0) <= uid(p1))
+**   - btBroadphaseProxy::m_uniqueId @ +0x18 (int32_t)
+**   - btHashedOverlappingPairCache:
+**       m_overlappingPairArray: m_size @ +0x0c, m_capacity @ +0x10, m_data @ +0x18
+**       m_overlapFilterCallback @ +0x28
+**       m_hashTable:            m_size @ +0x3c, m_capacity @ +0x40, m_data @ +0x48
+**       m_next:                 m_size @ +0x5c, m_capacity @ +0x60, m_data @ +0x68
+**       m_ghostPairCallback     @ +0x78
+** ========================================================================= */
+
+#define SJ_COMMON_BT_BULK_PAIR_THRESH      64
+#define SJ_COMMON_BT_PROXY_OFF_UID         0x18u
+#define SJ_COMMON_BT_PC_OFF_PAIR_SIZE      0x0cu
+#define SJ_COMMON_BT_PC_OFF_PAIR_CAP       0x10u
+#define SJ_COMMON_BT_PC_OFF_PAIR_DATA      0x18u
+#define SJ_COMMON_BT_PC_OFF_FILTER_CB      0x28u
+#define SJ_COMMON_BT_PC_OFF_HT_SIZE        0x3cu
+#define SJ_COMMON_BT_PC_OFF_HT_DATA        0x48u
+#define SJ_COMMON_BT_PC_OFF_NEXT_SIZE      0x5cu
+#define SJ_COMMON_BT_PC_OFF_NEXT_DATA      0x68u
+#define SJ_COMMON_BT_PC_OFF_GHOST_CB       0x78u
+
+typedef struct SjCommonBtPair {
+  void *p0;
+  void *p1;
+  void *algo;
+  void *info1;
+} SjCommonBtPair;
+
+SJ_OPT_NO_SSE
+static inline int32_t sj_common_asr32(int32_t v, int shift)
+{
+  return (v < 0) ? ~(~v >> shift) : (v >> shift);
+}
+
+SJ_OPT_NO_SSE
+SJ_OPT_UNUSED_INLINE uint32_t sj_common_bt_pair_hash(int32_t id0, int32_t id1)
+{
+  int32_t lo = (id0 <= id1) ? id0 : id1;
+  int32_t hi = (id0 <= id1) ? id1 : id0;
+  uint32_t k = ((uint32_t)hi << 16) | (uint32_t)lo;
+  int32_t key;
+  k = k + ~(k << 15);
+  key = (int32_t)k;
+  k = (uint32_t)(key ^ sj_common_asr32(key, 10));
+  k = k + (k << 3);
+  key = (int32_t)k;
+  k = (uint32_t)(key ^ sj_common_asr32(key, 6));
+  k = k + ~(k << 11);
+  key = (int32_t)k;
+  return (uint32_t)(key ^ sj_common_asr32(key, 16));
+}
+
+SJ_OPT_NO_SSE
+SJ_OPT_UNUSED_INLINE int
+sj_common_bt_paircache_tables_ready(const void *pairCache)
+{
+  const uint8_t *pc = (const uint8_t *)pairCache;
+  int32_t sz, cap, ht_sz, nxt_sz;
+  if (!pc)
+    return 0;
+  if (sj_abi_rd_ptr(pc, SJ_COMMON_BT_PC_OFF_GHOST_CB) != NULL)
+    return 0;
+  sz = SJ_ABI_RD(int32_t, pc, SJ_COMMON_BT_PC_OFF_PAIR_SIZE);
+  cap = SJ_ABI_RD(int32_t, pc, SJ_COMMON_BT_PC_OFF_PAIR_CAP);
+  ht_sz = SJ_ABI_RD(int32_t, pc, SJ_COMMON_BT_PC_OFF_HT_SIZE);
+  nxt_sz = SJ_ABI_RD(int32_t, pc, SJ_COMMON_BT_PC_OFF_NEXT_SIZE);
+  if (sz <= 0 || cap <= 0 || (cap & (cap - 1)) != 0)
+    return 0;
+  if (ht_sz < cap || nxt_sz < cap || sz > cap)
+    return 0;
+  if (!sj_abi_rd_ptr(pc, SJ_COMMON_BT_PC_OFF_PAIR_DATA) ||
+      !sj_abi_rd_ptr(pc, SJ_COMMON_BT_PC_OFF_HT_DATA) ||
+      !sj_abi_rd_ptr(pc, SJ_COMMON_BT_PC_OFF_NEXT_DATA))
+    return 0;
+  return 1;
+}
+
+SJ_OPT_NO_SSE
+SJ_OPT_UNUSED_INLINE int
+sj_common_bt_paircache_contains(const void *pairCache,
+                                const void *p0, const void *p1)
+{
+  const uint8_t *pc = (const uint8_t *)pairCache;
+  int32_t id0, id1, lo, hi, cap, ht_size, bucket, idx;
+  const int32_t *ht_data, *next_data;
+  const SjCommonBtPair *pairs;
+  const void *pa, *pb;
+
+  if (!pc || !p0 || !p1)
+    return 0;
+  cap = SJ_ABI_RD(int32_t, pc, SJ_COMMON_BT_PC_OFF_PAIR_CAP);
+  ht_size = SJ_ABI_RD(int32_t, pc, SJ_COMMON_BT_PC_OFF_HT_SIZE);
+  if (cap <= 0 || ht_size <= 0 || (cap & (cap - 1)) != 0)
+    return 0;
+  id0 = SJ_ABI_RD(int32_t, p0, SJ_COMMON_BT_PROXY_OFF_UID);
+  id1 = SJ_ABI_RD(int32_t, p1, SJ_COMMON_BT_PROXY_OFF_UID);
+  if (id0 <= id1) {
+    lo = id0; hi = id1; pa = p0; pb = p1;
+  } else {
+    lo = id1; hi = id0; pa = p1; pb = p0;
+  }
+  (void)pa; (void)pb;
+  bucket = (int32_t)(sj_common_bt_pair_hash(lo, hi) & (uint32_t)(cap - 1));
+  if (bucket < 0 || bucket >= ht_size)
+    return 0;
+  ht_data = (const int32_t *)sj_abi_rd_ptr(pc, SJ_COMMON_BT_PC_OFF_HT_DATA);
+  next_data = (const int32_t *)sj_abi_rd_ptr(pc, SJ_COMMON_BT_PC_OFF_NEXT_DATA);
+  pairs = (const SjCommonBtPair *)sj_abi_rd_ptr(pc, SJ_COMMON_BT_PC_OFF_PAIR_DATA);
+  if (!ht_data || !next_data || !pairs)
+    return 0;
+  idx = ht_data[bucket];
+  while (idx != -1) {
+    const SjCommonBtPair *pr = &pairs[idx];
+    if (pr->p0 && pr->p1 &&
+        SJ_ABI_RD(int32_t, pr->p0, SJ_COMMON_BT_PROXY_OFF_UID) == lo &&
+        SJ_ABI_RD(int32_t, pr->p1, SJ_COMMON_BT_PROXY_OFF_UID) == hi)
+      return 1;
+    idx = next_data[idx];
+  }
+  return 0;
+}
+
+/* Single-pass O(P) compaction of tombstoned pairs (p0 == NULL) + O(P_rem) linear
+   hashTable & m_next rebuild matching btHashedOverlappingPairCache::growTables().
+   Returns new m_overlappingPairArray.m_size. */
+SJ_OPT_NO_SSE
+SJ_OPT_UNUSED_INLINE int32_t
+sj_common_bt_paircache_compact_and_rehash(void *pairCache)
+{
+  uint8_t *pc = (uint8_t *)pairCache;
+  SjCommonBtPair *pairs;
+  int32_t *ht_data, *next_data;
+  int32_t old_sz, cap, ht_sz, nxt_sz, dst = 0, i;
+  uint32_t mask;
+
+  if (!pc)
+    return 0;
+  old_sz = SJ_ABI_RD(int32_t, pc, SJ_COMMON_BT_PC_OFF_PAIR_SIZE);
+  cap = SJ_ABI_RD(int32_t, pc, SJ_COMMON_BT_PC_OFF_PAIR_CAP);
+  ht_sz = SJ_ABI_RD(int32_t, pc, SJ_COMMON_BT_PC_OFF_HT_SIZE);
+  nxt_sz = SJ_ABI_RD(int32_t, pc, SJ_COMMON_BT_PC_OFF_NEXT_SIZE);
+  pairs = (SjCommonBtPair *)sj_abi_rd_ptr(pc, SJ_COMMON_BT_PC_OFF_PAIR_DATA);
+  ht_data = (int32_t *)sj_abi_rd_ptr(pc, SJ_COMMON_BT_PC_OFF_HT_DATA);
+  next_data = (int32_t *)sj_abi_rd_ptr(pc, SJ_COMMON_BT_PC_OFF_NEXT_DATA);
+
+  if (old_sz <= 0 || !pairs)
+    return old_sz;
+
+  for (i = 0; i < old_sz; i++) {
+    if (pairs[i].p0 != NULL && pairs[i].p1 != NULL) {
+      if (dst != i)
+        pairs[dst] = pairs[i];
+      dst++;
+    }
+  }
+  /* Zero vacated tail slots so stale proxy pointers never linger past m_size. */
+  if (dst < old_sz)
+    __builtin_memset(&pairs[dst], 0, (size_t)(old_sz - dst) * sizeof(SjCommonBtPair));
+
+  SJ_ABI_WR(int32_t, pc, SJ_COMMON_BT_PC_OFF_PAIR_SIZE, dst);
+
+  if (ht_data && ht_sz > 0)
+    __builtin_memset(ht_data, 0xff, (size_t)ht_sz * sizeof(int32_t));
+  if (next_data && nxt_sz > 0)
+    __builtin_memset(next_data, 0xff, (size_t)nxt_sz * sizeof(int32_t));
+
+  if (dst > 0 && ht_data && next_data && cap > 0 &&
+      (cap & (cap - 1)) == 0 && ht_sz >= cap && nxt_sz >= dst) {
+    mask = (uint32_t)(cap - 1);
+    for (i = 0; i < dst; i++) {
+      int32_t id0 = SJ_ABI_RD(int32_t, pairs[i].p0, SJ_COMMON_BT_PROXY_OFF_UID);
+      int32_t id1 = SJ_ABI_RD(int32_t, pairs[i].p1, SJ_COMMON_BT_PROXY_OFF_UID);
+      uint32_t b = sj_common_bt_pair_hash(id0, id1) & mask;
+      next_data[i] = ht_data[b];
+      ht_data[b] = i;
+    }
+  }
+  return dst;
+}
+
+/* =========================================================================
+** 6. Portable Analytical Capsule/Sphere Narrowphase Math & Parallel Manifold Init
+** ========================================================================= */
+
+SJ_OPT_UNUSED_INLINE void
+sj_common_bt_compose_center_yaxis(const float *pTr, const float *cTr,
+                                  float out_center[3], float out_yaxis[3])
+{
+  float cx = cTr[12], cy = cTr[13], cz = cTr[14];
+  float ux = cTr[1],  uy = cTr[5],  uz = cTr[9];
+  out_center[0] = pTr[0]*cx + pTr[1]*cy + pTr[2]*cz  + pTr[12];
+  out_center[1] = pTr[4]*cx + pTr[5]*cy + pTr[6]*cz  + pTr[13];
+  out_center[2] = pTr[8]*cx + pTr[9]*cy + pTr[10]*cz + pTr[14];
+  out_yaxis[0]  = pTr[0]*ux + pTr[1]*uy + pTr[2]*uz;
+  out_yaxis[1]  = pTr[4]*ux + pTr[5]*uy + pTr[6]*uz;
+  out_yaxis[2]  = pTr[8]*ux + pTr[9]*uy + pTr[10]*uz;
+}
+
+SJ_OPT_UNUSED_INLINE void
+sj_common_bt_capsule_capsule_contact(const float c0[3], const float u0[3],
+                                     float h0, float r0,
+                                     const float c1[3], const float u1[3],
+                                     float h1, float r1,
+                                     float normalOnB[3], float pointOnB[3],
+                                     float *out_depth)
+{
+  float p0[3], p1[3];
+  if (h0 == 0.0f && h1 == 0.0f) {
+    p0[0] = c0[0]; p0[1] = c0[1]; p0[2] = c0[2];
+    p1[0] = c1[0]; p1[1] = c1[1]; p1[2] = c1[2];
+  } else if (h0 == 0.0f) {
+    float rx = c0[0] - c1[0], ry = c0[1] - c1[1], rz = c0[2] - c1[2];
+    float t = rx*u1[0] + ry*u1[1] + rz*u1[2];
+    if (t < -h1) t = -h1;
+    else if (t > h1) t = h1;
+    p0[0] = c0[0]; p0[1] = c0[1]; p0[2] = c0[2];
+    p1[0] = c1[0] + t * u1[0];
+    p1[1] = c1[1] + t * u1[1];
+    p1[2] = c1[2] + t * u1[2];
+  } else if (h1 == 0.0f) {
+    float rx = c1[0] - c0[0], ry = c1[1] - c0[1], rz = c1[2] - c0[2];
+    float s = rx*u0[0] + ry*u0[1] + rz*u0[2];
+    if (s < -h0) s = -h0;
+    else if (s > h0) s = h0;
+    p0[0] = c0[0] + s * u0[0];
+    p0[1] = c0[1] + s * u0[1];
+    p0[2] = c0[2] + s * u0[2];
+    p1[0] = c1[0]; p1[1] = c1[1]; p1[2] = c1[2];
+  } else {
+    float rx = c0[0] - c1[0], ry = c0[1] - c1[1], rz = c0[2] - c1[2];
+    float b = u0[0]*u1[0] + u0[1]*u1[1] + u0[2]*u1[2];
+    float c = u0[0]*rx + u0[1]*ry + u0[2]*rz;
+    float f = u1[0]*rx + u1[1]*ry + u1[2]*rz;
+    float denom = 1.0f - b * b;
+    float s, t;
+    if (denom <= 1e-6f) {
+      s = 0.0f;
+      t = f;
+    } else {
+      s = (b * f - c) / denom;
+      if (s < -h0) s = -h0;
+      else if (s > h0) s = h0;
+      t = b * s + f;
+    }
+    if (t < -h1) {
+      t = -h1;
+      s = -b * h1 - c;
+      if (s < -h0) s = -h0;
+      else if (s > h0) s = h0;
+    } else if (t > h1) {
+      t = h1;
+      s = b * h1 - c;
+      if (s < -h0) s = -h0;
+      else if (s > h0) s = h0;
+    }
+    p0[0] = c0[0] + s * u0[0];
+    p0[1] = c0[1] + s * u0[1];
+    p0[2] = c0[2] + s * u0[2];
+    p1[0] = c1[0] + t * u1[0];
+    p1[1] = c1[1] + t * u1[1];
+    p1[2] = c1[2] + t * u1[2];
+  }
+  {
+    float dx = p0[0] - p1[0], dy = p0[1] - p1[1], dz = p0[2] - p1[2];
+    float dist = sqrtf(dx*dx + dy*dy + dz*dz);
+    float nx = 1.0f, ny = 0.0f, nz = 0.0f;
+    if (dist > 1e-6f) {
+      float inv = 1.0f / dist;
+      nx = dx * inv; ny = dy * inv; nz = dz * inv;
+    }
+    normalOnB[0] = nx; normalOnB[1] = ny; normalOnB[2] = nz;
+    pointOnB[0] = p1[0] + nx * r1;
+    pointOnB[1] = p1[1] + ny * r1;
+    pointOnB[2] = p1[2] + nz * r1;
+    *out_depth = dist - (r0 + r1);
+  }
+}
+
+SJ_OPT_UNUSED_INLINE void
+sj_common_bt_capsule_plane_contact(const float c[3], const float u[3],
+                                   float h, float r,
+                                   const float planeN[3], float planeD,
+                                   int is_swapped,
+                                   float normalOnB[3], float pointOnB[3],
+                                   float *out_depth)
+{
+  float pe[3], signed_dist;
+  if (h > 0.0f) {
+    float un = u[0]*planeN[0] + u[1]*planeN[1] + u[2]*planeN[2];
+    float sign = (un >= 0.0f) ? -h : h;
+    pe[0] = c[0] + sign * u[0];
+    pe[1] = c[1] + sign * u[1];
+    pe[2] = c[2] + sign * u[2];
+  } else {
+    pe[0] = c[0]; pe[1] = c[1]; pe[2] = c[2];
+  }
+  signed_dist = (pe[0]*planeN[0] + pe[1]*planeN[1] + pe[2]*planeN[2]) - planeD;
+  *out_depth = signed_dist - r;
+  if (!is_swapped) {
+    normalOnB[0] = planeN[0]; normalOnB[1] = planeN[1]; normalOnB[2] = planeN[2];
+    pointOnB[0] = pe[0] - signed_dist * planeN[0];
+    pointOnB[1] = pe[1] - signed_dist * planeN[1];
+    pointOnB[2] = pe[2] - signed_dist * planeN[2];
+  } else {
+    normalOnB[0] = -planeN[0]; normalOnB[1] = -planeN[1]; normalOnB[2] = -planeN[2];
+    pointOnB[0] = pe[0] - r * planeN[0];
+    pointOnB[1] = pe[1] - r * planeN[1];
+    pointOnB[2] = pe[2] - r * planeN[2];
+  }
+}
+
+/* Pop raw btPersistentManifold block from btPoolAllocator (disp + 0x70) or fallback
+   btAlignedAlloc without writing cold manifold cache lines on the main thread. */
+SJ_OPT_NO_SSE
+SJ_OPT_UNUSED_INLINE void *
+sj_common_bt_pop_raw_manifold(uint8_t *disp, size_t man_bytes,
+                              void *(*aligned_alloc_fn)(size_t, int))
+{
+  /* btPoolAllocator layout (identical on Linux GCC & Win64 MSVC):
+     +0x00 int m_elemSize, +0x04 int m_maxElements, +0x08 int m_freeCount,
+     +0x10 void *m_firstFree, +0x18 uint8_t *m_pool */
+  uint8_t *pool = (uint8_t *)sj_abi_rd_ptr(disp, 0x70u);
+  if (pool) {
+    int32_t free_cnt = SJ_ABI_RD(int32_t, pool, 0x08u);
+    if (free_cnt > 0) {
+      void *first = sj_abi_rd_ptr(pool, 0x10u);
+      if (first) {
+        sj_abi_wr_ptr(pool, 0x10u, *(void **)first);
+        SJ_ABI_WR(int32_t, pool, 0x08u, free_cnt - 1);
+        return first;
+      }
+    }
+  }
+  if ((SJ_ABI_RD(int32_t, disp, 0x08u) & 0x04) != 0 || !aligned_alloc_fn)
+    return NULL; /* CD_DISABLE_CONTACTPOOL_DYNAMIC_ALLOCATION */
+  return aligned_alloc_fn(man_bytes, 16);
+}
+
+/* Worker-thread initialization of a newly popped btPersistentManifold block
+   matching 0x392b76 (Linux GCC: pt_off=0x08, body0_off=0x308) and
+   0x140399920 (Win64 MSVC: pt_off=0x10, body0_off=0x310) bit-for-bit! */
+SJ_OPT_UNUSED_INLINE void
+sj_common_bt_init_persistent_manifold(void *man_ptr,
+                                      const void *body0, const void *body1,
+                                      float breaking_thresh,
+                                      float processing_thresh,
+                                      int32_t index1a,
+                                      size_t pt_base_off,
+                                      size_t body0_off)
+{
+  uint8_t *m = (uint8_t *)man_ptr;
+  int p;
+  SJ_ABI_WR(int32_t, m, 0x00u, 0x401); /* BT_PERSISTENT_MANIFOLD_TYPE */
+  for (p = 0; p < 4; p++) {
+    uint8_t *pt = m + pt_base_off + (size_t)p * 0xc0u;
+    __builtin_memset(pt + 0x70u, 0, 0x2cu);
+  }
+  sj_abi_wr_ptr(m, body0_off + 0x00u, (void *)(uintptr_t)body0);
+  sj_abi_wr_ptr(m, body0_off + 0x08u, (void *)(uintptr_t)body1);
+  SJ_ABI_WR(int32_t, m, body0_off + 0x10u, 0); /* m_cachedPoints */
+  SJ_ABI_WR(float,   m, body0_off + 0x14u, breaking_thresh);
+  SJ_ABI_WR(float,   m, body0_off + 0x18u, processing_thresh);
+  SJ_ABI_WR(int32_t, m, body0_off + 0x1cu, 0); /* m_companionIdA */
+  SJ_ABI_WR(int32_t, m, body0_off + 0x20u, 0); /* m_companionIdB */
+  SJ_ABI_WR(int32_t, m, body0_off + 0x24u, index1a);
 }
 
 #endif /* SJ_OPT_BULLET_PIPELINE_H */
