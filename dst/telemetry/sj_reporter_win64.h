@@ -177,7 +177,8 @@ static void sj_telemetry_init_win64(int client, int jit, int own_alloc, int auto
            tmp, (unsigned long)pid);
   hf = CreateFileW(g_sj_telem_path, GENERIC_READ | GENERIC_WRITE,
                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                   NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+                   NULL, CREATE_ALWAYS,
+                   FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_TEMPORARY, NULL);
   if (hf == INVALID_HANDLE_VALUE) {
     g_sj_telem_path[0] = 0;
     return;
