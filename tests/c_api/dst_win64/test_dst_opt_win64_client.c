@@ -34,6 +34,9 @@
 #include "../../../dst/opt/sj_dst_opt_win64.c"
 #include "lauxlib.h"
 #include "lualib.h"
+#include "../../../dst/telemetry/sj_telemetry.h"
+static SJSharedTelemetry *g_sj_telem = NULL;
+#include "../../../dst/telemetry/sj_telemetry_vm.h"
 
 /* Stub unified-server callbacks referenced by sj_dst_opt_win64.c */
 static int g_stub_srv_rm3_dtor_calls = 0;
@@ -1872,6 +1875,593 @@ static void test_bloom_cull_row_major_scale_rotation(void)
   CHECK(sj_fabsf(s2 - 6.0f) < 1e-5f);
 }
 
+/* =========================================================================
+** Test 13..17: 1%-Low Frame-Spike Fixes (Adaptive JIT Budget, EnumDisplaySettingsW
+** Skip, cSimulation::Update Catch-Up Detour, Telemetry Rate-Limit & Temp File,
+** and Same-Tick FMOD One-Shot Voice Coalescer Detours)
+** ========================================================================= */
+
+static void test_adaptive_jit_frame_budget_win64(void)
+{
+  uint8_t mock_game[0x240];
+  uint8_t mock_sim[0x100];
+  void *game_p = mock_game;
+  uint8_t saved_done = g_fake_net_mgr[SJ_WCLI_WIN_OFF_NETMGR_DONE_LOADING_MAP];
+  int saved_fps_inst = g_fps_installed;
+  LONG saved_mode = g_fps_target_mode;
+  LONG saved_eff = g_fps_effective_bits;
+  lua_State *L1, *L2;
+
+  env_reset(1);
+  memset(mock_game, 0, sizeof(mock_game));
+  memset(mock_sim, 0, sizeof(mock_sim));
+  *(float *)(mock_game + 0x1d0) = 1.0f / 60.0f;
+  memcpy(mock_sim + SJ_SIM_WIN_OFF_GAME_PTR, &game_p, sizeof(game_p));
+
+  g_sj_test_win_override = 1;
+  g_sj_test_monitor_hz = 144;
+  g_sj_test_is_minimized = 0;
+  g_fps_installed = 1;
+  _putenv("STARVEJIT_DST_JIT_FRAME_BUDGET=");
+  _putenv("STARVEJIT_DST_JIT_FRAME_BUDGET_US=");
+  _putenv("STARVEJIT_JIT_FRAME_BUDGET_US=");
+  g_fps_jit_budget_env_checked = 0;
+  g_fps_last_jit_L = 0;
+  g_fps_last_jit_G = 0;
+  g_fps_last_jit_budget_us = UINT32_MAX;
+
+  L1 = luaL_newstate();
+  CHECK(L1 != NULL);
+  luaL_openlibs(L1);
+
+  /* 1. Loading screen / worldgen (done_loading_map == 0): unlimited (0 ns) even at 240 FPS */
+  g_fake_net_mgr[SJ_WCLI_WIN_OFF_NETMGR_DONE_LOADING_MAP] = 0;
+  CHECK_EQ(sj_dst_opt_win64_set_target_fps(240, 0), 1);
+  sj_client_on_sim_update_gc(mock_sim, L1);
+  CHECK_EQ(L2J(L1)->sj_frame_budget_ns, 0ULL);
+
+  /* 2. Active gameplay (done_loading_map == 1):
+        - 240 FPS (>= 180) -> 750 us
+        - 144 FPS (>= 100) -> 1200 us
+        - 60  FPS (<  100) -> 2000 us */
+  g_fake_net_mgr[SJ_WCLI_WIN_OFF_NETMGR_DONE_LOADING_MAP] = 1;
+  sj_client_on_sim_update_gc(mock_sim, L1);
+  CHECK_EQ(L2J(L1)->sj_frame_budget_ns, 750000ULL);
+
+  CHECK_EQ(sj_dst_opt_win64_set_target_fps(144, 0), 1);
+  sj_client_on_sim_update_gc(mock_sim, L1);
+  CHECK_EQ(L2J(L1)->sj_frame_budget_ns, 1200000ULL);
+
+  CHECK_EQ(sj_dst_opt_win64_set_target_fps(60, 0), 1);
+  sj_client_on_sim_update_gc(mock_sim, L1);
+  CHECK_EQ(L2J(L1)->sj_frame_budget_ns, 2000000ULL);
+
+  /* 3. Returning to loading screen resets budget to 0 (unlimited) */
+  g_fake_net_mgr[SJ_WCLI_WIN_OFF_NETMGR_DONE_LOADING_MAP] = 0;
+  sj_client_on_sim_update_gc(mock_sim, L1);
+  CHECK_EQ(L2J(L1)->sj_frame_budget_ns, 0ULL);
+
+  /* 4. Explicit env override STARVEJIT_DST_JIT_FRAME_BUDGET_US=1500:
+        still 0 while loading, 1500 us during active gameplay */
+  _putenv("STARVEJIT_DST_JIT_FRAME_BUDGET_US=1500");
+  g_fps_jit_budget_env_checked = 0;
+  sj_client_on_sim_update_gc(mock_sim, L1);
+  CHECK_EQ(L2J(L1)->sj_frame_budget_ns, 0ULL);
+
+  g_fake_net_mgr[SJ_WCLI_WIN_OFF_NETMGR_DONE_LOADING_MAP] = 1;
+  sj_client_on_sim_update_gc(mock_sim, L1);
+  CHECK_EQ(L2J(L1)->sj_frame_budget_ns, 1500000ULL);
+
+  /* 5. ABA safety across lua_close + luaL_newstate() */
+  _putenv("STARVEJIT_DST_JIT_FRAME_BUDGET_US=");
+  g_fps_jit_budget_env_checked = 0;
+  CHECK_EQ(sj_dst_opt_win64_set_target_fps(144, 0), 1);
+  lua_close(L1);
+  L2 = luaL_newstate();
+  CHECK(L2 != NULL);
+  CHECK_EQ(L2J(L2)->sj_frame_budget_ns, 0ULL);
+  sj_client_on_sim_update_gc(mock_sim, L2);
+  CHECK_EQ(L2J(L2)->sj_frame_budget_ns, 1200000ULL);
+  lua_close(L2);
+
+  g_fake_net_mgr[SJ_WCLI_WIN_OFF_NETMGR_DONE_LOADING_MAP] = saved_done;
+  g_fps_installed = saved_fps_inst;
+  g_fps_target_mode = saved_mode;
+  g_fps_effective_bits = saved_eff;
+  g_sj_test_win_override = 0;
+}
+
+static void test_enum_display_settings_skip_win64(void)
+{
+  uintptr_t saved_base = g_opt_exe_base;
+  uint8_t *image = (uint8_t *)VirtualAlloc(NULL, g_cli_rvas->size_of_image,
+                                           MEM_RESERVE | MEM_COMMIT,
+                                           PAGE_EXECUTE_READWRITE);
+  egl_swap_buffers_fn  *iat_swap;
+  egl_swap_interval_fn *iat_iv;
+  SjWin64ClientFpsStatus st;
+  int i, base_enum, base_info;
+
+  CHECK(image != NULL);
+  if (!image)
+    return;
+
+  g_opt_exe_base = (uintptr_t)image;
+  populate_render_checks(image, sj_fps_unlock_checks,
+                         sizeof(sj_fps_unlock_checks) / sizeof(sj_fps_unlock_checks[0]));
+  iat_swap = (egl_swap_buffers_fn *)(image + g_cli_rvas->iat_eglSwapBuffers);
+  iat_iv   = (egl_swap_interval_fn *)(image + g_cli_rvas->iat_eglSwapInterval);
+  *iat_swap = mock_egl_swap_buffers;
+  *iat_iv   = mock_egl_swap_interval;
+
+  mock_clock_reset(1000000LL);
+  g_sj_test_win_override = 0;
+  g_sj_test_disp_mock = 1;
+  g_sj_test_disp_hwnd = (HWND)(uintptr_t)0x12340001UL;
+  g_sj_test_disp_hmon = (HMONITOR)(uintptr_t)0x56780001UL;
+  g_sj_test_disp_rect.left = 100; g_sj_test_disp_rect.top = 100;
+  g_sj_test_disp_rect.right = 2020; g_sj_test_disp_rect.bottom = 1180;
+  g_sj_test_disp_is_popup = 0;
+  g_sj_test_disp_iconic = 0;
+  g_sj_test_disp_hz = 144;
+  g_sj_test_mon_from_wnd_calls = 0;
+  g_sj_test_mon_info_calls = 0;
+  g_sj_test_enum_disp_calls = 0;
+
+  /* Install queries initial Hz once (force=1) */
+  CHECK_EQ(sj_install_opt9_fps_unlock(), 1);
+  CHECK_EQ(g_sj_test_enum_disp_calls, 1);
+  CHECK_EQ(g_fps_monitor_hz, 144);
+
+  /* 1. Fixed FPS modes (60, 120, 144, 240) and UNCAPPED (0):
+        periodic 2.0s polls MUST skip MonitorFromWindow, GetMonitorInfoW, and
+        EnumDisplaySettingsW completely! */
+  g_sj_test_mon_from_wnd_calls = 0;
+  g_sj_test_mon_info_calls = 0;
+  g_sj_test_enum_disp_calls = 0;
+  {
+    static const int k_modes[] = { 60, 120, 144, 240, SJ_FPS_MODE_UNCAPPED };
+    size_t mi;
+    for (mi = 0; mi < sizeof(k_modes) / sizeof(k_modes[0]); mi++) {
+      CHECK_EQ(sj_dst_opt_win64_set_target_fps(k_modes[mi], 1), 1);
+      for (i = 0; i < 4; i++) {
+        mock_clock_advance_ms(2000.0);
+        sj_fps_poll_window_state(0);
+      }
+    }
+  }
+  CHECK_EQ(g_sj_test_enum_disp_calls, 0);
+  CHECK_EQ(g_sj_test_mon_info_calls, 0);
+  CHECK_EQ(g_sj_test_mon_from_wnd_calls, 0);
+
+  /* 2. Switch to SJ_FPS_MODE_AUTO (-1): refreshes once on explicit switch,
+        then makes ZERO EnumDisplaySettingsW calls across 10 periodic 2.0s polls
+        (even when dragging windowed DST on the same monitor)! */
+  CHECK_EQ(sj_dst_opt_win64_set_target_fps(SJ_FPS_MODE_AUTO, 1), 1);
+  base_enum = g_sj_test_enum_disp_calls;
+  base_info = g_sj_test_mon_info_calls;
+  CHECK_EQ(base_enum, 1);
+  for (i = 0; i < 10; i++) {
+    g_sj_test_disp_rect.left += 15;
+    g_sj_test_disp_rect.right += 15;
+    mock_clock_advance_ms(2000.0);
+    sj_fps_poll_window_state(0);
+  }
+  CHECK_EQ(g_sj_test_enum_disp_calls, base_enum);
+  CHECK_EQ(g_sj_test_mon_info_calls, base_info);
+
+  /* 3. Moving window to Monitor #2 (240 Hz) triggers exactly ONE refresh */
+  g_sj_test_disp_hmon = (HMONITOR)(uintptr_t)0x56780002UL;
+  g_sj_test_disp_hz = 240;
+  mock_clock_advance_ms(2000.0);
+  sj_fps_poll_window_state(0);
+  sj_dst_opt_win64_get_fps_status(&st);
+  CHECK_EQ(g_sj_test_enum_disp_calls, base_enum + 1);
+  CHECK_EQ(st.monitor_hz, 240);
+  CHECK(sj_fabsf(st.effective_fps - 240.0f) < 1e-4f);
+
+  /* 4. Fullscreen popup transition (WS_POPUP, 165 Hz) triggers exactly ONE refresh */
+  g_sj_test_disp_is_popup = 1;
+  g_sj_test_disp_hz = 165;
+  mock_clock_advance_ms(2000.0);
+  sj_fps_poll_window_state(0);
+  sj_dst_opt_win64_get_fps_status(&st);
+  CHECK_EQ(g_sj_test_enum_disp_calls, base_enum + 2);
+  CHECK_EQ(st.monitor_hz, 165);
+
+  g_fps_installed = 0;
+  g_sj_test_disp_mock = 0;
+  InterlockedExchange(&g_fps_target_mode, SJ_FPS_MODE_STOCK);
+  g_opt_exe_base = saved_base;
+  CHECK(VirtualFree(image, 0, MEM_RELEASE));
+}
+
+static int g_mock_sim_ticks_last_call = 0;
+static int g_mock_sim_ticks_total = 0;
+
+static uint8_t mock_klei_sim_update_orig(void *sim, float dt, uintptr_t r8, uintptr_t r9)
+{
+  const float k_tick = 1.0f / 30.0f;
+  const float k_max = 4.0f / 30.0f;
+  float clamped = (dt > k_max) ? k_max : (dt < 0.0f ? 0.0f : dt);
+  float tscale = SJ_ABI_RD(float, sim, SJ_SIM_WIN_OFF_TIME_SCALE);
+  float scaled = clamped * tscale;
+  float *static_acc = SJ_ABI_PTR(float, sim, SJ_WCLI_SIM_OFF_STATIC_SIM_ACC);
+  float *fixed_acc  = SJ_ABI_PTR(float, sim, SJ_SIM_WIN_OFF_FIXED_SIM_ACC);
+  int ticks = 0;
+  (void)r8; (void)r9;
+
+  *static_acc += scaled;
+  while (*static_acc > k_tick)
+    *static_acc -= k_tick;
+
+  *fixed_acc += scaled;
+  while (*fixed_acc > k_tick) {
+    *fixed_acc -= k_tick;
+    ticks++;
+  }
+  g_mock_sim_ticks_last_call = ticks;
+  g_mock_sim_ticks_total += ticks;
+  return 1U;
+}
+
+static void test_sim_catchup_pacer_detour_win64(void)
+{
+  static const uint8_t k_sig_sim_update[16] = {
+    0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x18, 0x48,
+    0x89, 0x70, 0x20, 0xf3, 0x0f, 0x11, 0x48, 0x10
+  };
+  uintptr_t saved_base = g_opt_exe_base;
+  uint8_t *saved_island = g_opt_island;
+  size_t saved_used = g_opt_island_used;
+  size_t saved_cap = g_opt_island_cap;
+  uint8_t *image = (uint8_t *)VirtualAlloc(NULL, g_cli_rvas->size_of_image,
+                                           MEM_RESERVE | MEM_COMMIT,
+                                           PAGE_EXECUTE_READWRITE);
+  const SjRenderCheck *step_chk = sj_find_anim_tween_check("sim_frame_step");
+  uintptr_t sim_update_rva;
+  sim_update_fn detoured_sim_update;
+  uint8_t mock_sim[0x280];
+  uint8_t *net_mgr_ptr = g_fake_net_mgr;
+  int f;
+
+  CHECK(image != NULL && step_chk != NULL);
+  if (!image || !step_chk)
+    return;
+
+  g_opt_exe_base = (uintptr_t)image;
+  g_opt_island = NULL;
+  g_opt_island_used = 0;
+  g_opt_island_cap = 0;
+
+  memcpy(image + g_cli_rvas->g_netmgr, &net_mgr_ptr, sizeof(net_mgr_ptr));
+  g_fake_net_mgr[SJ_WCLI_WIN_OFF_NETMGR_DONE_LOADING_MAP] = 1;
+
+  populate_render_checks(image, sj_anim_tween_checks,
+                         sizeof(sj_anim_tween_checks) / sizeof(sj_anim_tween_checks[0]));
+  sim_update_rva = step_chk->rva - SJ_WCLI_SIM_UPDATE_FROM_STEP_OFF;
+  memcpy(image + sim_update_rva, k_sig_sim_update, sizeof(k_sig_sim_update));
+
+  CHECK_EQ(sj_install_sim_catchup_pace(), 1);
+  CHECK_EQ(g_sim_catchup_installed, 1);
+  CHECK_EQ(image[sim_update_rva], 0xe9);
+  sj_opt_seal_island();
+
+  g_orig_sim_update = mock_klei_sim_update_orig;
+  detoured_sim_update = (sim_update_fn)(image + sim_update_rva);
+
+  memset(mock_sim, 0, sizeof(mock_sim));
+  SJ_ABI_WR(float, mock_sim, SJ_SIM_WIN_OFF_TIME_SCALE, 1.0f);
+  g_fps_installed = 1;
+  sj_atomic_store_f32(&g_fps_effective_bits, 144.0f);
+
+  /* Frame 0: post-load 1st frame passes straight through */
+  g_mock_sim_ticks_total = 0;
+  detoured_sim_update(mock_sim, 1.0f / 144.0f, 0, 0);
+  CHECK_EQ(g_mock_sim_ticks_last_call, 0);
+
+  /* Inject a 110 ms hitch on top of 0.024s accumulator:
+     0.024 + 0.110 + 5*(1/144) = 0.168722s = 5 ticks + 0.002055s remainder.
+     Stock Klei runs 4 ticks back-to-back on frame 0; executed through the real
+     x86-64 trampoline, EVERY single frame runs <= 1 simulation tick and drains
+     all 5 ticks across 6 smooth frames with exact time conservation! */
+  SJ_ABI_WR(float, mock_sim, SJ_SIM_WIN_OFF_FIXED_SIM_ACC, 0.024f);
+  SJ_ABI_WR(float, mock_sim, SJ_WCLI_SIM_OFF_STATIC_SIM_ACC, 0.024f);
+  g_mock_sim_ticks_total = 0;
+  for (f = 0; f < 6; f++) {
+    float dt = (f == 0) ? 0.110f : (1.0f / 144.0f);
+    detoured_sim_update(mock_sim, dt, 0, 0);
+    CHECK(g_mock_sim_ticks_last_call <= 1);
+  }
+  CHECK_EQ(g_mock_sim_ticks_total, 5);
+  CHECK(sj_fabsf(SJ_ABI_RD(float, mock_sim, SJ_SIM_WIN_OFF_FIXED_SIM_ACC) -
+                 (0.024f + 0.110f + 5.0f / 144.0f - 5.0f / 30.0f)) < 1e-5f);
+  CHECK(sj_fabsf(g_sim_catchup_state.carry_dt) < 1e-6f);
+
+  /* Pre-accumulated [sim + 0x238] = 0.120f holdback + restore test */
+  SJ_ABI_WR(float, mock_sim, SJ_SIM_WIN_OFF_FIXED_SIM_ACC, 0.120f);
+  SJ_ABI_WR(float, mock_sim, SJ_WCLI_SIM_OFF_STATIC_SIM_ACC, 0.120f);
+  g_mock_sim_ticks_total = 0;
+  for (f = 0; f < 5; f++) {
+    detoured_sim_update(mock_sim, 1.0f / 240.0f, 0, 0);
+    CHECK(g_mock_sim_ticks_last_call <= 1);
+  }
+  CHECK_EQ(g_mock_sim_ticks_total, 4);
+
+  g_sim_catchup_installed = 0;
+  g_orig_sim_update = NULL;
+  g_fps_installed = 0;
+  if (g_opt_island)
+    VirtualFree(g_opt_island, 0, MEM_RELEASE);
+  g_opt_island = saved_island;
+  g_opt_island_used = saved_used;
+  g_opt_island_cap = saved_cap;
+  g_opt_exe_base = saved_base;
+  CHECK(VirtualFree(image, 0, MEM_RELEASE));
+}
+
+static void test_telemetry_rate_limit_and_temp_mapping_win64(void)
+{
+  wchar_t tmp_dir[MAX_PATH];
+  wchar_t path[MAX_PATH + 64];
+  HANDLE hf, hm, hr;
+  void *view;
+  SJSharedTelemetry read_copy;
+  DWORD bytes_read = 0, attrs;
+  lua_State *L;
+  uint32_t seq_after_first;
+  int i;
+
+  CHECK(GetTempPathW(MAX_PATH, tmp_dir) > 0);
+  swprintf(path, MAX_PATH + 64, L"%lsstarvejit_unit_rt_%lu.bin",
+           tmp_dir, (unsigned long)GetCurrentProcessId());
+
+  hf = CreateFileW(path, GENERIC_READ | GENERIC_WRITE,
+                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                   NULL, CREATE_ALWAYS,
+                   FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_TEMPORARY, NULL);
+  CHECK(hf != INVALID_HANDLE_VALUE);
+  if (hf == INVALID_HANDLE_VALUE)
+    return;
+
+  {
+    LARGE_INTEGER sz;
+    sz.QuadPart = 4096;
+    CHECK(SetFilePointerEx(hf, sz, NULL, FILE_BEGIN) != FALSE);
+    CHECK(SetEndOfFile(hf) != FALSE);
+  }
+  attrs = GetFileAttributesW(path);
+  CHECK(attrs != INVALID_FILE_ATTRIBUTES);
+  hm = CreateFileMappingW(hf, NULL, PAGE_READWRITE, 0, 4096, NULL);
+  CHECK(hm != NULL);
+  view = hm ? MapViewOfFile(hm, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, 4096) : NULL;
+  CHECK(view != NULL);
+
+  memset(view, 0, 4096);
+  g_sj_telem = (SJSharedTelemetry *)view;
+  g_sj_telem->magic = SJ_TELEMETRY_MAGIC;
+  g_sj_telem->version = SJ_TELEMETRY_VERSION;
+
+  L = luaL_newstate();
+  CHECK(L != NULL);
+  luaL_openlibs(L);
+
+  g_sj_telem_test_clock_override = 1;
+  g_sj_telem_test_now_ms = 100ULL;
+  g_sj_last_sync_ms = 0ULL;
+  g_sj_last_sync_L = 0;
+
+  /* 640 GC ticks inside 100 ms (< 500 ms window):
+     tick #1 syncs once (seq == 2); ticks #65..#577 MUST be rate-limited! */
+  for (i = 0; i < 640; i++) {
+    g_sj_telem_test_now_ms = 100ULL + (uint64_t)(i / 16);
+    sj_telemetry_on_gc_tick(L);
+    if (i == 0) {
+      seq_after_first = g_sj_telem->seq;
+      CHECK_EQ(seq_after_first, 2U);
+      CHECK(g_sj_telem->gc_total_bytes > 0ULL);
+    }
+  }
+  CHECK_EQ(g_sj_telem->tick_count, 640ULL);
+  CHECK_EQ(g_sj_telem->seq, 2U); /* Zero extra trace scans / page dirties in <500ms! */
+
+  /* 32 chunk loads inside the same <500ms window are also rate-limited */
+  for (i = 0; i < 64; i++)
+    sj_telemetry_on_chunk_load(L);
+  CHECK_EQ(g_sj_telem->seq, 2U);
+
+  /* Code-range registration writes cleanly into mapped telemetry page */
+  sj_telemetry_on_code_range(0x7ff600100000ULL, 0x10000ULL, SJ_RANGE_TRAMPOLINE);
+  CHECK(g_sj_telem->num_ranges >= 1U);
+  CHECK_EQ(g_sj_telem->seq, 4U);
+
+  /* Advance past 500 ms threshold (t = 650 ms): tick #641 syncs cleanly (seq == 6) */
+  g_sj_telem_test_now_ms = 650ULL;
+  sj_telemetry_on_gc_tick(L);
+  CHECK_EQ(g_sj_telem->seq, 6U);
+
+  /* Panic 10 ms later (t = 660 ms) MUST bypass rate-limit (force=1) and sync! */
+  g_sj_telem_test_now_ms = 660ULL;
+  sj_telemetry_record_panic(L, "unit_test_panic");
+  CHECK_EQ(g_sj_telem->seq, 10U);
+  CHECK(strcmp(g_sj_telem->panic_msg, "unit_test_panic") == 0);
+
+  /* Verify independent reader (mirroring StarveJITReporter.exe) reads 4 KB
+     FILE_ATTRIBUTE_TEMPORARY telemetry file identically */
+  hr = CreateFileW(path, GENERIC_READ,
+                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                   NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  CHECK(hr != INVALID_HANDLE_VALUE);
+  if (hr != INVALID_HANDLE_VALUE) {
+    memset(&read_copy, 0, sizeof(read_copy));
+    CHECK(ReadFile(hr, &read_copy, sizeof(read_copy), &bytes_read, NULL) != FALSE);
+    CHECK_EQ(bytes_read, (DWORD)sizeof(read_copy));
+    CHECK_EQ(read_copy.magic, SJ_TELEMETRY_MAGIC);
+    CHECK(strcmp(read_copy.panic_msg, "unit_test_panic") == 0);
+    CloseHandle(hr);
+  }
+
+  g_sj_telem_test_clock_override = 0;
+  g_sj_telem = NULL;
+  lua_close(L);
+  UnmapViewOfFile(view);
+  CloseHandle(hm);
+  CloseHandle(hf);
+  DeleteFileW(path);
+}
+
+static int g_mock_fmod_local1_voices = 0;
+static int g_mock_fmod_local2_voices = 0;
+
+static void mock_orig_play_sound_local1(void *self, const char *sound_path,
+                                        const void *params_map, float volume)
+{
+  (void)self; (void)sound_path; (void)params_map; (void)volume;
+  g_mock_fmod_local1_voices++;
+}
+
+static void mock_orig_play_sound_local2(void *self, const uint32_t *name_hs,
+                                        const char *sound_path, float volume)
+{
+  (void)self; (void)name_hs; (void)sound_path; (void)volume;
+  g_mock_fmod_local2_voices++;
+}
+
+static void test_fmod_oneshot_coalescer_detour_win64(void)
+{
+  static const uint8_t k_sig_call1[21] = {
+    0x41, 0x80, 0x7c, 0x24, 0x78, 0x00, 0x74, 0x11,
+    0x0f, 0x28, 0xde, 0x4c, 0x8b, 0xc5, 0x49, 0x8b,
+    0xd6, 0x49, 0x8b, 0xcc, 0xe8
+  };
+  static const uint8_t k_sig_local1[16] = {
+    0x48, 0x89, 0x6c, 0x24, 0x18, 0x56, 0x57, 0x41,
+    0x54, 0x48, 0x81, 0xec, 0x80, 0x00, 0x00, 0x00
+  };
+  static const uint8_t k_sig_call2[13] = {
+    0x0f, 0x28, 0xde, 0x4d, 0x8b, 0xc5, 0x49, 0x8b,
+    0xd4, 0x48, 0x8b, 0xcd, 0xe8
+  };
+  static const uint8_t k_sig_local2[16] = {
+    0x40, 0x53, 0x56, 0x41, 0x56, 0x41, 0x57, 0x48,
+    0x81, 0xec, 0x88, 0x00, 0x00, 0x00, 0x48, 0x8b
+  };
+  uintptr_t saved_base = g_opt_exe_base;
+  uint8_t *saved_island = g_opt_island;
+  size_t saved_used = g_opt_island_used;
+  size_t saved_cap = g_opt_island_cap;
+  const SjWin64EngineRvas *ER = sj_dst_win64_rvas_for_pe(
+      g_cli_rvas->timestamp, g_cli_rvas->size_of_image,
+      g_cli_rvas->entry_point, 1);
+  uint8_t *image = (uint8_t *)VirtualAlloc(NULL, g_cli_rvas->size_of_image,
+                                           MEM_RESERVE | MEM_COMMIT,
+                                           PAGE_EXECUTE_READWRITE);
+  uintptr_t loc1_rva = 0x0a6dd0UL;
+  uintptr_t loc2_rva = 0x0a7100UL;
+  int32_t rel1, rel2;
+  play_sound_local1_fn detoured_local1;
+  play_sound_local2_fn detoured_local2;
+  uint8_t *net_mgr_ptr = g_fake_net_mgr;
+  uint8_t ent_a[0x240], ent_b[0x240];
+  uint8_t emitter_a[0xc0], emitter_b[0xc0];
+  void *ent_a_p = ent_a, *ent_b_p = ent_b;
+  struct { uint32_t hash; uint32_t pad; const char *str; } named_hs, empty_hs;
+  int i;
+
+  CHECK(ER != NULL && image != NULL);
+  if (!ER || !image)
+    return;
+
+  g_opt_exe_base = (uintptr_t)image;
+  g_opt_island = NULL;
+  g_opt_island_used = 0;
+  g_opt_island_cap = 0;
+  memcpy(image + g_cli_rvas->g_netmgr, &net_mgr_ptr, sizeof(net_mgr_ptr));
+  g_fake_net_mgr[SJ_WCLI_WIN_OFF_NETMGR_DONE_LOADING_MAP] = 1;
+
+  /* Wire call sites inside fn_snd_play1 & fn_snd_play2 -> PlaySoundLocal1 & 2 */
+  memcpy(image + ER->direct.fn_snd_play1 + 0x22dUL, k_sig_call1, sizeof(k_sig_call1));
+  rel1 = (int32_t)((int64_t)loc1_rva - (int64_t)(ER->direct.fn_snd_play1 + 0x22dUL + 25UL));
+  memcpy(image + ER->direct.fn_snd_play1 + 0x22dUL + 21UL, &rel1, sizeof(rel1));
+  memcpy(image + loc1_rva, k_sig_local1, sizeof(k_sig_local1));
+
+  memcpy(image + ER->direct.fn_snd_play2 + 0x278UL, k_sig_call2, sizeof(k_sig_call2));
+  rel2 = (int32_t)((int64_t)loc2_rva - (int64_t)(ER->direct.fn_snd_play2 + 0x278UL + 17UL));
+  memcpy(image + ER->direct.fn_snd_play2 + 0x278UL + 13UL, &rel2, sizeof(rel2));
+  memcpy(image + loc2_rva, k_sig_local2, sizeof(k_sig_local2));
+
+  CHECK_EQ(sj_install_fmod_coalesce(), 1);
+  CHECK_EQ(g_fmod_coal_installed, 1);
+  CHECK_EQ(image[loc1_rva], 0xe9);
+  CHECK_EQ(image[loc2_rva], 0xe9);
+  sj_opt_seal_island();
+
+  g_orig_play_sound_local1 = mock_orig_play_sound_local1;
+  g_orig_play_sound_local2 = mock_orig_play_sound_local2;
+  detoured_local1 = (play_sound_local1_fn)(image + loc1_rva);
+  detoured_local2 = (play_sound_local2_fn)(image + loc2_rva);
+
+  memset(ent_a, 0, sizeof(ent_a));
+  memset(ent_b, 0, sizeof(ent_b));
+  memset(emitter_a, 0, sizeof(emitter_a));
+  memset(emitter_b, 0, sizeof(emitter_b));
+  SJ_ABI_WR(float, ent_a, SJ_ENT_WIN_OFF_CACHED_POS_X, 12.3f);
+  SJ_ABI_WR(float, ent_a, SJ_ENT_WIN_OFF_CACHED_POS_Z, -8.4f);
+  SJ_ABI_WR(float, ent_b, SJ_ENT_WIN_OFF_CACHED_POS_X, 13.3f); /* >1m cell away */
+  SJ_ABI_WR(float, ent_b, SJ_ENT_WIN_OFF_CACHED_POS_Z, -8.4f);
+  memcpy(emitter_a + SJ_SOUND_WIN_OFF_OWNER_ENT, &ent_a_p, sizeof(ent_a_p));
+  memcpy(emitter_b + SJ_SOUND_WIN_OFF_OWNER_ENT, &ent_b_p, sizeof(ent_b_p));
+
+  g_mock_fmod_local1_voices = 0;
+  g_mock_fmod_local2_voices = 0;
+
+  /* 1. 125 stacked tree_rock unnamed one-shot chop/collapse sounds in 1 frame:
+        exact K=4 voices created, 121 redundant FMOD voices elided! */
+  for (i = 0; i < 125; i++)
+    detoured_local1(emitter_a, "dontstarve/wilson/rock_break", NULL, 1.0f);
+  CHECK_EQ(g_mock_fmod_local1_voices, 4);
+
+  /* 2. Named sounds (e.g. looping / KillSound-controlled) at the exact same cell
+        in the same frame MUST NEVER be coalesced! */
+  named_hs.hash = 0xdeadbeefU;
+  named_hs.pad = 0U;
+  named_hs.str = "loop_amb";
+  for (i = 0; i < 10; i++)
+    detoured_local2(emitter_a, &named_hs.hash, "dontstarve/wilson/rock_break", 1.0f);
+  CHECK_EQ(g_mock_fmod_local2_voices, 10);
+
+  /* 3. Empty-name sounds routed through PlaySoundLocal2 at the saturated cell
+        ARE coalesced cleanly */
+  empty_hs.hash = 0U;
+  empty_hs.pad = 0U;
+  empty_hs.str = "";
+  for (i = 0; i < 10; i++)
+    detoured_local2(emitter_a, &empty_hs.hash, "dontstarve/wilson/rock_break", 1.0f);
+  CHECK_EQ(g_mock_fmod_local2_voices, 10);
+
+  /* 4. Neighboring >1m cell (emitter_b at x=13.3) plays its own K=4 voices */
+  for (i = 0; i < 15; i++)
+    detoured_local1(emitter_b, "dontstarve/wilson/rock_break", NULL, 1.0f);
+  CHECK_EQ(g_mock_fmod_local1_voices, 8);
+
+  /* 5. Next frame (g_fmod_coal_sim_epoch++): emitter_a cell resets and plays K=4 */
+  g_fmod_coal_sim_epoch++;
+  for (i = 0; i < 20; i++)
+    detoured_local1(emitter_a, "dontstarve/wilson/rock_break", NULL, 1.0f);
+  CHECK_EQ(g_mock_fmod_local1_voices, 12);
+
+  g_fmod_coal_installed = 0;
+  g_orig_play_sound_local1 = NULL;
+  g_orig_play_sound_local2 = NULL;
+  if (g_opt_island)
+    VirtualFree(g_opt_island, 0, MEM_RELEASE);
+  g_opt_island = saved_island;
+  g_opt_island_used = saved_used;
+  g_opt_island_cap = saved_cap;
+  g_opt_exe_base = saved_base;
+  CHECK(VirtualFree(image, 0, MEM_RELEASE));
+}
+
 int main(void)
 {
   setvbuf(stdout, NULL, _IONBF, 0);
@@ -1895,6 +2485,11 @@ int main(void)
   RUN_TEST(test_mesh_plugin_handoff);
   RUN_TEST(test_opt9_fps_unlock_and_egl_hooks);
   RUN_TEST(test_opt10_anim_tween_cpu_fastanim_and_handoff);
+  RUN_TEST(test_adaptive_jit_frame_budget_win64);
+  RUN_TEST(test_enum_display_settings_skip_win64);
+  RUN_TEST(test_sim_catchup_pacer_detour_win64);
+  RUN_TEST(test_telemetry_rate_limit_and_temp_mapping_win64);
+  RUN_TEST(test_fmod_oneshot_coalescer_detour_win64);
 
   if (g_test_L) {
     sj_dst_opt_win64_on_lua_close(g_test_L);

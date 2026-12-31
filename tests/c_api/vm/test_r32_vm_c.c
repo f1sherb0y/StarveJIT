@@ -68,8 +68,8 @@ static void test_prefault_reserve(void)
     CHECK(L != NULL, "luaL_newstate");
     luaL_openlibs(L);
     got = starvejit_prefault_reserve(L, 8u * 1024u * 1024u);
-#if defined(__linux__)
-    CHECK(got >= 8u * 1024u * 1024u, "expected >= 8MB Linux prefault reserve");
+#if defined(__linux__) || defined(_WIN32)
+    CHECK(got >= 8u * 1024u * 1024u, "expected >= 8MB Linux/Win64 prefault reserve");
 #else
     (void)got;
 #endif

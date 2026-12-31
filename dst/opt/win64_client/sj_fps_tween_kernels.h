@@ -964,4 +964,380 @@ static inline int sj_tween_clock_step(SjTweenClockTable *tbl,
   return 1;
 }
 
+/* =========================================================================
+** Phase 3: 1%-Low Frame-Spike Kernels (JIT Budget, Sim Catch-Up & FMOD)
+** ========================================================================= */
+
+#define SJ_JIT_BUDGET_HIGH_FPS_US  750U  /* >= 180 FPS (<= 5.56 ms frame) */
+#define SJ_JIT_BUDGET_MID_FPS_US   1200U /* >= 100 FPS (<= 10.0 ms frame) */
+#define SJ_JIT_BUDGET_BASE_FPS_US  2000U /* <  100 FPS (e.g. 60 FPS) */
+#define SJ_JIT_BUDGET_MAX_US       60000000U
+
+/* Parse STARVEJIT_DST_JIT_FRAME_BUDGET_US environment override:
+   - non-negative decimal integer in microseconds (0 = unlimited, >60s clamps)
+   - "off" / "unlimited" / "disable" -> 0
+   Returns 1 on valid override, 0 on empty/invalid string. */
+static inline int sj_fps_parse_jit_budget_env(const char *s, uint32_t *out_us)
+{
+  uint64_t acc = 0;
+  int has_digit = 0;
+
+  if (!s || !out_us)
+    return 0;
+  while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
+    s++;
+  if (*s == '\0')
+    return 0;
+  if (sj_ascii_strieq(s, "off") || sj_ascii_strieq(s, "unlimited") ||
+      sj_ascii_strieq(s, "disable") || sj_ascii_strieq(s, "disabled")) {
+    *out_us = 0U;
+    return 1;
+  }
+  if (*s == '+')
+    s++;
+  while (*s >= '0' && *s <= '9') {
+    has_digit = 1;
+    if (acc <= (uint64_t)SJ_JIT_BUDGET_MAX_US)
+      acc = acc * 10ULL + (uint64_t)(*s - '0');
+    s++;
+  }
+  if (!has_digit)
+    return 0;
+  while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
+    s++;
+  if (*s != '\0')
+    return 0;
+  if (acc > (uint64_t)SJ_JIT_BUDGET_MAX_US)
+    acc = (uint64_t)SJ_JIT_BUDGET_MAX_US;
+  *out_us = (uint32_t)acc;
+  return 1;
+}
+
+/* Compute per-frame client JIT compile budget in microseconds:
+   - During loading / worldgen (!in_gameplay): always 0 (unlimited for fastest
+     boot & world load).
+   - During active client gameplay (in_gameplay != 0):
+     * explicit env override if provided; otherwise
+     * effective_fps >= 180 -> 750 us
+     * effective_fps >= 100 -> 1200 us
+     * effective_fps <  100 -> 2000 us */
+static inline uint32_t sj_fps_compute_jit_frame_budget_us(int in_gameplay,
+                                                          float effective_fps,
+                                                          int has_env_override,
+                                                          uint32_t env_override_us)
+{
+  if (!in_gameplay)
+    return 0U;
+  if (has_env_override)
+    return (env_override_us > SJ_JIT_BUDGET_MAX_US)
+             ? SJ_JIT_BUDGET_MAX_US : env_override_us;
+  if (effective_fps >= 180.0f)
+    return SJ_JIT_BUDGET_HIGH_FPS_US;
+  if (effective_fps >= 100.0f)
+    return SJ_JIT_BUDGET_MID_FPS_US;
+  return SJ_JIT_BUDGET_BASE_FPS_US;
+}
+
+/* cSimulation::Update 4-tick catch-up spiral smoother:
+   Klei's cSimulation::Update clamps dt to 4/30s (133.33 ms) and drains up to
+   4 full 30 Hz ticks back-to-back in ONE render frame, turning a single 40 ms
+   hitch into a 120-160 ms freeze. At >= 60 FPS in active gameplay, pace
+   catch-up to at most 1 30 Hz simulation tick per render frame while holding
+   excess simulation time (<= 0.100s, preserving Klei's 133.33 ms ceiling and
+   exact 30.0 Hz simulation time conservation across subsequent frames). */
+#define SJ_SIM_CATCHUP_TICK_SEC       (1.0f / 30.0f)
+#define SJ_SIM_CATCHUP_MAX_DT_SEC     (4.0f / 30.0f)
+#define SJ_SIM_CATCHUP_HOLD_BASE_SEC  0.0340f
+#define SJ_SIM_CATCHUP_MAX_EXCESS_SEC 0.1000f
+#define SJ_SIM_CATCHUP_ONE_TICK_CEIL  0.0660f
+
+typedef struct SjSimCatchupState {
+  uintptr_t sim_key;
+  float     carry_dt;
+  int       was_in_gameplay;
+} SjSimCatchupState;
+
+typedef struct SjSimCatchupPlan {
+  float dt_for_update;
+  float held_fixed_acc;
+  float held_static_acc;
+  int   active;
+} SjSimCatchupPlan;
+
+static inline void sj_sim_catchup_reset(SjSimCatchupState *st)
+{
+  if (!st)
+    return;
+  st->sim_key = 0;
+  st->carry_dt = 0.0f;
+  st->was_in_gameplay = 0;
+}
+
+static inline SjSimCatchupPlan sj_sim_catchup_pace_begin(SjSimCatchupState *st,
+                                                         uintptr_t sim_key,
+                                                         float dt,
+                                                         float *io_fixed_acc,
+                                                         float *io_static_acc,
+                                                         float time_scale,
+                                                         int enabled,
+                                                         int in_gameplay,
+                                                         int is_paused_or_step,
+                                                         int is_shutting_down,
+                                                         float effective_fps)
+{
+  SjSimCatchupPlan plan;
+  float fixed_acc, static_acc, eff_acc;
+  float dt_clamped, dt_total, max_scaled, max_dt_frame;
+
+  plan.dt_for_update = dt;
+  plan.held_fixed_acc = 0.0f;
+  plan.held_static_acc = 0.0f;
+  plan.active = 0;
+
+  if (!st || !io_fixed_acc || !io_static_acc)
+    return plan;
+
+  if (st->sim_key != sim_key) {
+    st->sim_key = sim_key;
+    st->carry_dt = 0.0f;
+    st->was_in_gameplay = 0;
+  }
+
+  if (!enabled || !in_gameplay || is_shutting_down) {
+    st->carry_dt = 0.0f;
+    st->was_in_gameplay = in_gameplay ? 1 : 0;
+    return plan;
+  }
+
+  /* Let the very first post-load frame pass straight through so Klei's native
+     [g_netmgr + 0x1938] 1-tick post-load clamp discards the loading dt spike. */
+  if (!st->was_in_gameplay) {
+    st->was_in_gameplay = 1;
+    st->carry_dt = 0.0f;
+    return plan;
+  }
+
+  if (is_paused_or_step || !(dt >= 0.0f && dt < 60.0f)) {
+    st->carry_dt = 0.0f;
+    return plan;
+  }
+
+  /* Below 60 FPS (e.g. 30 FPS Netbook Mode or minimized) or fast-forward
+     c_speedmult > 1x: flush any carried dt within Klei's 4-tick cap and let
+     multi-tick stepping run natively. */
+  if (effective_fps < 59.5f || !(time_scale > 0.05f && time_scale <= 1.05f)) {
+    if (st->carry_dt > 0.0f) {
+      float combined = dt + st->carry_dt;
+      if (combined > SJ_SIM_CATCHUP_MAX_DT_SEC)
+        combined = SJ_SIM_CATCHUP_MAX_DT_SEC;
+      plan.dt_for_update = combined;
+      st->carry_dt = 0.0f;
+    }
+    return plan;
+  }
+
+  fixed_acc  = *io_fixed_acc;
+  static_acc = *io_static_acc;
+  if (!(fixed_acc >= 0.0f && fixed_acc < 10.0f) ||
+      !(static_acc >= 0.0f && static_acc < 10.0f)) {
+    st->carry_dt = 0.0f;
+    return plan;
+  }
+
+  plan.active = 1;
+
+  /* 1. If [sim + 0x238] or [sim + 0x23c] already holds > 1 tick on entry,
+        temporarily hold back excess (clamped to <= 0.100s) during Update. */
+  if (fixed_acc > SJ_SIM_CATCHUP_HOLD_BASE_SEC) {
+    float excess = fixed_acc - SJ_SIM_CATCHUP_HOLD_BASE_SEC;
+    if (excess > SJ_SIM_CATCHUP_MAX_EXCESS_SEC)
+      excess = SJ_SIM_CATCHUP_MAX_EXCESS_SEC;
+    plan.held_fixed_acc = excess;
+    fixed_acc = SJ_SIM_CATCHUP_HOLD_BASE_SEC;
+    *io_fixed_acc = fixed_acc;
+  }
+  if (static_acc > SJ_SIM_CATCHUP_HOLD_BASE_SEC) {
+    float excess = static_acc - SJ_SIM_CATCHUP_HOLD_BASE_SEC;
+    if (excess > SJ_SIM_CATCHUP_MAX_EXCESS_SEC)
+      excess = SJ_SIM_CATCHUP_MAX_EXCESS_SEC;
+    plan.held_static_acc = excess;
+    static_acc = SJ_SIM_CATCHUP_HOLD_BASE_SEC;
+    *io_static_acc = static_acc;
+  }
+
+  /* 2. Combine incoming frame dt (clamped to Klei's 4/30s cap) with carried dt,
+        capping total unexecuted lag (held_acc + carry + dt) at 4/30s. */
+  dt_clamped = (dt > SJ_SIM_CATCHUP_MAX_DT_SEC) ? SJ_SIM_CATCHUP_MAX_DT_SEC : dt;
+  dt_total = dt_clamped + st->carry_dt;
+  {
+    float held_max = (plan.held_fixed_acc > plan.held_static_acc)
+                       ? plan.held_fixed_acc : plan.held_static_acc;
+    float max_dt_total = SJ_SIM_CATCHUP_MAX_DT_SEC - (held_max / time_scale);
+    if (max_dt_total < 0.0f)
+      max_dt_total = 0.0f;
+    if (dt_total > max_dt_total)
+      dt_total = max_dt_total;
+  }
+
+  /* 3. Cap dt_for_update so max(fixed_acc, static_acc) + time_scale * dt_frame
+        stays strictly below 2 ticks (<= 0.0660s < 2/30s) AND scaled step stays
+        <= 0.0340s (1 tick), guaranteeing at most 1 30 Hz simulation tick in
+        this render frame. */
+  eff_acc = (fixed_acc > static_acc) ? fixed_acc : static_acc;
+  max_scaled = SJ_SIM_CATCHUP_ONE_TICK_CEIL - eff_acc;
+  if (max_scaled < 0.0f)
+    max_scaled = 0.0f;
+  if (max_scaled > SJ_SIM_CATCHUP_HOLD_BASE_SEC)
+    max_scaled = SJ_SIM_CATCHUP_HOLD_BASE_SEC;
+  max_dt_frame = max_scaled / time_scale;
+
+  if (dt_total > max_dt_frame) {
+    float rem = dt_total - max_dt_frame;
+    if (rem > SJ_SIM_CATCHUP_MAX_EXCESS_SEC)
+      rem = SJ_SIM_CATCHUP_MAX_EXCESS_SEC;
+    plan.dt_for_update = max_dt_frame;
+    st->carry_dt = rem;
+  } else {
+    plan.dt_for_update = dt_total;
+    st->carry_dt = 0.0f;
+  }
+
+  return plan;
+}
+
+static inline void sj_sim_catchup_pace_end(SjSimCatchupState *st,
+                                           const SjSimCatchupPlan *plan,
+                                           float *io_fixed_acc,
+                                           float *io_static_acc,
+                                           int is_shutting_down)
+{
+  if (!plan || !plan->active)
+    return;
+  if (is_shutting_down) {
+    if (st)
+      st->carry_dt = 0.0f;
+    return;
+  }
+  if (io_fixed_acc && plan->held_fixed_acc > 0.0f) {
+    float v = *io_fixed_acc + plan->held_fixed_acc;
+    if (v > SJ_SIM_CATCHUP_MAX_DT_SEC)
+      v = SJ_SIM_CATCHUP_MAX_DT_SEC;
+    *io_fixed_acc = v;
+  }
+  if (io_static_acc && plan->held_static_acc > 0.0f) {
+    float v = *io_static_acc + plan->held_static_acc;
+    if (v > SJ_SIM_CATCHUP_MAX_DT_SEC)
+      v = SJ_SIM_CATCHUP_MAX_DT_SEC;
+    *io_static_acc = v;
+  }
+}
+
+/* Same-Tick Co-Located Unnamed FMOD One-Shot Voice Coalescer:
+   32-slot per-frame table keyed by (sound_hash, quant_x_1m, quant_z_1m,
+   frame_epoch). Allows up to K = 4 identical unnamed one-shot FMOD voices per
+   1m x 1m cell per frame and coalesces redundant voice creations (e.g. 125
+   stacked tree_rock chop/fell/mine events -> 4 voices played, 121 elided). */
+#define SJ_FMOD_COALESCE_SLOTS      32U
+#define SJ_FMOD_COALESCE_MAX_VOICES 4U
+#define SJ_FMOD_COALESCE_PROBES     4U
+
+typedef struct SjFmodCoalesceSlot {
+  uint64_t sound_hash;
+  int32_t  qx;
+  int32_t  qz;
+  uint32_t epoch;
+  uint32_t count;
+} SjFmodCoalesceSlot;
+
+typedef struct SjFmodCoalesceTable {
+  SjFmodCoalesceSlot slots[SJ_FMOD_COALESCE_SLOTS];
+} SjFmodCoalesceTable;
+
+static inline void sj_fmod_coalesce_reset(SjFmodCoalesceTable *tbl)
+{
+  if (tbl)
+    memset(tbl, 0, sizeof(*tbl));
+}
+
+static inline uint64_t sj_fmod_hash_path(const char *path)
+{
+  uint64_t h = 14695981039346656037ULL;
+  size_t i;
+  if (!path || path[0] == '\0')
+    return 0ULL;
+  for (i = 0; i < 256U && path[i] != '\0'; i++) {
+    unsigned char c = (unsigned char)path[i];
+    if (c >= 'A' && c <= 'Z')
+      c = (unsigned char)(c + ('a' - 'A'));
+    if (c == '\\')
+      c = '/';
+    h ^= (uint64_t)c;
+    h *= 1099511628211ULL;
+  }
+  return h ? h : 1ULL;
+}
+
+static inline int sj_fmod_quantize_1m(float x, float z,
+                                      int32_t *out_qx, int32_t *out_qz)
+{
+  if (!out_qx || !out_qz)
+    return 0;
+  if (!(x >= -65536.0f && x <= 65536.0f &&
+        z >= -65536.0f && z <= 65536.0f))
+    return 0;
+  *out_qx = (int32_t)floorf(x);
+  *out_qz = (int32_t)floorf(z);
+  return 1;
+}
+
+/* Returns 1 if this unnamed one-shot FMOD voice should be elided (>= K=4
+   identical voices already started in the same 1m x 1m cell during
+   `frame_epoch`), or 0 if it should be played. */
+static inline int sj_fmod_coalesce_should_skip(SjFmodCoalesceTable *tbl,
+                                               uint64_t sound_hash,
+                                               int32_t qx,
+                                               int32_t qz,
+                                               uint32_t frame_epoch)
+{
+  uint64_t mix;
+  uint32_t base, p;
+  SjFmodCoalesceSlot *free_slot = NULL;
+
+  if (!tbl || sound_hash == 0ULL || frame_epoch == 0U)
+    return 0;
+
+  mix = sound_hash
+      ^ ((uint64_t)(uint32_t)qx * 0x9e3779b97f4a7c15ULL)
+      ^ ((uint64_t)(uint32_t)qz * 0xbf58476d1ce4e5b9ULL);
+  mix ^= mix >> 30;
+  mix *= 0x94d049bb133111ebULL;
+  mix ^= mix >> 31;
+  base = (uint32_t)mix & (SJ_FMOD_COALESCE_SLOTS - 1U);
+
+  for (p = 0; p < SJ_FMOD_COALESCE_PROBES; p++) {
+    SjFmodCoalesceSlot *s = &tbl->slots[(base + p) & (SJ_FMOD_COALESCE_SLOTS - 1U)];
+    if (s->epoch == frame_epoch) {
+      if (s->sound_hash == sound_hash && s->qx == qx && s->qz == qz) {
+        if (s->count >= SJ_FMOD_COALESCE_MAX_VOICES)
+          return 1;
+        s->count++;
+        return 0;
+      }
+    } else if (!free_slot) {
+      free_slot = s;
+    }
+  }
+
+  if (free_slot) {
+    free_slot->sound_hash = sound_hash;
+    free_slot->qx = qx;
+    free_slot->qz = qz;
+    free_slot->epoch = frame_epoch;
+    free_slot->count = 1U;
+  }
+  /* If all 4 probe slots are occupied by other active sounds in this frame,
+     fail open (play sound) without evicting saturated active slots. */
+  return 0;
+}
+
 #endif /* SJ_FPS_TWEEN_KERNELS_H */

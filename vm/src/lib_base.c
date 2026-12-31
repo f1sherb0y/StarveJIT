@@ -523,6 +523,35 @@ LJLIB_CF(collectgarbage)
   int32_t data = lj_lib_optint(L, 2, 0);
   if (opt == LUA_GCCOUNT) {
     setnumV(L->top, (lua_Number)G(L)->gc.total/1024.0);
+#ifdef STARVEJIT
+  } else if (G(L)->sj_gc_soft_collect &&
+             (opt == LUA_GCCOLLECT || opt == LUA_GCSTEP)) {
+    global_State *g = G(L);
+    int res = 0;
+#if LJ_HASJIT
+    if (LJ_UNLIKELY(g->sj_recording_ccall || g->sj_ccall_depth > 0 ||
+                    tvref(g->jit_base) != NULL)) {
+      if (g->sj_recording_ccall || g->sj_in_jit_ccall)
+        sj_ccall_blacklist(L, g->sj_active_ccall_fn);
+      if (g->sj_recording_ccall)
+        g->sj_ccall_reentered = 1;
+      if (g->sj_ccall_depth > 0) {
+        g->sj_ccall_force_exit = 1;
+      } else if (tvref(g->jit_base) != NULL) {
+        g->sj_ccall_need_flush = 1;
+      } else {
+        res = lj_gc_soft_collect(L, opt, data);
+      }
+    } else
+#endif
+    {
+      res = lj_gc_soft_collect(L, opt, data);
+    }
+    if (opt == LUA_GCSTEP)
+      setboolV(L->top, res);
+    else
+      setintV(L->top, res);
+#endif
   } else {
     int res = lua_gc(L, opt, data);
     if (opt == LUA_GCSTEP)

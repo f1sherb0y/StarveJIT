@@ -878,6 +878,207 @@ static void test_opt10_adversarial_edge_cases(void)
   }
 }
 
+static void test_adaptive_jit_frame_budget_kernels(void)
+{
+  uint32_t us = 999U;
+
+  /* Env parser */
+  assert(sj_fps_parse_jit_budget_env("0", &us) == 1 && us == 0U);
+  assert(sj_fps_parse_jit_budget_env("750", &us) == 1 && us == 750U);
+  assert(sj_fps_parse_jit_budget_env(" 1500 ", &us) == 1 && us == 1500U);
+  assert(sj_fps_parse_jit_budget_env("+2500", &us) == 1 && us == 2500U);
+  assert(sj_fps_parse_jit_budget_env("OFF", &us) == 1 && us == 0U);
+  assert(sj_fps_parse_jit_budget_env("unlimited", &us) == 1 && us == 0U);
+  assert(sj_fps_parse_jit_budget_env("disable", &us) == 1 && us == 0U);
+  assert(sj_fps_parse_jit_budget_env("999999999", &us) == 1 && us == SJ_JIT_BUDGET_MAX_US);
+  assert(sj_fps_parse_jit_budget_env("", &us) == 0);
+  assert(sj_fps_parse_jit_budget_env("-1", &us) == 0);
+  assert(sj_fps_parse_jit_budget_env("1200us", &us) == 0);
+  assert(sj_fps_parse_jit_budget_env("bogus", &us) == 0);
+
+  /* Loading screens / worldgen (!in_gameplay): ALWAYS 0 (unlimited) */
+  assert(sj_fps_compute_jit_frame_budget_us(0, 60.0f, 0, 0U) == 0U);
+  assert(sj_fps_compute_jit_frame_budget_us(0, 144.0f, 0, 0U) == 0U);
+  assert(sj_fps_compute_jit_frame_budget_us(0, 240.0f, 0, 0U) == 0U);
+  assert(sj_fps_compute_jit_frame_budget_us(0, 240.0f, 1, 1500U) == 0U);
+
+  /* Active gameplay tiers */
+  assert(sj_fps_compute_jit_frame_budget_us(1, 30.0f, 0, 0U) == 2000U);
+  assert(sj_fps_compute_jit_frame_budget_us(1, 60.0f, 0, 0U) == 2000U);
+  assert(sj_fps_compute_jit_frame_budget_us(1, 99.9f, 0, 0U) == 2000U);
+  assert(sj_fps_compute_jit_frame_budget_us(1, 100.0f, 0, 0U) == 1200U);
+  assert(sj_fps_compute_jit_frame_budget_us(1, 120.0f, 0, 0U) == 1200U);
+  assert(sj_fps_compute_jit_frame_budget_us(1, 144.0f, 0, 0U) == 1200U);
+  assert(sj_fps_compute_jit_frame_budget_us(1, 179.9f, 0, 0U) == 1200U);
+  assert(sj_fps_compute_jit_frame_budget_us(1, 180.0f, 0, 0U) == 750U);
+  assert(sj_fps_compute_jit_frame_budget_us(1, 240.0f, 0, 0U) == 750U);
+  assert(sj_fps_compute_jit_frame_budget_us(1, 1000.0f, 0, 0U) == 750U);
+
+  /* Explicit env override during active gameplay */
+  assert(sj_fps_compute_jit_frame_budget_us(1, 240.0f, 1, 1600U) == 1600U);
+  assert(sj_fps_compute_jit_frame_budget_us(1, 144.0f, 1, 0U) == 0U);
+}
+
+static int sim_step_klei_reference(float *fixed_acc, float *static_acc,
+                                   float dt, float time_scale)
+{
+  const float tick = 1.0f / 30.0f;
+  const float max_dt = 4.0f / 30.0f;
+  float clamped = (dt > max_dt) ? max_dt : (dt < 0.0f ? 0.0f : dt);
+  float scaled = clamped * time_scale;
+  int ticks = 0;
+
+  *static_acc += scaled;
+  while (*static_acc > tick)
+    *static_acc -= tick;
+
+  *fixed_acc += scaled;
+  while (*fixed_acc > tick) {
+    *fixed_acc -= tick;
+    ticks++;
+  }
+  return ticks;
+}
+
+static void test_sim_catchup_pacer_kernels(void)
+{
+  SjSimCatchupState st;
+  SjSimCatchupPlan plan;
+  float acc_f = 0.0f, acc_s = 0.0f;
+  float ref_f = 0.0f, ref_s = 0.0f;
+  int paced_total = 0, ref_total = 0;
+  int f;
+
+  sj_sim_catchup_reset(&st);
+
+  /* 1. First post-load frame (in_gameplay 0 -> 1) passes straight through */
+  plan = sj_sim_catchup_pace_begin(&st, 0x1000UL, 0.120f, &acc_f, &acc_s,
+                                   1.0f, 1, 1, 0, 0, 120.0f);
+  assert(plan.active == 0 && approx_eq(plan.dt_for_update, 0.120f, 1e-6f));
+  assert(st.carry_dt == 0.0f && st.was_in_gameplay == 1);
+
+  /* 2. 100 ms hitch at 120 FPS after 3 smooth frames (acc = 0.025s):
+        Stock Klei runs 3 ticks back-to-back in ONE render frame;
+        Pacer runs AT MOST 1 tick per render frame (1, 1, 1, 1) with exact
+        30 Hz simulation time conservation! */
+  acc_f = acc_s = 0.025f;
+  ref_f = ref_s = 0.025f;
+  for (f = 0; f < 6; f++) {
+    float dt = (f == 0) ? 0.100f : (1.0f / 120.0f);
+    int ticks_paced, ticks_ref;
+
+    ticks_ref = sim_step_klei_reference(&ref_f, &ref_s, dt, 1.0f);
+    if (f == 0)
+      assert(ticks_ref == 3); /* Stock 3-tick single-frame spike */
+    ref_total += ticks_ref;
+
+    plan = sj_sim_catchup_pace_begin(&st, 0x1000UL, dt, &acc_f, &acc_s,
+                                     1.0f, 1, 1, 0, 0, 120.0f);
+    ticks_paced = sim_step_klei_reference(&acc_f, &acc_s, plan.dt_for_update, 1.0f);
+    sj_sim_catchup_pace_end(&st, &plan, &acc_f, &acc_s, 0);
+    assert(ticks_paced <= 1); /* NEVER > 1 tick in a single render frame! */
+    paced_total += ticks_paced;
+  }
+  assert(st.carry_dt == 0.0f);
+  assert(paced_total == ref_total);
+  assert(approx_eq(acc_f, ref_f, 1e-5f));
+  assert(approx_eq(acc_s, ref_s, 1e-5f));
+
+  /* 3. Pre-existing [sim + 0x238] accumulator spike (0.125s already in acc):
+        holds excess (<= 0.100s), runs 1 tick on frame 1, restores excess, and
+        drains smoothly at 1 tick/frame across subsequent frames! */
+  acc_f = acc_s = 0.125f;
+  paced_total = 0;
+  for (f = 0; f < 6; f++) {
+    int ticks_paced;
+    plan = sj_sim_catchup_pace_begin(&st, 0x1000UL, 1.0f / 240.0f, &acc_f, &acc_s,
+                                     1.0f, 1, 1, 0, 0, 240.0f);
+    if (f == 0)
+      assert(plan.held_fixed_acc > 0.08f);
+    ticks_paced = sim_step_klei_reference(&acc_f, &acc_s, plan.dt_for_update, 1.0f);
+    sj_sim_catchup_pace_end(&st, &plan, &acc_f, &acc_s, 0);
+    assert(ticks_paced <= 1);
+    paced_total += ticks_paced;
+  }
+  assert(paced_total == 4);
+  assert(st.carry_dt == 0.0f);
+  assert(approx_eq(acc_f, 0.125f + 6.0f / 240.0f - 4.0f / 30.0f, 1e-5f));
+
+  /* 4. Massive 500 ms freeze clamps total lag at Klei's 4/30s (133.33 ms) cap */
+  acc_f = acc_s = 0.0f;
+  paced_total = 0;
+  for (f = 0; f < 6; f++) {
+    float dt = (f == 0) ? 0.500f : (1.0f / 240.0f);
+    int ticks_paced;
+    plan = sj_sim_catchup_pace_begin(&st, 0x1000UL, dt, &acc_f, &acc_s,
+                                     1.0f, 1, 1, 0, 0, 240.0f);
+    ticks_paced = sim_step_klei_reference(&acc_f, &acc_s, plan.dt_for_update, 1.0f);
+    sj_sim_catchup_pace_end(&st, &plan, &acc_f, &acc_s, 0);
+    assert(ticks_paced <= 1);
+    paced_total += ticks_paced;
+  }
+  assert(paced_total == 4);
+  assert(st.carry_dt == 0.0f);
+
+  /* 5. Pause & c_speedmult (time_scale=2.0) bypass 1-tick cap cleanly */
+  plan = sj_sim_catchup_pace_begin(&st, 0x1000UL, 0.080f, &acc_f, &acc_s,
+                                   2.0f, 1, 1, 0, 0, 144.0f);
+  assert(plan.active == 0 && approx_eq(plan.dt_for_update, 0.080f, 1e-6f));
+}
+
+static void test_fmod_oneshot_coalescer_kernels(void)
+{
+  SjFmodCoalesceTable tbl;
+  uint64_t h_rock = sj_fmod_hash_path("dontstarve/wilson/rock_break");
+  uint64_t h_rock_case = sj_fmod_hash_path("DontStarve\\wilson\\rock_break");
+  uint64_t h_tree = sj_fmod_hash_path("dontstarve/forest/treeCrumble");
+  int32_t qx = 0, qz = 0;
+  int i, played = 0, skipped = 0;
+
+  sj_fmod_coalesce_reset(&tbl);
+  assert(h_rock != 0ULL && h_rock == h_rock_case && h_rock != h_tree);
+
+  /* Uniform 1m x 1m floor quantization around origin */
+  assert(sj_fmod_quantize_1m(-0.2f, 0.2f, &qx, &qz) == 1 && qx == -1 && qz == 0);
+  assert(sj_fmod_quantize_1m(0.2f, -0.2f, &qx, &qz) == 1 && qx == 0 && qz == -1);
+  assert(sj_fmod_quantize_1m(0.0f / 0.0f, 0.0f, &qx, &qz) == 0);
+
+  /* 125 stacked tree_rock events in 1m cell (10, -21) on frame_epoch=100:
+     exact K=4 voices played, 121 elided! */
+  assert(sj_fmod_quantize_1m(10.25f, -20.75f, &qx, &qz) == 1 && qx == 10 && qz == -21);
+  for (i = 0; i < 125; i++) {
+    if (sj_fmod_coalesce_should_skip(&tbl, h_rock, qx, qz, 100U))
+      skipped++;
+    else
+      played++;
+  }
+  assert(played == 4 && skipped == 121);
+
+  /* Different sound in the SAME cell on the SAME frame gets its own K=4 budget */
+  played = 0;
+  for (i = 0; i < 10; i++) {
+    if (!sj_fmod_coalesce_should_skip(&tbl, h_tree, qx, qz, 100U))
+      played++;
+  }
+  assert(played == 4);
+
+  /* Same sound in neighboring >1m cell (11, -21) on SAME frame plays K=4 */
+  played = 0;
+  for (i = 0; i < 10; i++) {
+    if (!sj_fmod_coalesce_should_skip(&tbl, h_rock, qx + 1, qz, 100U))
+      played++;
+  }
+  assert(played == 4);
+
+  /* Next frame (epoch=101): original cell (10, -21) resets cleanly and plays K=4 */
+  played = 0;
+  for (i = 0; i < 10; i++) {
+    if (!sj_fmod_coalesce_should_skip(&tbl, h_rock, qx, qz, 101U))
+      played++;
+  }
+  assert(played == 4);
+}
+
 int main(void)
 {
   test_opt7_bloom_cull();
@@ -887,6 +1088,9 @@ int main(void)
   test_opt10_fp16_and_polar_affine_tween();
   test_opt10_tween_clock_table();
   test_opt10_adversarial_edge_cases();
+  test_adaptive_jit_frame_budget_kernels();
+  test_sim_catchup_pacer_kernels();
+  test_fmod_oneshot_coalescer_kernels();
   printf("test_dst_opt_win64_r12: ALL PASSED\n");
   return 0;
 }

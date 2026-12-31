@@ -387,7 +387,7 @@ LUALIB_API lua_State *luaL_newstate(void)
 {
   lua_State *L = lua_newstate(mem_alloc, NULL);
   if (L) {
-#if defined(SJ_USE_SLAB) && LJ_TARGET_LINUX
+#if defined(SJ_USE_SLAB) && (LJ_TARGET_LINUX || LJ_TARGET_WINDOWS)
     sj_slab_enable_reserve(G(L));
 #endif
     G(L)->panic = panic;
@@ -413,7 +413,7 @@ LUALIB_API lua_State *luaL_newstate(void)
   L = lua_newstate(LJ_ALLOCF_INTERNAL, NULL);
 #endif
   if (L) {
-#if defined(SJ_USE_SLAB) && LJ_TARGET_LINUX
+#if defined(SJ_USE_SLAB) && (LJ_TARGET_LINUX || LJ_TARGET_WINDOWS)
     sj_slab_enable_reserve(G(L));
 #endif
     G(L)->panic = panic;
