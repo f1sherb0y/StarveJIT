@@ -5,6 +5,7 @@ param(
     [string]$Dll = "$PSScriptRoot\..\..\..\lib\win64\dbghelp.dll"
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\..\win64_gui\steam_launch_guard.ps1"
 $game = (Get-Item -LiteralPath $GameDir).FullName
 $dllFile = (Get-Item -LiteralPath $Dll).FullName
 $out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputFile)
@@ -38,6 +39,7 @@ try {
     $copyArgs = '/E','/XJ','/R:1','/W:1','/A-:R','/NFL','/NDL','/NJH','/NJS','/NP'
     & robocopy.exe "$game\bin64" $bin @copyArgs /XF dbghelp.dll
     if ($LASTEXITCODE -gt 7) { throw "Failed to stage bin64 ($LASTEXITCODE)" }
+    Initialize-SjWin64GuiLaunch -ClientBinDir $bin
     & robocopy.exe "$game\data" "$work\data" @copyArgs /XD unsafedata $assets
     if ($LASTEXITCODE -gt 7) { throw "Failed to stage data ($LASTEXITCODE)" }
     foreach ($part in $assets) {
@@ -65,7 +67,7 @@ try {
     # A redirected stdout file makes LuaPrint wait for disk writes on the
     # game thread. Read DST's own log once the client exits.
     $proc = Start-Process -FilePath "$bin\$exe" -WorkingDirectory $bin -ArgumentList $options -PassThru
-    $finished = $proc.WaitForExit(300000)
+    $finished = Wait-SjWin64GuiClient -Process $proc -TimeoutSeconds 300
     $log = @(Get-ChildItem -LiteralPath $storage -Recurse -Filter client_log.txt -File)
     if ($log.Count -ne 1) { throw 'Expected exactly one private client log' }
     $chunks = New-Object Text.StringBuilder

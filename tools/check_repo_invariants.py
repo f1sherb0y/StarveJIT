@@ -374,10 +374,42 @@ def check_knowledge_base(errors):
     return verified_paths
 
 
+def check_win64_gui_steam_guard(errors):
+    guard_rel = "tests/dst_gameplay/win64_gui/steam_launch_guard.ps1"
+    guard_path = ROOT / guard_rel
+    if not guard_path.is_file():
+        errors.append(f"Missing Win64 GUI Steam launch guard: {guard_rel}")
+        return 0
+    raw_guard = guard_path.read_bytes()
+    if not raw_guard.isascii() or raw_guard.startswith(UTF8_BOM):
+        errors.append(f"{guard_rel}: must be pure ASCII without BOM")
+
+    checked = 0
+    gameplay_dir = ROOT / "tests/dst_gameplay"
+    for ps1 in sorted(gameplay_dir.rglob("*.ps1")):
+        rel = ps1.relative_to(ROOT).as_posix()
+        if rel == guard_rel:
+            continue
+        txt = ps1.read_text(encoding="utf-8", errors="replace")
+        if "dontstarve_steam_x64" not in txt:
+            continue
+        checked += 1
+        for tok in ("steam_launch_guard.ps1", "Initialize-SjWin64GuiLaunch", "Wait-SjWin64GuiClient"):
+            if tok not in txt:
+                errors.append(
+                    f"{rel}: Win64 GUI client launcher must use `{tok}` from `{guard_rel}` "
+                    "to prevent/auto-dismiss Steam 'Launch Game with custom arguments' modals"
+                )
+    if checked == 0:
+        errors.append("check_win64_gui_steam_guard: expected >= 1 Win64 GUI .ps1 launcher under tests/dst_gameplay/")
+    return checked
+
+
 def main():
     errors = []
     check_bat_files(errors)
     check_ps1_encoding(errors)
+    gui_guarded = check_win64_gui_steam_guard(errors)
     ver = check_versions(errors)
     check_workshop_descriptions(errors)
     dst_build = check_active_dst_build(errors)
@@ -390,7 +422,8 @@ def main():
     print(
         f"[OK] All repo invariants passed "
         f"(version={ver}, dst_build={dst_build}, 3 .bat strict CRLF/ASCII-launcher, install.ps1 ASCII/no BOM, "
-        f"dynamic package_release.sh, Workshop descriptions <= {WORKSHOP_DESC_MAX_BYTES}B & zero [code] tags, "
+        f"dynamic package_release.sh, {gui_guarded} Win64 GUI scripts Steam-modal-guarded, "
+        f"Workshop descriptions <= {WORKSHOP_DESC_MAX_BYTES}B & zero [code] tags, "
         f"knowledge_base={len(KB_EXPECTED_SLICES)} slices/{kb_paths} verified paths, "
         f"modularity: max {max_lines}/{MODULARITY_MAX_FILE_LINES}L across {checked_files} files & "
         f"dir <= {MODULARITY_MAX_DIR_FILES} files)"

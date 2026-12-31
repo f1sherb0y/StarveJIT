@@ -9,6 +9,7 @@ param(
     [string]$WorkDir         = 'C:\Temp\sj_gui_selfhost'
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\steam_launch_guard.ps1"
 $env:STARVEJIT_REPORTS = '0'
 
 $srcGame      = (Get-Item -LiteralPath $GameDir).FullName
@@ -36,9 +37,9 @@ $bin     = "$work\bin64"
 $storage = "$work\storage"
 New-Item -ItemType Directory -Force -Path $bin, "$work\data\unsafedata", "$work\mods", "$storage\DoNotStarveTogether" | Out-Null
 
-# Stage clean bin64 + StarveJIT dbghelp.dll & reporter + steam_appid.txt (prevents SteamAPI_RestartAppIfNecessary dialog)
+# Stage clean bin64 + StarveJIT dbghelp.dll & reporter + Steam custom-args guard
 Copy-Item -Path "$srcGame\bin64\*" -Destination "$bin\" -Recurse -Force
-Set-Content -LiteralPath "$bin\steam_appid.txt" -Value '322330' -Encoding ASCII -NoNewline
+Initialize-SjWin64GuiLaunch -ClientBinDir $bin
 Copy-Item -LiteralPath "$srcGame\version.txt" -Destination "$work\version.txt" -Force
 Copy-Item -LiteralPath $dllFile -Destination "$bin\dbghelp.dll" -Force
 Copy-Item -Path $repDir -Destination "$bin\StarveJIT" -Recurse -Force
@@ -298,41 +299,9 @@ $argsList = @('-offline', '-bind_ip', '127.0.0.1', '-persistent_storage_root', "
 
 Write-Output "=== Launching Visible Win64 GUI Client (Self-Hosted Master + Caves, Build $build, StarveJIT v$sjVer) ==="
 $p = Start-Process -FilePath "$bin\dontstarve_steam_x64.exe" -WorkingDirectory $bin -ArgumentList $argsList -PassThru
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public static class SjWin32Stage1 {
-    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-}
-"@ -ErrorAction SilentlyContinue
-Get-Process steamwebhelper -ErrorAction SilentlyContinue | ForEach-Object {
-    if ($_.MainWindowHandle -ne [IntPtr]::Zero) { [void][SjWin32Stage1]::ShowWindow($_.MainWindowHandle, 6) }
-}
-$focusedStage1 = $false
-$swStage1 = [Diagnostics.Stopwatch]::StartNew()
-while (-not $p.WaitForExit(2000)) {
-    $cr = @(Get-Process CrashReporter -ErrorAction SilentlyContinue)
-    if ($cr.Count -gt 0) {
-        $cr | Stop-Process -Force
-        try { $p.Kill() } catch {}
-        Get-Process dontstarve_dedicated_server_nullrenderer_x64 -ErrorAction SilentlyContinue | Stop-Process -Force
-        throw "Klei CrashReporter detected during Stage 1 GUI Self-Hosted run!"
-    }
-    if (-not $focusedStage1) {
-        $p.Refresh()
-        if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
-            [void][SjWin32Stage1]::ShowWindow($p.MainWindowHandle, 9)
-            [void][SjWin32Stage1]::SetForegroundWindow($p.MainWindowHandle)
-            $focusedStage1 = $true
-        }
-    }
-    if ($swStage1.Elapsed.TotalSeconds -gt 300) {
-        try { $p.Kill() } catch {}
-        Get-Process dontstarve_dedicated_server_nullrenderer_x64 -ErrorAction SilentlyContinue | Stop-Process -Force
-        throw "GUI Client Self-Hosted Master+Caves timed out after 300s"
-    }
-}
+[void](Wait-SjWin64GuiClient -Process $p -TimeoutSeconds 300 -OnFailureCleanup {
+    Get-Process dontstarve_dedicated_server_nullrenderer_x64 -ErrorAction SilentlyContinue | Stop-Process -Force
+})
 
 Start-Sleep -Seconds 2
 $leftoverShards = @(Get-Process dontstarve_dedicated_server_nullrenderer_x64 -ErrorAction SilentlyContinue)

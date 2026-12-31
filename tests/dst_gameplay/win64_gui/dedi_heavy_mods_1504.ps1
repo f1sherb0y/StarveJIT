@@ -12,6 +12,7 @@ param(
     [string]$WorkDir         = 'C:\Temp\sj_gui_dedi_1504'
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\steam_launch_guard.ps1"
 $env:STARVEJIT_REPORTS = '0'
 
 $srcGame      = (Get-Item -LiteralPath $GameDir).FullName
@@ -49,9 +50,8 @@ New-Item -ItemType Directory -Force -Path $bin, $binSrv, "$work\data\unsafedata"
 
 # Stage clean bin64 (Client gets steam_appid.txt=322330; Dedicated Server uses clean bin64_srv without steam_appid.txt)
 Copy-Item -Path "$srcGame\bin64\*" -Destination "$bin\" -Recurse -Force
-Set-Content -LiteralPath "$bin\steam_appid.txt" -Value '322330' -Encoding ASCII -NoNewline
 Copy-Item -Path "$srcGame\bin64\*" -Destination "$binSrv\" -Recurse -Force
-Remove-Item -LiteralPath "$binSrv\steam_appid.txt" -Force -ErrorAction SilentlyContinue
+Initialize-SjWin64GuiLaunch -ClientBinDir $bin -DedicatedServerBinDir $binSrv
 Copy-Item -LiteralPath "$srcGame\version.txt" -Destination "$work\version.txt" -Force
 foreach ($b in @($bin, $binSrv)) {
     Copy-Item -LiteralPath $dllFile -Destination "$b\dbghelp.dll" -Force
@@ -368,7 +368,16 @@ local function monitor_client_battle(player)
     if not p_ok or not inv_ok then
         return fail("Classified link broken on modded Xuan'er player: p=" .. G.tostring(p_ok) .. " inv=" .. G.tostring(inv_ok))
     end
-    print("[SJ_HEAVY_1504_CLI] XUANER_INGAME_OK prefab=" .. G.tostring(player.prefab))
+    local ctab = G.TheNet:GetClientTable() or {}
+    local found_self = false
+    for _, c in G.ipairs(ctab) do
+        if c and c.prefab == player.prefab then found_self = true end
+    end
+    local srv_paused = (get("IsServerPaused") and G.IsServerPaused()) or (G.TheNet.IsServerPaused and G.TheNet:IsServerPaused()) or false
+    if not found_self or srv_paused then
+        return fail("RM3 ShardClient mismatch: clients=" .. G.tostring(#ctab) .. " found_self=" .. G.tostring(found_self) .. " srv_paused=" .. G.tostring(srv_paused))
+    end
+    print("[SJ_HEAVY_1504_CLI] XUANER_INGAME_OK prefab=" .. G.tostring(player.prefab) .. " shard_clients=" .. G.tostring(#ctab) .. " srv_paused=false")
 
     local clock_ns = sj.profiler.clock_ns
     local frame_ms = {}
@@ -654,42 +663,7 @@ DisableLocalModWarning()
                  '-conf_dir', 'DoNotStarveTogether', '-skip_update_server_mods',
                  '-windowed', '-width', '1240', '-height', '700')
     $cliProc = Start-Process -FilePath "$bin\dontstarve_steam_x64.exe" -WorkingDirectory $bin -ArgumentList $cliArgs -PassThru
-
-    Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public static class SjWin32 {
-    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-}
-"@ -ErrorAction SilentlyContinue
-    Get-Process steamwebhelper -ErrorAction SilentlyContinue | ForEach-Object {
-        if ($_.MainWindowHandle -ne [IntPtr]::Zero) { [void][SjWin32]::ShowWindow($_.MainWindowHandle, 6) }
-    }
-
-    $focusedOnce = $false
-    $cliSw = [Diagnostics.Stopwatch]::StartNew()
-    while (-not $cliProc.WaitForExit(2000)) {
-        $cr = @(Get-Process CrashReporter -ErrorAction SilentlyContinue)
-        if ($cr.Count -gt 0) {
-            $cr | Stop-Process -Force
-            try { $cliProc.Kill() } catch {}
-            throw "Klei CrashReporter detected during GUI Client run!"
-        }
-        if (-not $focusedOnce) {
-            $cliProc.Refresh()
-            if ($cliProc.MainWindowHandle -ne [IntPtr]::Zero) {
-                [void][SjWin32]::ShowWindow($cliProc.MainWindowHandle, 9)
-                [void][SjWin32]::SetForegroundWindow($cliProc.MainWindowHandle)
-                $focusedOnce = $true
-            }
-        }
-        if ($cliSw.Elapsed.TotalSeconds -gt 360) {
-            try { $cliProc.Kill() } catch {}
-            throw "GUI Client 1504 modded soak timed out after 360s"
-        }
-    }
-    Get-Process CrashReporter -ErrorAction SilentlyContinue | Stop-Process -Force
+    [void](Wait-SjWin64GuiClient -Process $cliProc -TimeoutSeconds 360)
     Write-Output "  GUI Client ExitCode=$($cliProc.ExitCode)"
 
     # Cleanly shut down Master & Caves dedicated server shards (blank line absorbs UTF-8 BOM under chcp 65001)

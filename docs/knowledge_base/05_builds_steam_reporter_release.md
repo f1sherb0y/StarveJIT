@@ -242,8 +242,10 @@ StarveJIT ships **one** Linux shared library (`libstarvejit_dst.so`) and **one**
    - Conversely, leaving `bin64\steam_appid.txt` (`322330`) inside a staged Dedicated Server `bin64\` directory causes `dontstarve_dedicated_server_nullrenderer_x64.exe` to collide with the running desktop `steam.exe` client (`AppID 322330` already active) and fail GameServer startup/teardown.
 3. **Root Cause**: Steamworks `SteamAPI_Init` checks `steam_appid.txt` before `SteamAPI_RestartAppIfNecessary(322330)` on the GUI client, whereas `SteamGameServer_Init` on the dedicated server expects dedicated-server context without a forced client `322330` override file.
 4. **Invariant / Fix**:
-   - Codified in `docs/updating-dst-build.md`, `tests/dst_gameplay/README.md`, `selfhost_master_caves.ps1` (`Set-Content "$bin\steam_appid.txt" -Value '322330' -Encoding ASCII -NoNewline`), and `dedi_heavy_mods_1504.ps1` (`Remove-Item "$binSrv\steam_appid.txt"`).
+   - Centralized in `tests/dst_gameplay/win64_gui/steam_launch_guard.ps1` (`Initialize-SjWin64GuiLaunch` writes `$ClientBinDir\steam_appid.txt = 322330`, strips `steam_appid.txt` from `$DedicatedServerBinDir`, exports `SteamAppId=322330` / `SteamGameId=322330`, kills lingering `CrashReporter.exe`, and `Clear-SjSteamForegroundModal` + `Wait-SjWin64GuiClient` automatically cancel via `VK_ESCAPE` and minimize any foreground Steam CEF *"Launch Game with custom arguments"* modal while keeping `dontstarve_steam_x64.exe` visible in foreground).
+   - Statically enforced across all `tests/dst_gameplay/**/*.ps1` Win64 GUI scripts (`tests/dst_gameplay/frame_pacing/run.ps1`, `tests/dst_gameplay/win64_gui/selfhost_master_caves.ps1`, `tests/dst_gameplay/win64_gui/dedi_heavy_mods_1504.ps1`) by `tools/check_repo_invariants.py` (`check_win64_gui_steam_guard`).
 5. **Verified Regression Tests**:
+   - `tests/dst_gameplay/frame_pacing/run.ps1`
    - `tests/dst_gameplay/win64_gui/selfhost_master_caves.ps1`
    - `tests/dst_gameplay/win64_gui/dedi_heavy_mods_1504.ps1`
 
