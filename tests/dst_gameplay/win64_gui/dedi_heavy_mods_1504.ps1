@@ -420,10 +420,10 @@ local function monitor_client_battle(player)
             if max_rep < 500 or not saw_complete then
                 return fail("Incomplete 1504 battle replication: max_rep=" .. G.tostring(max_rep) .. " saw_srv=" .. G.tostring(saw_complete))
             end
-            G.TheNet:Disconnect(false)
-            G.TheGlobalInstance:DoStaticTaskInTime(1.5, function()
-                print("[SJ_HEAVY_1504_CLI] ALL_MOD_1504_CHECKS_PASSED")
-                G.TheSim:Quit()
+            print("[SJ_HEAVY_1504_CLI] RETURNING_TO_FRONTEND_FOR_CLEAN_RENDER_THREAD_SYNC")
+            G.TheSim:SetPersistentString("sj_1504_done", "1", false, function()
+                G.TheNet:Disconnect(false)
+                G.StartNextInstance({ reset_action = G.RESET_ACTION.LOAD_FRONTEND })
             end)
         end
     end)
@@ -497,6 +497,16 @@ local function step()
     end
     if not get("TheWorld") and state == "INIT" then
         if sname == "MultiplayerMainScreen" or sname == "MainScreen" or sname == "NetworkLoginPopup" or sname == "TitleScreen" then
+            local already_done = false
+            G.TheSim:GetPersistentString("sj_1504_done", function(ok_p, str)
+                if ok_p and str == "1" then already_done = true end
+            end)
+            if already_done then
+                state = "DONE"
+                print("[SJ_HEAVY_1504_CLI] ALL_MOD_1504_CHECKS_PASSED")
+                G.TheSim:Quit()
+                return
+            end
             if not menu_at then
                 menu_at = G.os.clock()
             elseif G.os.clock() - menu_at >= 2.5 then
