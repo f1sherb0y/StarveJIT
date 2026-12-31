@@ -692,6 +692,21 @@ static const BCIns *mjit_h_loop_t2(lua_State *L, TValue *base,
   {
     BCOp cur_op = bc_op(*pc_ptr);
     if ((uint32_t)cur_op == orig_op) {
+      if (cur_op == BC_ITERN) {
+        uint32_t ira = bc_a(*pc_ptr);
+        if (ira >= 2u && base[ira - 1].u32.hi == LJ_KEYINDEX &&
+            base[ira - 1].u32.lo == 0 && tvistab(&base[ira - 2])) {
+          const GCtab *t = tabV(&base[ira - 2]);
+          int is_empty = (t->asize == 0) &&
+            (sj_tab_is_shaped(t)
+               ? (sj_tab_shape(t)->nkeys == 0)
+               : (t->hmask == 0 && tvisnil(&noderef(t->node)[0].val)));
+          if (is_empty) {
+            GG->hotcount[hot_idx] = (HotCount)(56u * HOTCOUNT_LOOP);
+            return NULL;
+          }
+        }
+      }
       GG->hotcount[hot_idx] = 0;
       return pc_ptr;
     }

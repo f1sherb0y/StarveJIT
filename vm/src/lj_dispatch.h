@@ -88,7 +88,7 @@ typedef uint16_t HotCount;
 #define GG_LEN_DISP	(GG_LEN_DDISP + GG_LEN_SDISP)
 
 #ifdef SJ_USE_SLAB
-#if LJ_TARGET_LINUX
+#if LJ_TARGET_LINUX || LJ_TARGET_WINDOWS
 typedef struct SJSlabSuper {
   struct SJSlabSuper *next;
   void *base;
@@ -137,7 +137,7 @@ typedef struct GG_State {
   /* Cold chunk lists live after bcff to keep GG_State.J well within the
   ** 10-bit lj_ir_ggfload FOLD key limit (4092B). */
   SJSlabChunk *sj_slab_chunks[SJ_SLAB_NCLASSES];
-#if LJ_TARGET_LINUX
+#if LJ_TARGET_LINUX || LJ_TARGET_WINDOWS
   void *sj_slab_res_free;          /* Pre-faulted 64 KB block freelist. */
   uint32_t sj_slab_res_avail;      /* Free 64 KB blocks currently in reserve. */
   uint32_t sj_slab_res_total;      /* Total 64 KB blocks across superblocks. */
@@ -174,6 +174,9 @@ typedef struct GG_State {
   SJDeferredStackEntry sj_def_stacks[8];
   SJDeferredStack *sj_def_stack_ovf;
   SJDeferredStack *sj_def_stack_ovf_tail;
+#define SJ_CCALL_FLUSH_MAX	16u
+  lua_CFunction sj_ccall_flush_fns[SJ_CCALL_FLUSH_MAX]; /* Queued blacklisted C funcs for selective flush. */
+  uint32_t sj_ccall_flush_n;          /* Count of queued C funcs (>16 overflows to flushall). */
 #endif
 } GG_State;
 

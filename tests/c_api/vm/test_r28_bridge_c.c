@@ -11,12 +11,19 @@
 #include <string.h>
 #include <assert.h>
 
+#ifndef STARVEJIT
+#define STARVEJIT 1
+#endif
+
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
 #include "luajit.h"
 #include "lj_obj.h"
+#include "lj_ir.h"
+#include "lj_ircall.h"
 #include "lj_dispatch.h"
+#include "lj_mjit.h"
 
 #ifndef STARVEJIT_HAS_R28_BRIDGE_HELPERS
 #error "STARVEJIT_HAS_R28_BRIDGE_HELPERS must be defined"
@@ -663,6 +670,353 @@ static void test_sentry_flush_storm_mitigation(void)
   printf("  [PASS] Cluster 6 empty-cache sethook storm & flush-thrash backoff\n");
 }
 
+/* --- Part 5: Selective sj_ccall_blacklist trace flush, Direct-Bridge bailout guard,
+**             and Spawn hot-path empty-pairs / FNEW abort avoidance --- */
+static int g_sel_reenter_arm = 0;
+static int g_sel_reenter_hits = 0;
+
+static int cf_sel_good_leaf(lua_State *L)
+{
+  lua_Number x = lua_tonumber(L, 1);
+  lua_pushnumber(L, x + 2.0);
+  return 1;
+}
+
+static int cf_sel_reenter_root(lua_State *L)
+{
+  lua_Number x = lua_tonumber(L, 1);
+  if (g_sel_reenter_arm) {
+    g_sel_reenter_hits++;
+    lua_getglobal(L, "on_entity_wake_cb");
+    lua_pushnumber(L, x);
+    lua_call(L, 1, 1);
+    return 1;
+  }
+  lua_pushnumber(L, x + 1.0);
+  return 1;
+}
+
+static int cf_sel_reenter_side(lua_State *L)
+{
+  lua_Number x = lua_tonumber(L, 1);
+  if (g_sel_reenter_arm == 2) {
+    g_sel_reenter_hits++;
+    lua_getglobal(L, "on_entity_wake_cb");
+    lua_pushnumber(L, x);
+    lua_call(L, 1, 1);
+    return 1;
+  }
+  lua_pushnumber(L, x + 3.0);
+  return 1;
+}
+
+static int32_t nat_direct_guard_bool(void *self_p)
+{
+  MockEnt *e = (MockEnt *)self_p;
+  return e->id > 0 ? 1 : 0;
+}
+
+static int lua_direct_guard_bool(lua_State *L)
+{
+  if (lua_isuserdata(L, 1)) {
+    MockProxy *p = (MockProxy *)lua_touserdata(L, 1);
+    if (p && p->self) {
+      lua_pushboolean(L, p->self->id > 0);
+      return 1;
+    }
+  }
+  lua_pushboolean(L, 0);
+  return 1;
+}
+
+#if LJ_HASJIT
+static GCproto *get_global_proto(lua_State *L, const char *name)
+{
+  GCfunc *fn;
+  lua_getglobal(L, name);
+  assert(lua_isfunction(L, -1));
+  fn = funcV(L->top - 1);
+  assert(isluafunc(fn));
+  lua_pop(L, 1);
+  return funcproto(fn);
+}
+
+static int any_trace_has_sj_ccall_to(jit_State *J, lua_CFunction target_cf)
+{
+  TraceNo i;
+  for (i = 1; i < J->sizetrace; i++) {
+    GCtrace *T = traceref(J, i);
+    IRRef ref;
+    if (!T || T == &J->cur || !T->ir) continue;
+    for (ref = REF_FIRST; ref < T->nins; ref++) {
+      const IRIns *ir = &T->ir[ref];
+      if (ir->o == IR_CALLS && ir->op2 == IRCALL_sj_jit_ccall) {
+        const IRIns *c3 = &T->ir[ir->op1];
+        if (c3->o == IR_CARG) {
+          const IRIns *c2 = &T->ir[c3->op1];
+          if (c2->o == IR_CARG) {
+            const IRIns *c1 = &T->ir[c2->op1];
+            if (c1->o == IR_CARG) {
+              const IRIns *fn_ir = &T->ir[c1->op1];
+              if (fn_ir->o == IR_KGC && irt_type(fn_ir->t) == IRT_FUNC) {
+                GCfunc *kfn = ir_kfunc(fn_ir);
+                if (iscfunc(kfn) && kfn->c.f == target_cf)
+                  return 1;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return 0;
+}
+#endif
+
+static void test_selective_ccall_flush_and_direct_bailout(void)
+{
+#if LJ_HASJIT
+  /* 1. Selective per-function flush preserves unrelated compiled root & side traces. */
+  {
+    lua_State *L = luaL_newstate();
+    jit_State *J;
+    GCproto *pt_pure, *pt_good, *pt_bad, *pt_side;
+    TraceNo tn_pure, tn_good, tn_bad, tn_side;
+    SJRuntimeSnapshot snap0, snap1;
+    int rc;
+
+    assert(L != NULL);
+    luaL_openlibs(L);
+    J = L2J(L);
+    g_sel_reenter_arm = 0;
+    g_sel_reenter_hits = 0;
+
+    lua_register(L, "cf_sel_good_leaf", cf_sel_good_leaf);
+    lua_register(L, "cf_sel_reenter_root", cf_sel_reenter_root);
+    lua_register(L, "cf_sel_reenter_side", cf_sel_reenter_side);
+
+    rc = luaL_dostring(L,
+      "function on_entity_wake_cb(x) return x + 10 end\n"
+      "function loop_pure(n)\n"
+      "  local s = 0\n"
+      "  for i = 1, n do s = s + i * 2 end\n"
+      "  return s\n"
+      "end\n"
+      "function loop_good_ccall(n)\n"
+      "  local s = 0\n"
+      "  for i = 1, n do s = s + cf_sel_good_leaf(i) end\n"
+      "  return s\n"
+      "end\n"
+      "function loop_bad_ccall(n)\n"
+      "  local s = 0\n"
+      "  for i = 1, n do s = s + cf_sel_reenter_root(i) end\n"
+      "  return s\n"
+      "end\n"
+      "function loop_side_ccall(n, take_side)\n"
+      "  local s = 0\n"
+      "  for i = 1, n do\n"
+      "    if take_side then s = s + cf_sel_reenter_side(i) else s = s + i end\n"
+      "  end\n"
+      "  return s\n"
+      "end\n"
+      "assert(loop_pure(150) == 22650)\n"
+      "assert(loop_good_ccall(150) == 11625)\n"
+      "assert(loop_bad_ccall(150) == 11475)\n"
+      "assert(loop_side_ccall(150, false) == 11325)\n"
+      "assert(loop_side_ccall(150, true) == 11775)\n");
+    assert(rc == 0);
+
+    if (J->flags & JIT_F_ON) {
+      pt_pure = get_global_proto(L, "loop_pure");
+      pt_good = get_global_proto(L, "loop_good_ccall");
+      pt_bad  = get_global_proto(L, "loop_bad_ccall");
+      pt_side = get_global_proto(L, "loop_side_ccall");
+
+      tn_pure = pt_pure->trace;
+      tn_good = pt_good->trace;
+      tn_bad  = pt_bad->trace;
+      tn_side = pt_side->trace;
+      assert(tn_pure != 0 && traceref(J, tn_pure) != NULL);
+      assert(tn_good != 0 && traceref(J, tn_good) != NULL);
+      assert(tn_bad  != 0 && traceref(J, tn_bad)  != NULL);
+      assert(tn_side != 0 && traceref(J, tn_side) != NULL);
+      assert(any_trace_has_sj_ccall_to(J, cf_sel_reenter_root) == 1);
+      assert(any_trace_has_sj_ccall_to(J, cf_sel_reenter_side) == 1);
+
+      assert(starvejit_get_runtime_snapshot(L, &snap0) == 1);
+
+      /* Arm re-entry ONLY on cf_sel_reenter_root: must flush tn_bad ONLY! */
+      g_sel_reenter_arm = 1;
+      rc = luaL_dostring(L, "assert(loop_bad_ccall(20) == 410)");
+      assert(rc == 0);
+      assert(g_sel_reenter_hits == 20);
+
+      assert(pt_bad->trace == 0 && traceref(J, tn_bad) == NULL);
+      assert(any_trace_has_sj_ccall_to(J, cf_sel_reenter_root) == 0);
+      /* Unrelated traces MUST survive untouched with zero full-cache flushall! */
+      assert(pt_pure->trace == tn_pure && traceref(J, tn_pure) != NULL);
+      assert(pt_good->trace == tn_good && traceref(J, tn_good) != NULL);
+      assert(pt_side->trace == tn_side && traceref(J, tn_side) != NULL);
+      assert(starvejit_get_runtime_snapshot(L, &snap1) == 1);
+      assert(snap1.traces_flushed == snap0.traces_flushed);
+
+      /* Now arm re-entry on cf_sel_reenter_side (called from a side trace of tn_side):
+      ** must flush tn_side's root tree while STILL preserving tn_pure and tn_good! */
+      g_sel_reenter_arm = 2;
+      rc = luaL_dostring(L, "assert(loop_side_ccall(20, true) == 410)");
+      assert(rc == 0);
+      assert(pt_side->trace == 0 && traceref(J, tn_side) == NULL);
+      assert(any_trace_has_sj_ccall_to(J, cf_sel_reenter_side) == 0);
+      assert(pt_pure->trace == tn_pure && traceref(J, tn_pure) != NULL);
+      assert(pt_good->trace == tn_good && traceref(J, tn_good) != NULL);
+
+      /* Surviving traces must still execute accurately! */
+      rc = luaL_dostring(L,
+        "assert(loop_pure(100) == 10100)\n"
+        "assert(loop_good_ccall(100) == 5250)\n");
+      assert(rc == 0);
+    }
+    g_sel_reenter_arm = 0;
+    lua_close(L);
+  }
+
+  /* 2. Direct-Bridge guard rejection / side-trace entry must NEVER fall through
+  **    to unguarded sj_jit_ccall recording! */
+  {
+    lua_State *L = luaL_newstate();
+    jit_State *J;
+    SJDirectCFuncDesc d;
+    MockEnt ent = { 7, NULL };
+    MockProxy *prx;
+    int rc;
+
+    assert(L != NULL);
+    luaL_openlibs(L);
+    J = L2J(L);
+
+    luaL_newmetatable(L, kMtName);
+    lua_pop(L, 1);
+    luaL_newmetatable(L, kOtherMtName);
+    lua_pop(L, 1);
+
+    lua_register(L, "direct_guard_bool", lua_direct_guard_bool);
+    memset(&d, 0, sizeof(d));
+    d.lua_cfunc = lua_direct_guard_bool;
+    d.native_fn = (void *)nat_direct_guard_bool;
+    d.nlua_args = 1;
+    d.nnative_args = 1;
+    d.arg_kinds[0] = SJ_DARG_SELF_THIS;
+    d.ret_kind = SJ_DRET_BOOL;
+    d.flags = SJ_DCALL_NOFPRCLOBBER | SJ_DCALL_PURE_READ;
+    d.ud_mt_name = kMtName;
+    d.min_ud_len = (uint32_t)sizeof(MockProxy);
+    d.tag_ofs = (uint16_t)offsetof(MockProxy, tag);
+    d.this_ofs = (uint16_t)offsetof(MockProxy, self);
+    d.expected_tag = &g_tag_sentinel;
+    assert(starvejit_register_direct_cfunc(L, &d) == 0);
+
+    prx = (MockProxy *)lua_newuserdata(L, sizeof(MockProxy));
+    prx->tag = &g_tag_sentinel;
+    prx->self = &ent;
+    luaL_getmetatable(L, kMtName);
+    lua_setmetatable(L, -2);
+    lua_setglobal(L, "good_ud");
+
+    prx = (MockProxy *)lua_newuserdata(L, sizeof(MockProxy));
+    prx->tag = &g_tag_sentinel;
+    prx->self = &ent;
+    luaL_getmetatable(L, kOtherMtName);
+    lua_setmetatable(L, -2);
+    lua_setglobal(L, "wrong_mt_ud");
+
+    /* Compile parent trace on good_ud, then force side-trace deopt on wrong_mt_ud
+    ** AND run a dedicated root loop passing non-userdata / wrong-MT args. */
+    rc = luaL_dostring(L,
+      "function test_db_loop(u)\n"
+      "  local c = 0\n"
+      "  for i = 1, 140 do if direct_guard_bool(u) then c = c + 1 end end\n"
+      "  return c\n"
+      "end\n"
+      "assert(test_db_loop(good_ud) == 140)\n"
+      "for k = 1, 20 do assert(test_db_loop(wrong_mt_ud) == 140) end\n"
+      "local c2 = 0\n"
+      "for i = 1, 150 do if direct_guard_bool(123) then c2 = c2 + 1 end end\n"
+      "assert(c2 == 0)\n");
+    assert(rc == 0);
+    if (J->flags & JIT_F_ON) {
+      assert(any_trace_has_sj_ccall_to(J, lua_direct_guard_bool) == 0);
+    }
+    lua_close(L);
+  }
+
+  /* 3. Spawn hot-path empty pairs({}) root-abort avoidance & BC_FNEW bridge pre-arm. */
+  {
+    lua_State *L = luaL_newstate();
+    jit_State *J;
+    SJRuntimeSnapshot s0, s1;
+    GCproto *pt_ctor;
+    int rc;
+
+    assert(L != NULL);
+    luaL_openlibs(L);
+    J = L2J(L);
+
+    rc = luaL_dostring(L,
+      "local empty_postinit = {}\n"
+      "function spawn_like(x, post)\n"
+      "  local inst = { x = x }\n"
+      "  for k, fn in pairs(post) do fn(inst, k) end\n"
+      "  return inst.x\n"
+      "end\n"
+      "function replica_ctor_like(n)\n"
+      "  local mut = n\n"
+      "  local function bump(d) mut = mut + d; return mut end\n"
+      "  return bump(1) + mut\n"
+      "end\n");
+    assert(rc == 0);
+    assert(starvejit_get_runtime_snapshot(L, &s0) == 1);
+
+    /* 300 C->Lua calls + 300 Lua-loop calls with empty_postinit must produce ZERO
+    ** LLEAVE root trace aborts (both MJIT=1 and MJIT=0)! */
+    lua_newtable(L);
+    lua_setglobal(L, "empty_post_arg");
+    for (int i = 1; i <= 300; i++) {
+      lua_getglobal(L, "spawn_like");
+      lua_pushinteger(L, i);
+      lua_getglobal(L, "empty_post_arg");
+      lua_call(L, 2, 1);
+      assert(lua_tointeger(L, -1) == i);
+      lua_pop(L, 1);
+    }
+    rc = luaL_dostring(L,
+      "local acc = 0\n"
+      "for i = 1, 300 do acc = acc + spawn_like(i, empty_post_arg) end\n"
+      "assert(acc == 45150)\n");
+    assert(rc == 0);
+    assert(starvejit_get_runtime_snapshot(L, &s1) == 1);
+    assert(s1.traces_aborted == s0.traces_aborted);
+
+    /* Subsequent non-empty postinit table must still compile and execute accurately! */
+    rc = luaL_dostring(L,
+      "local non_empty = { a = function(inst) inst.x = inst.x + 1 end }\n"
+      "for i = 1, 100 do assert(spawn_like(10, non_empty) == 11) end\n");
+    assert(rc == 0);
+
+    rc = luaL_dostring(L,
+      "local tot = 0\n"
+      "for i = 1, 250 do tot = tot + replica_ctor_like(i) end\n"
+      "assert(tot == 63250)\n");
+    assert(rc == 0);
+    if ((J->flags & JIT_F_ON) && J2G(J)->sj_mjit_enabled) {
+      pt_ctor = get_global_proto(L, "replica_ctor_like");
+      assert((pt_ctor->sj_mjit_flags & SJ_MJIT_F_BRIDGE_ME) != 0);
+    }
+    lua_close(L);
+  }
+  printf("  [PASS] Selective ccall flush, Direct-Bridge bailout guard, & spawn pairs/FNEW\n");
+#endif
+}
+
 int main(void)
 {
   test_opt_udata_this();
@@ -670,6 +1024,7 @@ int main(void)
   test_dret_udata_null_deopt();
   test_sentry_sj_and_rs_trace_null_slots();
   test_sentry_flush_storm_mitigation();
+  test_selective_ccall_flush_and_direct_bailout();
   printf("test_r28_bridge_c: PASS\n");
   return 0;
 }

@@ -17,6 +17,7 @@
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
+#include "luajit.h"
 
 /* -- Custom allocator with programmable OOM countdown -------------------- */
 
@@ -628,12 +629,90 @@ static void test_multithread_thr_slot_collision(void)
 #endif
 }
 
+static int g_xw_arm_reenter = 0;
+static int cf_xw_good(lua_State *L)
+{
+  lua_pushnumber(L, lua_tonumber(L, 1) + 5.0);
+  return 1;
+}
+
+static int cf_xw_reenter(lua_State *L)
+{
+  lua_Number v = lua_tonumber(L, 1);
+  if (g_xw_arm_reenter) {
+    lua_getglobal(L, "xw_wake_cb");
+    lua_pushnumber(L, v);
+    lua_call(L, 1, 1);
+    return 1;
+  }
+  lua_pushnumber(L, v + 1.0);
+  return 1;
+}
+
+/* 5. Cross-platform (Linux + Win64) verification of starvejit_prefault_reserve,
+**    starvejit_gc_set_soft_collect, budgeted GC sub-stepping, and selective ccall flush. */
+static void test_cross_platform_gc_reserve_and_selective_flush(void)
+{
+  lua_State *L = luaL_newstate();
+  SJRuntimeSnapshot snap0, snap1;
+  size_t res_bytes;
+  int rc;
+
+  assert(L != NULL);
+  luaL_openlibs(L);
+
+  /* (a) Win64 + Linux slab reserve pre-fault & burst allocation + clean teardown. */
+  res_bytes = starvejit_prefault_reserve(L, 8u * 1024u * 1024u);
+#if defined(__linux__) || defined(_WIN32)
+  assert(res_bytes >= 8u * 1024u * 1024u);
+#else
+  (void)res_bytes;
+#endif
+  rc = luaL_dostring(L,
+    "local t = {}\n"
+    "for i = 1, 12000 do t[i] = { a = i, b = i + 1, c = 'str_' .. (i % 64) } end\n"
+    "assert(#t == 12000 and t[12000].a == 12000)\n");
+  assert(rc == 0);
+
+  /* (b) Gameplay soft-collect policy + budgeted GC stepping. */
+  assert(starvejit_gc_get_soft_collect(L) == 0);
+  starvejit_gc_set_soft_collect(L, 1);
+  assert(starvejit_gc_get_soft_collect(L) == 1);
+  rc = luaL_dostring(L,
+    "assert(collectgarbage() == 0)\n"
+    "assert(type(collectgarbage('step', 50000)) == 'boolean')\n");
+  assert(rc == 0);
+  starvejit_gc_set_soft_collect(L, 0);
+  lua_gc(L, LUA_GCCOLLECT, 0);
+
+  /* (c) Selective sj_ccall_blacklist flush preserves live_traces & avoids flushall. */
+  g_xw_arm_reenter = 0;
+  lua_register(L, "cf_xw_good", cf_xw_good);
+  lua_register(L, "cf_xw_reenter", cf_xw_reenter);
+  rc = luaL_dostring(L,
+    "function xw_wake_cb(x) return x + 7 end\n"
+    "function xw_keep(n) local s = 0; for i = 1, n do s = s + cf_xw_good(i) end; return s end\n"
+    "function xw_bad(n) local s = 0; for i = 1, n do s = s + cf_xw_reenter(i) end; return s end\n"
+    "assert(xw_keep(150) == 12075)\n"
+    "assert(xw_bad(150) == 11475)\n");
+  assert(rc == 0);
+  assert(starvejit_get_runtime_snapshot(L, &snap0) == 1);
+  g_xw_arm_reenter = 1;
+  rc = luaL_dostring(L, "assert(xw_bad(10) == 125); assert(xw_keep(100) == 5550)");
+  assert(rc == 0);
+  assert(starvejit_get_runtime_snapshot(L, &snap1) == 1);
+  assert(snap1.traces_flushed == snap0.traces_flushed);
+
+  lua_close(L);
+}
+
 int main(void)
 {
   test_nested_c_unwinds();
   test_oom_during_open();
   test_oom_during_trace_exit();
   test_multithread_thr_slot_collision();
+  test_cross_platform_gc_reserve_and_selective_flush();
   printf("CVM_UNWIND_C_OK\n");
   return 0;
 }
