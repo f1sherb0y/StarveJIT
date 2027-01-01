@@ -1,7 +1,7 @@
 [h1]StarveJIT[/h1]
 
 A high-performance engine replacement for [i]Don't Starve Together[/i] — dramatically higher frame rates, lower frame spikes, broad encrypted/giant mod compatibility, and drop-in LuaJIT plugin support.
-Supported builds: [b]DST Build 770015 / 768999 / 768736 / 768513 / 765779 (64-bit)[/b] (Windows Client & Self-Hosted / Linux & Steam Deck / Linux Dedicated Server) | Current version: [b]v1.3.1[/b]
+Supported builds: [b]DST Build 770015 / 768999 / 768736 / 768513 / 765779 (64-bit)[/b] (Windows Client & Self-Hosted / Linux & Steam Deck / Linux Dedicated Server) | Current version: [b]v1.3.2[/b]
 
 [h2]Performance Comparison[/h2]
 Sustained stress test: 1,504 persistent active entities on screen (781 invincible multi-faction fighting mobs, 50 continuously firing Houndius Shootius turrets, 38 powered Winona's Catapults, 375 active critters, and 50 Scaled Furnaces plus bushes/flowers — zero extinguishing, zero freezing, zero deaths). 10s warmup followed by 20s pure steady-state recording using the same probe script (median of 3 runs):
@@ -96,8 +96,8 @@ Crash reporting is on by default. Sentry receives unfiltered logs, Lua locals, m
 Details & opt-out guide: [url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
 
 [h2]Recent Updates[/h2]
-[b]v1.3.1[/b] — 2026-12-31
-Full [b]DST Build 770015[/b] (768999–765779) support. Eliminated 120+ stacked boulder/tree chop/mine physics spikes and completed Win64 / [i]Don't Starve Alone[/i] multi-threaded Bullet parity; eliminated 120–240+ FPS 1%-low spikes (gameplay GC soft-collect, per-function trace eviction, async monitor-Hz worker, FMOD burst coalescing); fixed multiplayer [b]ReplicaManager3[/b] sync, [i]Day & Night Shadows[/i] closure JIT parity, and the Windows one-line installer. Quit DST and rerun the installer after downloading.
+[b]v1.3.2[/b] — 2027-01-01
+Fixed [i]Don't Starve Alone[/i] Cave entrance/exit portal spawning and sustained slow-frame simulation timing by restoring native [b]cSimulation::Update[/b] scheduler ordering; fixed Windows/Proton installer recovery on partial [b]bin64\StarveJIT\[/b] folders missing [b]reporter.version[/b] and cross-drive Workshop discovery. Full [b]DST Build 770015[/b] (768999–765779) support. Quit DST and rerun the installer after downloading.
 For earlier releases and full technical details, see [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url].
 
 Source & issues: [url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]

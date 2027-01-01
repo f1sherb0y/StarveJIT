@@ -17,7 +17,7 @@
 #include "sj_telemetry.h"
 
 #ifndef SJ_ENGINE_VERSION
-#define SJ_ENGINE_VERSION "1.3.1"
+#define SJ_ENGINE_VERSION "1.3.2"
 #endif
 
 #include "../builds/active_meta.inc"

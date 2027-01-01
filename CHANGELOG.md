@@ -2,6 +2,15 @@
 
 All notable changes to **StarveJIT** will be documented in this file.
 
+## [1.3.2] - 2027-01-01
+
+- Fixed ***Don't Starve Alone / 独行长路* (`workshop-2657513551`) Cave entrance/exit portal spawning** (players spawning at the Florid Postern / `multiplayer_portal` instead of the linked Cave sinkhole or stairs) and **sustained `< 30 FPS` simulation time loss** (`dst/opt/win64_client/sj_fps_tween_{kernels,win64}.h`):
+  - Retired the Win64 client `cSimulation::Update` catch-up pacer (`STARVEJIT_DST_OPT_SIM_CATCHUP_PACE`), preserving Klei's native `StaticScheduler` -> `SimScheduler` multi-tick frame ordering while keeping `FPSUnlock`, `AnimTween`, adaptive JIT frame budgets, gameplay GC soft-collect, async Auto-Hz monitor polling, and FMOD one-shot burst coalescing intact.
+- Hardened **Windows, Proton, and Linux installers & uninstallers** (`tools/install.ps1`, `dst/scripts/starvejit-dst-win64-{install,uninstall}.bat`, `tools/install.sh`):
+  - Verified per-file `StarveJITReporter` ownership (`StarveJITReporter.exe`, `starvejit-reporter`, `dsn.txt`) when `reporter.version` is missing so partial `bin64\StarveJIT\` folders recover and uninstall cleanly instead of failing with a false `"Close DST and the reporter"` / `unrelated_reporter_file` rollback, while continuing to protect genuinely unrelated files.
+  - Added automatic post-exit `StarveJITReporter.exe` drain waiting, stale `.sj-setup-*`/`.sj-rb` cleanup, cross-disk Steam Workshop library discovery when DST was moved across drives, conflicting `bin64\` proxy-DLL warnings, and an offline local-Workshop PowerShell command for networks unable to reach `raw.githubusercontent.com`.
+- Supports **Don't Starve Together builds `770015`, `768999`, `768736`, `768513`, and `765779` (64-bit)**. After updating, quit DST, stop any local dedicated servers, and rerun the installer to replace `dbghelp.dll` / `libstarvejit_dst.so`.
+
 ## [1.3.1] - 2026-12-31
 
 - Eliminated **120+ stacked boulder/tree (`tree_rock`) bulk chop/mine physics lag spikes** and completed **Win64 / *Don't Starve Alone* (`DSA`) multi-threaded Bullet pipeline parity** (`dst/opt/common/sj_opt_bullet_*.h`, `dst/opt/linux/`, `dst/opt/win64_engine/`):

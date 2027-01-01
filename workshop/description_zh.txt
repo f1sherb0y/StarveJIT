@@ -1,7 +1,7 @@
 [h1]StarveJIT[/h1]
 
 面向《饥荒联机版》的高性能优化引擎——显著提升帧率与稳定性，兼容主流加密模组、超大型模组与常见 LuaJIT 插件生态。
-适配版本：[b]DST Build 770015 / 768999 / 768736 / 768513 / 765779（64位）[/b]（Windows 客户端及自建房 / Linux & Steam Deck / Linux 专用服务器）｜当前版本：[b]v1.3.1[/b]
+适配版本：[b]DST Build 770015 / 768999 / 768736 / 768513 / 765779（64位）[/b]（Windows 客户端及自建房 / Linux & Steam Deck / Linux 专用服务器）｜当前版本：[b]v1.3.2[/b]
 
 [h2]性能对比[/h2]
 测试场景：同屏常驻 1,504 个持续活跃实体（781 只多阵营无敌混战生物、50 座持续开火的眼球炮塔、38 台供电运行的投石机、375 只高频移动生物、50 座龙蝇火炉及浆果丛/花丛；无灭火、无冰冻、零减员）。生成后预热 10 秒，连续采集 20 秒纯稳态数据，同脚本各测 3 轮取中位数：
@@ -95,8 +95,8 @@
 详细说明与关闭方法：[url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
 
 [h2]更新日志[/h2]
-[b]v1.3.1[/b] — 2026-12-31
-支持 [b]DST Build 770015[/b]（及 768999~765779）。消除叠放巨石枝等批量砍伐/开采物理与音效尖峰并打通 Win64/《独行长路》多线程 Bullet；消除 120~240+ 解锁高刷 1% Low 掉帧尖峰（增量软 GC、按函数精准退栈、异步刷新率轮询与 FMOD 音效合并）；修复专服联机玩家列表/自动暂停同步（ReplicaManager3）、《明与晦》闭包兼容及 Windows 在线安装命令。退出游戏后重跑一次安装脚本即可更新。
+[b]v1.3.2[/b] — 2027-01-01
+修复开启《独行长路》进出洞穴出生在绚丽之门及持续低帧场景的模拟计时顺序（恢复原生 [b]cSimulation::Update[/b] 调度时序，保留高刷解锁、动画补帧、软 GC 与 FMOD 合并等优化）；修复残缺 [b]bin64\StarveJIT\[/b] 目录误报「请先关闭游戏和上报程序」无法覆盖安装的问题及跨盘工坊包识别。支持 [b]DST Build 770015[/b]（及 768999~765779），退出游戏后重跑一次安装脚本即可更新。
 历史版本更新记录与详细技术说明请查看 [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url]。
 
 项目源码与问题反馈：[url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]
