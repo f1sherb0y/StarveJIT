@@ -73,23 +73,22 @@
 [*]內建用戶端高更新率幀率解鎖（跟隨顯示器垂直同步 / 75~240 幀 / 無上限，保持 30Hz 世界邏輯不變）與原生 C++ 骨骼/圖層子幀動畫補幀，可於模組設定中一鍵開關。
 [*]相容加密/混淆模組與超大型內容模組，無需額外開關；實測可正常執行《島嶼冒險》《璇兒》《登仙》《能力勳章》《明與晦》《熱帶體驗》《獨行長路》《行為排隊》等模組。
 [*]原生相容常見 DontStarveLuaJIT2 外掛生態，用戶端即裝即用《快速載入》《中文輸入法相容》《DST動畫補幀》《FmodLimit》等熱門外掛（專用伺服器預設關閉，可透過環境變數開關）。
-[*][b]暫不相容（請勿混裝）：[/b]其他底層引擎/幀率注入器，包括 [b]DontStarveLuaJIT2[/b]、[b]HyperSmooth[/b]（Pure / Pro）、[b]HyperCore[/b]（使用 StarveJIT 前請先關閉對應模組並刪除遊戲 [b]bin64/[/b] 目錄殘留的 [b]dinput8.dll[/b]、[b]winmm.dll[/b]、[b]iphlpapi.dll[/b] 等代理檔案，混裝易導致 Hook 衝突、掉幀或閃退）；以及外掛 [b]《無卡頓載入》[/b]（會自動安全跳過）。
-[*]世界種子與存檔格式和原版一致，隨時安裝或移除皆不影響既有存檔。
-[*]純用戶端伴生模組，連線隊友無需訂閱；單次安裝同時作用於用戶端與本機自建房（地上 + 洞穴）。
-[*]不修改遊戲本體檔案；遊戲更新後若暫未適配，會自動回退至原版執行。
+[*][b]暫不相容（請勿混裝）：[/b]其他底層引擎/幀率注入器，包括 [b]DontStarveLuaJIT2[/b]、[b]HyperSmooth[/b]、[b]HyperCore[/b]（使用前請先關閉對應模組並清理 [b]bin64/[/b] 殘留的 [b]dinput8.dll[/b]、[b]winmm.dll[/b]、[b]iphlpapi.dll[/b] 等代理檔案）；以及外掛 [b]《無卡頓載入》[/b]（自動安全跳過）。
+[*]世界種子與存檔格式和原版一致，隨時安裝或移除皆不影響存檔；純用戶端伴生模組，隊友無需訂閱，單次安裝同時作用於用戶端與自建房（地上 + 洞穴）；不修改本體檔案，遊戲更新暫未適配時自動回退原版。
 [/list]
 
 [h2]安裝與更新[/h2]
-訂閱本模組並等待下載完成，[b]先結束遊戲（及同機 Windows 專服程序）[/b]，任選一種方式安裝（[b]更新版本時結束遊戲重新執行一次安裝腳本即可覆蓋，無需先移除[/b]）：
+訂閱本模組並等待下載完成，[b]先結束遊戲（及同機 Windows 專服程序）[/b]，任選一種方式安裝（[b]更新時結束遊戲重跑一次即可覆蓋，無需先移除[/b]）：
 [olist]
-[*][b]一行指令自動安裝（推薦，免找目錄）：[/b]Windows 按 [b]Win + X[/b] 開啟「終端機 / PowerShell」貼上執行（預設更新本機所有偵測到的 64 位元用戶端與專服，單一目錄可加 [b]-DstDir "路徑"[/b]）：
+[*][b]PowerShell 一行指令（免找目錄）：[/b]按 [b]Win + X[/b] 開啟「終端機 / PowerShell」貼上執行（預設更新所有偵測到的 64 位元用戶端與專服，單一目錄可加 [b]-DstDir "路徑"[/b]）：
 [b]irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex[/b]
-（Linux / Steam Deck Proton 執行：[b]curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --proton[/b]；自動定位遊戲目錄並複用已訂閱的本機工作坊檔案。）
-[*][b]從 Steam 快捷開啟工作坊目錄（純滑鼠）：[/b]在 Steam 收藏庫右鍵《Don't Starve Together》→ [b]管理 → 瀏覽本機檔案[/b]，點擊網址列 [b]steamapps[/b] 進入 [b]workshop\content\322330\3853257361\[/b]，Windows 執行 [b]install_windows.bat[/b]（Proton 執行 [b]bash install_proton.sh[/b]）。
-[*][b]獨立壓縮檔安裝：[/b]從 [url=https://github.com/f1sherb0y/StarveJIT/releases/latest]GitHub Releases[/url] 下載 [b]StarveJIT-*-win64-dst.zip[/b]，解壓縮後執行 [b]install_windows.bat[/b]。
+若網路無法連線 GitHub，等 Steam 下載完本模組後可執行離線本機指令：
+[b]$s=(gp 'HKCU:\Software\Valve\Steam' -EA 0).SteamPath;$p=@($s)+([regex]::Matches(""+(gc -Raw -Encoding UTF8 "$s/steamapps/libraryfolders.vdf" -EA 0),'"path"\s+"([^"]+)"')|%{$_.Groups[1].Value-replace'\\\\','\'})|?{$_}|%{"$_\steamapps\workshop\content\322330\3853257361\install_windows.bat"}|?{Test-Path -LiteralPath $_}|select -First 1;if($p){& $p}else{"請先訂閱本模組並等待下載完成"}[/b]
+（Proton 執行：[b]curl -fsSL https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.sh | bash -s -- --proton[/b]）
+[*][b]從 Steam 開啟工作坊目錄（純滑鼠）：[/b]Steam 收藏庫右鍵《Don't Starve Together》→ [b]管理 → 瀏覽本機檔案[/b]，點網址列 [b]steamapps[/b] 進入 [b]workshop\content\322330\3853257361\[/b]，執行 [b]install_windows.bat[/b]（Proton 執行 [b]bash install_proton.sh[/b]）。
+[*][b]獨立壓縮檔：[/b]從 [url=https://github.com/f1sherb0y/StarveJIT/releases/latest]GitHub Releases[/url] 下載解壓 [b]StarveJIT-*-win64-dst.zip[/b]，執行 [b]install_windows.bat[/b]。
 [/olist]
-安裝後開啟 64 位元遊戲並啟用本模組，即可在主選單右下角確認引擎版本。
-移除：由腳本安裝時請結束遊戲後執行對應移除腳本（[b]uninstall_windows.bat[/b] / [b]install.ps1 -Uninstall[/b]，Proton 執行 [b]bash uninstall_proton.sh[/b]）以還原備份 DLL 與登錄設定並保留無關檔案；純手動安裝前請先備份既有 [b]dbghelp.dll[/b]，移除時僅刪除當初複製的檔案並還原備份（請勿刪除其他無關檔案）。
+啟動 64 位元遊戲並啟用本模組即可在主選單右下角確認版本。移除：腳本安裝請結束遊戲後執行對應移除腳本（[b]uninstall_windows.bat[/b] / [b]install.ps1 -Uninstall[/b] / [b]bash uninstall_proton.sh[/b]）以還原備份 DLL 並保留無關檔案；純手動安裝前先備份既有 [b]dbghelp.dll[/b]，移除時僅刪除當初複製的檔案並還原備份。
 
 [h2]故障上報與隱私說明[/h2]
 故障上報預設開啟。遊戲或專服發生故障時，向 Sentry 傳送未經隱私過濾的日誌、Lua 區域變數、模組、硬體、執行資料，以及 Windows / Proton 小型傾印或 Linux 呼叫堆疊，可能包含聊天、個人資訊與記憶體片段。關閉可設定 [b]STARVEJIT_REPORTS=0[/b]，Proton 啟動選項使用 [b]STARVEJIT_REPORTS=0 %command%[/b]。

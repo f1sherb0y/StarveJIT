@@ -505,6 +505,46 @@ class Setup(unittest.TestCase):
             self.assertIn("30..1000", txt, f"{readme} must document explicit FPS range 30..1000")
             self.assertNotIn("75..1000", txt, f"{readme} still lists 75..1000 instead of 30..1000")
 
+    def test_partial_reporter_without_version_marker_and_unrelated_guard(self):
+        real_reporter = b"MZ" + (b"\x00" * 64) + b"StarveJIT reporter: ok\x00starvejit-reporter/1.3.1\x00"
+        real_linux_rep = b"\x7fELF" + (b"\x00" * 64) + b"StarveJIT reporter: ok\x00starvejit-reporter/1.3.1\x00"
+        real_dsn = b"https://424d44c0c132cfd93d926effa825c44e@sentry.io/4512590054490112\n"
+
+        # 1. Proton: partial bin64/StarveJIT/StarveJITReporter.exe without dbghelp.dll or reporter.version
+        dst = game(self.steam)
+        reg = registry(self.steam)
+        write(dst / "bin64/StarveJIT/StarveJITReporter.exe", real_reporter)
+        self.invoke(script=self.pkg / "install_proton.sh")
+        self.assertEqual((dst / "bin64/dbghelp.dll").read_bytes(), PROXY)
+        self.assertTrue((dst / "bin64/StarveJIT/reporter.version").is_file())
+
+        # Partial uninstall when dbghelp.dll and reporter.version were deleted manually
+        (dst / "bin64/dbghelp.dll").unlink()
+        (dst / "bin64/StarveJIT/reporter.version").unlink()
+        write(dst / "bin64/StarveJIT/StarveJITReporter.exe", real_reporter)
+        write(dst / "bin64/StarveJIT/dsn.txt", real_dsn)
+        self.invoke(script=self.pkg / "uninstall_proton.sh")
+        self.assertFalse((dst / "bin64/StarveJIT").exists())
+        self.assertEqual(reg.read_text(), REG)
+
+        # Genuinely unrelated file inside bin64/StarveJIT without reporter.version is still protected
+        bad_exe = write(dst / "bin64/StarveJIT/StarveJITReporter.exe", b"MZ third-party binary")
+        out = self.invoke(script=self.pkg / "install_proton.sh", fail=True)
+        self.assertIn("Keeping unrelated file", out)
+        self.assertEqual(bad_exe.read_bytes(), b"MZ third-party binary")
+        self.invoke(script=self.pkg / "uninstall_proton.sh")
+        self.assertEqual(bad_exe.read_bytes(), b"MZ third-party binary")
+        shutil.rmtree(dst / "bin64/StarveJIT")
+
+        # 2. Linux server: partial StarveJIT/starvejit-reporter without reporter.version
+        server = game(self.home, "PartialSrv", SERVER)
+        dest = self.home / "partial_srv_tools"
+        self.env["STARVEJIT_SERVER_DIR"] = str(dest)
+        write(dest / "StarveJIT/starvejit-reporter", real_linux_rep)
+        write(dest / "StarveJIT/dsn.txt", real_dsn)
+        self.invoke("--server", "--server-dir", server, "--package", self.pkg)
+        self.assertTrue((dest / "StarveJIT/reporter.version").is_file())
+
     def test_online_download_uses_release_links(self):
         source = INSTALL.read_text(encoding="utf-8").split("<<'PY'\n", 1)[1].rsplit("\ntry:\n    main(", 1)[0]
         setup = {}

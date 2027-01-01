@@ -99,6 +99,12 @@ For packet ID `0x8c` (`ID_REPLICA_MANAGER_STATE_PACKET`), stock `ReplicaManager3
 
 ---
 
+### A.5 World startup and the two 30 Hz schedulers
+
+On Win64 build `770015`, `cSimulation::Update` drains the static scheduler before the simulation scheduler. A zero-delay task runs at the next tick of its own clock. The world network prefab schedules session resume on the static clock. Each `worldmigrator` schedules portal registration on the simulation clock. A multi-tick startup update can therefore resume a player at static tick 1 while `GetTick() == 0`. Limiting that update to one tick moves resume to the next frame, after the simulation clock has advanced but before its tick-1 tasks run.
+
+---
+
 ## Part B: Complete Issue Postmortem Entries
 
 Every regression test path cited in Field 5 below has been verified to exist on disk (`test -f`) at `HEAD` (`v1.3.0`).
@@ -554,9 +560,30 @@ Every regression test path cited in Field 5 below has been verified to exist on 
    - `dst/opt/win64_client/sj_fps_tween_kernels.h`, `dst/opt/win64_client/sj_fps_tween_win64.h`, `dst/inject/sj_dst_inject_win64.c`, `dst/telemetry/sj_telemetry_vm.h`, `dst/telemetry/sj_reporter_win64.h`:
      - **Adaptive Client JIT Frame Budget & Gameplay Soft-Collect**: Sets `J->sj_frame_budget_ns` to `0` (unlimited) during loading/worldgen (`done_loading_map == 0`) and adapts to `750 µs` (`>= 180 FPS`), `1200 µs` (`100–179 FPS`), or `2000 µs` (`< 100 FPS`) in active gameplay alongside `starvejit_gc_set_soft_collect(L, in_gameplay)`.
      - **Fixed-Mode Skip + Off-Thread Async `Auto`-Hz Worker**: Fixed/uncapped FPS modes skip `MonitorFromWindow`/`GetMonitorInfoW`/`EnumDisplaySettingsW` completely (`0` calls); `SJ_FPS_MODE_AUTO` (`-1`) delegates all post-bootstrap `GetMonitorInfoW` + `EnumDisplaySettingsW` queries to a sleeping `THREAD_PRIORITY_BELOW_NORMAL` Win32 worker thread (`INFINITE` sleep outside `AUTO` or when minimized; woken immediately on monitor/popup/surface changes and polling every `2.0 s` off-thread to catch live AC/battery in-place Hz transitions with `0.00 ms` main-thread stall).
-     - **`cSimulation::Update` 1-Tick/Frame Catch-Up Pacer**: Detours `cSimulation::Update` during active unpaused gameplay (`eff_fps > 45`), holding back excess `dt` + `[sim + 0x238]`/`[sim + 0x23c]` accumulator debt in `carry_dt` so each rendered frame executes at most `1` `30 Hz` simulation tick while conserving exact simulation time (`<= 0.5 s` cap).
+     - **Retired `cSimulation::Update` catch-up pacing**. With a target of at least `59.5` FPS and normal game speed, v1.3.1 spread multi-tick updates across render frames. This changed callback order and lost time under sustained load (CLI-23 and CLI-24).
      - **Telemetry `500 ms` Rate-Limit & `FILE_ATTRIBUTE_TEMPORARY`**: Restricts `hook_lua_gc` telemetry ticks to `LUA_GCSTEP`/`LUA_GCCOLLECT`, rate-limits `sj_telemetry_sync_vm` to once per `500 ms` (panics bypass with `force = 1`), and opens the Win64 `4 KB` telemetry backing file with `FILE_ATTRIBUTE_TEMPORARY`.
      - **Unnamed One-Shot FMOD Coalescer (`K = 4`/cell/frame)**: Detours `cSoundEmitterComponent::PlaySoundLocal1` and `PlaySoundLocal2` (after server network sound replication), capping identical unnamed one-shot sound paths within the same `1 m × 1 m` `(qx, qz)` cell and frame epoch to `K = 4` voices while **never** coalescing named sounds (`KillSound`/`PlayingSound`/`SetParameter` 100% preserved).
 5. **Verified Existing Regression Test File Path(s):**
    - `tests/c_api/dst_win64/test_dst_opt_win64_client.c`
    - `tests/c_api/dst_win64/test_dst_opt_win64_r12.c`
+
+---
+
+### CLI-23: Don't Starve Alone cave trips returned players to the default spawn
+
+1. **Report.** StarveJIT `1.3.1`, Win64 DST `770015`, 独行长路 (`workshop-2657513551`, `1.2.44`) in single-player mode.
+2. **Symptom.** Entering or leaving the caves selected the default spawn even with the correct source world and portal IDs.
+3. **Cause.** A zero-duration update with the map marked ready consumed the first-frame exemption. Catch-up pacing split the first real update (A.5). At simulation tick 1 the mod skipped its tick-zero registration in `SpawnAtLocation`. The lookup saw 0 of 11 portals, so DST used `GetAnySpawnPoint()`.
+4. **Fix.** Leave the entire native update intact, including the first nonzero delta after a world switch. A tick-zero exception alone misses the same ordering problem during gameplay (CLI-24).
+5. **Regression.** `tests/c_api/dst_win64/fps_tween_tests.inc` (`test_opt9_fps_unlock_and_egl_hooks`) verifies that FPS installation leaves the simulation update entry untouched.
+
+
+---
+
+### CLI-24: Sustained slow frames delayed gameplay even without Don't Starve Alone
+
+1. **Context.** Win64 DST `770015`, v1.3.1, offline single-player, 60 FPS target, normal game speed.
+2. **Symptom.** After adding 65 ms of work to each of 20 wall updates and allowing about a second of recovery, the simulation advanced 46 ticks in 2.516 s. Stock advanced 77 in 2.555 s. Disabling only the pacer restored 75 in 2.498 s. Static and simulation tasks could also run in a different order (A.5).
+3. **Cause.** The pacer uses the target FPS even when real throughput falls below 30 FPS. At one tick per frame the backlog grows. Combining previous carry with the next delta before applying the 4/30 s ceiling discards time even when every input fits the native ceiling. With 10 ms initially accumulated, twenty 65 ms frames and sixty 1/60 s frames give 53 ticks instead of 69 with zero carry remaining.
+4. **Fix.** Remove the update detour and time accounting from `dst/opt/win64_client/sj_fps_tween_win64.h` and `sj_fps_tween_kernels.h`. Klei alone decides which static and simulation ticks belong to each update. FPS unlock, tweening and JIT budgets remain independent.
+5. **Regression.** `tests/c_api/dst_win64/fps_tween_tests.inc` supplies valid simulation anchors and the old opt-in value. The EGL hook must install while the original simulation entry bytes stay intact.

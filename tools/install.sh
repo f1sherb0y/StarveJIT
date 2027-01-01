@@ -281,6 +281,32 @@ def is_proxy(data):
     return b"[StarveJIT pid=" in data and b"Lua 5.1 C API entrypoints redirected" in data
 
 
+def is_owned_reporter_file(path, exe):
+    if not path.is_file() or path.is_symlink():
+        return False
+    try:
+        size = path.stat().st_size
+        if path.name == "reporter.version":
+            if size > 128:
+                return False
+            txt = path.read_bytes().strip()
+            return not txt or bool(re.match(rb"^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$", txt))
+        if path.name == "dsn.txt":
+            if size > 512:
+                return False
+            txt = path.read_bytes().strip()
+            return bool(re.match(rb"^https?://[A-Za-z0-9]+@[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[0-9]+$", txt))
+        if path.name == exe:
+            if size < 64 or size > (32 << 20):
+                return False
+            data = path.read_bytes()
+            magic = b"MZ" if exe.endswith(".exe") else b"\x7fELF"
+            return data.startswith(magic) and b"StarveJIT reporter:" in data and b"starvejit-reporter/" in data
+    except OSError:
+        return False
+    return False
+
+
 def validate(files, proton, require_reporter):
     if proton:
         if not is_proxy(files[PROXY]):
@@ -539,14 +565,15 @@ def update_reporter(changes, dest, files, exe, uninstall):
     directory = dest / "StarveJIT"
     if directory.is_symlink():
         raise ValueError(f"Refusing to change linked directory: {directory}")
-    owned = (directory / "reporter.version").is_file()
+    owned_dir = (directory / "reporter.version").is_file()
     for key in reporter_files(exe):
         target = dest / key
+        owned_file = owned_dir or is_owned_reporter_file(target, exe)
         if uninstall:
-            if owned:
+            if owned_file and target.exists():
                 changes.put(target, None)
         elif key in files:
-            if not owned and target.exists():
+            if target.exists() and not owned_file:
                 raise ValueError(f"Keeping unrelated file: {target}")
             changes.put(target, files[key], 0o755 if target.name == exe else 0o644)
 
@@ -609,7 +636,9 @@ def proton_setup(changes, args, game, apps):
     install_id = installed["install_id"] if installed else os.urandom(16).hex()
     current = dll.read_bytes() if dll.exists() else None
     ours = current is not None and is_proxy(current)
-    has_reporter = (dest / "StarveJIT/reporter.version").is_file()
+    has_reporter = (dest / "StarveJIT/reporter.version").is_file() or any(
+        is_owned_reporter_file(dest / key, REPORTER) for key in reporter_files(REPORTER)
+    )
     print(f"Proton game: {game}")
     if args.uninstall and not (ours or installed or has_reporter):
         probe_prefix = None

@@ -51,6 +51,9 @@ if not defined DST_DIR (
             call :consider_dir "%%B"
         )
     )
+    for /f "tokens=2,*" %%A in ('reg query "HKCU\Software\Valve\Steam" /v SteamPath 2^>nul ^| findstr /i "SteamPath"') do call :consider_steam_root "%%B"
+    for /f "tokens=2,*" %%A in ('reg query "HKLM\SOFTWARE\WOW6432Node\Valve\Steam" /v InstallPath 2^>nul ^| findstr /i "InstallPath"') do call :consider_steam_root "%%B"
+    for /f "tokens=2,*" %%A in ('reg query "HKLM\SOFTWARE\Valve\Steam" /v InstallPath 2^>nul ^| findstr /i "InstallPath"') do call :consider_steam_root "%%B"
     for %%L in (C D E F G H I J K L M N O P Q R S T U V W X Y Z) do (
         if exist "%%L:\" (
             for %%P in (
@@ -105,7 +108,11 @@ if exist "%TARGET_DLL%" (
         )
     )
 )
-if exist "%SJ_REPORT_DEST%\reporter.version" (
+for /d %%S in ("%BIN64_DIR%\.sj-setup-*") do rd /s /q "%%~fS" >nul 2>&1
+if exist "%SJ_REPORT_DEST%\.sj-rb\" rd /s /q "%SJ_REPORT_DEST%\.sj-rb" >nul 2>&1
+set "UN_HAS_MARKER="
+if exist "%SJ_REPORT_DEST%\reporter.version" set "UN_HAS_MARKER=1"
+if defined UN_HAS_MARKER (
     for %%F in (StarveJITReporter.exe dsn.txt reporter.version) do (
         if exist "%SJ_REPORT_DEST%\%%F" del /f /q "%SJ_REPORT_DEST%\%%F" >nul 2>&1
         if exist "%SJ_REPORT_DEST%\%%F" (
@@ -114,6 +121,31 @@ if exist "%SJ_REPORT_DEST%\reporter.version" (
         )
     )
     rd "%SJ_REPORT_DEST%" 2>nul
+) else if exist "%SJ_REPORT_DEST%\" (
+    set "UN_REMOVED_ANY="
+    if exist "%SJ_REPORT_DEST%\StarveJITReporter.exe" (
+        call :owned_reporter_exe
+        if not errorlevel 1 (
+            del /f /q "%SJ_REPORT_DEST%\StarveJITReporter.exe" >nul 2>&1
+            if exist "%SJ_REPORT_DEST%\StarveJITReporter.exe" (
+                call :log failed reporter_delete_failed_StarveJITReporter.exe
+                goto :fail
+            )
+            set "UN_REMOVED_ANY=1"
+        )
+    )
+    if exist "%SJ_REPORT_DEST%\dsn.txt" (
+        call :owned_reporter_dsn
+        if not errorlevel 1 (
+            del /f /q "%SJ_REPORT_DEST%\dsn.txt" >nul 2>&1
+            if exist "%SJ_REPORT_DEST%\dsn.txt" (
+                call :log failed reporter_delete_failed_dsn.txt
+                goto :fail
+            )
+            set "UN_REMOVED_ANY=1"
+        )
+    )
+    if defined UN_REMOVED_ANY rd "%SJ_REPORT_DEST%" 2>nul
 )
 call :log ok ""
 goto :ok
@@ -128,6 +160,42 @@ exit /b 0
 :notowned
 popd
 exit /b 1
+
+:owned_reporter_exe
+pushd "%SJ_REPORT_DEST%" || exit /b 1
+findstr /m /l /c:"StarveJIT reporter:" StarveJITReporter.exe >nul 2>&1 || goto :notowned
+findstr /m /l /c:"starvejit-reporter/" StarveJITReporter.exe >nul 2>&1 || goto :notowned
+popd
+exit /b 0
+
+:owned_reporter_dsn
+for %%A in ("%SJ_REPORT_DEST%\dsn.txt") do if %%~zA GTR 512 exit /b 1
+pushd "%SJ_REPORT_DEST%" || exit /b 1
+findstr /b /i /c:"https://" /c:"http://127.0.0.1:" dsn.txt >nul 2>&1 || goto :notowned
+findstr /l /c:"@" dsn.txt >nul 2>&1 || goto :notowned
+popd
+exit /b 0
+
+:consider_steam_root
+set "CSR=%~1"
+if not defined CSR exit /b 0
+set "CSR=%CSR:/=\%"
+call :consider_lib "%CSR%"
+for %%V in ("%CSR%\steamapps\libraryfolders.vdf" "%CSR%\config\libraryfolders.vdf") do (
+    if exist "%%~V" (
+        for /f "usebackq tokens=1,2*" %%P in ("%%~V") do (
+            if /i "%%~P"=="path" call :consider_vdf_lib "%%~Q"
+        )
+    )
+)
+exit /b 0
+
+:consider_vdf_lib
+set "CVL=%~1"
+if not defined CVL exit /b 0
+set "CVL=%CVL:\\=\%"
+if exist "%CVL%\steamapps\" call :consider_lib "%CVL%"
+exit /b 0
 
 :consider_lib
 set "CL_ROOT=%~1"

@@ -1876,8 +1876,8 @@ static void test_bloom_cull_row_major_scale_rotation(void)
 }
 
 /* =========================================================================
-** Test 13..17: 1%-Low Frame-Spike Fixes (Adaptive JIT Budget, EnumDisplaySettingsW
-** Skip, cSimulation::Update Catch-Up Detour, Telemetry Rate-Limit & Temp File,
+** 1%-Low Frame-Spike Fixes (Adaptive JIT Budget, EnumDisplaySettingsW
+** Skip, Telemetry Rate-Limit & Temp File,
 ** and Same-Tick FMOD One-Shot Voice Coalescer Detours)
 ** ========================================================================= */
 
@@ -2137,130 +2137,6 @@ static void test_enum_display_settings_skip_win64(void)
   __atomic_store_n(&g_fps_hz_async_poll_ms, saved_poll_ms, __ATOMIC_RELEASE);
   g_sj_test_disp_mock = 0;
   InterlockedExchange(&g_fps_target_mode, SJ_FPS_MODE_STOCK);
-  g_opt_exe_base = saved_base;
-  CHECK(VirtualFree(image, 0, MEM_RELEASE));
-}
-
-static int g_mock_sim_ticks_last_call = 0;
-static int g_mock_sim_ticks_total = 0;
-
-static uint8_t mock_klei_sim_update_orig(void *sim, float dt, uintptr_t r8, uintptr_t r9)
-{
-  const float k_tick = 1.0f / 30.0f;
-  const float k_max = 4.0f / 30.0f;
-  float clamped = (dt > k_max) ? k_max : (dt < 0.0f ? 0.0f : dt);
-  float tscale = SJ_ABI_RD(float, sim, SJ_SIM_WIN_OFF_TIME_SCALE);
-  float scaled = clamped * tscale;
-  float *static_acc = SJ_ABI_PTR(float, sim, SJ_WCLI_SIM_OFF_STATIC_SIM_ACC);
-  float *fixed_acc  = SJ_ABI_PTR(float, sim, SJ_SIM_WIN_OFF_FIXED_SIM_ACC);
-  int ticks = 0;
-  (void)r8; (void)r9;
-
-  *static_acc += scaled;
-  while (*static_acc > k_tick)
-    *static_acc -= k_tick;
-
-  *fixed_acc += scaled;
-  while (*fixed_acc > k_tick) {
-    *fixed_acc -= k_tick;
-    ticks++;
-  }
-  g_mock_sim_ticks_last_call = ticks;
-  g_mock_sim_ticks_total += ticks;
-  return 1U;
-}
-
-static void test_sim_catchup_pacer_detour_win64(void)
-{
-  static const uint8_t k_sig_sim_update[16] = {
-    0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x18, 0x48,
-    0x89, 0x70, 0x20, 0xf3, 0x0f, 0x11, 0x48, 0x10
-  };
-  uintptr_t saved_base = g_opt_exe_base;
-  uint8_t *saved_island = g_opt_island;
-  size_t saved_used = g_opt_island_used;
-  size_t saved_cap = g_opt_island_cap;
-  uint8_t *image = (uint8_t *)VirtualAlloc(NULL, g_cli_rvas->size_of_image,
-                                           MEM_RESERVE | MEM_COMMIT,
-                                           PAGE_EXECUTE_READWRITE);
-  const SjRenderCheck *step_chk = sj_find_anim_tween_check("sim_frame_step");
-  uintptr_t sim_update_rva;
-  sim_update_fn detoured_sim_update;
-  uint8_t mock_sim[0x280];
-  uint8_t *net_mgr_ptr = g_fake_net_mgr;
-  int f;
-
-  CHECK(image != NULL && step_chk != NULL);
-  if (!image || !step_chk)
-    return;
-
-  g_opt_exe_base = (uintptr_t)image;
-  g_opt_island = NULL;
-  g_opt_island_used = 0;
-  g_opt_island_cap = 0;
-
-  memcpy(image + g_cli_rvas->g_netmgr, &net_mgr_ptr, sizeof(net_mgr_ptr));
-  g_fake_net_mgr[SJ_WCLI_WIN_OFF_NETMGR_DONE_LOADING_MAP] = 1;
-
-  populate_render_checks(image, sj_anim_tween_checks,
-                         sizeof(sj_anim_tween_checks) / sizeof(sj_anim_tween_checks[0]));
-  sim_update_rva = g_cli_rvas->sim_update;
-  memcpy(image + sim_update_rva, k_sig_sim_update, sizeof(k_sig_sim_update));
-
-  CHECK_EQ(sj_install_sim_catchup_pace(), 1);
-  CHECK_EQ(g_sim_catchup_installed, 1);
-  CHECK_EQ(image[sim_update_rva], 0xe9);
-  sj_opt_seal_island();
-
-  g_orig_sim_update = mock_klei_sim_update_orig;
-  detoured_sim_update = (sim_update_fn)(image + sim_update_rva);
-
-  memset(mock_sim, 0, sizeof(mock_sim));
-  SJ_ABI_WR(float, mock_sim, SJ_SIM_WIN_OFF_TIME_SCALE, 1.0f);
-  g_fps_installed = 1;
-  sj_atomic_store_f32(&g_fps_effective_bits, 144.0f);
-
-  /* Frame 0: post-load 1st frame passes straight through */
-  g_mock_sim_ticks_total = 0;
-  detoured_sim_update(mock_sim, 1.0f / 144.0f, 0, 0);
-  CHECK_EQ(g_mock_sim_ticks_last_call, 0);
-
-  /* Inject a 110 ms hitch on top of 0.024s accumulator:
-     0.024 + 0.110 + 5*(1/144) = 0.168722s = 5 ticks + 0.002055s remainder.
-     Stock Klei runs 4 ticks back-to-back on frame 0; executed through the real
-     x86-64 trampoline, EVERY single frame runs <= 1 simulation tick and drains
-     all 5 ticks across 6 smooth frames with exact time conservation! */
-  SJ_ABI_WR(float, mock_sim, SJ_SIM_WIN_OFF_FIXED_SIM_ACC, 0.024f);
-  SJ_ABI_WR(float, mock_sim, SJ_WCLI_SIM_OFF_STATIC_SIM_ACC, 0.024f);
-  g_mock_sim_ticks_total = 0;
-  for (f = 0; f < 6; f++) {
-    float dt = (f == 0) ? 0.110f : (1.0f / 144.0f);
-    detoured_sim_update(mock_sim, dt, 0, 0);
-    CHECK(g_mock_sim_ticks_last_call <= 1);
-  }
-  CHECK_EQ(g_mock_sim_ticks_total, 5);
-  CHECK(sj_fabsf(SJ_ABI_RD(float, mock_sim, SJ_SIM_WIN_OFF_FIXED_SIM_ACC) -
-                 (0.024f + 0.110f + 5.0f / 144.0f - 5.0f / 30.0f)) < 1e-5f);
-  CHECK(sj_fabsf(g_sim_catchup_state.carry_dt) < 1e-6f);
-
-  /* Pre-accumulated [sim + 0x238] = 0.120f holdback + restore test */
-  SJ_ABI_WR(float, mock_sim, SJ_SIM_WIN_OFF_FIXED_SIM_ACC, 0.120f);
-  SJ_ABI_WR(float, mock_sim, SJ_WCLI_SIM_OFF_STATIC_SIM_ACC, 0.120f);
-  g_mock_sim_ticks_total = 0;
-  for (f = 0; f < 5; f++) {
-    detoured_sim_update(mock_sim, 1.0f / 240.0f, 0, 0);
-    CHECK(g_mock_sim_ticks_last_call <= 1);
-  }
-  CHECK_EQ(g_mock_sim_ticks_total, 4);
-
-  g_sim_catchup_installed = 0;
-  g_orig_sim_update = NULL;
-  g_fps_installed = 0;
-  if (g_opt_island)
-    VirtualFree(g_opt_island, 0, MEM_RELEASE);
-  g_opt_island = saved_island;
-  g_opt_island_used = saved_used;
-  g_opt_island_cap = saved_cap;
   g_opt_exe_base = saved_base;
   CHECK(VirtualFree(image, 0, MEM_RELEASE));
 }
@@ -2531,7 +2407,6 @@ int main(void)
   RUN_TEST(test_opt10_anim_tween_cpu_fastanim_and_handoff);
   RUN_TEST(test_adaptive_jit_frame_budget_win64);
   RUN_TEST(test_enum_display_settings_skip_win64);
-  RUN_TEST(test_sim_catchup_pacer_detour_win64);
   RUN_TEST(test_telemetry_rate_limit_and_temp_mapping_win64);
   RUN_TEST(test_fmod_oneshot_coalescer_detour_win64);
 

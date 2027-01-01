@@ -79,21 +79,11 @@ static uintptr_t g_fps_last_jit_G = 0;
 static uint32_t  g_fps_last_jit_budget_us = UINT32_MAX;
 static int       g_fps_last_soft_collect = -1;
 
-/* cSimulation::Update catch-up pacer & FMOD one-shot coalescer state (auto-extracted in meta.inc) */
-#define SJ_WCLI_SIM_OFF_PENDING_STEP_ONCE SJ_SIM_WIN_OFF_PENDING_STEP_ONCE
-#define SJ_WCLI_SIM_OFF_STATIC_SIM_ACC    SJ_SIM_WIN_OFF_STATIC_SIM_ACC
-#define SJ_WCLI_SIM_OFF_SHUTTING_DOWN     SJ_SIM_WIN_OFF_SHUTTING_DOWN
-
-typedef uint8_t (*sim_update_fn)(void *sim, float dt, uintptr_t r8, uintptr_t r9);
+/* FMOD one-shot coalescer state */
 typedef void (*play_sound_local1_fn)(void *self, const char *sound_path,
                                      const void *params_map, float volume);
 typedef void (*play_sound_local2_fn)(void *self, const uint32_t *name_hs,
                                      const char *sound_path, float volume);
-
-static sim_update_fn        g_orig_sim_update = NULL;
-static int                  g_sim_catchup_installed = 0;
-static int                  g_sim_catchup_enabled = 1;
-static SjSimCatchupState    g_sim_catchup_state = { 0, 0.0f, 0 };
 
 static play_sound_local1_fn g_orig_play_sound_local1 = NULL;
 static play_sound_local2_fn g_orig_play_sound_local2 = NULL;
@@ -700,98 +690,6 @@ static void sj_fps_on_sim_update_gc(void *sim, lua_State *L)
   sj_fps_sync_jit_frame_budget(L);
 }
 
-/* Detour on cSimulation::Update (sim_frame_step - 0x3f5 across all 5 builds):
-   breaks Klei's 4-tick single-frame catch-up death spiral while preserving
-   exact 30.0 Hz simulation time conservation. */
-static uint8_t sj_sim_update_hook(void *sim, float dt, uintptr_t r8, uintptr_t r9)
-{
-  SjSimCatchupPlan plan;
-  float *fixed_acc;
-  float *static_acc;
-  float time_scale, eff_fps;
-  int in_gameplay, paused_or_step, shutting_down;
-  uint8_t rc;
-
-  if (!sim || !g_sim_catchup_enabled)
-    return g_orig_sim_update(sim, dt, r8, r9);
-
-  fixed_acc  = SJ_ABI_PTR(float, sim, SJ_SIM_WIN_OFF_FIXED_SIM_ACC);
-  static_acc = SJ_ABI_PTR(float, sim, SJ_WCLI_SIM_OFF_STATIC_SIM_ACC);
-  time_scale = SJ_ABI_RD(float, sim, SJ_SIM_WIN_OFF_TIME_SCALE);
-  in_gameplay = sj_client_done_loading_map() ? 1 : 0;
-  paused_or_step =
-      (SJ_ABI_RD(uint8_t, sim, SJ_SIM_WIN_OFF_PAUSED) != 0 ||
-       SJ_ABI_RD(uint8_t, sim, SJ_WCLI_SIM_OFF_SERVER_PAUSED) != 0 ||
-       SJ_ABI_RD(uint8_t, sim, SJ_WCLI_SIM_OFF_DEBUG_PAUSED) != 0 ||
-       SJ_ABI_RD(uint8_t, sim, SJ_WCLI_SIM_OFF_PENDING_STEP_ONCE) != 0 ||
-       SJ_ABI_RD(uint8_t, sim, SJ_WCLI_SIM_OFF_STEP_ONCE) != 0);
-  shutting_down = (SJ_ABI_RD(uint8_t, sim, SJ_WCLI_SIM_OFF_SHUTTING_DOWN) != 0);
-  eff_fps = g_fps_installed ? sj_atomic_load_f32(&g_fps_effective_bits) : 60.0f;
-
-  plan = sj_sim_catchup_pace_begin(&g_sim_catchup_state, (uintptr_t)sim, dt,
-                                   fixed_acc, static_acc, time_scale,
-                                   g_sim_catchup_enabled, in_gameplay,
-                                   paused_or_step, shutting_down, eff_fps);
-
-  rc = g_orig_sim_update(sim, plan.dt_for_update, r8, r9);
-
-  shutting_down = (SJ_ABI_RD(uint8_t, sim, SJ_WCLI_SIM_OFF_SHUTTING_DOWN) != 0);
-  sj_sim_catchup_pace_end(&g_sim_catchup_state, &plan,
-                          fixed_acc, static_acc, shutting_down);
-  return rc;
-}
-
-static const SjRenderCheck *sj_find_anim_tween_check(const char *name)
-{
-  size_t i;
-  for (i = 0; i < sizeof(sj_anim_tween_checks) / sizeof(sj_anim_tween_checks[0]); i++) {
-    if (strcmp(sj_anim_tween_checks[i].name, name) == 0)
-      return &sj_anim_tween_checks[i];
-  }
-  return NULL;
-}
-
-static int sj_install_sim_catchup_pace(void)
-{
-  static const uint8_t sig_sim_update[] = { SJ_WCLI_SIG_SIM_UPDATE };
-  const SjWin64ClientRvas *C = g_cli_rvas;
-  const SjRenderCheck *step_chk = sj_find_anim_tween_check("sim_frame_step");
-  const SjRenderCheck *pause_chk = sj_find_anim_tween_check("sim_pause_flags");
-  uintptr_t sim_update_rva;
-  uintptr_t orig = 0;
-
-  g_sim_catchup_installed = 0;
-  g_orig_sim_update = NULL;
-  sj_sim_catchup_reset(&g_sim_catchup_state);
-  g_sim_catchup_enabled = !sj_opt_env_is_disabled("STARVEJIT_DST_OPT_SIM_CATCHUP_PACE");
-  if (!g_sim_catchup_enabled || !C || !C->sim_update || !step_chk || !pause_chk)
-    return 0;
-
-  sim_update_rva = C->sim_update;
-
-  /* Silent skip when running against minimal unit-test mock images that only
-     populate sj_fps_unlock_checks. */
-  if (memcmp((const void *)(g_opt_exe_base + step_chk->rva),
-             step_chk->sig, sizeof(step_chk->sig)) != 0 ||
-      memcmp((const void *)(g_opt_exe_base + pause_chk->rva),
-             pause_chk->sig, sizeof(pause_chk->sig)) != 0) {
-    if (g_opt_log)
-      g_opt_log("EngineOpt skip SimCatchupPace: cSimulation::Update anchor mismatch");
-    return 0;
-  }
-
-  if (!sj_opt_install_detour(sim_update_rva, sig_sim_update,
-                             sizeof(sig_sim_update), SJ_WCLI_STOLEN_SIM_UPDATE,
-                             (uintptr_t)sj_sim_update_hook, &orig,
-                             "cSimulation::Update")) {
-    return 0;
-  }
-
-  g_orig_sim_update = (sim_update_fn)orig;
-  g_sim_catchup_installed = 1;
-  return 1;
-}
-
 static inline uint32_t sj_fmod_current_frame_epoch(void)
 {
   uint32_t rframe = (uint32_t)sj_load_control(&g_render_frame_id);
@@ -1012,11 +910,9 @@ static int sj_install_opt9_fps_unlock(void)
   sj_atomic_store_f32(&g_fps_effective_bits, 60.0f);
   InterlockedExchange(&g_fps_force_window_poll, 1);
 
-  /* Always register the client SimUpdateGC callback and install the 1%-low
-     catch-up pacer + unnamed FMOD one-shot coalescer even if FPSUnlock itself
-     is disabled via STARVEJIT_DST_OPT_FPS_UNLOCK=0. */
+  /* Keep these independent of FPSUnlock. Leave cSimulation::Update intact:
+     splitting a frame changes the order of static and simulation tasks. */
   sj_dst_opt_win64_server_set_sim_gc_cb(sj_client_on_sim_update_gc);
-  (void)sj_install_sim_catchup_pace();
   (void)sj_install_fmod_coalesce();
 
   fps_env = getenv("STARVEJIT_DST_CLIENT_FPS");

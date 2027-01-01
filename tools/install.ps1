@@ -14,13 +14,16 @@ $Repo = "f1sherb0y/StarveJIT"
 # Keep this file pure ASCII without a BOM. PowerShell 5.1 needs a BOM to read
 # non-ASCII text from a file, but "irm ... | iex" fails to parse a BOM.
 $zh = @{
-    PickFolder = '\u8bf7\u9009\u62e9\u9965\u8352\u8054\u673a\u7248\u6e38\u620f\u76ee\u5f55'
-    BadRuntime = '\u6b64\u7248\u672c\u7f3a\u5c11\u8fd0\u884c\u5e93\uff0c\u8bf7\u4e0b\u8f7d\u4fee\u590d\u7248\u3002'
-    Removed    = '\u5378\u8f7d\u5b8c\u6210'
-    Reports    = '\u9ed8\u8ba4\u4e0a\u62a5\u65e5\u5fd7\u3001Lua \u5c40\u90e8\u53d8\u91cf\u3001\u8fd0\u884c\u6570\u636e\u548c\u5c0f\u578b\u8f6c\u50a8\u3002\u5173\u95ed'
-    Installed  = '\u5b89\u88c5\u5b8c\u6210'
-    CloseGame  = '\u8bf7\u5148\u5173\u95ed\u6e38\u620f\u548c\u4e0a\u62a5\u7a0b\u5e8f\u3002'
-    NoGame     = '\u672a\u627e\u5230 64 \u4f4d\u6e38\u620f\u76ee\u5f55\u3002'
+    PickFolder    = '\u8bf7\u9009\u62e9\u9965\u8352\u8054\u673a\u7248\u6e38\u620f\u76ee\u5f55'
+    BadRuntime    = '\u6b64\u7248\u672c\u7f3a\u5c11\u8fd0\u884c\u5e93\uff0c\u8bf7\u4e0b\u8f7d\u4fee\u590d\u7248\u3002'
+    Removed       = '\u5378\u8f7d\u5b8c\u6210'
+    Reports       = '\u9ed8\u8ba4\u4e0a\u62a5\u65e5\u5fd7\u3001Lua \u5c40\u90e8\u53d8\u91cf\u3001\u8fd0\u884c\u6570\u636e\u548c\u5c0f\u578b\u8f6c\u50a8\u3002\u5173\u95ed'
+    Installed     = '\u5b89\u88c5\u5b8c\u6210'
+    CloseGame     = '\u8bf7\u5148\u5173\u95ed\u6e38\u620f\uff08\u542b\u540e\u53f0\u6d1e\u7a74/\u4e13\u670d\u8fdb\u7a0b\uff09\u548c\u4e0a\u62a5\u7a0b\u5e8f\u540e\u91cd\u8bd5\u3002'
+    AccessDenied  = '\u5199\u5165\u6743\u9650\u88ab\u62d2\u7edd\uff1a\u8bf7\u53f3\u952e\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c\uff0c\u6216\u68c0\u67e5 360/\u706b\u7ed2/Defender \u662f\u5426\u62e6\u622a\u4e86 bin64 \u76ee\u5f55\u3002'
+    UnrelatedFile = '\u68c0\u6d4b\u5230\u975e StarveJIT \u6587\u4ef6\uff0c\u5df2\u4fdd\u7559\u5e76\u4e2d\u6b62\uff1a'
+    WarnProxy     = '\u68c0\u6d4b\u5230 bin64 \u5b58\u5728\u5176\u4ed6\u6ce8\u5165 DLL\uff0c\u8bf7\u5220\u9664\u4ee5\u907f\u514d\u51b2\u7a81\u6216\u95ea\u9000\uff1a'
+    NoGame        = '\u672a\u627e\u5230 64 \u4f4d\u6e38\u620f\u76ee\u5f55\u3002'
 }
 foreach ($key in @($zh.Keys)) { $zh[$key] = [regex]::Unescape($zh[$key]) }
 
@@ -96,6 +99,26 @@ function Get-SteamLibraries {
             if ($p.SteamPath)   { Add-Root $p.SteamPath }
             if ($p.InstallPath) { Add-Root $p.InstallPath }
             if ($p.SteamExe)    { Add-Root (Split-Path -Parent $p.SteamExe) }
+        } catch {}
+    }
+
+    foreach ($ak in @(
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 322330",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 322330",
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 343050",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 343050"
+    )) {
+        try {
+            $loc = (Get-ItemProperty -Path $ak -ErrorAction Stop).InstallLocation
+            if ($loc) {
+                $commonDir = Split-Path -Parent ($loc.Trim().Trim('"').Replace('/', '\').TrimEnd('\'))
+                if ($commonDir -and (Split-Path -Leaf $commonDir) -ieq 'common') {
+                    $steamappsDir = Split-Path -Parent $commonDir
+                    if ($steamappsDir -and (Split-Path -Leaf $steamappsDir) -ieq 'steamapps') {
+                        Add-Root (Split-Path -Parent $steamappsDir)
+                    }
+                }
+            }
         } catch {}
     }
 
@@ -307,6 +330,97 @@ function Get-ReleaseZipName([string]$ShaText) {
 }
 
 $reportFiles = @('StarveJITReporter.exe','dsn.txt','reporter.version')
+
+function Test-StarveJitReporterFile([string]$File) {
+    if (-not $File -or -not [IO.File]::Exists($File)) { return $false }
+    try {
+        $item = Get-Item -LiteralPath $File -Force -ErrorAction Stop
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+        $leaf = $item.Name
+        if ($leaf -ieq 'reporter.version') {
+            if ($item.Length -gt 128) { return $false }
+            $txt = [IO.File]::ReadAllText($File, [Text.Encoding]::ASCII).Trim()
+            return ($txt.Length -eq 0 -or $txt -match '^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$')
+        }
+        if ($leaf -ieq 'dsn.txt') {
+            if ($item.Length -gt 512) { return $false }
+            $txt = [IO.File]::ReadAllText($File, [Text.Encoding]::ASCII).Trim()
+            return ($txt -match '^https?://[A-Za-z0-9]+@[A-Za-z0-9.-]+(:[0-9]{1,5})?/[0-9]+$')
+        }
+        if ($leaf -ieq 'StarveJITReporter.exe') {
+            if ($item.Length -lt 64 -or $item.Length -gt 33554432) { return $false }
+            $bytes = [IO.File]::ReadAllBytes($File)
+            if ($bytes[0] -ne 77 -or $bytes[1] -ne 90) { return $false }
+            $text = [Text.Encoding]::ASCII.GetString($bytes)
+            return ($text.Contains('StarveJIT reporter:') -and $text.Contains('starvejit-reporter/'))
+        }
+    } catch {}
+    return $false
+}
+
+function Get-RunningTargetProcesses([string]$BinDir, [string[]]$Names) {
+    $hits = New-Object System.Collections.Generic.List[object]
+    $prefix = $BinDir.TrimEnd('\') + '\'
+    foreach ($n in $Names) {
+        try {
+            Get-Process -Name $n -ErrorAction SilentlyContinue | ForEach-Object {
+                $pPath = $null
+                try { $pPath = $_.Path } catch {}
+                if ($pPath -and $pPath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+                    $hits.Add($_)
+                }
+            }
+        } catch {}
+    }
+    return $hits.ToArray()
+}
+
+function Wait-TargetProcessesIdle([string]$BinDir, [string]$Source) {
+    $dstNames = @('dontstarve_steam_x64', 'dontstarve_dedicated_server_nullrenderer_x64')
+    $dstProcs = @(Get-RunningTargetProcesses -BinDir $BinDir -Names $dstNames)
+    if ($dstProcs.Count -gt 0) {
+        for ($i = 0; $i -lt 3; $i++) {
+            Start-Sleep -Milliseconds 500
+            $dstProcs = @(Get-RunningTargetProcesses -BinDir $BinDir -Names $dstNames)
+            if ($dstProcs.Count -eq 0) { break }
+        }
+    }
+    if ($dstProcs.Count -gt 0) {
+        $p0 = $dstProcs[0]
+        Write-InstallLog -Result 'rolled_back' -Reason ("dst_running:{0}" -f $p0.ProcessName) -Target $BinDir -Source $Source
+        throw "$($p0.ProcessName).exe (PID $($p0.Id)) is still running in $BinDir. Close DST and retry. $($zh.CloseGame)"
+    }
+
+    # StarveJITReporter.exe watches DST and flushes final logs for ~1-3s after DST closes.
+    $repProcs = @(Get-RunningTargetProcesses -BinDir $BinDir -Names @('StarveJITReporter'))
+    if ($repProcs.Count -gt 0) {
+        for ($i = 0; $i -lt 12; $i++) {
+            Start-Sleep -Milliseconds 500
+            $repProcs = @(Get-RunningTargetProcesses -BinDir $BinDir -Names @('StarveJITReporter'))
+            if ($repProcs.Count -eq 0) { break }
+        }
+    }
+    if ($repProcs.Count -gt 0) {
+        $r0 = $repProcs[0]
+        Write-InstallLog -Result 'rolled_back' -Reason 'reporter_running' -Target $BinDir -Source $Source
+        throw "StarveJITReporter.exe (PID $($r0.Id)) is still running in $BinDir. Wait a few seconds or end it in Task Manager, then retry. $($zh.CloseGame)"
+    }
+}
+
+function Remove-StaleSetupDirs([string]$BinDir, [string]$ReporterDir) {
+    try {
+        if ([IO.Directory]::Exists($BinDir)) {
+            Get-ChildItem -LiteralPath $BinDir -Directory -Filter '.sj-setup-*' -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+        $staleRb = Join-Path $ReporterDir '.sj-rb'
+        if ([IO.Directory]::Exists($staleRb)) {
+            Remove-Item -LiteralPath $staleRb -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    } catch {}
+}
+
 function Test-Package([string]$Dll) {
     $script:installSource = $Dll
     if (-not [IO.File]::Exists($Dll)) {
@@ -350,10 +464,28 @@ function Update-StarveJit([string]$Target, [string]$Source) {
     $script:installTarget = $bin
     if ($Source) { $script:installSource = $Source }
     $script:installLogWritten = $false
+
+    Wait-TargetProcessesIdle -BinDir $bin -Source $Source
+    Remove-StaleSetupDirs -BinDir $bin -ReporterDir $dir
+
     $hasDll = [IO.File]::Exists($dll)
     $ours = $hasDll -and (Test-StarveJitProxy $dll)
     $hasBackup = [IO.File]::Exists($bak)
-    $hasReporter = [IO.File]::Exists((Join-Path $dir 'reporter.version'))
+    $hasMarker = [IO.File]::Exists((Join-Path $dir 'reporter.version'))
+    $ownedReportFiles = @()
+    $unrelatedReportFiles = @()
+    foreach ($name in $reportFiles) {
+        $dest = Join-Path $dir $name
+        if ([IO.File]::Exists($dest)) {
+            if ($hasMarker -or (Test-StarveJitReporterFile $dest)) {
+                $ownedReportFiles += $name
+            } else {
+                $unrelatedReportFiles += $dest
+            }
+        }
+    }
+    $hasReporter = $hasMarker -or ($ownedReportFiles.Count -gt 0)
+
     if ($Uninstall -and -not $ours -and -not $hasReporter) {
         Write-Host "[INFO] No StarveJIT installation at $Target. Existing files kept."
         Write-InstallLog -Result 'noop' -Reason 'not_installed' -Target $bin -Source $Source -SourceCheck 'n/a'
@@ -363,6 +495,12 @@ function Update-StarveJit([string]$Target, [string]$Source) {
         Write-InstallLog -Result 'failed' -Reason 'conflict_existing_bak' -Target $bin -Source $Source
         throw "Both $dll and $bak belong to another installation. Neither was overwritten."
     }
+    $reportSrc = if (-not $Uninstall -and $Source) { Join-Path (Split-Path -Parent $Source) 'StarveJIT' } else { '' }
+    if (-not $Uninstall -and $reportSrc -and [IO.Directory]::Exists($reportSrc) -and $unrelatedReportFiles.Count -gt 0) {
+        $badDest = $unrelatedReportFiles[0]
+        Write-InstallLog -Result 'failed' -Reason 'unrelated_reporter_file' -Target $bin -Source $Source
+        throw "Keeping unrelated file: $badDest ($($zh.UnrelatedFile) $badDest)"
+    }
     if ($Uninstall -and $hasDll -and -not $ours) {
         Write-Warning "Keeping unrelated DLL and any backup in $bin"
     }
@@ -370,17 +508,21 @@ function Update-StarveJit([string]$Target, [string]$Source) {
     $undo = New-Object System.Collections.Generic.List[object]
     $cleanup = $true
     $createdDir = $false
-    [void][IO.Directory]::CreateDirectory($work)
+    try {
+        [void][IO.Directory]::CreateDirectory($work)
+    } catch {
+        $mkdirErr = $_
+        Write-InstallLog -Result 'failed' -Reason ("mkdir_failed:{0}" -f $mkdirErr) -Target $bin -Source $Source
+        if ($mkdirErr.Exception -is [System.UnauthorizedAccessException]) {
+            throw "Access denied writing to $bin. $($zh.AccessDenied) $mkdirErr"
+        }
+        throw
+    }
     try {
         $files = @()
         if (-not $Uninstall) {
-            $reportSrc = Join-Path (Split-Path -Parent $Source) 'StarveJIT'
-            if ([IO.Directory]::Exists($reportSrc)) {
+            if ($reportSrc -and [IO.Directory]::Exists($reportSrc)) {
                 foreach ($name in $reportFiles) {
-                    $dest = Join-Path $dir $name
-                    if (-not $hasReporter -and [IO.File]::Exists($dest)) {
-                        throw "Keeping unrelated file: $dest"
-                    }
                     [IO.File]::Copy((Join-Path $reportSrc $name), (Join-Path $work $name))
                     $files += $name
                 }
@@ -391,36 +533,44 @@ function Update-StarveJit([string]$Target, [string]$Source) {
             }
             [IO.File]::Copy($Source, (Join-Path $work 'dbghelp.dll'))
         } elseif ($hasReporter) {
-            $files = $reportFiles
+            $files = $ownedReportFiles
         }
 
-        # Journal renames on the same volume. On a locked DLL or helper,
-        # restore every earlier change, including the pre-StarveJIT backup.
+        # Journal renames on the same volume. Move dbghelp.dll FIRST so a locked
+        # game DLL aborts before touching StarveJIT\*, preventing half-updated dirs.
         function Move-SetupFile([string]$From, [string]$To) {
             [IO.File]::Move($From, $To)
             $undo.Add(@{From=$To; To=$From})
+        }
+        if ($ours) { Move-SetupFile $dll (Join-Path $work 'old-dbghelp.dll') }
+        if (-not $Uninstall) {
+            if ($hasDll -and -not $ours) { Move-SetupFile $dll $bak }
+            Move-SetupFile (Join-Path $work 'dbghelp.dll') $dll
+        } elseif ($ours -and $hasBackup) {
+            Move-SetupFile $bak $dll
         }
         foreach ($name in $files) {
             $dest = Join-Path $dir $name
             if ([IO.File]::Exists($dest)) { Move-SetupFile $dest (Join-Path $work ("old-" + $name)) }
             if (-not $Uninstall) { Move-SetupFile (Join-Path $work $name) $dest }
         }
-        if ($ours) { Move-SetupFile $dll (Join-Path $work 'old-dbghelp.dll') }
         if ($Uninstall) {
-            if ($ours -and $hasBackup) { Move-SetupFile $bak $dll }
-            if ($hasReporter -and -not (Get-ChildItem -LiteralPath $dir -Force)) {
+            if ($hasReporter -and [IO.Directory]::Exists($dir) -and -not (Get-ChildItem -LiteralPath $dir -Force)) {
                 [IO.Directory]::Delete($dir)
             }
             Write-Host "[OK] Removed StarveJIT from $Target / $($zh.Removed)"
             Write-InstallLog -Result 'ok' -Target $bin -Source $Source -SourceCheck 'n/a'
         } else {
-            if ($hasDll -and -not $ours) { Move-SetupFile $dll $bak }
-            Move-SetupFile (Join-Path $work 'dbghelp.dll') $dll
             if ($files.Count) {
                 Write-Host "Crash reports include logs, Lua locals, runtime data and minidumps by default."
                 Write-Host "$($zh.Reports) / Disable: bin64\StarveJIT\StarveJITReporter.exe --disable or STARVEJIT_REPORTS=0"
             }
             Write-Host "[OK] StarveJIT installed / $($zh.Installed) $dll" -ForegroundColor Green
+            $conflictDlls = @('dinput8.dll','winmm.dll','version.dll','iphlpapi.dll','Injector.dll','frida-gum.dll','lua51.dll','luajit.dll') |
+                Where-Object { [IO.File]::Exists((Join-Path $bin $_)) }
+            if ($conflictDlls -and $conflictDlls.Count -gt 0) {
+                Write-Warning ("Conflicting proxy DLL(s) found in {0}: {1} ({2} {1})" -f $bin, ($conflictDlls -join ', '), $zh.WarnProxy)
+            }
             Write-InstallLog -Result 'ok' -Target $bin -Source $Source
         }
     } catch {
@@ -429,8 +579,14 @@ function Update-StarveJit([string]$Target, [string]$Source) {
             try { [IO.File]::Move($undo[$i].From,$undo[$i].To) }
             catch { $cleanup = $false; Write-Warning "Recovery files kept in $work. $_" }
         }
-        if ($createdDir -and -not (Get-ChildItem -LiteralPath $dir -Force)) { [IO.Directory]::Delete($dir) }
+        if ($createdDir -and [IO.Directory]::Exists($dir) -and -not (Get-ChildItem -LiteralPath $dir -Force)) {
+            [IO.Directory]::Delete($dir)
+        }
         Write-InstallLog -Result 'rolled_back' -Reason ("$failure") -Target $bin -Source $Source
+        $anyRunning = @(Get-Process -Name 'dontstarve_steam_x64','dontstarve_dedicated_server_nullrenderer_x64','StarveJITReporter' -ErrorAction SilentlyContinue)
+        if (($failure.Exception -is [System.UnauthorizedAccessException]) -and $anyRunning.Count -eq 0) {
+            throw "Access denied writing to $bin. $($zh.AccessDenied) $failure"
+        }
         throw "Close DST and the reporter, then retry. $($zh.CloseGame) $failure"
     } finally {
         if ($cleanup) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
@@ -438,25 +594,33 @@ function Update-StarveJit([string]$Target, [string]$Source) {
 }
 
 try {
+$wsLibHint = $null
 if ($LocalPackage) {
     $LocalPackage = (Get-Item -LiteralPath $LocalPackage).FullName
     if (-not $DstDir) {
-        # Only walk parents for the two known mod layouts. A ZIP may have
-        # been extracted at the drive root, where Join-Path with .. can throw.
+        # Only walk parents for an explicit <DST>\mods\<Mod> copy. For Workshop
+        # 3853257361, record its Steam library as priority 0 and still scan all
+        # Steam libraries so cross-disk DST moves pick the active buildid/client.
         $folder = Get-Item -LiteralPath $LocalPackage
         if ($folder.Parent -and $folder.Parent.Name -eq 'mods') {
             $DstDir = Normalize-DstDir $folder.Parent.Parent.FullName
         } elseif ($folder.FullName -match '\\steamapps\\workshop\\content\\322330\\3853257361$') {
-            $library = Join-Path $folder.Parent.Parent.Parent.Parent.FullName 'common'
-            foreach ($name in "Don't Starve Together", "Don't Starve Together Dedicated Server") {
-                $DstDir = Normalize-DstDir (Join-Path $library $name)
-                if ($DstDir) { break }
+            $steamappsParent = $folder.Parent.Parent.Parent.Parent
+            if ($steamappsParent -and $steamappsParent.Parent) {
+                $wsLibHint = $steamappsParent.Parent.FullName
             }
         }
     }
 }
 $libs = @()
-if (-not $DstDir -or (-not $LocalPackage -and -not $Uninstall)) { $libs = @(Get-SteamLibraries) }
+if (-not $DstDir -or (-not $LocalPackage -and -not $Uninstall)) {
+    $discovered = @(Get-SteamLibraries)
+    if ($wsLibHint) {
+        $libs = @($wsLibHint) + @($discovered | Where-Object { $_ -ine $wsLibHint })
+    } else {
+        $libs = $discovered
+    }
+}
 $only32 = $null
 $targets = @(Find-DstTargets -Libs $libs -Explicit $DstDir -Only32Out ([ref]$only32))
 

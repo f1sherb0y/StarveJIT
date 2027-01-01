@@ -42,6 +42,7 @@ static void populate_render_checks(uint8_t *image, const SjRenderCheck *checks, 
 
 static void test_opt9_fps_unlock_and_egl_hooks(void)
 {
+  static const uint8_t sim_update[] = { SJ_WCLI_SIG_SIM_UPDATE };
   uintptr_t saved_base = g_opt_exe_base;
   double saved_net_budget = g_client_net_budget_ms;
   int saved_net_explicit = g_net_budget_env_explicit;
@@ -98,8 +99,16 @@ static void test_opt9_fps_unlock_and_egl_hooks(void)
   *iat_swap = mock_egl_swap_buffers;
   *iat_iv   = mock_egl_swap_interval;
 
+  /* Provide valid simulation anchors so a reintroduced pacer cannot
+     silently skip installation on an incomplete mock image. */
+  populate_render_checks(image, sj_anim_tween_checks,
+                         sizeof(sj_anim_tween_checks) / sizeof(sj_anim_tween_checks[0]));
+  memcpy(image + g_cli_rvas->sim_update, sim_update, sizeof(sim_update));
+  CHECK_EQ(_putenv("STARVEJIT_DST_OPT_SIM_CATCHUP_PACE=1"), 0);
   CHECK_EQ(sj_install_opt9_fps_unlock(), 1);
+  CHECK_EQ(_putenv("STARVEJIT_DST_OPT_SIM_CATCHUP_PACE="), 0);
   CHECK(*iat_swap == sj_egl_swap_buffers_hook);
+  CHECK(memcmp(image + g_cli_rvas->sim_update, sim_update, sizeof(sim_update)) == 0);
 
   /* 1. Default 60 FPS: zero eglSwapInterval calls and stock [cGame+0x1d0] untouched */
   sj_client_on_sim_update_gc(mock_sim, g_test_L);

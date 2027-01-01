@@ -598,7 +598,17 @@ def _parse_steam_comments(doc: str, *, max_comments: int = 50) -> list[dict]:
         end = starts[idx + 1] if idx + 1 < len(starts) else min(len(doc), pos + 16000)
         blk = doc[pos:end]
         au = re.search(r'class="[^"]*commentthread_author_link[^"]*"[^>]*>(.*?)</a>', blk, re.S)
+        ts_m = re.search(
+            r'class="[^"]*commentthread_comment_timestamp[^"]*"[^>]*data-timestamp="(\d+)"',
+            blk,
+            re.S,
+        ) or re.search(r'data-timestamp="(\d+)"', blk)
         dt = re.search(r'class="[^"]*commentthread_comment_timestamp[^"]*"[^>]*>(.*?)</span>', blk, re.S)
+        date_str = (
+            fmt_ts(int(ts_m.group(1)))
+            if ts_m
+            else (_strip_html(dt.group(1)) if dt and _strip_html(dt.group(1)) else "?")
+        )
         # Match comment body cleanly up to closing commentthread_comment_text div (handles <blockquote class="bb_blockquote">)
         tx = re.search(
             r'id="comment_content_\d+"[^>]*>(.*?)</div>\s*(?:<div class="commentthread_comment_actions"|</div>\s*</div>)',
@@ -608,7 +618,8 @@ def _parse_steam_comments(doc: str, *, max_comments: int = 50) -> list[dict]:
         out.append(
             {
                 "author": _strip_html(au.group(1)) if au else "?",
-                "date": _strip_html(dt.group(1)) if dt else "?",
+                "date": date_str,
+                "timestamp": int(ts_m.group(1)) if ts_m else 0,
                 "text": _strip_html(tx.group(1)) if tx else "",
             }
         )
@@ -623,14 +634,29 @@ def fetch_steam_workshop(workshop_id: int, *, max_comments: int = 25) -> dict:
 
     thread_urls = []
     seen_urls = set()
-    for m in re.finditer(
-        rf"https://steamcommunity\.com/workshop/filedetails/discussion/{workshop_id}/\d+/",
-        disc_doc,
-    ):
-        u = m.group(0)
+    topic_pat = rf"https://steamcommunity\.com/workshop/filedetails/discussion/{workshop_id}/[^\"'\s<>?]+"
+    for m in re.finditer(topic_pat, disc_doc):
+        u = m.group(0).rstrip("/") + "/"
         if u not in seen_urls:
             seen_urls.add(u)
             thread_urls.append(u)
+
+    subforum_urls = sorted(
+        set(
+            re.findall(
+                rf"https://steamcommunity\.com/workshop/filedetails/discussions/{workshop_id}/\d+/?",
+                disc_doc,
+            )
+        )
+    )
+    for sf_url in subforum_urls:
+        time.sleep(0.25)
+        sf_doc = _http_get_html(sf_url)
+        for m in re.finditer(topic_pat, sf_doc):
+            u = m.group(0).rstrip("/") + "/"
+            if u not in seen_urls:
+                seen_urls.add(u)
+                thread_urls.append(u)
 
     threads = []
     for turl in thread_urls:
@@ -640,17 +666,43 @@ def fetch_steam_workshop(workshop_id: int, *, max_comments: int = 25) -> dict:
             r"<title>(.*?)(?:::.*?)?</title>", tdoc, re.S
         )
         op_author_m = re.search(r'forum_op_author"[^>]*>(.*?)</a>', tdoc, re.S)
+        op_ts_m = re.search(r'class="forum_op"[^>]*>.*?data-timestamp="(\d+)"', tdoc, re.S)
         op_date_m = re.search(r'id="forum_op_header_[^"]+".*?<span class="date"[^>]*>(.*?)</span>', tdoc, re.S)
-        op_body_m = re.search(r'id="forum_op_content_[^"]+"[^>]*>(.*?)</div>', tdoc, re.S)
+        op_body_m = re.search(r'id="forum_op_content_[^"]+"[^>]*>(.*?)</div>', tdoc, re.S) or re.search(
+            r'<div class="forum_op"[^>]*>.*?<div class="content"[^>]*>(.*?)</div>', tdoc, re.S
+        )
+        op_date_str = (
+            fmt_ts(int(op_ts_m.group(1)))
+            if op_ts_m
+            else (_strip_html(op_date_m.group(1)) if op_date_m and _strip_html(op_date_m.group(1)) else "?")
+        )
+
+        replies = _parse_steam_comments(tdoc, max_comments=50)
+        ft_m = re.search(
+            r'InitializeCommentThread\(\s*"ForumTopic",\s*"ForumTopic_(\d+)_(\d+)_(\d+)"',
+            tdoc,
+        )
+        if ft_m and len(replies) >= 15:
+            owner_sid, gid_forum, gid_topic = ft_m.groups()
+            ft_render = (
+                f"https://steamcommunity.com/comment/ForumTopic/render/"
+                f"{owner_sid}/{gid_forum}/?start=0&count=50&feature2={gid_topic}"
+            )
+            try:
+                ft_json = json.loads(_http_get_html(ft_render))
+                if ft_json.get("comments_html"):
+                    replies = _parse_steam_comments(ft_json["comments_html"], max_comments=50)
+            except Exception:
+                pass
 
         threads.append(
             {
                 "url": turl,
                 "title": _strip_html(title_m.group(1)) if title_m else turl,
                 "op_author": _strip_html(op_author_m.group(1)) if op_author_m else "?",
-                "op_date": _strip_html(op_date_m.group(1)) if op_date_m else "?",
+                "op_date": op_date_str,
                 "op_text": _strip_html(op_body_m.group(1)) if op_body_m else "",
-                "replies": _parse_steam_comments(tdoc, max_comments=50),
+                "replies": replies,
             }
         )
 

@@ -454,3 +454,18 @@ StarveJIT ships **one** Linux shared library (`libstarvejit_dst.so`) and **one**
 4. **Invariant / Fix**: Stripped `DISPLAY`/`WAYLAND_DISPLAY` in headless Wine test invocations and set `WINEDLLOVERRIDES="mscoree,mshtml="` (`4d83d19`).
 5. **Verified Regression Tests**:
    - `tests/reporter/test_reporter.py` (`test_headless_overrides_and_display_isolation`)
+
+#### Entry 26: Partial `bin64\StarveJIT\` (`REPORTER_INCOMPLETE` Missing `reporter.version`) Installer Wedge & Catch-All `"Close DST and the reporter"` False Diagnosis
+1. **ID / Commit SHA / Context**: Steam Workshop user report (`化学生命`, matched to Sentry `STARVEJIT-E` `f53221cd835b49589ff3fb0903f23ed4` `starvejit_install.log`); `tools/install.ps1`, `dst/scripts/starvejit-dst-win64-{install,uninstall}.bat`, `tools/install.sh`.
+2. **Exact Symptom**: After closing DST completely, running `install_windows.bat` / `install.ps1` repeatedly failed with `"Close DST and the reporter, then retry. 请先关闭游戏和上报程序。"` while `starvejit_install.log` recorded `result=rolled_back reason="Keeping unrelated file: ...\bin64\StarveJIT\StarveJITReporter.exe"` alongside a leftover `bin64\.sj-setup-*` staging folder and a `bin64\StarveJIT\` folder containing only `StarveJITReporter.exe` (missing `reporter.version` and `dsn.txt`).
+3. **Root Cause**:
+   - If a user manually deleted files while `StarveJITReporter.exe` was still running (or an earlier rollback collided with a running `StarveJITReporter.exe`), `reporter.version` was deleted while our `StarveJITReporter.exe` remained on disk.
+   - All installers (`install.ps1`, `install.bat`, `uninstall.bat`, `install.sh`) gated ownership of `StarveJIT\*` exclusively on `reporter.version` existing, mistaking our own `StarveJITReporter.exe` / `starvejit-reporter` / `dsn.txt` for third-party unrelated files and wedging both reinstall and uninstall.
+   - `Update-StarveJit` in `tools/install.ps1` moved `StarveJIT\*` before `dbghelp.dll` and wrapped every exception inside `try` (including `"Keeping unrelated file"` and `UnauthorizedAccessException`) with `"Close DST and the reporter, then retry"`.
+   - When `install_windows.bat` ran from `steamapps\workshop\content\322330\3853257361`, `install.ps1` only checked the sibling `common\` folder instead of ranking all Steam libraries when DST had been moved to another disk.
+4. **Invariant / Fix**:
+   - Added per-file ownership verification (`Test-StarveJitReporterFile` in `tools/install.ps1`, `:owned_reporter_exe`/`:owned_reporter_dsn` in `install.bat` & `uninstall.bat`, `is_owned_reporter_file` in `tools/install.sh`) checking `"StarveJIT reporter:"` + `"starvejit-reporter/"` on reporter binaries and Sentry DSN syntax on `dsn.txt`, while still protecting genuinely unrelated files.
+   - Added pre-flight `Wait-TargetProcessesIdle` (auto-waiting up to 6s for post-exit `StarveJITReporter.exe` log flush), stale `.sj-setup-*`/`.sj-rb` cleanup, `dbghelp.dll`-first move ordering, separated `Keeping unrelated file` / `UnauthorizedAccessException` / locked-process error messages, and cross-disk `libraryfolders.vdf` ranking from Workshop packages.
+5. **Verified Regression Tests**:
+   - `tests/dst/test_win64_setup.ps1`
+   - `tests/dst/test_linux_setup.py` (`test_partial_reporter_without_version_marker_and_unrelated_guard`)

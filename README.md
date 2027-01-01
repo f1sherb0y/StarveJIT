@@ -73,6 +73,10 @@
      ```powershell
      irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex
      ```
+     - **国内免连 GitHub 离线一键命令**（若执行上方在线命令提示 `无法连接到远程服务器`，先在 Steam 订阅本模组等待下载完成，再粘贴以下本地命令回车，全程不访问 GitHub）：
+       ```powershell
+       $s=(gp 'HKCU:\Software\Valve\Steam' -EA 0).SteamPath;$p=@($s)+([regex]::Matches(""+(gc -Raw -Encoding UTF8 "$s/steamapps/libraryfolders.vdf" -EA 0),'"path"\s+"([^"]+)"')|%{$_.Groups[1].Value-replace'\\\\','\'})|?{$_}|%{"$_\steamapps\workshop\content\322330\3853257361\install_windows.bat"}|?{Test-Path -LiteralPath $_}|select -First 1;if($p){& $p}else{"请先在 Steam 订阅 StarveJIT 创意工坊并等待下载完成"}
+       ```
      *（范围说明：不带参数的在线一行命令会同时更新本机检测到的**所有** 64 位《饥荒联机版》客户端与 Windows 专用服务器目录，执行前请关闭全部相关进程；若只想更新单个指定目录，请改用：`& ([scriptblock]::Create((irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1))) -DstDir "C:\你的游戏目录"`。）*
   2. **下载压缩包双击即装（免找目录，单次仅更新一个目标）**：从 [Releases](https://github.com/f1sherb0y/StarveJIT/releases/latest) 下载 `StarveJIT-*-win64-dst.zip`，**完整解压到桌面或任意位置**，直接双击 **`install_windows.bat`**（自动跨盘扫描 Steam 库并优先安装到客户端）。
   3. **从 Steam 快捷打开工坊目录安装（纯鼠标操作）**：订阅 [StarveJIT 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3853257361) 下载完成后，在 Steam 库右键 **《Don't Starve Together》→ 管理 → 浏览本地文件**，点击资源管理器上方地址栏中的 **`steamapps`** 退回上级，依次进入 **`workshop\content\322330\3853257361\`**，双击 **`install_windows.bat`**。（若采用纯手动复制：请先备份目标 `<游戏根目录>\bin64\` 中原有的 `dbghelp.dll`（如有），再将 `bin64\` 下的 `dbghelp.dll` 及 `StarveJIT\` 中的 `StarveJITReporter.exe`、`dsn.txt`、`reporter.version` 复制过去。）

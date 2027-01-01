@@ -59,7 +59,7 @@ try {
         $tokens = $null; $errors = $null
         $ast = [System.Management.Automation.Language.Parser]::ParseFile($psScript, [ref]$tokens, [ref]$errors)
         if ($errors -and $errors.Count -gt 0) { throw "Parse errors in install.ps1: $($errors[0].Message)" }
-        $helperNames = @('Normalize-DstDir', 'Read-ManifestInfo', 'Find-DstTargets', 'Get-ExpectedSha256', 'Get-ReleaseZipName', 'Test-StarveJitProxy')
+        $helperNames = @('Normalize-DstDir', 'Read-ManifestInfo', 'Find-DstTargets', 'Get-ExpectedSha256', 'Get-ReleaseZipName', 'Test-StarveJitProxy', 'Test-StarveJitReporterFile')
         $funcDefs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and ($helperNames -contains $n.Name) }, $false)
         foreach ($fn in $funcDefs) { Invoke-Expression $fn.Extent.Text }
 
@@ -110,7 +110,22 @@ try {
         if ($idxNew -lt 0 -or $idxOld -lt 0 -or $idxNew -gt $idxOld) {
             throw "Find-DstTargets failed to rank higher buildid first: $($ranked -join ', ')"
         }
-        'PASS install.ps1 AST unit tests (SHA256SUMS exact token, fail-closed, multi-library buildid ranking)'
+        # Partial StarveJIT\ reporter file ownership unit checks
+        $realRepSrc = Join-Path $source 'StarveJIT\StarveJITReporter.exe'
+        $realDsnSrc = Join-Path $source 'StarveJIT\dsn.txt'
+        if ([IO.File]::Exists($realRepSrc)) {
+            if (-not (Test-StarveJitReporterFile $realRepSrc)) { throw 'Test-StarveJitReporterFile rejected real StarveJITReporter.exe' }
+            if (-not (Test-StarveJitReporterFile $realDsnSrc)) { throw 'Test-StarveJitReporterFile rejected real dsn.txt' }
+        }
+        $fakeDir = Join-Path $root 'fake_rep_unit'
+        [void][IO.Directory]::CreateDirectory($fakeDir)
+        $fakeExe = Join-Path $fakeDir 'StarveJITReporter.exe'
+        $fakeDsn = Join-Path $fakeDir 'dsn.txt'
+        [IO.File]::WriteAllText($fakeExe, 'MZ unrelated third-party executable')
+        [IO.File]::WriteAllText($fakeDsn, 'not-a-valid-sentry-dsn')
+        if (Test-StarveJitReporterFile $fakeExe) { throw 'Test-StarveJitReporterFile accepted unrelated EXE' }
+        if (Test-StarveJitReporterFile $fakeDsn) { throw 'Test-StarveJitReporterFile accepted unrelated dsn.txt' }
+        'PASS install.ps1 AST unit tests (SHA256SUMS exact token, fail-closed, multi-library buildid ranking, reporter file ownership)'
     }
 
     foreach ($mode in 'PowerShell', 'batch') {
@@ -184,7 +199,53 @@ try {
             throw "Expected source_check=missing_dll in install log ($mode), got: $missLine"
         }
 
-        "PASS $mode setup, rollback, trailing backslash, MinGW rejection, logging, backup, upgrade and repeated removal"
+        # Partial bin64\StarveJIT\ (missing reporter.version & dbghelp.dll, plus stale .sj-setup-* / .sj-rb)
+        # MUST upgrade and uninstall cleanly without falsely reporting unrelated file or 'Close DST and the reporter'.
+        Invoke-Setup install $game
+        Remove-Item -LiteralPath $dll -Force
+        Remove-Item -LiteralPath (Join-Path $bin 'StarveJIT\reporter.version') -Force
+        Remove-Item -LiteralPath (Join-Path $bin 'StarveJIT\dsn.txt') -Force
+        $staleSetup = Join-Path $bin '.sj-setup-deadbeef1234'
+        $staleRb = Join-Path $bin 'StarveJIT\.sj-rb'
+        [void][IO.Directory]::CreateDirectory($staleSetup)
+        [void][IO.Directory]::CreateDirectory($staleRb)
+        [IO.File]::WriteAllText((Join-Path $staleSetup 'leftover.tmp'), 'stale')
+        [IO.File]::WriteAllText((Join-Path $staleRb 'leftover.tmp'), 'stale')
+        Invoke-Setup install $game $true
+        if ((Get-FileHash -LiteralPath $dll).Hash -ne $expected -or
+            -not [IO.File]::Exists((Join-Path $bin 'StarveJIT\reporter.version')) -or
+            [IO.Directory]::Exists($staleSetup)) {
+            throw "Failed to recover partial StarveJIT\ or clean stale .sj-setup-* ($mode)"
+        }
+        # Partial uninstall when dbghelp.dll and reporter.version were deleted manually
+        Remove-Item -LiteralPath $dll -Force
+        Remove-Item -LiteralPath (Join-Path $bin 'StarveJIT\reporter.version') -Force
+        Invoke-Setup uninstall $game $true
+        if ([IO.File]::Exists($reporter) -or [IO.Directory]::Exists((Join-Path $bin 'StarveJIT'))) {
+            throw "Failed to uninstall partial StarveJIT\ without reporter.version ($mode)"
+        }
+        # Restore pre-existing 'other DLL' baseline and verify genuinely unrelated StarveJIT\StarveJITReporter.exe is preserved
+        if ([IO.File]::Exists("$dll.bak")) { Move-Item -LiteralPath "$dll.bak" -Destination $dll -Force }
+        else { [IO.File]::WriteAllText($dll, 'other DLL') }
+        [void][IO.Directory]::CreateDirectory((Join-Path $bin 'StarveJIT'))
+        [IO.File]::WriteAllText($reporter, 'MZ unrelated third-party helper binary')
+        Invoke-Setup install $game $false
+        $unrelLine = Get-LastInstallLogLine
+        if ($unrelLine -notmatch 'unrelated_reporter_file') {
+            throw "Expected unrelated_reporter_file in install log ($mode), got: $unrelLine"
+        }
+        if ($mode -eq 'PowerShell') {
+            $setupOut = [IO.File]::ReadAllText("$root\setup.log", [Text.Encoding]::UTF8)
+            if ($setupOut -match 'Close DST and the reporter') {
+                throw "PowerShell mode falsely emitted 'Close DST and the reporter' on unrelated_reporter_file: $setupOut"
+            }
+        }
+        if ([IO.File]::ReadAllText($reporter) -ne 'MZ unrelated third-party helper binary') {
+            throw "Overwrote genuinely unrelated StarveJITReporter.exe ($mode)"
+        }
+        Remove-Item -LiteralPath (Join-Path $bin 'StarveJIT') -Recurse -Force
+
+        "PASS $mode setup, partial-reporter recovery, unrelated-file guard, rollback, trailing backslash, MinGW rejection, logging, backup, upgrade and repeated removal"
     }
 
     # Med #4 / #51: Live batch multi-library buildid scan via two free subst drives

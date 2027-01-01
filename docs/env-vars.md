@@ -63,6 +63,8 @@ Boolean toggles generally treat `"0"` (or case-insensitive `0`/`false`/`off`/`no
 | `STARVEJIT_DST_ANIM_MESH_ENTRIES` | `8192` | Cache capacity. Smaller choices are `512` and `4096`. |
 | `STARVEJIT_DST_ANIM_MESH_PAGES` | `5` | Maximum atlas pages per mesh. Accepts 2 through 5. |
 
+On released v1.3.1, set `STARVEJIT_DST_OPT_SIM_CATCHUP_PACE=0` before launch to restore native simulation timing. Disabling FPS unlock alone does not do this. The current source leaves simulation updates untouched at every render FPS and ignores this retired switch.
+
 The following switches only affect an enabled mesh cache. Use `0` to isolate a rendering problem with symbol effects (`STARVEJIT_DST_ANIM_SYMBOL_EFFECTS`), stencil passes (`STARVEJIT_DST_ANIM_STENCIL`), transparent draws (`STARVEJIT_DST_ANIM_SKIP_TRANSPARENT`), attached animations (`STARVEJIT_DST_ANIM_CHILDREN`), siblings (`STARVEJIT_DST_ANIM_SIBLINGS`) or child advancement (`STARVEJIT_DST_ANIM_CHILD_ADVANCE`). Unavailable shader paths use the original draw routine.
 
 ### Win64 Unified Dual-Profile Engine (`dst/opt/sj_dst_opt_win64_server.c`)

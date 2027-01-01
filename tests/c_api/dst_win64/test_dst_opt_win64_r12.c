@@ -919,113 +919,6 @@ static void test_adaptive_jit_frame_budget_kernels(void)
   assert(sj_fps_compute_jit_frame_budget_us(1, 144.0f, 1, 0U) == 0U);
 }
 
-static int sim_step_klei_reference(float *fixed_acc, float *static_acc,
-                                   float dt, float time_scale)
-{
-  const float tick = 1.0f / 30.0f;
-  const float max_dt = 4.0f / 30.0f;
-  float clamped = (dt > max_dt) ? max_dt : (dt < 0.0f ? 0.0f : dt);
-  float scaled = clamped * time_scale;
-  int ticks = 0;
-
-  *static_acc += scaled;
-  while (*static_acc > tick)
-    *static_acc -= tick;
-
-  *fixed_acc += scaled;
-  while (*fixed_acc > tick) {
-    *fixed_acc -= tick;
-    ticks++;
-  }
-  return ticks;
-}
-
-static void test_sim_catchup_pacer_kernels(void)
-{
-  SjSimCatchupState st;
-  SjSimCatchupPlan plan;
-  float acc_f = 0.0f, acc_s = 0.0f;
-  float ref_f = 0.0f, ref_s = 0.0f;
-  int paced_total = 0, ref_total = 0;
-  int f;
-
-  sj_sim_catchup_reset(&st);
-
-  /* 1. First post-load frame (in_gameplay 0 -> 1) passes straight through */
-  plan = sj_sim_catchup_pace_begin(&st, 0x1000UL, 0.120f, &acc_f, &acc_s,
-                                   1.0f, 1, 1, 0, 0, 120.0f);
-  assert(plan.active == 0 && approx_eq(plan.dt_for_update, 0.120f, 1e-6f));
-  assert(st.carry_dt == 0.0f && st.was_in_gameplay == 1);
-
-  /* 2. 100 ms hitch at 120 FPS after 3 smooth frames (acc = 0.025s):
-        Stock Klei runs 3 ticks back-to-back in ONE render frame;
-        Pacer runs AT MOST 1 tick per render frame (1, 1, 1, 1) with exact
-        30 Hz simulation time conservation! */
-  acc_f = acc_s = 0.025f;
-  ref_f = ref_s = 0.025f;
-  for (f = 0; f < 6; f++) {
-    float dt = (f == 0) ? 0.100f : (1.0f / 120.0f);
-    int ticks_paced, ticks_ref;
-
-    ticks_ref = sim_step_klei_reference(&ref_f, &ref_s, dt, 1.0f);
-    if (f == 0)
-      assert(ticks_ref == 3); /* Stock 3-tick single-frame spike */
-    ref_total += ticks_ref;
-
-    plan = sj_sim_catchup_pace_begin(&st, 0x1000UL, dt, &acc_f, &acc_s,
-                                     1.0f, 1, 1, 0, 0, 120.0f);
-    ticks_paced = sim_step_klei_reference(&acc_f, &acc_s, plan.dt_for_update, 1.0f);
-    sj_sim_catchup_pace_end(&st, &plan, &acc_f, &acc_s, 0);
-    assert(ticks_paced <= 1); /* NEVER > 1 tick in a single render frame! */
-    paced_total += ticks_paced;
-  }
-  assert(st.carry_dt == 0.0f);
-  assert(paced_total == ref_total);
-  assert(approx_eq(acc_f, ref_f, 1e-5f));
-  assert(approx_eq(acc_s, ref_s, 1e-5f));
-
-  /* 3. Pre-existing [sim + 0x238] accumulator spike (0.125s already in acc):
-        holds excess (<= 0.100s), runs 1 tick on frame 1, restores excess, and
-        drains smoothly at 1 tick/frame across subsequent frames! */
-  acc_f = acc_s = 0.125f;
-  paced_total = 0;
-  for (f = 0; f < 6; f++) {
-    int ticks_paced;
-    plan = sj_sim_catchup_pace_begin(&st, 0x1000UL, 1.0f / 240.0f, &acc_f, &acc_s,
-                                     1.0f, 1, 1, 0, 0, 240.0f);
-    if (f == 0)
-      assert(plan.held_fixed_acc > 0.08f);
-    ticks_paced = sim_step_klei_reference(&acc_f, &acc_s, plan.dt_for_update, 1.0f);
-    sj_sim_catchup_pace_end(&st, &plan, &acc_f, &acc_s, 0);
-    assert(ticks_paced <= 1);
-    paced_total += ticks_paced;
-  }
-  assert(paced_total == 4);
-  assert(st.carry_dt == 0.0f);
-  assert(approx_eq(acc_f, 0.125f + 6.0f / 240.0f - 4.0f / 30.0f, 1e-5f));
-
-  /* 4. Massive 500 ms freeze clamps total lag at Klei's 4/30s (133.33 ms) cap */
-  acc_f = acc_s = 0.0f;
-  paced_total = 0;
-  for (f = 0; f < 6; f++) {
-    float dt = (f == 0) ? 0.500f : (1.0f / 240.0f);
-    int ticks_paced;
-    plan = sj_sim_catchup_pace_begin(&st, 0x1000UL, dt, &acc_f, &acc_s,
-                                     1.0f, 1, 1, 0, 0, 240.0f);
-    ticks_paced = sim_step_klei_reference(&acc_f, &acc_s, plan.dt_for_update, 1.0f);
-    sj_sim_catchup_pace_end(&st, &plan, &acc_f, &acc_s, 0);
-    assert(ticks_paced <= 1);
-    paced_total += ticks_paced;
-  }
-  assert(paced_total == 4);
-  assert(st.carry_dt == 0.0f);
-
-  /* 5. Pause & c_speedmult (time_scale=2.0) bypass 1-tick cap cleanly */
-  plan = sj_sim_catchup_pace_begin(&st, 0x1000UL, 0.080f, &acc_f, &acc_s,
-                                   2.0f, 1, 1, 0, 0, 144.0f);
-  assert(plan.active == 0 && approx_eq(plan.dt_for_update, 0.080f, 1e-6f));
-}
-
 static void test_fmod_oneshot_coalescer_kernels(void)
 {
   SjFmodCoalesceTable tbl;
@@ -1133,7 +1026,6 @@ int main(void)
   test_opt10_tween_clock_table();
   test_opt10_adversarial_edge_cases();
   test_adaptive_jit_frame_budget_kernels();
-  test_sim_catchup_pacer_kernels();
   test_fmod_oneshot_coalescer_kernels();
   printf("test_dst_opt_win64_r12: ALL PASSED\n");
   return 0;
