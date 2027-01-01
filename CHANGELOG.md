@@ -2,6 +2,15 @@
 
 All notable changes to **StarveJIT** will be documented in this file.
 
+## [1.3.3] - 2027-01-02
+
+- Added **Cross-Platform Zero-Wait Signed Native Auto-Updater** across Windows Client, Self-Hosted worlds, Windows Dedicated Server, Proton, and Linux x86-64 Dedicated Server (`dst/updater/`, `dst/inject/`, `dst/reporter/`, `tools/release/updater_manifest.py`, `workshop/modmain.lua`):
+  - **Cryptographic Verification & Cold-Spare Key Rotation (`sj_minisign.c`, `sj_archive_min.c`):** Pure-C Ed25519 + BLAKE2b `minisign` verification (with `[8]A == O` / `[8]R == O` small-order torsion rejection, exact `starvejit:dst:x64:<version>` trusted-comment binding, durable `primary_revoked=1` rotation on cold-spare key acceptance, and per-file SHA-512 + ZIP LFH-vs-CD / TAR/PAX validation).
+  - **Zero-Duplicate-Download Tiered Delivery (`sj_updater_worker.cpp`):** Reuses already-synced local Steam Workshop (`3853257361`) binaries with zero network traffic when up to date, and automatically falls back to signed GitHub Releases (`manifest.json` + `manifest.json.minisig`) when Steam has not synced yet — including on newly released unported DST builds where hooks safely bypassed to Vanilla Lua.
+  - **Post-Loader-Lock Win64 Engine Chaining, Linux Pre-`exec` Promotion & Crash Rollback (`sj_win64_entry.inc`, `sj_updater.c`, `starvejit-dst-launch`):** On Windows, a 14-byte `AddressOfEntryPoint` bootstrapper activates verified staged engines (`StarveJIT\engines\<ver>\starvejit_engine.dll`) immediately on the next game launch and promotes `bin64\dbghelp.dll` on clean exit, with `--self-test` child-process preflight and automatic 2-strike boot-crash blacklisting/rollback to `previous\`. On Linux, `starvejit-dst-launch` applies verified local updates pre-`exec` while `LD_PRELOAD` runs background staging independently of `STARVEJIT_REPORTS`.
+  - **Main Menu Status Notice & Independent Opt-Out (`workshop/modmain.lua`, `sj_dst_inject_win64.c`):** Exposes read-only C getter `starvejit.updater_ready_version()` (with Klei `PersistUserStorage` `client_save/unsafedata/` fallback on unported builds) and highlights staged updates on the Main Menu (`StarveJIT vX.Y.Z (Restart to activate)` / `（重启生效）`) with live background refresh. Disable automatic updates anytime via `STARVEJIT_AUTO_UPDATE=0` or `bin64/StarveJIT/updates.disabled`.
+- **Existing `v1.3.2` and older installations:** Quit DST, stop any local dedicated servers, and run the installer **one last time** to upgrade to `v1.3.3`; subsequent signed StarveJIT and DST build updates will stage automatically in the background and take effect on restart.
+
 ## [1.3.2] - 2027-01-01
 
 - Fixed ***Don't Starve Alone / 独行长路* (`workshop-2657513551`) Cave entrance/exit portal spawning** (players spawning at the Florid Postern / `multiplayer_portal` instead of the linked Cave sinkhole or stairs) and **sustained `< 30 FPS` simulation time loss** (`dst/opt/win64_client/sj_fps_tween_{kernels,win64}.h`):

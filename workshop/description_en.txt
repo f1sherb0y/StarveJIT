@@ -1,7 +1,7 @@
 [h1]StarveJIT[/h1]
 
 A high-performance engine replacement for [i]Don't Starve Together[/i] — dramatically higher frame rates, lower frame spikes, broad encrypted/giant mod compatibility, and drop-in LuaJIT plugin support.
-Supported builds: [b]DST Build 770015 / 768999 / 768736 / 768513 / 765779 (64-bit)[/b] (Windows Client & Self-Hosted / Linux & Steam Deck / Linux Dedicated Server) | Current version: [b]v1.3.2[/b]
+Supported builds: [b]DST Build 770015 / 768999 / 768736 / 768513 / 765779 (64-bit)[/b] (Windows Client & Self-Hosted / Linux & Steam Deck / Linux Dedicated Server) | Current version: [b]v1.3.3[/b]
 
 [h2]Performance Comparison[/h2]
 Sustained stress test: 1,504 persistent active entities on screen (781 invincible multi-faction fighting mobs, 50 continuously firing Houndius Shootius turrets, 38 powered Winona's Catapults, 375 active critters, and 50 Scaled Furnaces plus bushes/flowers — zero extinguishing, zero freezing, zero deaths). 10s warmup followed by 20s pure steady-state recording using the same probe script (median of 3 runs):
@@ -80,7 +80,7 @@ Tested builds (all default settings): Vanilla DST (Build 765779), HyperCore Serv
 [/list]
 
 [h2]Install and Update[/h2]
-Subscribe, wait for Steam to finish downloading, [b]quit DST (and stop any local Windows Dedicated Server shards)[/b], and pick a method ([b]to update after a release, simply quit and re-run the installer — no need to uninstall first[/b]):
+Subscribe, wait for Steam to finish downloading, [b]quit DST (and stop local Windows servers)[/b], and run once ([b]v1.3.3+ stages future signed updates automatically on restart[/b]):
 [olist]
 [*][b]One-line auto installer (Recommended, zero path hunting):[/b] On Windows, press [b]Win + X[/b] → [b]Terminal / PowerShell[/b] and run (updates all detected 64-bit DST Client & Server installs; pass [b]-DstDir "<path>"[/b] for a single folder):
 [b]irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex[/b]
@@ -96,8 +96,8 @@ Crash reporting is on by default. Sentry receives unfiltered logs, Lua locals, m
 Details & opt-out guide: [url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
 
 [h2]Recent Updates[/h2]
-[b]v1.3.2[/b] — 2027-01-01
-Fixed [i]Don't Starve Alone[/i] Cave entrance/exit portal spawning and sustained slow-frame simulation timing by restoring native [b]cSimulation::Update[/b] scheduler ordering; fixed Windows/Proton installer recovery on partial [b]bin64\StarveJIT\[/b] folders missing [b]reporter.version[/b] and cross-drive Workshop discovery. Full [b]DST Build 770015[/b] (768999–765779) support. Quit DST and rerun the installer after downloading.
+[b]v1.3.3[/b] — 2027-01-02
+Added [b]Signed Native Auto-Updater[/b] across Windows, Proton, and Linux Servers: reuses synced Workshop files or fetches from GitHub Releases (Ed25519 [b]minisign[/b] + SHA-512 verified), highlights [b]Restart to activate[/b] on the Main Menu, and rolls back automatically after 2 failed boots (opt out via [b]STARVEJIT_AUTO_UPDATE=0[/b] or [b]bin64/StarveJIT/updates.disabled[/b]). [b]v1.3.2 and older users: quit DST and run the installer one last time![/b]
 For earlier releases and full technical details, see [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url].
 
 Source & issues: [url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]

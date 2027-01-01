@@ -1,7 +1,7 @@
 [h1]StarveJIT[/h1]
 
 [i]Don't Starve Together[/i]를 위한 고성능 최적화 엔진 — 프레임 레이트와 안정성을 크게 높이고, 암호화/대형 콘텐츠 모드 및 주요 LuaJIT 플러그인과 폭넓게 호환됩니다.
-지원 빌드: [b]DST Build 770015 / 768999 / 768736 / 768513 / 765779 (64-bit)[/b] (Windows 클라이언트 및 로컬 호스트 / Linux & Steam Deck / Linux 전용 서버) | 현재 버전: [b]v1.3.2[/b]
+지원 빌드: [b]DST Build 770015 / 768999 / 768736 / 768513 / 765779 (64-bit)[/b] (Windows 클라이언트 및 로컬 호스트 / Linux & Steam Deck / Linux 전용 서버) | 현재 버전: [b]v1.3.3[/b]
 
 [h2]성능 비교[/h2]
 지속 부하 테스트: 화면 내 상시 활성 엔티티 1,504개 (무적 다진영 전투 생물 781마리, 연속 발사 하운디우스 슈티우스 50기, 동력 공급 투석기 38기, 이동 생물 375마리, 용파리 화로 50기 및 수풀/꽃 — 소화·빙결·사망 없음). 10초 워밍업 후 동일 스크립트로 20초 정상 상태 측정 (3회 중앙값):
@@ -79,7 +79,7 @@
 [/list]
 
 [h2]설치 및 업데이트[/h2]
-구독 후 다운로드가 끝나면 [b]먼저 DST(및 실행 중인 로컬 Windows 전용 서버)를 종료[/b]하고 아래 방법 중 하나를 실행하세요 ([b]업데이트 시에도 제거 없이 종료 후 다시 실행하면 덮어쓰기 됩니다[/b]):
+구독 후 다운로드가 끝나면 [b]먼저 DST(및 로컬 Windows 서버)를 종료[/b]하고 한 번 실행하세요 ([b]v1.3.3부터 서명된 업데이트는 백그라운드 준비 후 재시작 시 자동 적용[/b]):
 [olist]
 [*][b]한 줄 자동 설치 (권장, 폴더 탐색 불필요):[/b] Windows에서 [b]Win + X[/b] → [b]터미널 / PowerShell[/b]을 열고 실행하세요 (감지된 모든 64비트 DST 클라이언트·서버를 업데이트하며 단일 경로는 [b]-DstDir "경로"[/b]로 지정 가능):
 [b]irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex[/b]
@@ -94,8 +94,8 @@
 오류 보고는 기본적으로 활성화됩니다. 오류 발생 시 필터링되지 않은 로그, Lua 지역 변수, 모드, 하드웨어, 텔레메트리 및 Windows / Proton 미니덤프 또는 Linux 호출 스택이 Sentry로 전송되며 채팅이나 개인정보가 포함될 수 있습니다. 비활성화하려면 [b]STARVEJIT_REPORTS=0[/b] (Proton 시작 옵션: [b]STARVEJIT_REPORTS=0 %command%[/b])을 설정하세요. 자세한 안내: [url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
 
 [h2]최근 업데이트[/h2]
-[b]v1.3.2[/b] — 2027-01-01
-[i]Don't Starve Alone[/i] 동굴 출입 포털 스폰 위치 및 저프레임 시뮬레이션 타이밍 수정(원본 [b]cSimulation::Update[/b] 스케줄러 순서 복원), 불완전한 [b]bin64\StarveJIT\[/b] 폴더에서의 설치 복구 및 다중 드라이브 창작마당 탐색 개선. [b]DST Build 770015[/b] (768999~765779) 지원. 다운로드 후 게임 종료 뒤 설치 스크립트를 다시 실행하세요.
+[b]v1.3.3[/b] — 2027-01-02
+Windows, Proton, Linux 서버용 [b]서명 기반 네이티브 자동 업데이트[/b] 추가: 로컬 창작마당 파일 재사용 및 GitHub 폴백(Ed25519 [b]minisign[/b] 및 SHA-512 검증), 메인 메뉴 [b]재시작 시 적용[/b] 알림, 2회 부팅 실패 시 자동 롤백([b]STARVEJIT_AUTO_UPDATE=0[/b] 또는 [b]bin64/StarveJIT/updates.disabled[/b]로 비활성화). [b]기존 버전 사용자는 게임 종료 후 설치 스크립트를 마지막으로 한 번만 실행하세요![/b]
 전체 변경 내역: [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url] | 소스 코드 및 문의: [url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]
 
 [h2]감사의 글[/h2]

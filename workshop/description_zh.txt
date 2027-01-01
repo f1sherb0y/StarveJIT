@@ -1,7 +1,7 @@
 [h1]StarveJIT[/h1]
 
 面向《饥荒联机版》的高性能优化引擎——显著提升帧率与稳定性，兼容主流加密模组、超大型模组与常见 LuaJIT 插件生态。
-适配版本：[b]DST Build 770015 / 768999 / 768736 / 768513 / 765779（64位）[/b]（Windows 客户端及自建房 / Linux & Steam Deck / Linux 专用服务器）｜当前版本：[b]v1.3.2[/b]
+适配版本：[b]DST Build 770015 / 768999 / 768736 / 768513 / 765779（64位）[/b]（Windows 客户端及自建房 / Linux & Steam Deck / Linux 专用服务器）｜当前版本：[b]v1.3.3[/b]
 
 [h2]性能对比[/h2]
 测试场景：同屏常驻 1,504 个持续活跃实体（781 只多阵营无敌混战生物、50 座持续开火的眼球炮塔、38 台供电运行的投石机、375 只高频移动生物、50 座龙蝇火炉及浆果丛/花丛；无灭火、无冰冻、零减员）。生成后预热 10 秒，连续采集 20 秒纯稳态数据，同脚本各测 3 轮取中位数：
@@ -78,7 +78,7 @@
 [/list]
 
 [h2]安装与更新[/h2]
-订阅本模组并等待下载完成，[b]先退出游戏（及同机 Windows 专服进程）[/b]，任选一种方式安装（[b]更新时退出重跑一次即可覆盖，无需先卸载[/b]）：
+订阅本模组并等待下载完成，[b]先退出游戏（及同机 Windows 专服）[/b]，任选一种方式安装一次（[b]v1.3.3 起后续签名更新将在后台自动准备、下次重启即生效[/b]）：
 [olist]
 [*][b]PowerShell 一行命令（免找目录）：[/b]按 [b]Win + X[/b] 打开「终端 / PowerShell」粘贴回车（默认更新所有检测到的 64 位客户端与专服，单目录可加 [b]-DstDir "路径"[/b]）：
 [b]irm https://raw.githubusercontent.com/f1sherb0y/StarveJIT/main/tools/install.ps1 | iex[/b]
@@ -95,8 +95,8 @@
 详细说明与关闭方法：[url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
 
 [h2]更新日志[/h2]
-[b]v1.3.2[/b] — 2027-01-01
-修复开启《独行长路》进出洞穴出生在绚丽之门及持续低帧场景的模拟计时顺序（恢复原生 [b]cSimulation::Update[/b] 调度时序，保留高刷解锁、动画补帧、软 GC 与 FMOD 合并等优化）；修复残缺 [b]bin64\StarveJIT\[/b] 目录误报「请先关闭游戏和上报程序」无法覆盖安装的问题及跨盘工坊包识别。支持 [b]DST Build 770015[/b]（及 768999~765779），退出游戏后重跑一次安装脚本即可更新。
+[b]v1.3.3[/b] — 2027-01-02
+新增跨平台[b]原生无感签名自动更新[/b]（Windows / Proton / Linux 专服）：优先复用工坊本地包、未同步时自动从 GitHub 拉取（Ed25519 [b]minisign[/b] 签名与 SHA-512 校验），主菜单金色提示「重启生效」，支持 2 次启动异常自动回滚（设 [b]STARVEJIT_AUTO_UPDATE=0[/b] 或建 [b]bin64/StarveJIT/updates.disabled[/b] 可关闭）。[b]旧版玩家请退出游戏最后手动运行一次安装脚本升级至 v1.3.3！[/b]
 历史版本更新记录与详细技术说明请查看 [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url]。
 
 项目源码与问题反馈：[url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]
