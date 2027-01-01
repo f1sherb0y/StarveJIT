@@ -243,11 +243,22 @@ static int l_kleiregistermods(lua_State *L)
 }
 
 /*
-** Sandboxed io.open(filename [, mode])
-** Matches official DST:
+** Standalone Test-Harness Sandboxed io.open(filename [, mode])
+**
+** IMPORTANT — NOT USED BY REAL DST INJECTORS (`sj_dst_inject.c` /
+** `sj_dst_inject_win64.c`)!
+** Real DST calls Klei's native `stdlib.luaopen_io` (`systemlib/kleifile.cpp`),
+** which redirects `"unsafedata/..."` for BOTH reads and writes via
+** `KleiFile::SetPathRedirect("unsafedata/", ...)` to Klei's user save tree
+** (`Documents/Klei/<conf_dir>/[<userid>/]client_save/unsafedata/` on Clients,
+** `<cluster>/<shard>/save/unsafedata/` on Dedicated Servers) — NEVER to
+** `<DST>/data/unsafedata/` (which only holds Klei's hashed `fileforpackaging`).
+**
+** This pure-C mock exists solely for standalone non-DST C-API unit tests
+** (`tests/dst/test_dst_bindings.c`), resolving relative to `st->data_root`:
 **   - Rejects absolute paths and ".." traversal by raising luaL_error("invalid filepath")
 **   - For write/append/update modes ('w', 'a', '+'), requires first path
-**     component to be "unsafedata" (matching DST's liolib.c check!)
+**     component to be "unsafedata"
 **   - Resolves path relative to data_root and delegates to original io.open
 */
 static int l_sandboxed_io_open(lua_State *L)

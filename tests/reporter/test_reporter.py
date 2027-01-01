@@ -597,6 +597,26 @@ class TestUpdater(unittest.TestCase):
         self.assertEqual(status.read_bytes(), b"ready_version=1.4.3\n")
         self.assertEqual(client_status.read_bytes(), status.read_bytes())
 
+        # Unmatched-build (--force-check) --klei-conf publishes into PersistUserStorage
+        # ([<userid>/]client_save/unsafedata/) without touching non-numeric dirs, and
+        # the next matched boot removes those fallback files cleanly.
+        klei_conf = u.bin.parent / "klei_conf"
+        (klei_conf / "client_save").mkdir(parents=True)
+        (klei_conf / "315826845/client_save").mkdir(parents=True)
+        (klei_conf / "Cluster_1/client_save").mkdir(parents=True)
+        u.install(u.ws, "1.4.4", u.good + b"v144", workshop=True)
+        u.run("--auto-update", "client", "--force-check", "--klei-conf", native(klei_conf))
+        for cs in (klei_conf / "client_save", klei_conf / "315826845/client_save"):
+            self.assertEqual(
+                (cs / "unsafedata/starvejit_updater_status.txt").read_bytes(),
+                b"ready_version=1.4.4\n",
+            )
+        self.assertFalse((klei_conf / "Cluster_1/client_save/unsafedata").exists())
+        u.run("--auto-update", "client", "--klei-conf", native(klei_conf))
+        for cs in (klei_conf / "client_save", klei_conf / "315826845/client_save"):
+            self.assertFalse((cs / "unsafedata/starvejit_updater_status.txt").exists())
+        self.assertEqual(status.read_bytes(), b"ready_version=1.4.4\n")
+
     def test_worker_lock_and_cleanup(self):
         import socket
         u = self.u

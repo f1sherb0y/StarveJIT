@@ -661,6 +661,76 @@ static int sj_dst_lua_xpcall(lua_State *L)
 
 #ifndef STARVEJIT_ORACLE_TRACE
 #include "sj_win64_lua_fps_bridge.inc"
+
+/* Read-only C getter for <exe_dir>\StarveJIT\updater_status.txt so the
+   Workshop companion mod never depends on Klei VFS unsafedata/ paths or
+   untrusted mod-writable files when StarveJIT is active. */
+static int l_sj_client_updater_ready_version(lua_State *L)
+{
+  wchar_t exe[1024], status_path[1280], *sep;
+  DWORD len = GetModuleFileNameW(NULL, exe, 1024);
+  HANDLE h;
+  BY_HANDLE_FILE_INFORMATION fi;
+  char buf[64];
+  DWORD nread = 0;
+  size_t end;
+  const char *ver;
+  int n;
+
+  if (!len || len >= 1024) {
+    lua_pushnil(L);
+    return 1;
+  }
+  sep = wcsrchr(exe, L'\\');
+  if (!sep) sep = wcsrchr(exe, L'/');
+  if (!sep) {
+    lua_pushnil(L);
+    return 1;
+  }
+  *sep = 0;
+  n = swprintf(status_path, 1280, L"%ls\\StarveJIT\\updater_status.txt", exe);
+  if (n <= 0 || n >= 1280) {
+    lua_pushnil(L);
+    return 1;
+  }
+  h = CreateFileW(status_path, GENERIC_READ,
+                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                  NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  if (h == INVALID_HANDLE_VALUE) {
+    lua_pushnil(L);
+    return 1;
+  }
+  if (!GetFileInformationByHandle(h, &fi) ||
+      (fi.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+      fi.nFileSizeHigh != 0 || fi.nFileSizeLow < 16 || fi.nFileSizeLow > 45 ||
+      !ReadFile(h, buf, sizeof(buf) - 1, &nread, NULL)) {
+    CloseHandle(h);
+    lua_pushnil(L);
+    return 1;
+  }
+  CloseHandle(h);
+  if (nread != fi.nFileSizeLow || memchr(buf, '\0', nread) != NULL ||
+      strncmp(buf, "ready_version=", 14) != 0) {
+    lua_pushnil(L);
+    return 1;
+  }
+  end = (size_t)nread;
+  if (buf[end - 1] != '\n') {
+    lua_pushnil(L);
+    return 1;
+  }
+  end--;
+  if (end > 14 && buf[end - 1] == '\r')
+    end--;
+  buf[end] = '\0';
+  ver = buf + 14;
+  if (!sj_semver_is_valid(ver)) {
+    lua_pushnil(L);
+    return 1;
+  }
+  lua_pushstring(L, ver);
+  return 1;
+}
 #endif
 
 static void sj_dst_openlibs(lua_State *L)
@@ -749,6 +819,8 @@ static void sj_dst_openlibs(lua_State *L)
       lua_setfield(L, -2, "set_anim_tween");
       lua_pushcfunction(L, l_sj_client_fps_status);
       lua_setfield(L, -2, "client_fps_status");
+      lua_pushcfunction(L, l_sj_client_updater_ready_version);
+      lua_setfield(L, -2, "updater_ready_version");
     }
 #endif
   }

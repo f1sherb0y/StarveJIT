@@ -44,7 +44,7 @@ Copy-Item -LiteralPath "$srcGame\version.txt" -Destination "$work\version.txt" -
 Copy-Item -LiteralPath $dllFile -Destination "$bin\dbghelp.dll" -Force
 Copy-Item -Path $repDir -Destination "$bin\StarveJIT" -Recurse -Force
 
-# Link static data directories (keep unsafedata private)
+# Link static data directories (keep unsafedata private while preserving Klei's hashed fileforpackaging)
 Get-ChildItem -LiteralPath "$srcGame\data" | Where-Object { $_.Name -ne 'unsafedata' } | ForEach-Object {
     $link = Join-Path "$work\data" $_.Name
     if ($_.PSIsContainer) {
@@ -52,6 +52,9 @@ Get-ChildItem -LiteralPath "$srcGame\data" | Where-Object { $_.Name -ne 'unsafed
     } else {
         Copy-Item -LiteralPath $_.FullName -Destination $link -Force
     }
+}
+if (Test-Path -LiteralPath "$srcGame\data\unsafedata\fileforpackaging") {
+    Copy-Item -LiteralPath "$srcGame\data\unsafedata\fileforpackaging" -Destination "$work\data\unsafedata\fileforpackaging" -Force
 }
 
 # Stage actual StarveJIT Workshop Companion Mod (workshop-3853257361)

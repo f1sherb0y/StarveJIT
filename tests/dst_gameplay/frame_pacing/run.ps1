@@ -52,6 +52,9 @@ try {
     Copy-Item -LiteralPath $dllFile -Destination "$bin\dbghelp.dll"
     $mod = "$work\mods\sj_frame_pacing"
     New-Item -ItemType Directory -Path $mod,"$work\data\unsafedata","$storage\Review" | Out-Null
+    if (Test-Path -LiteralPath "$game\data\unsafedata\fileforpackaging") {
+        Copy-Item -LiteralPath "$game\data\unsafedata\fileforpackaging" -Destination "$work\data\unsafedata\fileforpackaging" -Force
+    }
     Copy-Item -LiteralPath "$PSScriptRoot\scene.lua" -Destination "$mod\modmain.lua"
     @('name="StarveJIT frame test"','description="Private offline frame timing test"','author="StarveJIT"',
       'version="1"','api_version=10','dst_compatible=true','client_only_mod=true',

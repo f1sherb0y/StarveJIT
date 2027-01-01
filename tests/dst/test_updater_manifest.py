@@ -686,6 +686,9 @@ local app_ver = assert(arg[2])
 local lang = assert(arg[3])
 local installed_ver = arg[4] ~= "" and arg[4] or nil
 local expected_badge = assert(arg[5])
+local has_native_getter = (arg[6] ~= nil and arg[6] ~= "-")
+local current_native_ready = (has_native_getter and arg[6] ~= "") and arg[6] or nil
+local deferred_ready = arg[7] and arg[7] ~= "" and arg[7] or nil
 
 local opens, closes, invalid_io = 0, 0, false
 local real_open = io.open
@@ -715,13 +718,15 @@ local safe_io = {
 }
 
 local noop = function() end
-local label, onmenu, popup
+local label, text_colour, onmenu, popup, periodic_cb, periodic_cancelled
+local GOLD_HI = { 0.96, 0.87, 0.53, 1 }
+local GOLD_DIM = { 0.45, 0.45, 0.45, 1 }
 local globals = setmetatable({
     APP_VERSION = app_ver,
     LOC = { GetLocaleCode = function() return lang end },
     RESOLUTION_X = 1920,
     RESOLUTION_Y = 1080,
-    UICOLOURS = {},
+    UICOLOURS = { GOLD_SELECTED = GOLD_HI, GOLD_UNIMPORTANT = GOLD_DIM },
     io = safe_io,
     TheFrontEnd = { PushScreen = function(_, dlg) popup = dlg end },
 }, { __index = _G })
@@ -733,11 +738,17 @@ if installed_ver then
         os = "Windows",
         arch = "x64",
     }
+    if has_native_getter then
+        globals.starvejit.updater_ready_version = function()
+            return current_native_ready
+        end
+    end
 end
 
 local button = {
     SetText = function(_, txt) label = txt end,
-    SetFont = noop, SetTextSize = noop, SetTextColour = noop,
+    SetFont = noop, SetTextSize = noop,
+    SetTextColour = function(_, c) text_colour = c end,
     SetTextFocusColour = noop, SetPosition = noop,
     text = { SetHAlign = noop, GetRegionSize = function() return 80, 20 end },
     SetOnClick = function(self, cb) self.click = cb end,
@@ -767,14 +778,35 @@ local function snapshot(t)
 end
 local check_lua, check_mod, check_game = snapshot(_G), snapshot(env), snapshot(globals)
 setfenv(assert(loadfile(entry)), env)()
-local screen = { fixed_root = { AddChild = function(_, b) return b end }, OnBecomeActive = noop }
+local screen = {
+    fixed_root = { AddChild = function(_, b) return b end },
+    OnBecomeActive = noop,
+    inst = {
+        DoPeriodicTask = function(_, period, fn)
+            assert(period == 3.0)
+            periodic_cb = fn
+            return { Cancel = function() periodic_cancelled = true end }
+        end,
+    },
+}
 onmenu(screen)
+if deferred_ready then
+    assert(periodic_cb ~= nil, "expected 3s periodic poll while waiting for background update")
+    current_native_ready = deferred_ready
+    periodic_cb()
+    assert(periodic_cancelled == true, "periodic poll must cancel itself once ready_version arrives")
+end
 assert(label == expected_badge, "got badge " .. tostring(label) .. ", expected " .. tostring(expected_badge))
 button.click()
 assert(popup and type(popup.title) == "string" and type(popup.body) == "string", "missing popup")
-assert(not invalid_io and opens > 0 and opens == closes, "unexpected status I/O")
+if has_native_getter then
+    assert(not invalid_io and opens == 0 and closes == 0, "native C getter must bypass VFS io.open")
+else
+    assert(not invalid_io and opens > 0 and opens == closes, "unexpected status I/O")
+end
 local ready = expected_badge:match("^StarveJIT v([%d%.]+)")
 if ready then
+    assert(text_colour == GOLD_HI, "staged update badge must be highlighted in GOLD_SELECTED")
     assert(popup.title:find("v" .. ready, 1, true), "staged badge opened the wrong dialog")
     assert(popup.body:find("STARVEJIT_AUTO_UPDATE=0", 1, true))
     assert(popup.body:find("bin64/StarveJIT/updates.disabled", 1, true))
@@ -798,10 +830,13 @@ check_lua()
                 "zht": "StarveJIT v2.0.0（重啟生效）",
                 "ko": "StarveJIT v2.0.0 (재시작 시 적용)",
             }
-            def check_badge(expected, *, lang="en", installed="", build="770015"):
+            def check_badge(expected, *, lang="en", installed="", build="770015",
+                            native="-", deferred=""):
                 before = status_file.read_bytes()
-                subprocess.run(["lua5.1", str(driver), modmain, build, lang, installed, expected],
-                               cwd=cwd, check=True, timeout=5)
+                subprocess.run(
+                    ["lua5.1", str(driver), modmain, build, lang, installed, expected, native, deferred],
+                    cwd=cwd, check=True, timeout=5,
+                )
                 self.assertEqual(status_file.read_bytes(), before)
 
             for loc, badge in expected_locales.items():
@@ -810,6 +845,15 @@ check_lua()
                     check_badge(badge, lang=loc, build="999999")
                     check_badge(badge, lang=loc, installed="StarveJIT 1.2.10")
                     check_badge(badge, lang=loc, installed="StarveJIT 1.3.2")
+                    # C-native getter bypasses VFS io.open completely (even if unsafedata disagrees)
+                    check_badge(badge, lang=loc, installed="StarveJIT 1.3.2", native="2.0.0")
+                    # Live 3s periodic refresh updates the badge when staging finishes mid-menu
+                    check_badge(badge, lang=loc, installed="StarveJIT 1.3.2", native="", deferred="2.0.0")
+
+            # Native getter overrides untrusted unsafedata file (which still says 2.0.0)
+            check_badge("StarveJIT 1.3.2", installed="StarveJIT 1.3.2", native="")
+            check_badge("StarveJIT 1.3.2", installed="StarveJIT 1.3.2", native="01.9.0")
+            check_badge("StarveJIT 1.3.2", installed="StarveJIT 1.3.2", native="1.3.2")
 
             for version in ("1.2.10", "1.2.9"):
                 status_file.write_text(f"ready_version={version}\n", encoding="utf-8")

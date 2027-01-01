@@ -113,9 +113,29 @@ local function ParseSemver(ver_str)
     return ver_str:match("(%d+%.%d+%.%d+)")
 end
 
--- The native worker writes one ASCII record. Read one byte past its maximum
--- length, in binary mode so a Windows Ctrl-Z cannot hide trailing data.
-local function ReadUpdaterReadyVersion()
+local function IsValidStrictSemver(ver)
+    if type(ver) ~= "string" then return false end
+    local a, b, c = ver:match("^([0-9]+)%.([0-9]+)%.([0-9]+)$")
+    if not a then return false end
+    for _, part in G.ipairs({ a, b, c }) do
+        if #part > 9 or part:match("^0[0-9]") then return false end
+    end
+    return true
+end
+
+-- When StarveJIT is active, prefer the read-only C getter reading
+-- <bin64>\StarveJIT\updater_status.txt directly (immune to VFS paths and
+-- cross-mod unsafedata writes). On unported DST builds where StarveJIT
+-- bypassed hooks (_G.starvejit == nil), fall back to Klei's VFS unsafedata/
+-- (mapped by KleiFile::SetPathRedirect to PersistUserStorage/client_save/unsafedata/).
+local function ReadUpdaterReadyVersion(sj)
+    if type(sj) == "table" and type(sj.updater_ready_version) == "function" then
+        local ok, ver = pcall(sj.updater_ready_version)
+        if ok and IsValidStrictSemver(ver) then
+            return ver
+        end
+        return nil
+    end
     local ok, fh = pcall(function()
         return G.io.open("unsafedata/starvejit_updater_status.txt", "rb")
     end)
@@ -124,11 +144,8 @@ local function ReadUpdaterReadyVersion()
     local read_ok, content = pcall(function() return fh:read(limit + 1) end)
     pcall(function() fh:close() end)
     if not read_ok or type(content) ~= "string" or #content > limit then return nil end
-    local ver, a, b, c = content:match("^ready_version=(([0-9]+)%.([0-9]+)%.([0-9]+))\r?\n$")
-    if not ver then return nil end
-    for _, part in G.ipairs({ a, b, c }) do
-        if #part > 9 or part:match("^0[0-9]") then return nil end
-    end
+    local ver = content:match("^ready_version=([0-9]+%.[0-9]+%.[0-9]+)\r?\n$")
+    if not IsValidStrictSemver(ver) then return nil end
     return ver
 end
 
@@ -186,7 +203,7 @@ local function GetStatusSummary()
     if not sj then
         local ready_ver = nil
         if plat_kind ~= "osx" and plat_kind ~= "x32" and plat_kind ~= "linux_native" then
-            ready_ver = ReadUpdaterReadyVersion()
+            ready_ver = ReadUpdaterReadyVersion(nil)
         end
         return {
             active = false,
@@ -221,7 +238,7 @@ local function GetStatusSummary()
     local update_needed = (not engine_newer) and (version_older or missing_fps_caps)
     local ready_ver = nil
     if os_str == "Windows" then
-        local cand = ReadUpdaterReadyVersion()
+        local cand = ReadUpdaterReadyVersion(sj)
         if cand and (not semver or IsOlder(semver, cand)) then
             ready_ver = cand
         end
@@ -368,39 +385,49 @@ end)
 local HIDE_PROMPT_KEY = "starvejit_hide_install_prompt"
 local promptHandled = false
 
+local function FormatBadgeLabel(st)
+    if st.active then
+        if st.conflict_dlls then
+            return st.version .. L(" (DLL Conflict!)", "（DLL 冲突！）", "（DLL 衝突！）", " (DLL 충돌!)"), true
+        elseif st.ready_version then
+            return "StarveJIT v" .. st.ready_version .. L(
+                " (Restart to activate)", "（重启生效）", "（重啟生效）", " (재시작 시 적용)"
+            ), true
+        elseif st.update_needed then
+            return st.version .. L(" (Update)", "（可更新）", "（可更新）", " (업데이트)"), true
+        elseif not st.jit_on then
+            return st.version .. " (JIT OFF)", false
+        else
+            return st.version, false
+        end
+    elseif st.plat_kind == "osx" then
+        return L("StarveJIT (Unsupported OS)", "StarveJIT（不支持 macOS）",
+            "StarveJIT（不支援 macOS）", "StarveJIT (macOS 미지원)"), false
+    elseif st.plat_kind == "x32" then
+        return L("StarveJIT (Use 64-bit)", "StarveJIT（请用 64 位）",
+            "StarveJIT（請用 64 位元）", "StarveJIT (64비트 필요)"), true
+    elseif st.plat_kind ~= "linux_native" and st.ready_version then
+        return "StarveJIT v" .. st.ready_version .. L(
+            " (Restart to activate)", "（重启生效）", "（重啟生效）", " (재시작 시 적용)"
+        ), true
+    elseif st.build_match then
+        return L("Install StarveJIT", "安装 StarveJIT", "安裝 StarveJIT", "StarveJIT 설치"), true
+    else
+        return L("StarveJIT (Patch pending)", "StarveJIT（等待适配）",
+            "StarveJIT（等待適配）", "StarveJIT (패치 대기 중)"), false
+    end
+end
+
 local function AddStatusText(screen, st)
     local TextButton = G.require("widgets/textbutton")
     local build = screen.build_number
-    local label
-    if st.active then
-        if st.conflict_dlls then
-            label = st.version .. L(" (DLL Conflict!)", "（DLL 冲突！）", "（DLL 衝突！）", " (DLL 충돌!)")
-        elseif st.ready_version then
-            label = "StarveJIT v" .. st.ready_version .. L(
-                " (Restart to activate)", "（重启生效）", "（重啟生效）", " (재시작 시 적용)"
-            )
-        elseif st.update_needed then
-            label = st.version .. L(" (Update)", "（可更新）", "（可更新）", " (업데이트)")
-        elseif not st.jit_on then
-            label = st.version .. " (JIT OFF)"
-        else
-            label = st.version
-        end
-    elseif st.plat_kind == "osx" then
-        label = L("StarveJIT (Unsupported OS)", "StarveJIT（不支持 macOS）",
-            "StarveJIT（不支援 macOS）", "StarveJIT (macOS 미지원)")
-    elseif st.plat_kind == "x32" then
-        label = L("StarveJIT (Use 64-bit)", "StarveJIT（请用 64 位）",
-            "StarveJIT（請用 64 位元）", "StarveJIT (64비트 필요)")
-    elseif st.plat_kind ~= "linux_native" and st.ready_version then
-        label = "StarveJIT v" .. st.ready_version .. L(
-            " (Restart to activate)", "（重启生效）", "（重啟生效）", " (재시작 시 적용)"
-        )
-    elseif st.build_match then
-        label = L("Install StarveJIT", "安装 StarveJIT", "安裝 StarveJIT", "StarveJIT 설치")
-    else
-        label = L("StarveJIT (Patch pending)", "StarveJIT（等待适配）",
-            "StarveJIT（等待適配）", "StarveJIT (패치 대기 중)")
+    local build_prefix = build and build:GetString() or nil
+    local base_colour = (build and build:GetColour()) or G.UICOLOURS.GOLD_UNIMPORTANT
+    local base_x, base_y, base_w, base_h
+    if build then
+        base_x, base_y = build:GetPositionXYZ()
+        base_w, base_h = build:GetRegionSize()
+        build:Hide()
     end
 
     -- Reuse the game's localized two-line build string and its right edge.
@@ -408,23 +435,27 @@ local function AddStatusText(screen, st)
     local btn = screen.fixed_root:AddChild(TextButton("StarveJITStatus"))
     btn:SetFont(build and build.font or G.BODYTEXTFONT)
     btn:SetTextSize(18)
-    btn:SetTextColour(build and build:GetColour() or G.UICOLOURS.GOLD_UNIMPORTANT)
     btn:SetTextFocusColour(G.UICOLOURS.GOLD_SELECTED)
-    btn:SetText(build and (build:GetString() .. "  ·  " .. label) or label)
     btn.text:SetHAlign(G.ANCHOR_RIGHT)
-    if build then
-        local x, y = build:GetPositionXYZ()
-        local w, h = build:GetRegionSize()
-        local width = G.math.max(w, (btn.text:GetRegionSize()))
-        btn.text:SetRegionSize(width, h)
-        btn.image:SetSize(width, h)
-        btn:SetPosition(x + (w - width) / 2, y, 0)
-        build:Hide()
-    else
-        btn:SetPosition(G.RESOLUTION_X / 2 - 25 - btn.text:GetRegionSize() / 2,
-            -G.RESOLUTION_Y / 2 + 20, 0)
+
+    local function Refresh(cur_st)
+        local label, highlight = FormatBadgeLabel(cur_st)
+        local hi_colour = G.UICOLOURS.GOLD_SELECTED or G.UICOLOURS.GOLD or base_colour
+        btn:SetTextColour(highlight and hi_colour or base_colour)
+        btn:SetText(build_prefix and (build_prefix .. "  ·  " .. label) or label)
+        if base_w and base_h then
+            local width = G.math.max(base_w, (btn.text:GetRegionSize()))
+            btn.text:SetRegionSize(width, base_h)
+            btn.image:SetSize(width, base_h)
+            btn:SetPosition(base_x + (base_w - width) / 2, base_y, 0)
+        else
+            btn:SetPosition(G.RESOLUTION_X / 2 - 25 - btn.text:GetRegionSize() / 2,
+                -G.RESOLUTION_Y / 2 + 20, 0)
+        end
     end
-    return btn
+
+    Refresh(st)
+    return btn, Refresh
 end
 
 -- Wait for the main menu to be on top. Never cover a game dialog or interrupt
@@ -453,7 +484,25 @@ if SHOW_MENU_BADGE then
 
         local ok_pd, PopupDialogScreen = pcall(G.require, "screens/redux/popupdialog")
         local st = GetStatusSummary()
-        local btn = AddStatusText(self, st)
+        local btn, refreshBadge = AddStatusText(self, st)
+        if (not st.ready_version)
+            and st.plat_kind ~= "osx" and st.plat_kind ~= "x32" and st.plat_kind ~= "linux_native"
+            and self.inst and type(self.inst.DoPeriodicTask) == "function" then
+            local poll_task
+            local polls = 0
+            poll_task = self.inst:DoPeriodicTask(3.0, function()
+                polls = polls + 1
+                local latest = GetStatusSummary()
+                if latest.ready_version then
+                    refreshBadge(latest)
+                    if poll_task and poll_task.Cancel then poll_task:Cancel() end
+                    poll_task = nil
+                elseif polls >= 20 then
+                    if poll_task and poll_task.Cancel then poll_task:Cancel() end
+                    poll_task = nil
+                end
+            end)
+        end
 
         local function ShowDialog(automatic)
             if not ok_pd or not PopupDialogScreen or not G.TheFrontEnd then

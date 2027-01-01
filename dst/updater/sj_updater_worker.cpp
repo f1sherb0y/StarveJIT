@@ -1344,8 +1344,85 @@ bool http_get_bytes(const std::string &url, size_t max_bytes, bool allow_loopbac
 
 // --- Status Output, Root Sync & Cleanup -------------------------------------
 
+bool is_all_digits(const std::string &s)
+{
+    if (s.empty()) return false;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+    }
+    return true;
+}
+
+void publish_single_unsafedata_status(const fs::path &unsafedata_dir,
+                                      const std::string &payload)
+{
+    if (unsafedata_dir.empty())
+        return;
+    std::error_code ec;
+    fs::file_status st = fs::symlink_status(unsafedata_dir, ec);
+    if (!ec && fs::is_symlink(st))
+        return;
+    if (!fs::exists(unsafedata_dir, ec)) {
+        fs::path parent = unsafedata_dir.parent_path();
+        if (parent.empty() || !fs::is_directory(parent, ec) ||
+            fs::is_symlink(fs::symlink_status(parent, ec)))
+            return;
+        fs::create_directories(unsafedata_dir, ec);
+        if (ec) return;
+    }
+    if (fs::is_directory(unsafedata_dir, ec)) {
+        fs::path out_file = unsafedata_dir / "starvejit_updater_status.txt";
+        fs::file_status fst = fs::symlink_status(out_file, ec);
+        if (!fs::is_symlink(fst) && !write_bytes_atomic(out_file, payload.data(), payload.size()))
+            std::fprintf(stderr, "StarveJIT could not publish client update status\n");
+    }
+}
+
+template <typename Fn>
+void for_each_klei_conf_unsafedata(const fs::path &klei_conf_dir, Fn &&fn)
+{
+    if (klei_conf_dir.empty())
+        return;
+    std::error_code ec;
+    fs::file_status st = fs::symlink_status(klei_conf_dir, ec);
+    if (ec || fs::is_symlink(st) || !fs::is_directory(st))
+        return;
+
+    auto visit_client_save = [&](const fs::path &cs) {
+        std::error_code cs_ec;
+        fs::file_status cs_st = fs::symlink_status(cs, cs_ec);
+        if (!cs_ec && !fs::is_symlink(cs_st) && fs::is_directory(cs_st))
+            fn(cs / "unsafedata");
+    };
+
+    visit_client_save(klei_conf_dir / "client_save");
+    for (fs::directory_iterator it(klei_conf_dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code e2;
+        fs::file_status dst = it->symlink_status(e2);
+        if (e2 || fs::is_symlink(dst) || !fs::is_directory(dst))
+            continue;
+        if (is_all_digits(it->path().filename().u8string()))
+            visit_client_save(it->path() / "client_save");
+    }
+}
+
+void clear_klei_conf_status_files(const fs::path &klei_conf_dir)
+{
+    for_each_klei_conf_unsafedata(klei_conf_dir, [](const fs::path &ud) {
+        std::error_code ec;
+        fs::file_status ud_st = fs::symlink_status(ud, ec);
+        if (ec || fs::is_symlink(ud_st) || !fs::is_directory(ud_st))
+            return;
+        fs::path f = ud / "starvejit_updater_status.txt";
+        fs::file_status fst = fs::symlink_status(f, ec);
+        if (!ec && !fs::is_symlink(fst) && fs::is_regular_file(fst))
+            fs::remove(f, ec);
+    });
+}
+
 void write_updater_status_files(const fs::path &starvejit_dir,
                                 const fs::path &unsafedata_dir,
+                                const fs::path &klei_conf_dir,
                                 bool is_client,
                                 const std::string &ready_version)
 {
@@ -1355,23 +1432,13 @@ void write_updater_status_files(const fs::path &starvejit_dir,
     if (!write_bytes_atomic(starvejit_dir / "updater_status.txt", payload.data(), payload.size()))
         std::fprintf(stderr, "StarveJIT could not publish updater status\n");
 
-    if (is_client && !unsafedata_dir.empty()) {
-        std::error_code ec;
-        fs::file_status st = fs::symlink_status(unsafedata_dir, ec);
-        if (!ec && fs::is_symlink(st))
-            return;
-        if (!fs::exists(unsafedata_dir, ec)) {
-            fs::path parent = unsafedata_dir.parent_path();
-            if (parent.empty() || !fs::is_directory(parent, ec))
-                return;
-            fs::create_directories(unsafedata_dir, ec);
-            if (ec) return;
-        }
-        if (fs::is_directory(unsafedata_dir, ec)) {
-            fs::path out_file = unsafedata_dir / "starvejit_updater_status.txt";
-            fs::file_status fst = fs::symlink_status(out_file, ec);
-            if (!fs::is_symlink(fst) && !write_bytes_atomic(out_file, payload.data(), payload.size()))
-                std::fprintf(stderr, "StarveJIT could not publish client update status\n");
+    if (is_client) {
+        if (!unsafedata_dir.empty())
+            publish_single_unsafedata_status(unsafedata_dir, payload);
+        if (!klei_conf_dir.empty()) {
+            for_each_klei_conf_unsafedata(klei_conf_dir, [&](const fs::path &ud) {
+                publish_single_unsafedata_status(ud, payload);
+            });
         }
     }
 }
@@ -1635,7 +1702,9 @@ bool sj_updater_try_promote_root(const fs::path &bin_dir,
                                  SjUpdaterState &st,
                                  const fs::path &state_file,
                                  bool is_client, const fs::path &target_game_exe,
-                                 const fs::path &unsafedata_dir, bool just_tested,
+                                 const fs::path &unsafedata_dir,
+                                 const fs::path &klei_conf_dir,
+                                 bool just_tested,
                                  unsigned retry_ms)
 {
     if (!sj_semver_is_valid(v_new.c_str()))
@@ -1669,7 +1738,7 @@ bool sj_updater_try_promote_root(const fs::path &bin_dir,
         // whereas engines/<v_new>/starvejit_engine.dll is already verified and ready
         // for post-Loader-Lock AddressOfEntryPoint chain-loading on the next restart.
         if (fs::is_regular_file(engine_ver_dir / L"starvejit_engine.dll", ec))
-            write_updater_status_files(starvejit_dir, unsafedata_dir, is_client, v_new);
+            write_updater_status_files(starvejit_dir, unsafedata_dir, klei_conf_dir, is_client, v_new);
         return false;
     }
 #endif
@@ -1697,7 +1766,7 @@ bool sj_updater_try_promote_root(const fs::path &bin_dir,
         return false;
     }
     promotion.committed = true;
-    write_updater_status_files(starvejit_dir, unsafedata_dir, is_client, v_new);
+    write_updater_status_files(starvejit_dir, unsafedata_dir, klei_conf_dir, is_client, v_new);
     sweep_trash_and_superseded(starvejit_dir, v_new);
     return true;
 }
@@ -1766,21 +1835,12 @@ int cmd_apply_local(const std::vector<fs::path> &args)
 
     if (sj_semver_cmp(best_ver.c_str(), root_ver.c_str()) > 0) {
         sj_updater_try_promote_root(bin_dir, best_ver, st, state_file, is_client,
-                                    target_game_exe, {}, just_tested, 0);
+                                    target_game_exe, {}, {}, just_tested, 0);
     }
     return 0;
 }
 
 // --- Subcommand: --auto-update <bin_dir> <role> [watched_pid] [target_exe] --
-
-bool is_all_digits(const std::string &s)
-{
-    if (s.empty()) return false;
-    for (char c : s) {
-        if (c < '0' || c > '9') return false;
-    }
-    return true;
-}
 
 bool fetch_remote_with_test_fallbacks(const std::vector<std::string> &candidate_urls,
                                       size_t max_bytes,
@@ -1810,6 +1870,7 @@ int cmd_auto_update(const std::vector<fs::path> &args)
     bool saw_pid = false;
     fs::path target_game_exe;
     fs::path unsafedata_dir;
+    fs::path klei_conf_dir;
     fs::path ugc_dir;
     std::string cluster, shard;
     bool force_check = false;
@@ -1820,6 +1881,8 @@ int cmd_auto_update(const std::vector<fs::path> &args)
             force_check = true;
         } else if (a == "--unsafedata" && i + 1 < args.size()) {
             unsafedata_dir = args[++i];
+        } else if (a == "--klei-conf" && i + 1 < args.size()) {
+            klei_conf_dir = args[++i];
         } else if (a == "--ugc-dir" && i + 1 < args.size()) {
             ugc_dir = args[++i];
         } else if (a == "--cluster" && i + 1 < args.size()) {
@@ -1989,10 +2052,18 @@ int cmd_auto_update(const std::vector<fs::path> &args)
         }
     }
 
+    // When StarveJIT is active (force_check == false), Lua reads status directly via
+    // _G.starvejit.updater_ready_version() from StarveJIT/updater_status.txt; remove
+    // any stale PersistUserStorage unsafedata copy left by a prior unmatched boot.
+    if (is_client && !force_check && !klei_conf_dir.empty())
+        clear_klei_conf_status_files(klei_conf_dir);
+    const fs::path &fallback_klei_conf = (is_client && force_check) ? klei_conf_dir : fs::path{};
+
     // One-Way Status & Root Sync / Cleanup
     if (staged_new || sj_semver_cmp(current_best.c_str(), root_ver.c_str()) > 0) {
         sj_updater_try_promote_root(bin_dir, current_best, st, state_file, is_client,
-                                    target_game_exe, unsafedata_dir, staged_new, 0);
+                                    target_game_exe, unsafedata_dir, fallback_klei_conf,
+                                    staged_new, 0);
     } else {
         sweep_trash_and_superseded(starvejit_dir, current_best);
     }
@@ -2059,7 +2130,7 @@ void sj_updater_post_exit_sync(const fs::path &reporter_exe, bool is_client)
     std::string best_ver = find_best_staged_version(starvejit_dir, root_ver, rejected, st, state_file);
     if (sj_semver_cmp(best_ver.c_str(), root_ver.c_str()) > 0) {
         sj_updater_try_promote_root(bin_dir, best_ver, st, state_file, is_client,
-                                    game_executable(bin_dir, is_client), {}, false, 1000u);
+                                    game_executable(bin_dir, is_client), {}, {}, false, 1000u);
     } else {
         sweep_trash_and_superseded(starvejit_dir, best_ver);
     }

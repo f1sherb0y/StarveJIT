@@ -58,7 +58,7 @@ foreach ($b in @($bin, $binSrv)) {
     Copy-Item -Path $repDir -Destination "$b\StarveJIT" -Recurse -Force
 }
 
-# Link static data directories
+# Link static data directories (preserve Klei's hashed fileforpackaging sentinel)
 Get-ChildItem -LiteralPath "$srcGame\data" | Where-Object { $_.Name -ne 'unsafedata' } | ForEach-Object {
     $link = Join-Path "$work\data" $_.Name
     if ($_.PSIsContainer) {
@@ -66,6 +66,9 @@ Get-ChildItem -LiteralPath "$srcGame\data" | Where-Object { $_.Name -ne 'unsafed
     } else {
         Copy-Item -LiteralPath $_.FullName -Destination $link -Force
     }
+}
+if (Test-Path -LiteralPath "$srcGame\data\unsafedata\fileforpackaging") {
+    Copy-Item -LiteralPath "$srcGame\data\unsafedata\fileforpackaging" -Destination "$work\data\unsafedata\fileforpackaging" -Force
 }
 
 # Stage real Workshop mods: StarveJIT (3853257361), Xuan'er (3014076942), Functional Medal (1909182187), RB3 (3479690934)

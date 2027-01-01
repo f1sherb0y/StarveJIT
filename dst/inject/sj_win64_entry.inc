@@ -473,12 +473,13 @@ static int sj_cmd_arg(wchar_t **next, wchar_t *end, const wchar_t *arg)
 static void sj_win64_spawn_auto_update(const wchar_t *bin, const wchar_t *exe,
                                        const char *chained_ver, int client,
                                        DWORD pid, int force_check,
+                                       const wchar_t *klei_conf,
                                        const wchar_t *ugc, const wchar_t *cluster,
                                        const wchar_t *shard)
 {
-  wchar_t reporter[2048], work_dir[2048], unsafe_dir[2048], pid_arg[16];
+  wchar_t reporter[2048], work_dir[2048], pid_arg[16];
   wchar_t cmd[32767], *next = cmd;
-  const wchar_t *args[16];
+  const wchar_t *args[20];
   int argc = 0, n, i;
   STARTUPINFOW si = {0};
   PROCESS_INFORMATION pi;
@@ -508,12 +509,12 @@ static void sj_win64_spawn_auto_update(const wchar_t *bin, const wchar_t *exe,
   args[argc++] = pid_arg;
   args[argc++] = exe;
   if (force_check) args[argc++] = L"--force-check";
-  if (client && (sj_leaf_is(bin, L"bin64") || sj_leaf_is(bin, L"bin"))) {
-    int root = (int)(sj_win64_path_leaf_w(bin) - bin);
-    n = swprintf(unsafe_dir, 2048, L"%.*lsdata\\unsafedata", root, bin);
-    if (n <= 0 || n >= 2048) return;
-    args[argc++] = L"--unsafedata";
-    args[argc++] = unsafe_dir;
+  /* Never pass <DST>\data\unsafedata: Klei's VFS redirects Lua io.open("unsafedata/...")
+     to <PersistUserStorage>\client_save\unsafedata\, while <DST>\data\unsafedata\ only
+     holds Klei's hashed fileforpackaging sentinel. */
+  if (client && klei_conf && *klei_conf) {
+    args[argc++] = L"--klei-conf";
+    args[argc++] = klei_conf;
   }
   if (ugc && *ugc) {
     args[argc++] = L"--ugc-dir";
@@ -621,9 +622,23 @@ void sj_win64_ep_bootstrap(void)
     if (!matched)
       sj_updater_mark_clean_close_utf8(bin_u8, version, g_host_is_client, pid);
   }
-  if (sj_updater_is_enabled_utf8(updater_dir))
+  if (sj_updater_is_enabled_utf8(updater_dir)) {
+    wchar_t storage_root[1024], conf_buf[256], klei_conf_dir[1400];
+    klei_conf_dir[0] = 0;
+    if (g_host_is_client) {
+      const wchar_t *raw_storage = sj_report_arg(argc, argv, L"-persistent_storage_root", NULL);
+      const wchar_t *raw_conf = sj_report_arg(argc, argv, L"-conf_dir", NULL);
+      const wchar_t *conf;
+      if (!raw_conf) raw_conf = sj_report_arg(argc, argv, L"-config_dir", NULL);
+      conf = sj_clean_subdir_w(raw_conf, conf_buf, 256) ? conf_buf : L"DoNotStarveTogether";
+      if (sj_resolve_storage_root_w(raw_storage, storage_root, 1024)) {
+        int kn = swprintf(klei_conf_dir, 1400, L"%ls\\%ls", storage_root, conf);
+        if (kn <= 0 || kn >= 1400) klei_conf_dir[0] = 0;
+      }
+    }
     sj_win64_spawn_auto_update(bin, exe, used_chained ? version : NULL, g_host_is_client,
-                               pid, !matched, ugc, cluster, shard);
+                               pid, !matched, klei_conf_dir, ugc, cluster, shard);
+  }
 done:
   LocalFree(argv);
 }
