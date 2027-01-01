@@ -66,11 +66,29 @@ function Initialize-SjWin64GuiLaunch {
         Remove-Item -LiteralPath (Join-Path $DedicatedServerBinDir 'steam_appid.txt') -Force -ErrorAction SilentlyContinue
     }
 
+    $steamExe = 'C:\Program Files (x86)\Steam\steam.exe'
     if (-not (Get-Process steam -ErrorAction SilentlyContinue)) {
-        $steamExe = 'C:\Program Files (x86)\Steam\steam.exe'
         if (Test-Path -LiteralPath $steamExe) {
-            Start-Process -FilePath $steamExe -ArgumentList '-silent' | Out-Null
-            Start-Sleep -Seconds 2
+            Start-Process -FilePath $steamExe -ArgumentList '-silent', '-no-browser' | Out-Null
+        }
+    }
+    if (Test-Path -LiteralPath $steamExe) {
+        # Steam writes ActiveProcess\pid immediately on launch while ActiveUser is still 0
+        # and Steam3Master IPC is not yet ready; calling SteamAPI_Init() before ActiveUser != 0
+        # triggers "Steam must be running to play this game (SteamAPI_Init() failed)."
+        $steamSw = [Diagnostics.Stopwatch]::StartNew()
+        $steamReady = $false
+        while ($steamSw.Elapsed.TotalSeconds -lt 60) {
+            $ap = Get-ItemProperty -Path 'HKCU:\Software\Valve\Steam\ActiveProcess' -ErrorAction SilentlyContinue
+            if ($ap -and $ap.pid -gt 0 -and $ap.ActiveUser -ne 0 -and
+                (Get-Process -Id $ap.pid -ErrorAction SilentlyContinue)) {
+                $steamReady = $true
+                break
+            }
+            Start-Sleep -Milliseconds 400
+        }
+        if (-not $steamReady) {
+            throw 'Steam client IPC (ActiveProcess\pid > 0 and ActiveUser != 0) did not become ready within 60s'
         }
     }
 
