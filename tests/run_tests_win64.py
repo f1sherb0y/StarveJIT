@@ -511,6 +511,16 @@ void *sj_resolve_dbghelp(uint32_t idx) {
   if (fn) InterlockedExchangePointer(&g_dbghelp_procs[idx], (PVOID)fn);
   return (void *)fn;
 }
+
+int starvejit_win64_activate(uintptr_t exe_base) {
+  (void)exe_base;
+  return 0;
+}
+
+int starvejit_engine_self_test(const char *target_exe_utf8) {
+  (void)target_exe_utf8;
+  return 0;
+}
 """
     runner_c = r"""
 #define WIN32_LEAN_AND_MEAN
@@ -628,12 +638,22 @@ static BOOL CALLBACK my_cb(PVOID param, PMINIDUMP_CALLBACK_INPUT input,
 }
 
 int main(void) {
+  typedef int (*pfn_self_test)(const char *);
+  typedef int (*pfn_activate)(uintptr_t);
   HMODULE h = GetModuleHandleA("dbghelp.dll");
   char modpath[MAX_PATH] = {0};
+  pfn_self_test fn_st;
+  pfn_activate fn_act;
   GetModuleFileNameA(h, modpath, MAX_PATH);
   if (!strstr(modpath, "proxy_test")) {
     printf("FAIL: unexpected dbghelp path: %s\n", modpath);
     return 10;
+  }
+  fn_st = (pfn_self_test)(void *)GetProcAddress(h, "starvejit_engine_self_test");
+  fn_act = (pfn_activate)(void *)GetProcAddress(h, "starvejit_win64_activate");
+  if (!fn_st || !fn_act || fn_st(NULL) != 1) {
+    printf("FAIL: missing or broken updater exports in dbghelp.dll\n");
+    return 13;
   }
   BOOL init_ok = SymInitialize(GetCurrentProcess(), NULL, FALSE);
   MINIDUMP_CALLBACK_INFORMATION cbi;

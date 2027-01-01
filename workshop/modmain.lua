@@ -113,6 +113,25 @@ local function ParseSemver(ver_str)
     return ver_str:match("(%d+%.%d+%.%d+)")
 end
 
+-- The native worker writes one ASCII record. Read one byte past its maximum
+-- length, in binary mode so a Windows Ctrl-Z cannot hide trailing data.
+local function ReadUpdaterReadyVersion()
+    local ok, fh = pcall(function()
+        return G.io.open("unsafedata/starvejit_updater_status.txt", "rb")
+    end)
+    if not ok or not fh then return nil end
+    local limit = #"ready_version=" + 3 * 9 + 2 + 2 -- dots and CRLF
+    local read_ok, content = pcall(function() return fh:read(limit + 1) end)
+    pcall(function() fh:close() end)
+    if not read_ok or type(content) ~= "string" or #content > limit then return nil end
+    local ver, a, b, c = content:match("^ready_version=(([0-9]+)%.([0-9]+)%.([0-9]+))\r?\n$")
+    if not ver then return nil end
+    for _, part in G.ipairs({ a, b, c }) do
+        if #part > 9 or part:match("^0[0-9]") then return nil end
+    end
+    return ver
+end
+
 -- Steam and the native installer update independently. Never offer a downgrade.
 local function IsOlder(installed, target)
     if not installed or not target then return false end
@@ -165,10 +184,15 @@ local function GetStatusSummary()
     local app_build = rawget(G, "APP_VERSION") and tostring(rawget(G, "APP_VERSION")) or "unknown"
     local plat_kind = GetClientPlatformKind()
     if not sj then
+        local ready_ver = nil
+        if plat_kind ~= "osx" and plat_kind ~= "x32" and plat_kind ~= "linux_native" then
+            ready_ver = ReadUpdaterReadyVersion()
+        end
         return {
             active = false,
             version = nil,
             semver = nil,
+            ready_version = ready_ver,
             update_needed = false,
             missing_fps_caps = false,
             has_fps_api = false,
@@ -195,6 +219,13 @@ local function GetStatusSummary()
         and WantsNonDefaultFpsOrTween()
         and (not has_fps_api)
     local update_needed = (not engine_newer) and (version_older or missing_fps_caps)
+    local ready_ver = nil
+    if os_str == "Windows" then
+        local cand = ReadUpdaterReadyVersion()
+        if cand and (not semver or IsOlder(semver, cand)) then
+            ready_ver = cand
+        end
+    end
     local conflict_dlls = type(sj.conflict_dlls) == "string" and sj.conflict_dlls ~= "" and sj.conflict_dlls or nil
     local fps_status = nil
     if type(sj.client_fps_status) == "function" then
@@ -207,6 +238,7 @@ local function GetStatusSummary()
         active = true,
         version = ver_str,
         semver = semver,
+        ready_version = ready_ver,
         update_needed = update_needed,
         missing_fps_caps = missing_fps_caps,
         has_fps_api = has_fps_api,
@@ -243,7 +275,9 @@ do
         if st.active then
             local fps_info = FormatFpsSummary(st.fps_status)
             local update_note = ""
-            if st.missing_fps_caps then
+            if st.ready_version then
+                update_note = " [Update staged: v" .. st.ready_version .. " — restart DST to activate]"
+            elseif st.missing_fps_caps then
                 update_note = " [Update required: v" .. COMPANION_VER .. " — run installer to enable FPS unlock / animation interpolation]"
             elseif st.update_needed then
                 update_note = " [Update available: v" .. COMPANION_VER .. "]"
@@ -258,6 +292,11 @@ do
             if st.conflict_dlls then
                 print("[StarveJIT] WARNING: Conflicting proxy DLL(s) detected in bin64: " .. st.conflict_dlls)
             end
+        elseif st.ready_version then
+            print(string.format(
+                "[StarveJIT] Update staged: v%s (DST build=%s). Restart DST to activate.",
+                st.ready_version, st.app_build
+            ))
         else
             print(string.format(
                 "[StarveJIT] Not active (DST build=%s, target=%s). Download installer: %s",
@@ -334,13 +373,18 @@ local function AddStatusText(screen, st)
     local build = screen.build_number
     local label
     if st.active then
-        label = st.version
         if st.conflict_dlls then
-            label = label .. L(" (DLL Conflict!)", "（DLL 冲突！）", "（DLL 衝突！）", " (DLL 충돌!)")
+            label = st.version .. L(" (DLL Conflict!)", "（DLL 冲突！）", "（DLL 衝突！）", " (DLL 충돌!)")
+        elseif st.ready_version then
+            label = "StarveJIT v" .. st.ready_version .. L(
+                " (Restart to activate)", "（重启生效）", "（重啟生效）", " (재시작 시 적용)"
+            )
         elseif st.update_needed then
-            label = label .. L(" (Update)", "（可更新）", "（可更新）", " (업데이트)")
+            label = st.version .. L(" (Update)", "（可更新）", "（可更新）", " (업데이트)")
         elseif not st.jit_on then
-            label = label .. " (JIT OFF)"
+            label = st.version .. " (JIT OFF)"
+        else
+            label = st.version
         end
     elseif st.plat_kind == "osx" then
         label = L("StarveJIT (Unsupported OS)", "StarveJIT（不支持 macOS）",
@@ -348,6 +392,10 @@ local function AddStatusText(screen, st)
     elseif st.plat_kind == "x32" then
         label = L("StarveJIT (Use 64-bit)", "StarveJIT（请用 64 位）",
             "StarveJIT（請用 64 位元）", "StarveJIT (64비트 필요)")
+    elseif st.plat_kind ~= "linux_native" and st.ready_version then
+        label = "StarveJIT v" .. st.ready_version .. L(
+            " (Restart to activate)", "（重启生效）", "（重啟生效）", " (재시작 시 적용)"
+        )
     elseif st.build_match then
         label = L("Install StarveJIT", "安装 StarveJIT", "安裝 StarveJIT", "StarveJIT 설치")
     else
@@ -445,7 +493,7 @@ if SHOW_MENU_BADGE then
                 ), cur.conflict_dlls)
                 primary_text = L("GitHub FAQ", "查看说明", "查看說明", "안내 보기")
                 primary_url = GITHUB_URL
-            elseif cur.active and not cur.update_needed then
+            elseif cur.active and not cur.update_needed and not cur.ready_version then
                 local fps_info = FormatFpsSummary(cur.fps_status)
                 local fps_line = fps_info and ("\n" .. fps_info) or ""
                 title = cur.version
@@ -457,6 +505,29 @@ if SHOW_MENU_BADGE then
                 ), cur.os, cur.arch, cur.jit_on and "ON" or "OFF", cur.app_build, COMPANION_VER, fps_line)
                 primary_text = L("GitHub Page", "访问 GitHub", "前往 GitHub", "GitHub 페이지")
                 primary_url = GITHUB_URL
+            elseif cur.plat_kind ~= "osx" and cur.plat_kind ~= "x32" and cur.plat_kind ~= "linux_native" and cur.ready_version then
+                title = string.format(L(
+                    "StarveJIT v%s — Ready to Activate",
+                    "StarveJIT v%s — 重启游戏即可生效",
+                    "StarveJIT v%s — 重啟遊戲即可生效",
+                    "StarveJIT v%s — 재시작 시 적용"
+                ), cur.ready_version)
+                body = string.format(L(
+                    "StarveJIT v%s has been cryptographically verified and staged automatically in the background.\n\n"
+                    .. "Quit and relaunch Don't Starve Together to activate the updated engine — no manual installer run needed.\n\n"
+                    .. "To disable automatic engine updates: set STARVEJIT_AUTO_UPDATE=0 or create bin64/StarveJIT/updates.disabled.",
+                    "StarveJIT v%s 已在后台完成签名校验与自动准备。\n\n"
+                    .. "退出并重新启动《饥荒联机版》即可自动加载新版引擎，无需手动运行安装脚本。\n\n"
+                    .. "如需关闭引擎自动更新：可设置环境变量 STARVEJIT_AUTO_UPDATE=0 或创建 bin64/StarveJIT/updates.disabled。",
+                    "StarveJIT v%s 已於背景完成簽章校驗與自動準備。\n\n"
+                    .. "結束並重新啟動《饑荒聯機版》即可自動載入新版引擎，無需手動執行安裝腳本。\n\n"
+                    .. "如需關閉引擎自動更新：可設定環境變數 STARVEJIT_AUTO_UPDATE=0 或建立 bin64/StarveJIT/updates.disabled。",
+                    "StarveJIT v%s 엔진 업데이트가 백그라운드에서 서명 검증 및 준비를 마쳤습니다.\n\n"
+                    .. "게임을 종료하고 다시 실행하면 새 엔진이 자동으로 적용됩니다 (수동 설치 스크립트 실행 불필요).\n\n"
+                    .. "자동 업데이트 비활성화: STARVEJIT_AUTO_UPDATE=0 설정 또는 bin64/StarveJIT/updates.disabled 생성."
+                ), cur.ready_version)
+                primary_text = L("Release Notes", "查看更新日志", "查看更新日誌", "릴리스 노트")
+                primary_url = RELEASES_URL
             elseif cur.plat_kind == "osx" then
                 title = L(
                     "StarveJIT — Unsupported Platform (macOS)",
@@ -649,7 +720,7 @@ if SHOW_MENU_BADGE then
                     ShowDialog(false)
                 end)
             end
-        elseif ((not st.active and st.plat_kind ~= "osx" and (st.build_match or st.plat_kind == "x32" or st.plat_kind == "linux_native")) or st.missing_fps_caps) and not promptHandled then
+        elseif (not st.ready_version) and ((not st.active and st.plat_kind ~= "osx" and (st.build_match or st.plat_kind == "x32" or st.plat_kind == "linux_native")) or st.missing_fps_caps) and not promptHandled then
             OfferInstall(self, ShowDialog)
         end
         self.starvejit_badge = btn

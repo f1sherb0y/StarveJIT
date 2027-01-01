@@ -250,6 +250,17 @@ verify-bin-cfg:
 test-reporter:
 	cmake -S $(DST_SRC_DIR)/reporter -B $(ROOT)/build/reporter-tests -DSJ_REPORTER_TESTS=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
 	cmake --build $(ROOT)/build/reporter-tests --parallel $(MAKE_JOBS)
+	@bash -euo pipefail -c ' \
+		td=$$(mktemp -d "$${TMPDIR:-/tmp}/sj_upd_core_XXXXXX"); \
+		trap "rm -rf \"$$td\"" EXIT; \
+		gcc -std=c11 -O2 -Wall -Wextra -Werror -DSJ_TEST_FIXTURES=1 -I"$(DST_SRC_DIR)/updater" \
+			"$(ROOT)/tests/reporter/test_updater_core.c" \
+			"$(DST_SRC_DIR)/updater/sj_minisign.c" \
+			"$(DST_SRC_DIR)/updater/sj_archive_min.c" \
+			"$(DST_SRC_DIR)/updater/sj_updater.c" \
+			-o "$$td/test_updater_core"; \
+		STARVEJIT_REPORTS=0 "$$td/test_updater_core"; \
+	'
 	@STARVEJIT_REPORTS=0 python3 $(ROOT)/tests/reporter/test_reporter.py
 
 test-dst-opt: vm

@@ -231,7 +231,9 @@ static bool read_pe_image_from_disk(const fs::path &pe_path, uint64_t base, Debu
 
 static string pe_region(const fs::path &leaf, uint64_t base, const TelemetrySnapshot &t)
 {
-    if (!_wcsicmp(leaf.c_str(),L"dbghelp.dll") && (!t.self_base || t.self_base==base))
+    if ((!_wcsicmp(leaf.c_str(),L"dbghelp.dll") ||
+         !_wcsicmp(leaf.c_str(),L"starvejit_engine.dll")) &&
+        (!t.self_base || t.self_base==base))
         return "starvejit";
     if (!_wcsicmp(leaf.c_str(),L"dontstarve_steam_x64.exe") ||
         !_wcsicmp(leaf.c_str(),L"dontstarve_dedicated_server_nullrenderer_x64.exe") ||
@@ -549,7 +551,7 @@ static bool scan_loaded_third_party_dlls(DWORD pid, HANDLE process, bool can_rea
             const size_t count = min<size_t>(bytes / sizeof(HMODULE), size(modules));
             for (size_t i = 0; i < count; ++i) {
                 wchar_t mod_path[1024]{};
-                DWORD len = GetModuleFileNameExW(process, modules[i], mod_path, DWORD(size(mod_path) - 1));
+                DWORD len = GetModuleFileNameExW(process, modules[i], mod_path, DWORD(size(mod_path)));
                 if (len > 0) {
                     mod_path[min<size_t>(len, size(mod_path) - 1)] = L'\0';
                     consider(mod_path);
@@ -694,9 +696,21 @@ struct WinProcess final : Process {
             if (read_pe_image_from_disk(exe_path, t.exe_base, dimg))
                 insert_non_overlapping_or_replace(images, move(dimg));
         }
-        if (t.self_base && !has_addr(t.self_base) && !image_dir.empty()) {
+        if (t.self_base && !has_addr(t.self_base)) {
+            fs::path self_pe;
+            if (can_dump && process.h) {
+                wchar_t mod_path[32768]{};
+                DWORD len = GetModuleFileNameExW(
+                    process.h,
+                    reinterpret_cast<HMODULE>(static_cast<uintptr_t>(t.self_base)),
+                    mod_path, DWORD(size(mod_path)));
+                if (len > 0 && len < size(mod_path))
+                    self_pe = fs::path(mod_path);
+            }
+            if (self_pe.empty() && !image_dir.empty())
+                self_pe = image_dir / L"dbghelp.dll";
             DebugImage dimg;
-            if (read_pe_image_from_disk(image_dir / L"dbghelp.dll", t.self_base, dimg))
+            if (!self_pe.empty() && read_pe_image_from_disk(self_pe, t.self_base, dimg))
                 insert_non_overlapping_or_replace(images, move(dimg));
         }
     }
@@ -730,7 +744,8 @@ struct WinProcess final : Process {
         for (const auto &[base, img] : images) {
             auto leaf = fs::u8path(img.code_file);
             if (pe_region(leaf, base, s.telemetry) == "starvejit" ||
-                !_wcsicmp(leaf.c_str(), L"dbghelp.dll")) {
+                !_wcsicmp(leaf.c_str(), L"dbghelp.dll") ||
+                !_wcsicmp(leaf.c_str(), L"starvejit_engine.dll")) {
                 add(img);
                 break;
             }

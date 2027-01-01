@@ -48,6 +48,7 @@
 #include "sj_dst_plugins.h"
 #include "sj_dst_opt_linux.h"
 #include "sj_reporter_linux.h"
+#include "sj_updater.h"
 #ifdef STARVEJIT_ORACLE_TRACE
 #include "sj_dst_oracle_sj.h"
 #endif
@@ -271,6 +272,51 @@ static void sj_segv_handler(int sig, siginfo_t *si, void *uctx)
   _exit(139);
 }
 
+#ifdef SJ_DST_VARIANT
+extern void sj_linux_updater_on_newstate(lua_State *L);
+extern void sj_linux_updater_on_gc_tick(void);
+extern void sj_linux_updater_on_lua_close(lua_State *L);
+#else
+static char g_sj_linux_so_dir[PATH_MAX] = { 0 };
+static lua_State * volatile g_sj_linux_main_state = NULL;
+static volatile uint32_t g_sj_linux_boot_gc_ticks = 0;
+static volatile int g_sj_linux_boot_healthy_marked = 0;
+
+void sj_linux_updater_on_newstate(lua_State *L)
+{
+  if (!L) return;
+  __sync_bool_compare_and_swap(&g_sj_linux_main_state, (lua_State *)NULL, L);
+}
+
+void sj_linux_updater_on_gc_tick(void)
+{
+  if (__atomic_load_n(&g_sj_linux_boot_healthy_marked, __ATOMIC_RELAXED))
+    return;
+  {
+    uint32_t ticks = __sync_add_and_fetch(&g_sj_linux_boot_gc_ticks, 1u);
+    if (ticks >= SJ_UPDATER_HEALTHY_TICKS) {
+      if (__sync_bool_compare_and_swap(&g_sj_linux_boot_healthy_marked, 0, 1)) {
+        if (g_sj_linux_so_dir[0]) {
+          sj_updater_mark_boot_healthy_utf8(
+              g_sj_linux_so_dir, SJ_ENGINE_VERSION, 0, (uint32_t)getpid());
+        }
+      }
+    }
+  }
+}
+
+void sj_linux_updater_on_lua_close(lua_State *L)
+{
+  if (!L) return;
+  if (__sync_bool_compare_and_swap(&g_sj_linux_main_state, L, (lua_State *)NULL)) {
+    if (g_sj_linux_so_dir[0]) {
+      sj_updater_mark_clean_close_utf8(
+          g_sj_linux_so_dir, SJ_ENGINE_VERSION, 0, (uint32_t)getpid());
+    }
+  }
+}
+#endif
+
 static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
 {
   lua_State *L = NULL;
@@ -334,6 +380,8 @@ static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
 #ifdef STARVEJIT_ORACLE_TRACE
   sj_trace_on_newstate(L);
 #endif
+  if (L)
+    sj_linux_updater_on_newstate(L);
   if (g_dst_debug) fprintf(stderr, "[StarveJIT-DBG] sj_dst_newstate -> L=%p\n", (void*)L);
   return L;
 }
@@ -521,6 +569,7 @@ static void sj_dst_lua_close(lua_State *L)
 #ifdef STARVEJIT_ORACLE_TRACE
   sj_oracle_flush();
 #endif
+  sj_linux_updater_on_lua_close(L);
   sj_dst_opt_on_lua_close(L);
   lua_close(L);
 }
@@ -536,6 +585,8 @@ static __attribute__((noinline)) int sj_dst_gc(lua_State *L, int what, int data)
   uintptr_t ret_addr = (uintptr_t)__builtin_return_address(0);
   int rc;
   sj_telemetry_on_gc_tick(L);
+  if (what == LUA_GCSTEP || what == LUA_GCCOLLECT)
+    sj_linux_updater_on_gc_tick();
   /* Klei extension: what == 8 toggles persistent automatic GC gate (L+0xc0). */
   if (what == 8) {
     starvejit_gc_set_auto(L, data ? 1 : 0);
@@ -632,11 +683,34 @@ typedef struct HookEntry {
 
 /* --- ELF Build-ID discovery ---------------------------------------------- */
 
+#ifndef SJ_DST_VARIANT
 typedef struct MainExeInfo {
   uintptr_t base;
   int has_build_id;
   uint8_t build_id[20];
 } MainExeInfo;
+
+static int sj_note_build_id(const uint8_t *data, size_t len, uint8_t out[20])
+{
+  while (len >= sizeof(Elf64_Nhdr)) {
+    Elf64_Nhdr nh;
+    size_t name, desc;
+    memcpy(&nh, data, sizeof(nh));
+    data += sizeof(nh);
+    len -= sizeof(nh);
+    name = ((size_t)nh.n_namesz + 3) & ~(size_t)3;
+    desc = ((size_t)nh.n_descsz + 3) & ~(size_t)3;
+    if (name > len || desc > len - name) break;
+    if (nh.n_type == NT_GNU_BUILD_ID && nh.n_namesz == 4 &&
+        nh.n_descsz == 20 && !memcmp(data, "GNU\0", 4)) {
+      memcpy(out, data + name, 20);
+      return 1;
+    }
+    data += name + desc;
+    len -= name + desc;
+  }
+  return 0;
+}
 
 static int find_main_exe_cb(struct dl_phdr_info *info, size_t size, void *data)
 {
@@ -652,26 +726,23 @@ static int find_main_exe_cb(struct dl_phdr_info *info, size_t size, void *data)
     const Elf64_Phdr *ph = &info->dlpi_phdr[i];
     if (ph->p_type != PT_NOTE) continue;
 
-    const uint8_t *p = (const uint8_t *)(info->dlpi_addr + ph->p_vaddr);
-    const uint8_t *end = p + ph->p_memsz;
-    while (p + sizeof(Elf64_Nhdr) <= end) {
-      const Elf64_Nhdr *nh = (const Elf64_Nhdr *)p;
-      const uint8_t *name = p + sizeof(Elf64_Nhdr);
-      const uint8_t *desc = name + ((nh->n_namesz + 3u) & ~3u);
-      const uint8_t *next = desc + ((nh->n_descsz + 3u) & ~3u);
-      if (next > end) break;
-      if (nh->n_type == NT_GNU_BUILD_ID &&
-          nh->n_namesz == 4 && memcmp(name, "GNU\0", 4) == 0 &&
-          nh->n_descsz == 20) {
-        memcpy(out->build_id, desc, 20);
+    /* PT_NOTE need not be mapped. Only read notes covered by a readable
+       PT_LOAD segment, including in unknown builds. */
+    for (int j = 0; j < info->dlpi_phnum; j++) {
+      const Elf64_Phdr *load = &info->dlpi_phdr[j];
+      if (load->p_type == PT_LOAD && (load->p_flags & PF_R) &&
+          ph->p_vaddr >= load->p_vaddr && ph->p_memsz <= load->p_memsz &&
+          ph->p_vaddr - load->p_vaddr <= load->p_memsz - ph->p_memsz &&
+          sj_note_build_id((const uint8_t *)(out->base + ph->p_vaddr),
+                           ph->p_memsz, out->build_id)) {
         out->has_build_id = 1;
-        break;
+        return 1;
       }
-      p = next;
     }
   }
   return 1;
 }
+#endif
 
 /* Allocate a RWX trampoline page within +/-1.5GB of near_addr for rel32 jumps. */
 static uint8_t *alloc_near_trampoline(uintptr_t near_addr, size_t sz)
@@ -704,29 +775,32 @@ static uint8_t *alloc_near_trampoline(uintptr_t near_addr, size_t sz)
   return NULL;
 }
 
-__attribute__((constructor))
-static void starvejit_dst_inject_init(void)
+#ifdef SJ_DST_VARIANT
+int SJ_VARIANT(sj_linux_has_build_id)(const uint8_t build_id[20])
+#else
+static int sj_linux_has_build_id(const uint8_t build_id[20])
+#endif
 {
-  MainExeInfo exe;
+  return memcmp(build_id, DST_BUILD_ID_ACTIVE, 20) == 0;
+}
+
+#ifdef SJ_DST_VARIANT
+int SJ_VARIANT(sj_linux_try_profile)(uintptr_t exe_base, const uint8_t build_id[20])
+#else
+static int sj_linux_try_profile(uintptr_t exe_base, const uint8_t build_id[20])
+#endif
+{
   size_t nhooks = sizeof(g_hooks_active) / sizeof(g_hooks_active[0]);
   long pagesz = sysconf(_SC_PAGESIZE);
-  uintptr_t min_addr = UINTPTR_MAX, max_addr = 0;
-  uintptr_t prot_start, prot_end;
+  uintptr_t pages[sizeof(g_hooks_active) / sizeof(g_hooks_active[0])];
+  size_t page_count = 0;
   uint8_t *tramp;
   size_t i;
 
-  if (sj_env_is_true("STARVEJIT_DST_DISABLE")) return;
+  if (memcmp(build_id, DST_BUILD_ID_ACTIVE, 20) != 0)
+    return 0;
 
-  memset(&exe, 0, sizeof(exe));
-  dl_iterate_phdr(find_main_exe_cb, &exe);
-  if (!exe.has_build_id) return;
-
-  if (memcmp(exe.build_id, DST_BUILD_ID_ACTIVE, 20) != 0) {
-    /* Not the matched DST Dedicated Server binary (e.g., child helper process). */
-    return;
-  }
-
-  g_pie_base = exe.base;
+  g_pie_base = exe_base;
 
 #if defined(__GLIBC__)
   if (!sj_env_is_true("STARVEJIT_NO_MALLOPT")) {
@@ -755,7 +829,7 @@ static void starvejit_dst_inject_init(void)
                 "[StarveJIT] Abort inject: unexpected prologue at %s (0x%lx)\n",
                 extra_names[i], (unsigned long)extra_offs[i]);
         g_pie_base = 0;
-        return;
+        return 0;
       }
     }
   }
@@ -767,33 +841,20 @@ static void starvejit_dst_inject_init(void)
               "[StarveJIT] Abort inject: unexpected prologue at %s (0x%lx)\n",
               g_hooks_active[i].name, (unsigned long)g_hooks_active[i].offset);
       g_pie_base = 0;
-      return;
+      return 0;
     }
-    if (addr < min_addr) min_addr = addr;
-    if (addr + 16 > max_addr) max_addr = addr + 16;
   }
 
   tramp = alloc_near_trampoline(g_pie_base + 0x420000UL, nhooks * 16);
   if (!tramp) {
     fprintf(stderr, "[StarveJIT] Abort inject: failed to mmap near trampoline\n");
-    return;
+    g_pie_base = 0;
+    return 0;
   }
 
   for (i = 0; i < nhooks; i++) {
-    uint8_t *site = (uint8_t *)(g_pie_base + g_hooks_active[i].offset);
     uint8_t *stub = tramp + i * 16;
     uintptr_t target = (uintptr_t)g_hooks_active[i].target;
-    uintptr_t pstart = ((uintptr_t)site) & ~((uintptr_t)pagesz - 1);
-    uintptr_t pend = (((uintptr_t)site + 16) + (uintptr_t)pagesz - 1) & ~((uintptr_t)pagesz - 1);
-    intptr_t rel;
-    int32_t rel32;
-
-    if (mprotect((void *)pstart, pend - pstart,
-                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
-      perror("[StarveJIT] mprotect RWX failed");
-      return;
-    }
-
     /* Trampoline stub: jmp qword ptr [rip+0]; <uint64_t target>; nop; nop */
     stub[0] = 0xff;
     stub[1] = 0x25;
@@ -805,22 +866,44 @@ static void starvejit_dst_inject_init(void)
     stub[14] = 0x90;
     stub[15] = 0x90;
 
-    /* Patch site+4 (preserving endbr64 at site[0..3]): jmp rel32 to stub */
-    rel = (intptr_t)(stub - (site + 9));
-    rel32 = (int32_t)rel;
-    site[4] = 0xe9;
-    memcpy(site + 5, &rel32, sizeof(rel32));
-
-    __builtin___clear_cache((char *)site, (char *)(site + 16));
-    mprotect((void *)pstart, pend - pstart, PROT_READ | PROT_EXEC);
+  }
+  if (mprotect(tramp, nhooks * 16, PROT_READ | PROT_EXEC) != 0) {
+    perror("[StarveJIT] mprotect trampoline failed");
+    munmap(tramp, nhooks * 16);
+    return 0;
   }
 
-  (void)min_addr;
-  (void)max_addr;
-  (void)prot_start;
-  (void)prot_end;
-  mprotect(tramp, ((nhooks * 16 + (size_t)pagesz - 1) & ~((size_t)pagesz - 1)),
-           PROT_READ | PROT_EXEC);
+  /* Prepare all pages before writing. A failed mprotect must leave vanilla
+     intact, including earlier hook sites on other pages. */
+  for (i = 0; i < nhooks; i++) {
+    uintptr_t site = g_pie_base + g_hooks_active[i].offset;
+    uintptr_t page = (site + 4) & ~((uintptr_t)pagesz - 1);
+    size_t len = site + 9 - page;
+    if (mprotect((void *)page, len, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+      perror("[StarveJIT] mprotect RWX failed");
+      break;
+    }
+    pages[page_count++] = page;
+  }
+  if (page_count == nhooks) {
+    for (i = 0; i < nhooks; i++) {
+      uint8_t *site = (uint8_t *)(g_pie_base + g_hooks_active[i].offset);
+      int32_t rel32 = (int32_t)((intptr_t)(tramp + i * 16) - (intptr_t)(site + 9));
+      site[4] = 0xe9;
+      memcpy(site + 5, &rel32, sizeof(rel32));
+      __builtin___clear_cache((char *)site, (char *)(site + 9));
+    }
+  }
+  for (i = 0; i < page_count; i++) {
+    size_t len = g_pie_base + g_hooks_active[i].offset + 9 - pages[i];
+    if (mprotect((void *)pages[i], len, PROT_READ | PROT_EXEC) != 0)
+      perror("[StarveJIT] mprotect RX failed");
+  }
+  if (page_count != nhooks) {
+    munmap(tramp, nhooks * 16);
+    g_pie_base = 0;
+    return 0;
+  }
   g_tramp_base = (uintptr_t)tramp;
   g_tramp_size = nhooks * 16;
 
@@ -939,7 +1022,299 @@ static void starvejit_dst_inject_init(void)
             g_sj_oracle.mask, sj_oracle_hook_enabled() ? "ON" : "OFF", g_sj_oracle.ring_cap);
   }
 #endif
+  return 1;
 }
+
+#ifndef SJ_DST_VARIANT
+
+#define SJ_DST_BUILD(id) \
+  extern int sj_linux_has_build_id_##id(const uint8_t build_id[20]); \
+  extern int sj_linux_try_profile_##id(uintptr_t exe_base, const uint8_t build_id[20]);
+#include "../builds/compat.inc"
+#undef SJ_DST_BUILD
+
+static int sj_linux_matches_any_build_id(const uint8_t build_id[20])
+{
+  int matched = sj_linux_has_build_id(build_id);
+#define SJ_DST_BUILD(id) if (!matched) matched = sj_linux_has_build_id_##id(build_id);
+#include "../builds/compat.inc"
+#undef SJ_DST_BUILD
+  return matched;
+}
+
+static int sj_read_elf_gnu_build_id(const char *path, uint8_t out_bid[20])
+{
+  int fd;
+  Elf64_Ehdr eh;
+  uint16_t i, phnum;
+
+  if (!path || !path[0]) return 0;
+  fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+
+  if (pread(fd, &eh, sizeof(eh), 0) != (ssize_t)sizeof(eh) ||
+      memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 ||
+      eh.e_ident[EI_CLASS] != ELFCLASS64 ||
+      eh.e_phentsize != sizeof(Elf64_Phdr) ||
+      eh.e_phnum == 0 || eh.e_phnum > 128) {
+    close(fd);
+    return 0;
+  }
+
+  phnum = eh.e_phnum;
+  for (i = 0; i < phnum; i++) {
+    Elf64_Phdr ph;
+    uint8_t note_buf[4096];
+    size_t fsz;
+    off_t off = (off_t)(eh.e_phoff + (uint64_t)i * sizeof(Elf64_Phdr));
+
+    if (pread(fd, &ph, sizeof(ph), off) != (ssize_t)sizeof(ph))
+      break;
+    if (ph.p_type != PT_NOTE || ph.p_filesz == 0 || ph.p_filesz > sizeof(note_buf))
+      continue;
+    fsz = (size_t)ph.p_filesz;
+    if (pread(fd, note_buf, fsz, (off_t)ph.p_offset) != (ssize_t)fsz)
+      continue;
+
+    if (sj_note_build_id(note_buf, fsz, out_bid)) {
+      close(fd);
+      return 1;
+    }
+  }
+  close(fd);
+  return 0;
+}
+
+static int sj_run_engine_self_test(lua_State *L)
+{
+  static const char k_self_test_lua[] =
+    "local s = 0\n"
+    "for i = 1, 200 do s = s + (i * 3 - 1) end\n"
+    "return s\n";
+  luaL_openlibs(L);
+  if (luaL_loadstring(L, k_self_test_lua) != 0)
+    return lua_error(L);
+  lua_call(L, 0, 1);
+  if (lua_tonumber(L, -1) != 60100)
+    return luaL_error(L, "bad sum");
+  return 0;
+}
+
+__attribute__((visibility("default")))
+int starvejit_engine_self_test(const char *target_exe_utf8)
+{
+  int status;
+  lua_State *L = luaL_newstate();
+  if (!L)
+    return 0;
+  status = lua_cpcall(L, sj_run_engine_self_test, NULL);
+  lua_close(L);
+  if (status != 0)
+    return 0;
+
+  if (target_exe_utf8 && target_exe_utf8[0] != '\0') {
+    uint8_t bid[20];
+    if (sj_read_elf_gnu_build_id(target_exe_utf8, bid) &&
+        sj_linux_matches_any_build_id(bid))
+      return 2;
+  }
+  return 1;
+}
+
+static void sj_resolve_self_so_dir_linux(char *out, size_t out_sz)
+{
+  Dl_info dli;
+  char resolved[PATH_MAX];
+  char *slash;
+  out[0] = '\0';
+  if (!dladdr((const void *)sj_resolve_self_so_dir_linux, &dli) || !dli.dli_fname)
+    return;
+  if (!realpath(dli.dli_fname, resolved)) return;
+  slash = strrchr(resolved, '/');
+  if (!slash) return;
+  *slash = '\0';
+  snprintf(out, out_sz, "%s", resolved);
+}
+
+static int sj_scan_updater_cmdline_linux(char *ugc, char *cluster, char *shard)
+{
+  FILE *fp = fopen("/proc/self/cmdline", "re");
+  char *arg = NULL, *dest = NULL;
+  size_t capacity = 0;
+  ssize_t n;
+  int ok = 0;
+  *ugc = *cluster = *shard = 0;
+  if (!fp) return 0;
+  /* The kernel limits each argument. Don't truncate the whole command line
+     (mod lists and administrative flags can easily exceed one page). */
+  if (getdelim(&arg, &capacity, 0, fp) < 0) goto done; /* argv[0] */
+  while ((n = getdelim(&arg, &capacity, 0, fp)) > 0) {
+    if (arg[n - 1]) goto done;
+    if (dest) {
+      if (n > PATH_MAX) goto done;
+      memcpy(dest, arg, (size_t)n);
+      dest = NULL;
+    } else if (!strcmp(arg, "-ugc_directory")) dest = ugc;
+    else if (!strcmp(arg, "-cluster")) dest = cluster;
+    else if (!strcmp(arg, "-shard")) dest = shard;
+  }
+  ok = feof(fp) && !dest;
+done:
+  free(arg);
+  fclose(fp);
+  return ok;
+}
+
+static void sj_spawn_auto_update_linux(const char *so_dir,
+                                       const char *exe_path,
+                                       int force_check,
+                                       const char *ugc_arg,
+                                       const char *cluster_arg,
+                                       const char *shard_arg)
+{
+  char starvejit_dir[PATH_MAX];
+  char reporter_bin[PATH_MAX];
+  char pid_str[32];
+  size_t count = 0, keep = 0;
+  char **env;
+  pid_t p1;
+  int wr;
+
+  if (!so_dir || !so_dir[0]) return;
+  wr = snprintf(starvejit_dir, sizeof(starvejit_dir), "%s/StarveJIT", so_dir);
+  if (wr <= 0 || (size_t)wr >= sizeof(starvejit_dir)) return;
+  if (!sj_updater_is_enabled_utf8(starvejit_dir)) return;
+  if (!sj_find_reporter_bin_linux(reporter_bin, sizeof(reporter_bin))) return;
+
+  snprintf(pid_str, sizeof(pid_str), "%ld", (long)getpid());
+
+  /* Build a separate, NULL-terminated vector before fork. Drop every copy
+     of the exact key, without changing the host environment or prefix peers. */
+  while (environ && environ[count]) ++count;
+  env = (char **)calloc(count + 1, sizeof(*env));
+  if (!env) return;
+  for (size_t i = 0; i < count; ++i) {
+    if (strncmp(environ[i], "LD_PRELOAD=", sizeof("LD_PRELOAD=") - 1) != 0 &&
+        strcmp(environ[i], "LD_PRELOAD") != 0)
+      env[keep++] = environ[i];
+  }
+
+  p1 = fork();
+  if (p1 == 0) {
+    pid_t p2 = fork();
+    if (p2 == 0) {
+      int devnull;
+      char *argv[16];
+      int argc = 0;
+      setsid();
+      devnull = open("/dev/null", O_RDWR);
+      if (devnull >= 0) {
+        if (devnull != STDIN_FILENO)  dup2(devnull, STDIN_FILENO);
+        if (devnull != STDOUT_FILENO) dup2(devnull, STDOUT_FILENO);
+        if (devnull != STDERR_FILENO) dup2(devnull, STDERR_FILENO);
+        if (devnull > STDERR_FILENO)  close(devnull);
+      }
+      sj_cloexec_inherited_fds_linux(-1);
+
+      argv[argc++] = reporter_bin;
+      argv[argc++] = (char *)"--auto-update";
+      argv[argc++] = (char *)so_dir;
+      argv[argc++] = (char *)"server";
+      argv[argc++] = pid_str;
+      argv[argc++] = (char *)(exe_path ? exe_path : "");
+      if (force_check)
+        argv[argc++] = (char *)"--force-check";
+      if (ugc_arg && ugc_arg[0]) {
+        argv[argc++] = (char *)"--ugc-dir";
+        argv[argc++] = (char *)ugc_arg;
+      }
+      if (cluster_arg && cluster_arg[0]) {
+        argv[argc++] = (char *)"--cluster";
+        argv[argc++] = (char *)cluster_arg;
+      }
+      if (shard_arg && shard_arg[0]) {
+        argv[argc++] = (char *)"--shard";
+        argv[argc++] = (char *)shard_arg;
+      }
+      argv[argc] = NULL;
+      execve(reporter_bin, argv, env);
+      _exit(127);
+    }
+    _exit(0);
+  } else if (p1 > 0) {
+    int st = 0;
+    while (waitpid(p1, &st, 0) < 0 && errno == EINTR) {}
+  }
+  free(env);
+}
+
+__attribute__((constructor))
+static void starvejit_dst_inject_init(void)
+{
+  char exe_path[PATH_MAX];
+  const char *exe_base_name;
+  char ugc_arg[PATH_MAX];
+  char cluster_arg[PATH_MAX];
+  char shard_arg[PATH_MAX];
+  SjBootAction boot_action = SJ_BOOT_USE_SELF;
+  MainExeInfo exe;
+  int matched = 0;
+  ssize_t exe_len;
+
+  if (sj_env_is_true("STARVEJIT_DST_DISABLE")) return;
+
+  exe_len = readlink("/proc/self/exe", exe_path, sizeof(exe_path));
+  if (exe_len <= 0 || (size_t)exe_len >= sizeof(exe_path)) return;
+  if (exe_len >= 10 && !memcmp(exe_path + exe_len - 10, " (deleted)", 10))
+    exe_len -= 10;
+  exe_path[exe_len] = '\0';
+  exe_base_name = strrchr(exe_path, '/');
+  exe_base_name = exe_base_name ? (exe_base_name + 1) : exe_path;
+  if (strcmp(exe_base_name, "dontstarve_dedicated_server_nullrenderer_x64") != 0)
+    return;
+
+  sj_resolve_self_so_dir_linux(g_sj_linux_so_dir, sizeof(g_sj_linux_so_dir));
+  if (!sj_scan_updater_cmdline_linux(ugc_arg, cluster_arg, shard_arg))
+    return;
+
+  if (g_sj_linux_so_dir[0]) {
+    /* Only --apply-local can promote the Linux SO before exec. Never
+       report a staged version as running in this already mapped image. */
+    boot_action = sj_updater_boot_select_utf8(
+        g_sj_linux_so_dir, SJ_ENGINE_VERSION, 0, (uint32_t)getpid(),
+        ugc_arg[0] ? ugc_arg : NULL,
+        cluster_arg[0] ? cluster_arg : NULL,
+        shard_arg[0] ? shard_arg : NULL,
+        NULL, 0, NULL, 0);
+  }
+
+  if (boot_action == SJ_BOOT_DORMANT)
+    return;
+
+  memset(&exe, 0, sizeof(exe));
+  dl_iterate_phdr(find_main_exe_cb, &exe);
+
+  if (boot_action != SJ_BOOT_SKIP_HOOKS && exe.has_build_id) {
+    matched = sj_linux_try_profile(exe.base, exe.build_id);
+#define SJ_DST_BUILD(id) \
+    if (!matched) matched = sj_linux_try_profile_##id(exe.base, exe.build_id);
+#include "../builds/compat.inc"
+#undef SJ_DST_BUILD
+  }
+
+  if (!matched && boot_action != SJ_BOOT_SKIP_HOOKS && g_sj_linux_so_dir[0]) {
+    /* Unsupported new DST build: clear pending boot so Vanilla run adds 0 strikes. */
+    sj_updater_mark_clean_close_utf8(
+        g_sj_linux_so_dir, SJ_ENGINE_VERSION, 0, (uint32_t)getpid());
+  }
+
+  sj_spawn_auto_update_linux(
+      g_sj_linux_so_dir, exe_path,
+      (!matched || boot_action == SJ_BOOT_SKIP_HOOKS) ? 1 : 0,
+      ugc_arg, cluster_arg, shard_arg);
+}
+
+#endif /* !SJ_DST_VARIANT */
 
 #ifdef STARVEJIT_ORACLE_TRACE
 __attribute__((destructor))

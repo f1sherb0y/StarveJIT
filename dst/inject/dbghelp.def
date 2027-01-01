@@ -199,4 +199,6 @@ EXPORTS
   UnDecorateSymbolName = sj_dbghelp_stub_UnDecorateSymbolName
   UnDecorateSymbolNameW = sj_dbghelp_stub_UnDecorateSymbolNameW
   WinDbgExtensionDllInit = sj_dbghelp_stub_WinDbgExtensionDllInit
+  starvejit_engine_self_test
+  starvejit_win64_activate
   wine_get_module_information = sj_dbghelp_stub_wine_get_module_information

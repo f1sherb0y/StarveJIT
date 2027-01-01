@@ -1,4 +1,5 @@
 """Offline installer tests. Run with python3 tests/dst/test_linux_setup.py."""
+import fcntl
 import hashlib
 import io
 import os
@@ -54,6 +55,125 @@ def package(root):
     return root
 
 
+def installer_module():
+    source = INSTALL.read_text(encoding="utf-8").split("<<'PY'\n", 1)[1].rsplit("\ntry:\n    main(", 1)[0]
+    setup = {}
+    exec(compile(source, str(INSTALL), "exec"), setup)
+    return setup
+
+
+class Launcher(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.tools = self.root / "Don't Starve: tools"
+        self.tools.mkdir()
+        self.launch = self.tools / "starvejit-dst-launch"
+        shutil.copy(REPO / "dst/scripts/starvejit-dst-launch", self.launch)
+        # A loadable, inert library makes loader diagnostics meaningful.
+        self.lib = self.tools / "libstarvejit_dst.so"
+        subprocess.run(["cc", "-shared", "-fPIC", "-x", "c", "-", "-o", self.lib],
+                       input=b"int fixture;\n", check=True, timeout=15)
+        self.server = write(self.root / "game bin" / SERVER, r'''#!/bin/bash
+printf '%s\0' "${LD_PRELOAD-unset}" "${LD_PRELOAD_X-unset}" "$@" >"$LOG/server"
+[[ ${LD_PRELOAD%%:*} -ef "$LIB" ]] && touch "$LOG/loaded"
+exit 0
+''')
+        self.worker = write(self.tools / "StarveJIT/starvejit-reporter", r'''#!/bin/sh
+printf '%s\0' "${LD_PRELOAD-unset}" "${LD_PRELOAD_X-unset}" "$@" >>"$LOG/apply"
+exit "${WORKER_RC:-0}"
+''')
+        self.server.chmod(0o755)
+        self.worker.chmod(0o755)
+        self.env = dict(STARVEJIT_REPORTS="0", PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(self.root),
+                        PATH=os.defpath, LOG=str(self.root),
+                        LIB=str(self.lib), LD_PRELOAD="libm.so.6", LD_PRELOAD_X="keep")
+        self.args = ["-console", "-ugc_directory", "Don't Starve/UGC", "-cluster", "Cluster 1",
+                     "-shard", "Caves", "-other", "two words", "", "*"]
+
+    def run_launch(self, *argv):
+        for name in ("server", "loaded", "apply"):
+            (self.root / name).unlink(missing_ok=True)
+        result = subprocess.run(["bash", self.launch, *argv], cwd=self.root, env=self.env,
+                                check=True, text=True, capture_output=True, timeout=10)
+        self.assertNotIn("cannot be preloaded", result.stderr)
+        return result
+
+    def logged(self, name):
+        return (self.root / name).read_bytes().decode().split("\0")[:-1]
+
+    def test_wrappers_target_resolution_and_apply_local(self):
+        cpu = str(min(os.sched_getaffinity(0)))
+        search = f"PATH={self.server.parent}:{self.env['PATH']}"
+        for command in (
+            [self.server],
+            ["env", "-u", "UNUSED", f"DECOY={self.server}", search, SERVER],
+            ["nice", "-n", "0", "--", self.server],
+            ["taskset", "-c", cpu, self.server],
+            ["stdbuf", "-oL", "-e", "0", self.server],
+            ["env", search, "nice", "--adjustment=0", "taskset", "--cpu-list", cpu,
+             "stdbuf", "--output=L", "--", SERVER],
+        ):
+            with self.subTest(command=command):
+                self.run_launch(*command, *self.args)
+                self.assertEqual(self.logged("apply"), [
+                    "unset", "keep", "--apply-local", str(self.tools), "server", str(self.server),
+                    "--ugc-dir", "Don't Starve/UGC", "--cluster", "Cluster 1", "--shard", "Caves"])
+                preload, sentinel, *args = self.logged("server")
+                self.assertTrue((self.root / "loaded").exists(), preload)
+                # stdbuf may replace LD_PRELOAD. Retain the preload it passes to DST.
+                self.assertIn("libstdbuf" if "stdbuf" in command else "libm.so.6", preload)
+                self.assertEqual(sentinel, "keep")
+                self.assertEqual(args, self.args)
+
+        self.run_launch("env", "-i", "STARVEJIT_REPORTS=0", "PYTHONDONTWRITEBYTECODE=1",
+                        f"TMPDIR={self.root}", f"LOG={self.root}", f"LIB={self.lib}", search, SERVER)
+        self.assertEqual(self.logged("apply")[:3], ["unset", "unset", "--apply-local"])
+        self.assertTrue((self.root / "loaded").exists())
+        self.env.update(PATH=search[5:], WORKER_RC="1")
+        result = self.run_launch(SERVER, "-cluster", "-flag-like", "-shard", "Master")
+        self.assertIn("local update failed", result.stderr)
+        self.assertEqual(self.logged("apply")[-4:], ["--cluster", "-flag-like", "--shard", "Master"])
+        self.assertEqual(self.logged("server")[2:], ["-cluster", "-flag-like", "-shard", "Master"])
+
+    def test_disabled_and_non_server_commands(self):
+        for opt in ("0", "FaLsE", "OFF", "no"):
+            self.run_launch("env", "STARVEJIT_AUTO_UPDATE=" + opt, self.server)
+            self.assertFalse((self.root / "apply").exists())
+            self.assertTrue((self.root / "loaded").exists())
+        marker = write(self.worker.parent / "updates.disabled")
+        self.run_launch(self.server)
+        self.assertFalse((self.root / "apply").exists())
+        self.assertTrue((self.root / "loaded").exists())
+        marker.unlink()
+        # The native updater uses lstat, so a dangling opt-out still counts.
+        marker.symlink_to("missing")
+        self.run_launch(self.server)
+        self.assertFalse((self.root / "apply").exists())
+        self.assertTrue((self.root / "loaded").exists())
+        marker.unlink()
+        self.run_launch(self.server, "-cluster")
+        self.assertFalse((self.root / "apply").exists())
+        self.assertEqual(self.logged("server")[2:], ["-cluster"])
+        helper = self.root / "helper"
+        shutil.copy(self.server, helper)
+        for command in ([helper, self.server], ["env", "nice", helper, self.server],
+                        ["env", "STARVEJIT_DST_DISABLE=1", self.server]):
+            with self.subTest(command=command):
+                self.run_launch(*command)
+                self.assertFalse((self.root / "apply").exists())
+                self.assertEqual(self.logged("server")[:2], ["libm.so.6", "keep"])
+
+        self.worker.unlink()
+        self.run_launch(self.server)
+        self.assertTrue((self.root / "loaded").exists())
+        self.lib.unlink()
+        self.env["STARVEJIT_DST_DISABLE"] = "1"
+        self.run_launch(self.server)
+        self.assertEqual(self.logged("server")[:2], ["libm.so.6", "keep"])
+
+
 class Setup(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -62,7 +182,8 @@ class Setup(unittest.TestCase):
         self.steam = self.home / ".local/share/Steam"
         self.second = self.home / "SD 卡 [1] $USER!"
         self.pkg = package(self.home / "压缩包 [zip]")
-        self.env = {"HOME": str(self.home), "PATH": os.environ["PATH"],
+        self.env = {"STARVEJIT_REPORTS": "0", "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(self.home),
+                    "HOME": str(self.home), "PATH": os.environ["PATH"],
                     "XDG_DATA_DIRS": str(self.home / "xdg"), "LANG": "C.UTF-8"}
 
     def invoke(self, *args, script=INSTALL, fail=False, pipe=False):
@@ -508,7 +629,7 @@ class Setup(unittest.TestCase):
     def test_partial_reporter_without_version_marker_and_unrelated_guard(self):
         real_reporter = b"MZ" + (b"\x00" * 64) + b"StarveJIT reporter: ok\x00starvejit-reporter/1.3.1\x00"
         real_linux_rep = b"\x7fELF" + (b"\x00" * 64) + b"StarveJIT reporter: ok\x00starvejit-reporter/1.3.1\x00"
-        real_dsn = b"https://424d44c0c132cfd93d926effa825c44e@sentry.io/4512590054490112\n"
+        fixture_dsn = b"https://fixture@127.0.0.1/1\n"
 
         # 1. Proton: partial bin64/StarveJIT/StarveJITReporter.exe without dbghelp.dll or reporter.version
         dst = game(self.steam)
@@ -522,7 +643,7 @@ class Setup(unittest.TestCase):
         (dst / "bin64/dbghelp.dll").unlink()
         (dst / "bin64/StarveJIT/reporter.version").unlink()
         write(dst / "bin64/StarveJIT/StarveJITReporter.exe", real_reporter)
-        write(dst / "bin64/StarveJIT/dsn.txt", real_dsn)
+        write(dst / "bin64/StarveJIT/dsn.txt", fixture_dsn)
         self.invoke(script=self.pkg / "uninstall_proton.sh")
         self.assertFalse((dst / "bin64/StarveJIT").exists())
         self.assertEqual(reg.read_text(), REG)
@@ -541,14 +662,12 @@ class Setup(unittest.TestCase):
         dest = self.home / "partial_srv_tools"
         self.env["STARVEJIT_SERVER_DIR"] = str(dest)
         write(dest / "StarveJIT/starvejit-reporter", real_linux_rep)
-        write(dest / "StarveJIT/dsn.txt", real_dsn)
+        write(dest / "StarveJIT/dsn.txt", fixture_dsn)
         self.invoke("--server", "--server-dir", server, "--package", self.pkg)
         self.assertTrue((dest / "StarveJIT/reporter.version").is_file())
 
     def test_online_download_uses_release_links(self):
-        source = INSTALL.read_text(encoding="utf-8").split("<<'PY'\n", 1)[1].rsplit("\ntry:\n    main(", 1)[0]
-        setup = {}
-        exec(compile(source, str(INSTALL), "exec"), setup)
+        setup = installer_module()
         name = "StarveJIT-v9.9.9-win64-dst.zip"
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as z:
@@ -566,6 +685,156 @@ class Setup(unittest.TestCase):
             files[base + name] += b"tampered"
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 setup["download"](True, ["dbghelp.dll"])
+
+    def test_exact_workshop_source_components(self):
+        dst = game(self.steam)
+        registry(self.steam)
+        state = dst / "bin64/StarveJIT/updater.state"
+        for leaf, source in (("3853257361", "workshop"), ("workshop-3853257361", "workshop"),
+                             ("38532573610", "standalone"), ("some-3853257361", "standalone"),
+                             ("workshop-3853257361-old", "standalone"), ("workshop", "standalone")):
+            with self.subTest(leaf=leaf):
+                self.invoke("--proton", "--package", package(self.home / leaf))
+                self.assertEqual(state.read_text(), f"install_source={source}\n")
+
+    def test_bad_state_and_busy_updater_preserve_install(self):
+        dst = game(self.steam)
+        reg = registry(self.steam)
+        dll = write(dst / "bin64/dbghelp.dll", b"third party")
+        sj = dll.parent / "StarveJIT"
+        engine = write(sj / "engines/2.0.0/dbghelp.dll", b"active")
+        marker = write(sj / "updates.disabled", b"keep")
+        state = sj / "updater.state"
+        args = ["--proton", "--package", self.pkg]
+        for bad in (b"", b"\xff", b"primary_revoked=1\0", b"primary_revoked=1\ninvalid\n",
+                    b"primary_revoked=1\nprimary_revoked=01", b"primary_revoked", b"primary_revoked=yes",
+                    b"strikes_server=-1", b"pending_client_pid=4294967296", b"active_version=2.01.0"):
+            with self.subTest(bad=bad):
+                write(state, bad)
+                self.invoke(*args, fail=True)
+                self.assertEqual(state.read_bytes(), bad)
+                self.assertEqual(dll.read_bytes(), b"third party")
+                self.assertEqual(reg.read_text(), REG)
+                self.assertFalse(dll.with_suffix(".dll.bak").exists())
+                self.assertEqual(engine.read_bytes(), b"active")
+        good = b"\xef\xbb\xbfprimary_revoked=1\r\n# persisted\r\n\tprimary_revoked=0\r\n"
+        write(state, good)
+        for name in (".update.lock", "updater.state.lock"):
+            with write(sj / name).open("r+b") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                for action in (args, ["--proton", "--uninstall"]):
+                    self.assertIn("busy", self.invoke(*action, fail=True))
+                    self.assertEqual(state.read_bytes(), good)
+                    self.assertEqual(engine.read_bytes(), b"active")
+        self.invoke(*args)
+        self.assertEqual(state.read_bytes(), b"primary_revoked=1\ninstall_source=standalone\n")
+        self.assertEqual(marker.read_bytes(), b"keep")
+        self.assertFalse(engine.exists())
+
+    def test_late_pruning_error_restores_files_registry_and_engines(self):
+        dst = game(self.steam)
+        reg = registry(self.steam)
+        write(dst / "bin64/dbghelp.dll", b"original")
+        self.invoke("--proton", "--package", self.pkg)
+        sj = dst / "bin64/StarveJIT"
+        write(sj / "updater.state", b"primary_revoked=1\ninstall_source=workshop\n")
+        for name in ("engines/2.0.0/file", "previous/1.0.0/file", "updater.state.lock",
+                     ".update.lock", "updates.disabled", "updater_status.txt", "notes.txt"):
+            write(sj / name, name)
+        write(dst / "data/unsafedata/starvejit_updater_status.txt", "ready_version=2.0.0\n")
+        write(self.pkg / "bin64/dbghelp.dll", PROXY + b"new")
+
+        def snapshot():
+            return {p: (p.stat().st_mode, p.read_bytes() if p.is_file() else None)
+                    for tree in (dst, reg.parent) for p in tree.rglob("*")}
+
+        before = snapshot()
+        rename = Path.rename
+
+        def fail_second_prune(path, target):
+            if path == sj / "previous":
+                self.assertFalse((sj / "engines").exists())
+                raise OSError("cannot retire previous")
+            return rename(path, target)
+
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch("sys.stdout", new=io.StringIO()), \
+                mock.patch.object(Path, "rename", fail_second_prune):
+            setup = installer_module()
+            for action in ([], ["--uninstall"]):
+                with self.subTest(action=action), self.assertRaisesRegex(OSError, "cannot retire previous"):
+                    setup["main"](str(INSTALL), ["--proton", "--package", str(self.pkg), *action])
+                self.assertEqual(snapshot(), before)
+
+    def test_updater_state_source_revocation_pruning_and_uninstall_cleanup(self):
+        self.library()
+        dst = game(self.second)
+        registry(self.second)
+        server = game(self.second, "UpdaterSrv", SERVER)
+        srv_dest = self.home / "updater_srv_runtime"
+        self.env["STARVEJIT_SERVER_DIR"] = str(srv_dest)
+
+        # 1. Standalone package install writes install_source=standalone
+        self.invoke("--proton", "--package", self.pkg)
+        p_sj = dst / "bin64/StarveJIT"
+        self.assertEqual((p_sj / "updater.state").read_text(), "install_source=standalone\n")
+
+        self.invoke("--server", "--server-dir", server, "--package", self.pkg)
+        s_sj = srv_dest / "StarveJIT"
+        self.assertEqual((s_sj / "updater.state").read_text(), "install_source=standalone\n")
+
+        # 2. Seed primary_revoked=1 + stale strikes + stale runtime dirs, then install from Workshop
+        ws = package(self.second / "steamapps" / WORKSHOP)
+        for sj_dir in (p_sj, s_sj):
+            write(
+                sj_dir / "updater.state",
+                "primary_revoked=1\ninstall_source=standalone\nstrikes_client=2\nrejected_client=1.3.0\n",
+            )
+            for rdir in ("engines/1.3.0", "previous/1.2.9", ".staging/tmp1", ".trash/old1"):
+                write(sj_dir / rdir / "dummy.bin", b"stale")
+
+        self.invoke("--proton", "--package", ws)
+        self.assertEqual(
+            (p_sj / "updater.state").read_text(),
+            "primary_revoked=1\ninstall_source=workshop\n",
+        )
+        for rdir in ("engines", "previous", ".staging", ".trash"):
+            self.assertFalse((p_sj / rdir).exists(), f"stale {rdir} not pruned on Proton install")
+
+        self.invoke("--server", "--server-dir", server, "--package", ws)
+        self.assertEqual(
+            (s_sj / "updater.state").read_text(),
+            "primary_revoked=1\ninstall_source=workshop\n",
+        )
+        for rdir in ("engines", "previous", ".staging", ".trash"):
+            self.assertFalse((s_sj / rdir).exists(), f"stale {rdir} not pruned on Server install")
+
+        # 3. Uninstall removes all updater runtime dirs & state files while preserving user files
+        for sj_dir in (p_sj, s_sj):
+            for rdir in ("engines/1.3.3", "previous/1.3.2", ".staging/job", ".trash/dead"):
+                write(sj_dir / rdir / "payload.bin", b"runtime")
+            for ufile in ("updater_status.txt", "updates.disabled", ".update.lock", "updater.state.lock"):
+                write(sj_dir / ufile, b"state")
+
+        user_keep = write(p_sj / "my_custom_note.txt", b"keep me")
+        self.invoke("--proton", "--uninstall")
+        for item in (
+            "engines",
+            "previous",
+            ".staging",
+            ".trash",
+            "updater.state",
+            "updater.state.lock",
+            "updater_status.txt",
+            "updates.disabled",
+            ".update.lock",
+        ):
+            self.assertFalse((p_sj / item).exists(), f"{item} not removed on Proton uninstall")
+        self.assertEqual(user_keep.read_bytes(), b"keep me")
+        user_keep.unlink()
+        p_sj.rmdir()
+
+        self.invoke("--server", "--uninstall")
+        self.assertFalse(srv_dest.exists())
 
 
 if __name__ == "__main__":

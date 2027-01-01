@@ -9,6 +9,8 @@ if ! command -v python3 >/dev/null; then
 fi
 exec python3 -I - "${BASH_SOURCE[0]:-}" "$@" <<'PY'
 import argparse
+from contextlib import ExitStack
+import fcntl
 import hashlib
 import io
 import json
@@ -16,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -40,6 +43,8 @@ PROXY = "dbghelp.dll"
 SERVER_FILES = ("libstarvejit.so", "libstarvejit_dst.so", "starvejit-dst-launch")
 REPORTER = "StarveJITReporter.exe"
 LINUX_REPORTER = "starvejit-reporter"
+UPDATER_RUNTIME_DIRS = ("engines", "previous", ".staging", ".trash")
+UPDATER_STATE_FILES = ("updater.state", "updater.state.lock", "updater_status.txt", "updates.disabled", ".update.lock")
 REPO = "f1sherb0y/StarveJIT"
 DOWNLOAD = object()  # Preview a remote file without fetching it.
 
@@ -325,34 +330,71 @@ def validate(files, proton, require_reporter):
 
 
 def download(proton, names):
-    def fetch(url):
+    def fetch(url, limit):
         with urllib.request.urlopen(urllib.request.Request(
                 url, headers={"User-Agent": "StarveJIT-Installer"}), timeout=60) as response:
-            return response.read()
+            data = response.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError("Oversized release download")
+            return data
 
     # Release links, not api.github.com, which allows 60 anonymous calls an
     # hour for everyone behind the same address.
     latest = f"https://github.com/{REPO}/releases/latest/download/"
     suffix = "-win64-dst.zip" if proton else "-linux-x64-dst-server.tar.gz"
     pattern = r"([0-9a-fA-F]{64})[ \t]+\*?(StarveJIT-v[0-9A-Za-z.+-]+" + re.escape(suffix) + r")[ \t]*"
-    sums = fetch(latest + "SHA256SUMS.txt").decode().splitlines()
+    sums = fetch(latest + "SHA256SUMS.txt", 1 << 20).decode().splitlines()
     entry = next(filter(None, (re.fullmatch(pattern, line) for line in sums)), None)
     if not entry:
         raise ValueError(f"Missing {suffix} in the latest GitHub release")
     expected, name = entry.groups()
     print(f"Downloading {name}")
-    data = fetch(latest + name)
+    data = fetch(latest + name, 32 << 20)
     if hashlib.sha256(data).hexdigest() != expected.lower():
         raise ValueError(f"Incorrect SHA-256 for {name}")
 
     # Read only the named payload, never run a script from an archive.
-    base = name.split(".zip" if proton else ".tar.gz")[0]
-    if proton:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            return {key: archive.read(f"{base}/{key}") for key in names}
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
-        members = {m.name: m for m in archive if m.isfile()}
-        return {key: archive.extractfile(members[f"{base}/{key}"]).read() for key in names}
+    base = name[:-4] if proton else name[:-7]
+    wanted = {f"{base}/{key}": key for key in names}
+    files = {}
+    total = 0
+    archive = (zipfile.ZipFile(io.BytesIO(data)) if proton else
+               tarfile.open(fileobj=io.BytesIO(data), mode="r:gz"))
+    with archive:
+        for member in archive.infolist() if proton else archive:
+            key = wanted.get(member.filename if proton else member.name)
+            if key is None:
+                continue
+            size = member.file_size if proton else member.size
+            total += size
+            regular = (stat.S_IFMT(member.external_attr >> 16) in (0, stat.S_IFREG)
+                       if proton else member.isfile() and not member.issparse())
+            if not regular or key in files or not 0 < size <= 32 << 20 or total > 64 << 20:
+                raise ValueError(f"Invalid or duplicate release payload: {key}")
+            with archive.open(member) if proton else archive.extractfile(member) as stream:
+                files[key] = stream.read()
+    if files.keys() != set(names):
+        raise ValueError("Incomplete release archive")
+    return files
+
+
+def classify_install_source(directory, package=None):
+    for p in (directory, package):
+        if not p:
+            continue
+        if any(part.lower() in ("3853257361", "workshop-3853257361") for part in Path(p).parts):
+            return "workshop"
+    return "standalone"
+
+
+def has_updater_artifacts(dest):
+    directory = dest / "StarveJIT"
+    if not directory.is_dir() or directory.is_symlink():
+        return False
+    return (
+        any((directory / name).exists() for name in UPDATER_STATE_FILES)
+        or any((directory / sub).is_dir() for sub in UPDATER_RUNTIME_DIRS)
+    )
 
 
 def payload(proton, game, apps, package, dry_run):
@@ -398,15 +440,15 @@ def payload(proton, game, apps, package, dry_run):
             warn(f"Skipping {directory}: {exc}")
             continue
         print(f"Source: {directory}")
-        return files
+        return files, classify_install_source(directory, package)
     if package:
         raise ValueError(f"Missing {primary[0]} in {package}. Extract the complete package.")
     print("Source: latest GitHub release (SHA-256 checked on install)")
     if dry_run:
-        return dict.fromkeys(names, DOWNLOAD)
+        return dict.fromkeys(names, DOWNLOAD), "standalone"
     files = download(proton, names)
     validate(files, proton, True)
-    return files
+    return files, "standalone"
 
 
 class Changes:
@@ -439,7 +481,8 @@ class Changes:
             finally:
                 tmp.unlink(missing_ok=True)
 
-    def apply(self, dry_run):
+    def apply(self, dry_run, prune_dirs):
+        moved = []
         done = []
         created = []
         try:
@@ -459,7 +502,26 @@ class Changes:
                     created.append(parent)
                 self.write(path, data, mode)
                 done.append((path, old, old_mode))
+            # Retire staged engines by rename so any later failure can restore
+            # them together with the DLL, registry and previous updater state.
+            for directory in prune_dirs:
+                print("Remove", directory)
+                if dry_run:
+                    continue
+                scratch = Path(tempfile.mkdtemp(prefix=".sj-setup-", dir=directory.parent))
+                try:
+                    directory.rename(scratch / directory.name)
+                except BaseException:
+                    scratch.rmdir()
+                    raise
+                moved.append((directory, scratch))
         except BaseException:
+            for directory, scratch in reversed(moved):
+                try:
+                    (scratch / directory.name).rename(directory)
+                    scratch.rmdir()
+                except OSError as exc:
+                    warn(f"Could not restore {directory} from {scratch}: {exc}")
             for path, data, mode in reversed(done):
                 try:
                     self.write(path, data, mode)
@@ -471,6 +533,11 @@ class Changes:
                 except OSError:
                     pass
             raise
+        for _, scratch in moved:
+            try:
+                shutil.rmtree(scratch)
+            except OSError as exc:
+                warn(f"Could not remove retired updater files at {scratch}: {exc}")
 
 
 def registry(changes, prefix, uninstall, upgrading, install_id, record):
@@ -561,10 +628,65 @@ def registry(changes, prefix, uninstall, upgrading, install_id, record):
     changes.put(reg, current.encode("utf-8", "surrogateescape"), stat.S_IMODE(reg.stat().st_mode))
 
 
-def update_reporter(changes, dest, files, exe, uninstall):
+def read_primary_revoked(path):
+    """Reinstallation resets boot history, but must never reset key revocation."""
+    if not path.exists():
+        return False
+    with path.open("rb") as src:
+        raw = src.read(65537)
+    if not raw or len(raw) > 65536 or b"\0" in raw:
+        raise ValueError(f"Invalid updater state: {path}")
+    revoked = False
+    for line in raw.decode("utf-8-sig").split("\n"):
+        line = line.lstrip(" \t")
+        if line.endswith("\r"):
+            line = line[:-1]
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        if not sep or not 0 < len(key) < 64 or len(value) >= 128 or "\r" in line:
+            raise ValueError(f"Invalid updater state: {path}")
+        if key.strip().lower() == "primary_revoked":
+            if key != "primary_revoked" or value not in ("0", "1"):
+                raise ValueError(f"Invalid primary_revoked value in {path}")
+            revoked |= value == "1"
+        elif re.fullmatch(r"active_version|rejected_(client|server)|(pending|strikes)_(client|server)_ver", key):
+            if value and not re.fullmatch(r"(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}", value):
+                raise ValueError(f"Invalid updater version in {path}")
+        elif re.fullmatch(r"pending_(client|server)_pid|strikes_(client|server)|last_remote_check_sec", key):
+            limit = 1000 if key.startswith("strikes_") else (2**32 - 1 if key.startswith("pending_") else 2**64 - 1)
+            if not value.isascii() or not value.isdigit() or int(value) > limit:
+                raise ValueError(f"Invalid updater counter in {path}")
+        elif key == "install_source" and len(value) >= 16:
+            raise ValueError(f"Invalid install source in {path}")
+    return revoked
+
+
+def lock_updater(stack, directory):
+    # Match the native worker's order and lock the stable siblings, not the
+    # updater.state inode which is replaced during installation.
+    if not directory.is_dir() or directory.is_symlink():
+        return
+    for name in (".update.lock", "updater.state.lock"):
+        path = directory / name
+        if path.is_file() and not path.is_symlink():
+            lock = stack.enter_context(path.open("r+b"))
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError(f"Updater is busy: {path}. Close DST and retry.") from exc
+
+
+def update_reporter(changes, dest, files, exe, uninstall, install_source="standalone", prune_dirs=None):
     directory = dest / "StarveJIT"
     if directory.is_symlink():
         raise ValueError(f"Refusing to change linked directory: {directory}")
+    for name in (*UPDATER_RUNTIME_DIRS, *UPDATER_STATE_FILES):
+        entry = directory / name
+        if entry.is_symlink():
+            raise ValueError(f"Refusing to replace a symbolic link: {entry}")
+        if entry.exists() and not (entry.is_dir() if name in UPDATER_RUNTIME_DIRS else entry.is_file()):
+            raise ValueError(f"Unexpected updater path type: {entry}")
     owned_dir = (directory / "reporter.version").is_file()
     for key in reporter_files(exe):
         target = dest / key
@@ -576,6 +698,22 @@ def update_reporter(changes, dest, files, exe, uninstall):
             if target.exists() and not owned_file:
                 raise ValueError(f"Keeping unrelated file: {target}")
             changes.put(target, files[key], 0o755 if target.name == exe else 0o644)
+    if uninstall:
+        for name in UPDATER_STATE_FILES:
+            target = directory / name
+            if target.is_file():
+                changes.put(target, None)
+    else:
+        state_path = directory / "updater.state"
+        revoked = read_primary_revoked(state_path)
+        changes.put(directory / "updater_status.txt", None)
+        state_text = ("primary_revoked=1\n" if revoked else "") + f"install_source={install_source}\n"
+        changes.put(state_path, state_text.encode("ascii"), 0o644)
+    if prune_dirs is not None:
+        for sub in UPDATER_RUNTIME_DIRS:
+            subdir = directory / sub
+            if subdir.is_dir():
+                prune_dirs.append(subdir)
 
 
 def managed_prefix(game, apps, installed):
@@ -621,7 +759,7 @@ def has_managed_registry(prefix, record):
     return False
 
 
-def proton_setup(changes, args, game, apps):
+def proton_setup(changes, args, game, apps, prune_dirs=None):
     dest = game / "bin64"
     dll = dest / PROXY
     backup = dest / (PROXY + ".bak")
@@ -639,8 +777,9 @@ def proton_setup(changes, args, game, apps):
     has_reporter = (dest / "StarveJIT/reporter.version").is_file() or any(
         is_owned_reporter_file(dest / key, REPORTER) for key in reporter_files(REPORTER)
     )
+    has_updater = has_updater_artifacts(dest)
     print(f"Proton game: {game}")
-    if args.uninstall and not (ours or installed or has_reporter):
+    if args.uninstall and not (ours or installed or has_reporter or has_updater):
         probe_prefix = None
         try:
             probe_prefix = find_prefix(game, args.compat_dir, apps, False)
@@ -666,6 +805,7 @@ def proton_setup(changes, args, game, apps):
     digest = hashlib.sha256(original).hexdigest() if original is not None else None
     if installed and installed["backup"] != digest:
         raise ValueError(f"Backup changed since installation: {backup}. Existing files kept.")
+    install_source = "standalone"
     if args.uninstall:
         if current is not None and not ours:
             warn(f"Another program has replaced {dll}. Leaving it and any backup in place.")
@@ -685,11 +825,12 @@ def proton_setup(changes, args, game, apps):
         if current is not None and not ours:
             changes.put(backup, current, stat.S_IMODE(dll.stat().st_mode))
             digest = hashlib.sha256(current).hexdigest()
-        files = payload(True, game, apps, args.package, args.dry_run)
+        files, install_source = payload(True, game, apps, args.package, args.dry_run)
         changes.put(dll, files[PROXY])
         info = {"prefix": str(prefix) if prefix else None, "backup": digest, "install_id": install_id}
         changes.put(record, json.dumps(info, sort_keys=True).encode(), 0o600)
-    update_reporter(changes, dest, files, REPORTER, args.uninstall)
+    update_reporter(changes, dest, files, REPORTER, args.uninstall, install_source, prune_dirs)
+    changes.put(game / "data/unsafedata/starvejit_updater_status.txt", None)
     if prefix:
         registry(changes, prefix, args.uninstall, ours and not installed, install_id, record)
     elif args.uninstall:
@@ -699,21 +840,27 @@ def proton_setup(changes, args, game, apps):
              'or set Steam Launch Options to WINEDLLOVERRIDES="dbghelp=n,b" %command%')
 
 
-def server_setup(changes, args, game, dest, apps):
+def server_setup(changes, args, game, dest, apps, prune_dirs=None):
     print(f"Linux server tools: {dest}")
     launcher = dest / "starvejit-dst-launch"
     if dest.is_symlink():
         raise ValueError(f"Refusing to change linked directory: {dest}")
+    has_srv_reporter = (dest / "StarveJIT/reporter.version").is_file() or any(
+        is_owned_reporter_file(dest / key, LINUX_REPORTER) for key in reporter_files(LINUX_REPORTER)
+    )
     if "libstarvejit_dst.so" not in text(launcher):
         if any((dest / key).exists() for key in SERVER_FILES):
             raise ValueError(f"Keeping unrecognized files in {dest}. Check STARVEJIT_SERVER_DIR.")
-        if args.uninstall:
+        if args.uninstall and not (has_srv_reporter or has_updater_artifacts(dest)):
             print("No Linux server installation to remove.")
             return
-    files = {} if args.uninstall else payload(False, game, apps, args.package, args.dry_run)
+    if args.uninstall:
+        files, install_source = {}, "standalone"
+    else:
+        files, install_source = payload(False, game, apps, args.package, args.dry_run)
     for key in SERVER_FILES:
         changes.put(dest / key, files.get(key), 0o755)
-    update_reporter(changes, dest, files, LINUX_REPORTER, args.uninstall)
+    update_reporter(changes, dest, files, LINUX_REPORTER, args.uninstall, install_source, prune_dirs)
     if not args.uninstall:
         print("Launch with:", shlex.join([str(launcher), str(game / "bin64" / SERVER)]),
               "-cluster Cluster_1 -shard Master")
@@ -797,17 +944,28 @@ def main(script, argv):
 
     print("Dry run (no changes or downloads)" if args.dry_run else "Close DST and its Wine processes before setup.")
     changes = Changes()
-    if client:
-        proton_setup(changes, args, client, apps)
-    if handle_server:
-        server_setup(changes, args, server, dest, apps)
-    changes.apply(args.dry_run)
+    prune_dirs = []
+    with ExitStack() as locks:
+        if not args.dry_run:
+            if client:
+                lock_updater(locks, client / "bin64/StarveJIT")
+            if handle_server:
+                lock_updater(locks, dest / "StarveJIT")
+        if client:
+            proton_setup(changes, args, client, apps, prune_dirs)
+        if handle_server:
+            server_setup(changes, args, server, dest, apps, prune_dirs)
+        changes.apply(args.dry_run, prune_dirs)
     if args.dry_run:
         return
+    removed_parents = {f.parent for f in changes.pending} | {d.parent for d in prune_dirs}
     if args.uninstall:
         # Only remove empty directories that contained managed files.
         for folder in (client / "bin64/StarveJIT" if client else None, dest / "StarveJIT", dest):
-            if folder and any(f.parent == folder for f in changes.pending):
+            if folder and (
+                folder in removed_parents
+                or (handle_server and folder == dest and (dest / "StarveJIT") in removed_parents)
+            ):
                 try:
                     folder.rmdir()
                 except OSError:
@@ -820,6 +978,6 @@ def main(script, argv):
 
 try:
     main(sys.argv[1], sys.argv[2:])
-except (ValueError, KeyError, OSError, zipfile.BadZipFile, tarfile.TarError) as exc:
+except (ValueError, KeyError, OSError, EOFError, zipfile.BadZipFile, tarfile.TarError) as exc:
     sys.exit(f"[ERROR] {exc}")
 PY

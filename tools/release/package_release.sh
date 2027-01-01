@@ -2,7 +2,7 @@
 # Package StarveJIT GitHub Release archives + SHA256SUMS.txt.
 #
 # Usage:
-#   tools/release/package_release.sh [VERSION] [--pgo-dir DIR] [--out DIR]
+#   tools/release/package_release.sh [VERSION] [--pgo-dir DIR] [--out DIR] [--workshop-dir DIR]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,14 +22,20 @@ PGO_DIR=""
 OUT_DIR=""
 
 if [[ $# -gt 0 && "$1" != --* ]]; then
-    VERSION="$1"
+    VERSION="v${1#v}"
     shift
 fi
 
+if [[ ! "${VERSION#v}" =~ ^(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$ ]]; then
+    echo "Invalid release version" >&2
+    exit 2
+fi
+WS_SYNC_DIR="$ROOT_DIR/dist/workshop/$VERSION/StarveJIT"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --pgo-dir) PGO_DIR="$2"; shift 2 ;;
         --out)     OUT_DIR="$2"; shift 2 ;;
+        --workshop-dir) WS_SYNC_DIR="$2"; shift 2 ;;
         -h|--help)
             sed -n '2,6p' "$0"
             exit 0
@@ -80,8 +86,27 @@ for req in "$LINUX_VM_SO" "$LINUX_DST_SO" "$LINUX_BIN" "$WIN64_DLL" "$WIN64_EXE"
     fi
 done
 
-STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/starvejit_release_XXXXXX")"
-trap 'rm -rf "$STAGE_DIR"' EXIT
+begin_package release
+
+# Stable order, owner, permissions and timestamps keep the signed archive
+# hashes independent of the packaging host and invocation order.
+package_zip() {
+    python3 - "$STAGE_DIR" "$1" "$OUT_DIR/$1.zip" <<'PYZIP'
+from pathlib import Path
+import sys, zipfile
+base, folder, output = sys.argv[1:]
+with zipfile.ZipFile(output, "w") as zf:
+    for path in sorted((Path(base) / folder).rglob("*")):
+        if path.is_file():
+            entry = zipfile.ZipInfo(path.relative_to(base).as_posix())
+            entry.external_attr = (0o100755 if path.suffix == ".sh" else 0o100644) << 16
+            zf.writestr(entry, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+PYZIP
+}
+package_tar() {
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=ustar \
+        --mode='u+rwX,go+rX,go-w' -C "$STAGE_DIR" -cf - "$1" | gzip -n > "$OUT_DIR/$1.tar.gz"
+}
 
 W_NAME="StarveJIT-${VERSION}-win64-dst"
 W_DIR="$STAGE_DIR/$W_NAME"
@@ -89,8 +114,6 @@ L_NAME="StarveJIT-${VERSION}-linux-x64-dst-server"
 L_DIR="$STAGE_DIR/$L_NAME"
 stage_runtime "$W_DIR" "$L_DIR" "${VERSION#v}"
 
-rm -rf "$OUT_DIR"
-mkdir -p "$OUT_DIR"
 
 # 1. Windows x64 DST Client + Hosted/Dedicated Server + Proton bundle (.zip)
 cp -f "$ROOT_DIR/tools/install.ps1" "$W_DIR/install.ps1"
@@ -150,17 +173,7 @@ https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md
 EOF
 cp -f "$ROOT_DIR/LICENSE" "$W_DIR/LICENSE"
 
-python3 - "$STAGE_DIR" "$W_NAME" "$OUT_DIR/${W_NAME}.zip" <<'PY'
-import os, sys, zipfile
-base, folder, out_zip = sys.argv[1], sys.argv[2], sys.argv[3]
-src = os.path.join(base, folder)
-with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-    for root, _, files in os.walk(src):
-        for fn in sorted(files):
-            full = os.path.join(root, fn)
-            rel = os.path.relpath(full, base)
-            zf.write(full, rel)
-PY
+package_zip "$W_NAME"
 
 # 2. Linux x64 DST Dedicated Server bundle (.tar.gz)
 install -m 755 "$ROOT_DIR/tools/install.sh" "$L_DIR/install_linux.sh"
@@ -198,7 +211,7 @@ Crash reporting is enabled by default. Logs, Lua locals, runtime data and Linux 
 https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md
 EOF
 cp -f "$ROOT_DIR/LICENSE" "$L_DIR/LICENSE"
-tar -C "$STAGE_DIR" -czf "$OUT_DIR/${L_NAME}.tar.gz" "$L_NAME"
+package_tar "$L_NAME"
 
 # 3. Linux x64 Standalone CLI + Profiler tools (.tar.gz)
 T_NAME="StarveJIT-${VERSION}-linux-x64-tools"
@@ -214,7 +227,7 @@ find "$T_DIR/tools/sjprof_lib" -type d -name '__pycache__' -prune -exec rm -rf {
 find "$T_DIR/tools/sjprof_lib" -type f -name '*.py[co]' -delete
 cp -f "$L_DIR/libstarvejit.so" "$T_DIR/lib/libstarvejit.so"
 cp -f "$ROOT_DIR/LICENSE" "$T_DIR/LICENSE"
-tar -C "$STAGE_DIR" -czf "$OUT_DIR/${T_NAME}.tar.gz" "$T_NAME"
+package_tar "$T_NAME"
 
 # 4. Windows x64 Standalone CLI (.zip)
 WS_NAME="StarveJIT-${VERSION}-win64-standalone"
@@ -222,28 +235,59 @@ WS_DIR="$STAGE_DIR/$WS_NAME"
 mkdir -p "$WS_DIR"
 cp -f "$WIN64_EXE" "$WS_DIR/starvejit.exe"
 cp -f "$ROOT_DIR/LICENSE" "$WS_DIR/LICENSE"
-python3 - "$STAGE_DIR" "$WS_NAME" "$OUT_DIR/${WS_NAME}.zip" <<'PY'
-import os, sys, zipfile
-base, folder, out_zip = sys.argv[1], sys.argv[2], sys.argv[3]
-src = os.path.join(base, folder)
-with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-    for root, _, files in os.walk(src):
-        for fn in sorted(files):
-            full = os.path.join(root, fn)
-            rel = os.path.relpath(full, base)
-            zf.write(full, rel)
-PY
+package_zip "$WS_NAME"
 
-# 5. SHA256SUMS.txt
+# 5. Signed Auto-Updater manifest.json (+ manifest.json.minisig) & SHA256SUMS.txt
+python3 "$SCRIPT_DIR/updater_manifest.py" generate \
+    --version "${VERSION#v}" \
+    --release-dir "$OUT_DIR" \
+    --out "$OUT_DIR/manifest.json"
+VERIFY_ARGS=()
+if [[ ! -f "$OUT_DIR/manifest.json.minisig" ]]; then VERIFY_ARGS+=(--unsigned); fi
+python3 "$SCRIPT_DIR/updater_manifest.py" verify "$OUT_DIR/manifest.json" --release-dir "$OUT_DIR" "${VERIFY_ARGS[@]}"
+
+RELEASE_SUM_FILES=(
+    diagnose_windows.bat
+    "${W_NAME}.zip"
+    "${L_NAME}.tar.gz"
+    "${T_NAME}.tar.gz"
+    "${WS_NAME}.zip"
+    manifest.json
+)
+if [[ -f "$OUT_DIR/manifest.json.minisig" ]]; then
+    RELEASE_SUM_FILES+=(manifest.json.minisig)
+fi
 (
     cd "$OUT_DIR"
-    sha256sum \
-        diagnose_windows.bat \
-        "${W_NAME}.zip" \
-        "${L_NAME}.tar.gz" \
-        "${T_NAME}.tar.gz" \
-        "${WS_NAME}.zip" > SHA256SUMS.txt
+    sha256sum "${RELEASE_SUM_FILES[@]}" > SHA256SUMS.txt
 )
+
+publish_package
+if [[ -d "$WS_SYNC_DIR" ]]; then
+    if ! is_package "$WS_SYNC_DIR" workshop ||
+       ! python3 "$SCRIPT_DIR/updater_manifest.py" verify "$OUT_DIR/manifest.json" \
+            --unsigned --workshop-dir "$WS_SYNC_DIR"; then
+        echo "[package_release] Skipping incomplete or stale Workshop package at $WS_SYNC_DIR" >&2
+    elif [[ -f "$WS_SYNC_DIR/manifest.json.minisig" && ! -f "$OUT_DIR/manifest.json.minisig" ]]; then
+        echo "[package_release] Keeping the signed Workshop manifest until the release is signed." >&2
+    else
+        # Prepare all three files together. A failed copy or checksum pass
+        # must leave the current Workshop manifest/signature pair intact.
+        (
+            release=$OUT_DIR
+            OUT_DIR=$WS_SYNC_DIR
+            begin_package workshop
+            cp -a -- "$WS_SYNC_DIR/." "$OUT_DIR/"
+            install -m 644 "$release/manifest.json" "$OUT_DIR/manifest.json"
+            if [[ -f "$release/manifest.json.minisig" ]]; then
+                install -m 644 "$release/manifest.json.minisig" "$OUT_DIR/manifest.json.minisig"
+            fi
+            workshop_checksums "$OUT_DIR"
+            publish_package
+        )
+        echo "[package_release] Synced manifest.json* to $WS_SYNC_DIR"
+    fi
+fi
 
 echo "[package_release] Release artifacts ready in $OUT_DIR:"
 ls -lh "$OUT_DIR"

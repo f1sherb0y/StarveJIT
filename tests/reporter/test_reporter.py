@@ -3,7 +3,11 @@ On Linux set SJ_REPORTER_TEST_BIN to the CMake output and SJ_REPORTER_WINE=1
 for the cross-compiled suite. On Windows the default is RelWithDebInfo.
 """
 from concurrent.futures import ThreadPoolExecutor
+import base64
+import hashlib
 import http.server
+import io
+import tarfile
 import json
 import os
 from pathlib import Path
@@ -14,6 +18,7 @@ import threading
 import time
 import unittest
 import shutil
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 ACTIVE_BUILD = json.loads((ROOT / "dst/builds/active_build.json").read_text(encoding="utf-8"))["active_build"]
@@ -348,6 +353,336 @@ P7: c0000374</Message></RenderingInfo>
         self.assertIn(f"[SELECTED DST DIR]: {cli_dir}".encode("utf8"), files["diagnosis-report.txt"])
 
 
+class UpdateFixture:
+    """Local engine binaries and ephemeral signers. No signing keys on disk."""
+    def __init__(self, root):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        self.bin = root / "bin64"
+        self.sj = self.bin / "StarveJIT"
+        self.sj.mkdir(parents=True)
+        self.state = self.sj / "updater.state"
+        self.ws = root / "workshop"
+        self.ws.mkdir()
+        self.target = self.bin / ("dontstarve_dedicated_server_nullrenderer_x64" + (".exe" if WINDOWS else ""))
+        self.target.touch()
+        self.engine = "dbghelp.dll" if WINDOWS else "libstarvejit_dst.so"
+        self.platform = "win64" if WINDOWS else "linux64"
+        self.workshop_bin = "bin64" if WINDOWS else "linux64"
+        self.archive = "win64.zip" if WINDOWS else "linux.tar.gz"
+        self.env = dict(os.environ, HOME=str(root), STARVEJIT_REPORTS="0", STARVEJIT_AUTO_UPDATE="1",
+                        SJ_TEST_WORKSHOP_DIR=native(self.ws), SJ_TEST_UPDATER_BASE_URL="")
+        if WINE:
+            if not self.env.get("WINEPREFIX"):
+                raise RuntimeError("Set an isolated WINEPREFIX for Wine tests")
+            self.env["HOME"] = os.environ["HOME"]
+            wine_headless_env(self.env)
+        self.signers = {}
+        for name in ("PRIMARY", "SPARE"):
+            key = Ed25519PrivateKey.generate()
+            kid = os.urandom(8)
+            self.signers[name] = (key, kid)
+            public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+            self.env[f"SJ_TEST_{name}_PUB"] = base64.b64encode(b"Ed" + kid + public).decode("ascii")
+        self.good = self.compile_engine(2).read_bytes()
+        self.limited_path = self.compile_engine(1)
+        self.limited = self.limited_path.read_bytes()
+        (self.bin / self.engine).write_bytes(self.good)
+        (self.sj / "reporter.version").write_text("1.3.2\n")
+
+    def compile_engine(self, result):
+        out = self.bin.parent / f"engine-{result}{Path(self.engine).suffix}"
+        code = f"int starvejit_engine_self_test(const char *target) {{ return target ? {result} : 1; }}"
+        compiler = ["x86_64-w64-mingw32-gcc", "-static", "-static-libgcc"] if WINE else ["gcc", "-fPIC"]
+        subprocess.run([*compiler, "-shared", "-x", "c", "-", "-o", out],
+                       input=code.encode(), timeout=30, check=True)
+        return out
+
+    def release(self, version, binary, signer="PRIMARY", comment=None, extra=None):
+        stream = io.BytesIO()
+        files = {self.engine: binary, **(extra or {})}
+        if WINDOWS:
+            with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as package:
+                for name, data in files.items():
+                    package.writestr("release/" + name, data)
+        else:
+            with tarfile.open(fileobj=stream, mode="w:gz", format=tarfile.PAX_FORMAT) as tar:
+                for name, data in files.items():
+                    info = tarfile.TarInfo("release/" + name)
+                    info.size = len(data)
+                    info.pax_headers = {"mtime": "123.1"}
+                    tar.addfile(info, io.BytesIO(data))
+        archive = stream.getvalue()
+        platform = {"archive": self.archive, "archive_size": len(archive),
+                    "archive_sha512": hashlib.sha512(archive).hexdigest(),
+                    "files": {name: {"size": len(data), "sha512": hashlib.sha512(data).hexdigest()}
+                              for name, data in files.items()}}
+        body = json.dumps({"schema": 1, "game": "dst", "version": version,
+                           "supported_builds": [ACTIVE_BUILD], self.platform: platform}).encode()
+        key, kid = self.signers[signer]
+        sig = key.sign(hashlib.blake2b(body).digest())
+        trusted = (comment if comment is not None else f"starvejit:dst:x64:{version}").encode()
+        lines = [b"untrusted comment: fixture", base64.b64encode(b"ED" + kid + sig),
+                 b"trusted comment: " + trusted, base64.b64encode(key.sign(sig + trusted)), b""]
+        return body, b"\r\n".join(lines), archive
+
+    def install(self, directory, version, binary, workshop=False, extra=None, **kwargs):
+        body, sig, _ = self.release(version, binary, extra=extra, **kwargs)
+        directory.mkdir(exist_ok=True, parents=True)
+        (directory / "manifest.json").write_bytes(body)
+        (directory / "manifest.json.minisig").write_bytes(sig)
+        if workshop:
+            directory = directory / self.workshop_bin
+            directory.mkdir(exist_ok=True)
+        (directory / self.engine).write_bytes(binary)
+        for name, data in (extra or {}).items():
+            path = directory / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+    def fields(self):
+        return dict(line.split("=", 1) for line in self.state.read_text().splitlines())
+
+    def run(self, command="--apply-local", role="server", *args):
+        subprocess.run([*PREFIX, MONITOR, command, native(self.bin), role, native(self.target), *args],
+                       cwd=self.bin, env=self.env, check=True, timeout=20)
+
+
+@unittest.skipIf(os.name == "nt", "Uses host GCC or the MinGW cross-compiler under Wine")
+class TestUpdater(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="codex_a_")
+        self.addCleanup(tmp.cleanup)
+        self.u = UpdateFixture(Path(tmp.name) / "DST test")
+
+    def test_local_self_test_and_root_version(self):
+        u = self.u
+        root = u.bin / u.engine
+        for engine, match, rc in [(root, True, 0), (u.bin / "missing", False, 1),
+                                  (u.limited_path, False, 0), (u.limited_path, True, 3)]:
+            cmd = [*PREFIX, MONITOR, "--self-test", native(engine), native(u.target)]
+            if match:
+                cmd.append("--require-match")
+            self.assertEqual(subprocess.run(cmd, env=u.env, timeout=10).returncode, rc)
+        u.install(u.ws, "1.3.3", u.limited, workshop=True)
+        u.run()
+        self.assertEqual(u.fields()["rejected_server"], "1.3.3")
+        self.assertFalse((u.sj / "engines/1.3.3").exists())
+        self.assertEqual(root.read_bytes(), u.good)
+        u.install(u.ws, "1.3.4", u.good + b"release", workshop=True)
+        u.run()
+        self.assertEqual(root.read_bytes(), u.good + b"release")
+        if WINDOWS:
+            self.assertEqual((u.sj / "engines/1.3.4/starvejit_engine.dll").read_bytes(), root.read_bytes())
+        self.assertEqual((u.sj / "previous" / u.engine).read_bytes(), u.good)
+        self.assertEqual(u.fields()["active_version"], "1.3.4")
+        self.assertEqual((u.sj / "reporter.version").read_text(), "1.3.4\n")
+
+    def test_failed_baseline_is_not_a_target_mismatch(self):
+        u = self.u
+        root = u.bin / u.engine
+        failed = u.compile_engine(0).read_bytes()
+        root.write_bytes(failed)
+        cmd = [*PREFIX, MONITOR, "--self-test", native(root), native(u.target), "--require-match"]
+        self.assertEqual(subprocess.run(cmd, env=u.env, timeout=10).returncode, 1)
+        u.install(u.ws, "1.3.3", u.limited, workshop=True)
+        u.run()
+        self.assertFalse((u.sj / "engines/1.3.3").exists())
+        self.assertEqual(root.read_bytes(), failed)
+        u.install(u.ws, "1.3.4", u.good, workshop=True)
+        u.run()
+        self.assertEqual(root.read_bytes(), u.good)
+
+    def test_unsupported_target_allows_healthy_update(self):
+        u = self.u
+        root = u.bin / u.engine
+        root.write_bytes(u.limited)
+        u.install(u.ws, "1.3.3", u.limited + b"new", workshop=True)
+        u.run("--auto-update")
+        self.assertEqual(root.read_bytes(), u.limited + b"new")
+        self.assertEqual(u.fields()["active_version"], "1.3.3")
+
+    def test_staged_integrity_and_auto_update_gate(self):
+        u = self.u
+        staged = u.sj / "engines/1.3.5"
+        u.install(staged, "1.3.4", u.good)
+        u.run()
+        self.assertFalse((u.sj / "previous").exists())
+        u.install(staged, "1.3.5", u.limited)
+        (staged / u.engine).write_bytes(u.good)
+        u.run()
+        self.assertFalse((u.sj / "previous").exists())
+        (staged / u.engine).write_bytes(u.limited)
+        u.state.write_text(f"last_remote_check_sec={int(time.time())}\n")
+        u.run("--auto-update")
+        self.assertEqual(u.fields()["rejected_server"], "1.3.5")
+        self.assertEqual((u.bin / u.engine).read_bytes(), u.good)
+        self.assertTrue((staged / u.engine).exists())
+        self.assertFalse((u.sj / "updater_status.txt").exists())
+
+    def test_workshop_rotation_and_partial_download(self):
+        u = self.u
+        u.install(u.ws / "3853257361", "1.3.8", u.good, workshop=True)
+        u.install(u.ws, "1.3.5", u.good, workshop=True, signer="SPARE", comment="unrelated")
+        u.run()
+        self.assertEqual(u.fields()["primary_revoked"], "1")
+        self.assertFalse((u.sj / "engines").exists())
+        u.install(u.ws, "1.3.5", u.good, workshop=True, signer="SPARE")
+        (u.ws / u.workshop_bin / u.engine).write_bytes(u.good[:64])
+        u.run()
+        self.assertFalse((u.sj / "engines").exists())
+        self.assertEqual(u.fields()["rejected_server"], "")
+        u.install(u.ws, "1.3.5", u.good, workshop=True, signer="SPARE")
+        u.run()
+        self.assertEqual(u.fields()["active_version"], "1.3.5")
+        self.assertEqual(u.fields()["primary_revoked"], "1")
+
+    def test_promotion_snapshot_rollback_and_retry(self):
+        u = self.u
+        previous = u.sj / "previous"
+        previous.mkdir()
+        stale = previous / "old-release"
+        stale.write_bytes(b"keep until complete")
+        root = u.bin / u.engine
+        reporter = u.sj / MONITOR.name
+        version = u.sj / "reporter.version"
+        status = u.sj / "updater_status.txt"
+        client = u.bin.parent / "unsafedata"
+        client.mkdir()
+        client_status = client / "starvejit_updater_status.txt"
+        prior = b"ready_version=1.3.2\n"
+        for path in (status, client_status):
+            path.write_bytes(prior)
+        reporter.mkdir()  # Cannot snapshot a directory as a regular file.
+        rel = "StarveJIT/" + MONITOR.name
+        extra = {"new-dir/new-file": b"new", rel: b"new reporter",
+                 "StarveJIT/reporter.version": b"1.4.3\n"}
+        u.install(u.ws, "1.4.3", u.good + b"new", workshop=True, extra=extra)
+        u.run()
+        self.assertEqual(list(previous.iterdir()), [stale])
+        self.assertEqual(stale.read_bytes(), b"keep until complete")
+        self.assertEqual(root.read_bytes(), u.good)
+        self.assertEqual(status.read_bytes(), prior)
+        self.assertFalse(any((u.sj / ".staging").iterdir()))
+        reporter.rmdir()
+        reporter.write_bytes(b"old reporter")
+        u.state.write_bytes(b"active_version=1.3.2\n")
+        for failure in (rel, "StarveJIT/reporter.version", "StarveJIT/updater.state"):
+            with self.subTest(failure=failure):
+                u.env["SJ_TEST_FAIL_PROMOTION_AT"] = failure
+                u.run("--auto-update", "client", "--unsafedata", native(client))
+                self.assertFalse(stale.exists())
+                self.assertEqual((previous / u.engine).read_bytes(), u.good)
+                self.assertEqual((previous / rel).read_bytes(), b"old reporter")
+                self.assertEqual((previous / MONITOR.name).read_bytes(), b"old reporter")
+                self.assertEqual((previous / "StarveJIT/reporter.version").read_bytes(), b"1.3.2\n")
+                self.assertEqual(root.read_bytes(), u.good)
+                self.assertEqual(reporter.read_bytes(), b"old reporter")
+                self.assertFalse((u.bin / "new-dir").exists())
+                self.assertEqual(version.read_bytes(), b"1.3.2\n")
+                self.assertEqual(u.state.read_bytes(), b"active_version=1.3.2\n")
+                self.assertEqual(status.read_bytes(), prior)
+                self.assertEqual(client_status.read_bytes(), prior)
+                self.assertFalse(any((u.sj / ".staging").iterdir()))
+                self.assertTrue((u.sj / "engines/1.4.3").is_dir())
+
+        del u.env["SJ_TEST_FAIL_PROMOTION_AT"]
+        u.run("--auto-update", "client", "--unsafedata", native(client))
+        self.assertEqual(root.read_bytes(), u.good + b"new")
+        self.assertEqual(reporter.read_bytes(), b"new reporter")
+        self.assertEqual((u.bin / "new-dir/new-file").read_bytes(), b"new")
+        self.assertEqual((previous / rel).read_bytes(), b"old reporter")
+        self.assertEqual(version.read_bytes(), b"1.4.3\n")
+        self.assertEqual(u.fields()["active_version"], "1.4.3")
+        self.assertEqual(status.read_bytes(), b"ready_version=1.4.3\n")
+        self.assertEqual(client_status.read_bytes(), status.read_bytes())
+
+    def test_worker_lock_and_cleanup(self):
+        import socket
+        u = self.u
+        pending = u.sj / "engines/1.3.1"
+        scratch = u.sj / ".staging/local"
+        pending.mkdir(parents=True)
+        scratch.mkdir(parents=True)
+        u.state.write_text(f"pending_client_pid={os.getpid()}\npending_client_ver=1.3.1\nstrikes_client=1\n")
+        # Pause a real worker at its loopback GET while it holds the staging
+        # lock. A sibling must return without publishing the new Workshop engine.
+        with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as pool:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(15)
+            u.env["SJ_TEST_UPDATER_BASE_URL"] = f"http://127.0.0.1:{listener.getsockname()[1]}"
+            worker = pool.submit(u.run, "--auto-update")
+            with listener.accept()[0] as conn:
+                conn.settimeout(5)
+                u.install(u.ws, "1.4.2", u.good, workshop=True)
+                u.run()
+                self.assertFalse((u.sj / "engines/1.4.2").exists())
+                conn.sendall(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n")
+            worker.result(timeout=15)
+        u.run()
+        self.assertEqual(u.fields()["active_version"], "1.4.2")
+        self.assertEqual(u.fields()["pending_client_pid"], str(os.getpid()))
+        self.assertEqual(u.fields()["strikes_client"], "1")
+        self.assertTrue(scratch.exists())
+        self.assertTrue(pending.exists())
+
+    def test_loopback_limits_and_durable_rotation(self):
+        u = self.u
+        requests = []
+        observed = []
+        replies = {}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                requests.append(self.path)
+                if self.path.endswith(u.archive):
+                    observed.append(u.fields()["primary_revoked"])
+                body = replies.get(self.path)
+                if isinstance(body, str):
+                    self.send_response(302)
+                    self.send_header("Location", body)
+                    body = b""
+                else:
+                    self.send_response(200 if body else 500)
+                self.end_headers()  # No Content-Length, exercise streaming cap.
+                if body:
+                    try:
+                        self.wfile.write(body)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+
+        with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                u.env["SJ_TEST_UPDATER_BASE_URL"] = f"http://127.0.0.1:{server.server_port}"
+                for reply, count in [(b"x" * 65537, 1), ("/manifest.json", 6),
+                                     ("http://localhost.invalid/manifest.json", 1)]:
+                    requests.clear()
+                    replies["/manifest.json"] = reply
+                    u.run("--auto-update", "server", "--force-check")
+                    self.assertEqual(requests, ["/manifest.json"] * count)
+                body, sig, archive = u.release("1.4.0", u.good + b"remote", signer="SPARE")
+                url = "/v1.4.0/" + u.archive
+                replies.update({"/manifest.json": "/signed", "/signed": body, "/manifest.json.minisig": sig,
+                                url: archive + b"x"})
+                u.run("--auto-update", "server", "--force-check")
+                self.assertEqual(observed, ["1"])
+                self.assertEqual(u.fields()["primary_revoked"], "1")
+                self.assertFalse((u.sj / "engines/1.4.0").exists())
+                replies[url] = archive
+                u.run("--auto-update", "server", "--force-check")
+                self.assertEqual(u.fields()["active_version"], "1.4.0")
+                self.assertEqual((u.bin / u.engine).read_bytes(), u.good + b"remote")
+            finally:
+                server.shutdown()
+                thread.join(timeout=5)
+
+
 class TestReporter(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -374,7 +709,8 @@ class TestReporter(unittest.TestCase):
         self.env = dict(os.environ, LOCALAPPDATA=native(self.cwd), SJ_TEST_LOCALAPPDATA=native(self.cwd), HOME=str(self.cwd),
                         XDG_CONFIG_HOME=str(self.cwd), XDG_CACHE_HOME=str(self.cwd),
                         SENTRY_DSN=self.dsn, SENTRY_ENVIRONMENT="development", WINEDEBUG="-all")
-        self.env.pop("STARVEJIT_REPORTS", None)
+        self.env["STARVEJIT_REPORTS"] = "0"
+        self.env["SJ_TEST_REPORTS"] = "default"
         self.env.pop("SJ_TEST_SOCKET", None)
         if WINE:
             if not self.env.get("WINEPREFIX"):
@@ -409,7 +745,7 @@ class TestReporter(unittest.TestCase):
             self.http.received.clear()
         env = self.env.copy()
         if enabled is not None:
-            env["STARVEJIT_REPORTS"] = enabled
+            env["SJ_TEST_REPORTS"] = enabled
         if WINE:
             wine_headless_env(env)
         log = work / f"{role}_log.txt"
@@ -487,20 +823,38 @@ class TestReporter(unittest.TestCase):
         self.assertEqual("message" in event, "dst.dmp" in files)
         return event, files
 
+    @unittest.skipIf(WINDOWS, "Linux shared objects")
+    def test_post_exit_self_test(self):
+        u = UpdateFixture(self.cwd)
+        self.env.update({k: v for k, v in u.env.items() if k.startswith("SJ_TEST_")})
+        reporter = u.sj / MONITOR.name
+        shutil.copy2(MONITOR, reporter)
+        u.install(u.sj / "engines/1.4.1", "1.4.1", u.limited)
+        self.assertEqual(self.run_case(monitor_bin=reporter), [])
+        self.assertEqual(u.fields()["rejected_server"], "1.4.1")
+        self.assertEqual((u.bin / u.engine).read_bytes(), u.good)
+        u.install(u.sj / "engines/1.4.2", "1.4.2", u.good + b"new")
+        self.assertEqual(self.run_case(monitor_bin=reporter), [])
+        self.assertEqual(u.fields()["active_version"], "1.4.2")
+        self.assertEqual((u.bin / u.engine).read_bytes(), u.good + b"new")
+
     def test_toggle_and_disabled(self):
+        self.env.pop("SJ_TEST_REPORTS")
+        self.assertEqual(self.cli("--status"), "disabled")
+        self.env["SJ_TEST_REPORTS"] = "default"
         self.assertEqual(self.cli("--status"), "enabled")
         self.assertEqual(self.run_case(), [])
         self.assertFalse((self.cwd/"telemetry.bin").exists())
         self.assertEqual(self.run_case(body=LUA, stale=True), [])
         for value in ("0","False","no","OFF"):
-            self.assertEqual(self.cli("--status", STARVEJIT_REPORTS=value), "disabled")
+            self.assertEqual(self.cli("--status", SJ_TEST_REPORTS=value), "disabled")
         self.assertEqual(self.run_case(body=LUA, enabled="0"), [])
         self.cli("--disable")
         self.assertTrue((self.settings/"reporting.disabled").exists())
         self.assertEqual(self.cli("--status"), "disabled")
         self.assertEqual(self.run_case(body=LUA), [])
         for value in ("1","True","ON","yes"):
-            self.assertEqual(self.cli("--status",STARVEJIT_REPORTS=value), "enabled")
+            self.assertEqual(self.cli("--status",SJ_TEST_REPORTS=value), "enabled")
         self.single("LuaError",body=LUA,enabled="yes")
         self.cli("--enable")
         self.assertEqual(self.cli("--status"), "enabled")

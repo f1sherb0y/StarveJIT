@@ -1,6 +1,6 @@
 # 05 — Multi-Build Porting (`765779`..`770015`), Steamworks Teardown, Crash Reporter v2, Linux `glibc` & Workshop Publishing
 
-> **Part of the [StarveJIT Engineering Knowledge Base](README.md).** Read this document before porting a new DST build, editing `dst/builds/`, `dst/inject/`, `dst/reporter/`, `dst/telemetry/`, `dst/scripts/`, `tools/install.*`, or `tools/release/`.
+> **Part of the [StarveJIT Engineering Knowledge Base](README.md).** Read this document before porting a new DST build, editing `dst/builds/`, `dst/inject/`, `dst/reporter/`, `dst/updater/`, `dst/telemetry/`, `dst/scripts/`, `tools/install.*`, or `tools/release/`.
 
 ---
 
@@ -128,6 +128,22 @@ StarveJIT ships **one** Linux shared library (`libstarvejit_dst.so`) and **one**
    - Connects directly to the running desktop Steam client (`SteamAppId=322330`) via `ctypes` + `libsteam_api.so`, driving `ISteamUGC_v016` & `ISteamUtils_v010` with explicit MSVC/SysV 4-byte-packed callback structs (`_pack_ = 4`, plus `_layout_ = "ms"` on Python 3.14+).
    - Uploads `"english"` primary first (populating Steam's global fallback title/description, content folder, `preview.png`, visibility, and exact tag set `["client_only_mod", "tweak", "utility", "version:<ver>"]`), then applies `"schinese"`, `"tchinese"`, and `"koreana"` metadata-only updates, supports `--dry-run` / `--tags-only` / `--descriptions-only`, reports partial multi-language state via `WorkshopPublishError`, and polls `ISteamRemoteStorage/GetPublishedFileDetails/v1/` until `version:<ver>` is confirmed live.
    - Enforces Steam Workshop BBCode invariants (`<= 8,000` UTF-8 bytes per `description_*.txt` so Steam never rejects with `k_EResultInvalidParam (8)`, and zero `[code]...[/code]` tags which Steam renders as broken full-width block boxes).
+
+---
+
+### A.7 Cross-Platform Zero-Wait Native Auto-Updater (`dst/updater/`, `dst/inject/`, `tools/release/updater_manifest.py`)
+
+1. **Zero-Wait (`0 ms` Network Block) & Zero-CDN Two-Tier Source Model**:
+   - Enabled by default everywhere (`STARVEJIT_AUTO_UPDATE=1`; opt-out via `STARVEJIT_AUTO_UPDATE=0` or `StarveJIT/updates.disabled`; automatic dormancy for `install_source=workshop` installs when a structurally complete `appworkshop_322330.acf` confirms Workshop `3853257361` was unsubscribed and deleted).
+   - **Tier 1 (Local Steam Workshop `3853257361`)**: Discovers Workshop content without waking dead/network drives (`-ugc_directory`, sibling `../../../workshop/content/322330/3853257361`, dedicated server `ugc_mods/`, and Steam `libraryfolders.vdf` `322330` lookup). If Steam already synced a newer signed version on disk, `< 2 ms` startup staging copies and SHA-512-verifies the payload into `StarveJIT/engines/<ver>/` with **zero extra download**.
+   - **Tier 2 (Direct GitHub Releases Background Worker)**: Game startup spawns `StarveJITReporter.exe --auto-update` (Win64/Proton) or double-forks `starvejit-reporter --auto-update` with `LD_PRELOAD` scrubbed (Linux, restricted strictly to `/proc/self/exe` == `dontstarve_dedicated_server_nullrenderer_x64`) — **even when `STARVEJIT_REPORTS=0` or when Klei ships an unmatched new DST build (`--force-check`)**.
+2. **Post-Loader-Lock Win64 Engine Chaining & Linux Pre-`exec` Promotion**:
+   - **Win64 (`dst/inject/sj_win64_entry.inc`)**: `DllMain(DLL_PROCESS_ATTACH)` never calls `LoadLibrary`, `CreateProcess`, or CRT `getenv` under the Windows Loader Lock; when loaded at startup (`reserved != NULL`) as `dbghelp.dll` inside DST Client or Dedicated Server, it installs a one-shot 14-byte `AddressOfEntryPoint` hook (`sj_win64_ep_thunk`, preserving `rax..r11`, `xmm0..xmm5`, 16B stack alignment, 32B shadow space, and `.seh_proc` unwind metadata). At AEP (after Loader Lock release, before CRT/Lua init), `sj_win64_ep_bootstrap` restores the original 14 bytes, selects the newest healthy compatible engine (`StarveJIT/engines/<ver>/starvejit_engine.dll` or self `dbghelp.dll`), activates it via `starvejit_win64_activate`, and spawns `--auto-update`.
+   - **Linux (`dst/scripts/starvejit-dst-launch`, `dst/inject/sj_dst_inject.c`)**: `starvejit-dst-launch` runs `starvejit-reporter --apply-local` (with `LD_PRELOAD` scrubbed) before `exec`ing DST so staged updates activate on the current server boot; post-exit root promotion uses atomic `previous/` backup snapshots with reverse rollback on any rename/state-commit error.
+3. **Cryptographic Integrity, `--self-test` & 2-Strike Pending-Boot Rollback (`dst/updater/`)**:
+   - `dst/updater/sj_minisign.c` implements dependency-free SHA-512, BLAKE2b-512, Ed25519 (rejecting non-canonical `S >= L`, `y >= p`, `-0`, and small-order torsion `[8]A == O` & `[8]R == O`), and `minisign` 0.12 dual-layer (`"ED"` BLAKE2b + trusted-comment global signature) verification before parsing any JSON byte (`starvejit:dst:x64:<version>`). Observing a valid cold-spare signature (`tools/release/updater_spare.pub`) durably sets `primary_revoked=1` in `updater.state`, permanently revoking `tools/release/updater_primary.pub`.
+   - `dst/updater/sj_archive_min.c` extracts `.zip` and `.tar.gz` in pure C, cross-checking ZIP Local File Headers against the Central Directory and rejecting symlinks, hardlinks, ZIP64, trailing concatenated GZIP data, path traversal, and >32/64 MiB payloads.
+   - Before promoting any candidate engine, the worker runs `starvejit_engine_self_test` (`--self-test`, protected by `lua_cpcall` with distinct exit code `SJ_UPDATER_SELF_TEST_NO_MATCH = 3` for healthy target-build mismatch vs `1` for broken engine). On boot, per-role (`client` vs `server`) live-PID-aware pending-boot records mark healthy after 60 simulation ticks (or clean `lua_close`) and automatically quarantine/roll back a staged engine after 2 consecutive startup crashes.
 
 ---
 
@@ -469,3 +485,22 @@ StarveJIT ships **one** Linux shared library (`libstarvejit_dst.so`) and **one**
 5. **Verified Regression Tests**:
    - `tests/dst/test_win64_setup.ps1`
    - `tests/dst/test_linux_setup.py` (`test_partial_reporter_without_version_marker_and_unrelated_guard`)
+
+#### Entry 27: Cross-Platform Zero-Wait Native Auto-Updater — Post-Loader-Lock Win64 Chaining, Minisign Torsion/Comment Binding, Cross-Slice Manifest Triplet & Atomic Root Rollback
+1. **ID / Commit SHA / Context**: Native Auto-Updater implementation & 2-slice Pirten Codex audit (`dst/updater/`, `dst/inject/`, `dst/reporter/`, `tools/release/updater_manifest.py`, `tools/install.{ps1,sh}`, `workshop/modmain.lua`).
+2. **Exact Symptom**:
+   - Updating native binaries (`dbghelp.dll` / `libstarvejit_dst.so` + Crash Reporter) previously required manual script execution on every StarveJIT or Klei DST build release.
+   - During Codex adversarial review & fault-injection testing, several subtle cross-platform hazards were uncovered and eliminated before release: (1) Windows Loader Lock deadlock hazard if engine chaining or worker spawning ran inside `DllMain`; (2) Wine/Windows `BaseDllName` collision if a chained engine DLL shared the basename `dbghelp.dll`; (3) `--self-test --require-match` exit-code conflation between a broken installed DLL (`1`) and a healthy build-mismatched DLL (`3`); (4) cross-slice schema mismatch where Workshop-only manifests emitted empty `archive_sha512=""` placeholders and timestamped `minisign` trusted comments rejected by `sj_updater_verify_and_parse_manifest`; (5) `stage_reporter.sh` scanning only ASCII (missing UTF-16LE `SJ_TEST_` wide strings in Win64 binaries); and (6) synchronous double-`fsync` on routine `pending_pid` writes pushing warm-boot check latency above `2 ms`.
+3. **Root Cause**:
+   - Windows forbids `LoadLibrary`/`CreateProcess` inside `DllMain` and caches loaded modules by `BaseDllName` when resolving unqualified imports.
+   - `sj_updater.c` strictly validates `minisign` trusted comment `starvejit:dst:x64:<version>` before JSON parsing and requires `archive`, `archive_size`, and `archive_sha512` to either be all valid or all omitted (for Workshop-only manifests).
+4. **Invariant / Fix**:
+   - Implemented post-Loader-Lock 14-byte `AddressOfEntryPoint` bootstrapper (`sj_win64_ep_thunk` with 184-byte `.seh_proc` unwind frame saving `rax..r11` & `xmm0..xmm5`) in `dst/inject/sj_win64_entry.inc` chaining `StarveJIT/engines/<ver>/starvejit_engine.dll` via `starvejit_win64_activate`, plus pre-`exec` `--apply-local` in `dst/scripts/starvejit-dst-launch` and `LD_PRELOAD`-scrubbed double-fork `--auto-update` in `dst/inject/sj_dst_inject.c` (even on unmatched DST builds or `STARVEJIT_REPORTS=0`).
+   - Hardened `dst/updater/sj_minisign.c` (`[8]A == O` & `[8]R == O` torsion rejection + exact `starvejit:dst:x64:<version>` trusted-comment binding + immediate durable `primary_revoked=1`), `dst/updater/sj_archive_min.c` (LFH-vs-CD ZIP anti-spoofing + single-member GZIP/TAR/PAX validation), `dst/updater/sj_updater.c` (separated `.update.lock` from locked monotonic `updater.state` merges + `< 1.9 ms` warm-boot fast path), and `dst/updater/sj_updater_worker.cpp` (`SJ_UPDATER_SELF_TEST_NO_MATCH = 3`, atomic `previous/` snapshot + reverse rollback on mid-promotion I/O failure).
+   - Aligned `tools/release/updater_manifest.py` (omitting `archive*` triplet on Workshop-only manifests, exact trusted comment, deterministic bidirectional `package_release.sh` <-> `package_workshop.sh` signature reuse) and added UTF-16LE `SJ_TEST_` leak blocking in `tools/release/stage_reporter.sh`.
+5. **Verified Regression Tests**:
+   - `tests/reporter/test_updater_core.c`
+   - `tests/reporter/test_reporter.py` (`TestUpdater`)
+   - `tests/dst/test_updater_manifest.py`
+   - `tests/dst/test_linux_setup.py`
+   - `tests/dst/test_win64_setup.ps1`

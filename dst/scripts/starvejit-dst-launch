@@ -1,7 +1,57 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script=${BASH_SOURCE[0]}
+[[ "$script" == */* ]] || script="./$script"
+SCRIPT_DIR="$(cd -- "${script%/*}" && pwd)"
+
+if [ $# -lt 1 ]; then
+    echo "Usage: $0 [wrapper ...] <path-to-dontstarve_dedicated_server_nullrenderer_x64> [server args...]" >&2
+    echo "Environment options:" >&2
+    echo "  STARVEJIT_REPORTS=0        Disable automatic fault reports (logs, locals, telemetry and stacks)" >&2
+    echo "  STARVEJIT_AUTO_UPDATE=0    Disable automatic engine updates" >&2
+    echo "  STARVEJIT_DST_JIT=0        Disable JIT compiler (interpreter fallback)" >&2
+    echo "  STARVEJIT_DST_OWN_ALLOC=1  Use StarveJIT's allocator instead of DST's" >&2
+    echo "  STARVEJIT_DST_DISABLE=1    Bypass StarveJIT injection" >&2
+    echo "  STARVEJIT_DST_DEBUG=1      Enable verbose diagnostics" >&2
+    exit 2
+fi
+
+# Parse only wrapper options. A helper's arguments may also contain a DST
+# path, so finding the server name anywhere on the command line isn't enough.
+server=dontstarve_dedicated_server_nullrenderer_x64
+original=("$@")
+while (($#)); do
+    wrapper=${1##*/}
+    case $wrapper in
+        "$server") break ;;
+        env|nice|taskset|stdbuf) shift ;;
+        *) exec -- "${original[@]}" ;;
+    esac
+    while (($#)); do
+        case "$wrapper:$1" in
+            *:--) shift; break ;;
+            env:-u|env:--unset|env:-C|env:--chdir|env:-a|env:--argv0|nice:-n|nice:--adjustment|\
+            stdbuf:-[ioe]|stdbuf:--input|stdbuf:--output|stdbuf:--error)
+                shift 2 || exec -- "${original[@]}" ;;
+            *:-*) shift ;;
+            *) break ;;
+        esac
+    done
+    if [[ $wrapper == env ]]; then
+        while (($#)) && [[ $1 == *=* ]]; do shift; done
+    elif [[ $wrapper == taskset ]]; then
+        shift || exec -- "${original[@]}"  # mask or CPU list
+    fi
+done
+(($#)) || exec -- "${original[@]}"
+if ((${#original[@]} > $#)); then
+    # Let env set PATH, cwd and toggles, and stdbuf install its own preload
+    # before resolving the target and running the local updater once.
+    exec -- "${original[@]:0:${#original[@]}-$#}" "$BASH" "$SCRIPT_DIR/${script##*/}" "$@"
+fi
+if [[ ${STARVEJIT_DST_DISABLE:-0} != 0 ]]; then exec -- "$@"; fi
+
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 INJECT_SO=""
@@ -21,16 +71,40 @@ if [ -z "$INJECT_SO" ]; then
     exit 1
 fi
 
-if [ $# -lt 1 ]; then
-    echo "Usage: $0 <path-to-dontstarve_dedicated_server_nullrenderer_x64> [server args...]" >&2
-    echo "Environment options:" >&2
-    echo "  STARVEJIT_REPORTS=0        Disable automatic fault reports (logs, locals, telemetry and stacks)" >&2
-    echo "  STARVEJIT_DST_JIT=0        Disable JIT compiler (interpreter fallback)" >&2
-    echo "  STARVEJIT_DST_OWN_ALLOC=1  Use StarveJIT's allocator instead of DST's" >&2
-    echo "  STARVEJIT_DST_DISABLE=1    Bypass StarveJIT injection" >&2
-    echo "  STARVEJIT_DST_DEBUG=1      Enable verbose diagnostics" >&2
-    exit 2
+SO_DIR="$(cd -- "${INJECT_SO%/*}" && pwd)"
+REPORTER_BIN="$SO_DIR/StarveJIT/starvejit-reporter"
+target=$1
+if [[ "$target" == "$server" ]]; then target=$(type -P -- "$target") || exec -- "$@"; fi
+[[ "$target" == /* ]] || target="$PWD/$target"
+extra=()
+prev=""
+for arg in "${@:2}"; do
+    if [[ -n "$prev" ]]; then
+        extra+=("$prev" "$arg")
+        prev=""
+        continue
+    fi
+    case "$arg" in
+        -ugc_directory) prev="--ugc-dir" ;;
+        -cluster)       prev="--cluster" ;;
+        -shard)         prev="--shard" ;;
+    esac
+done
+auto_update=${STARVEJIT_AUTO_UPDATE:-1}
+case "${auto_update,,}" in 0|false|off|no) auto_update=0 ;; esac
+disabled="$SO_DIR/StarveJIT/updates.disabled"
+if [[ $auto_update != 0 && ! -e "$disabled" && ! -L "$disabled" &&
+      -x "$REPORTER_BIN" && -f "$target" && -x "$target" && -z "$prev" ]]; then
+    (unset LD_PRELOAD
+     exec "$REPORTER_BIN" --apply-local "$SO_DIR" server "$target" "${extra[@]}") \
+        >/dev/null 2>&1 || echo "StarveJIT: local update failed, continuing launch." >&2
 fi
 
+# ld.so has no quoting for spaces or colons in LD_PRELOAD. An inherited
+# directory descriptor keeps both the SO and its $ORIGIN dependencies usable.
+if [[ "$INJECT_SO" == *[' :']* ]]; then
+    exec {so_fd}<"$SO_DIR"
+    INJECT_SO="/proc/self/fd/$so_fd/libstarvejit_dst.so"
+fi
 export LD_PRELOAD="${INJECT_SO}${LD_PRELOAD:+:$LD_PRELOAD}"
-exec "$@"
+exec -- "$@"

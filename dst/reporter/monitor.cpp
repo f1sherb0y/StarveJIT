@@ -1,6 +1,7 @@
 // One independent observer per game process. The VM never performs network I/O.
 #include "monitor.hpp"
 #include "transport.hpp"
+#include "../updater/sj_updater_worker.hpp"
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -25,7 +26,13 @@ string hexadecimal(uint64_t number, int width)
 
 bool reporting_enabled()
 {
-    if (auto var = getenv("STARVEJIT_REPORTS")) {
+    auto var = getenv("STARVEJIT_REPORTS");
+#ifdef SJ_TEST_FIXTURES
+    // Simulate settings in the isolated loopback suite while keeping the
+    // process-wide production opt-out set for every child.
+    if (auto fixture_setting = getenv("SJ_TEST_REPORTS")) var = fixture_setting;
+#endif
+    if (var) {
         string setting = var;
         for (auto &ch : setting) ch = char(tolower(static_cast<unsigned char>(ch)));
         if (setting == "0" || setting == "off" || setting == "false" || setting == "no") return false;
@@ -293,6 +300,13 @@ static int monitor(Process &process, const fs::path &telemetry)
     else if (fs::exists(file)) ifstream(file) >> dsn;
     else if (env_dsn && *env_dsn) dsn = env_dsn;
     auto cache = cache_root() / (development ? "development" : "production") / "cache";
+#ifdef SJ_TEST_FIXTURES
+    if (getenv("SJ_TEST_REPORTS") && (!process.fixture || !development ||
+        dsn.rfind("http://abc@127.0.0.1:", 0) != 0)) {
+        process.cleanup();
+        return 3;
+    }
+#endif
     if (!init_reporting(dsn, cache, development)) {
         process.cleanup();
         return 3;
@@ -414,11 +428,19 @@ static int monitor(Process &process, const fs::path &telemetry)
         } else stalled_since = 0;
     }
     process.cleanup();
+    try {
+        sj_updater_post_exit_sync(executable(), process.client);
+    } catch (const exception &error) {
+        fprintf(stderr, "StarveJIT post-exit update failed (%s)\n", error.what());
+    }
     return 0;
 }
 
 static int run(const vector<fs::path> &args)
 {
+    int updater_rc = 0;
+    if (sj_updater_try_handle_cli(args, updater_rc))
+        return updater_rc;
 #ifdef _WIN32
     if (args.size()==1) return configure();
 #endif

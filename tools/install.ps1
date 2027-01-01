@@ -82,17 +82,32 @@ function Normalize-DstDir([string]$Path) {
     return $null
 }
 
-function Get-SteamLibraries {
+# Enumerate only local candidates for the fallback scan. Steam can name a
+# custom library on another mounted drive. Never test every drive letter.
+function Test-ScanDrive($Drive) {
+    return ($Drive.DriveType -in @([IO.DriveType]::Fixed, [IO.DriveType]::Removable, [IO.DriveType]::Ram)) -and $Drive.IsReady
+}
+
+function Test-SteamLocation([string]$Path) {
+    if ($Path -notmatch '^[a-z]:[\\/]') { return $false }
+    try {
+        $drive = [IO.DriveInfo]::new($Path.Substring(0, 1))
+        return $drive.DriveType -notin @([IO.DriveType]::NoRootDirectory, [IO.DriveType]::Unknown) -and $drive.IsReady
+    } catch { return $false }
+}
+
+function Get-SteamLibraries([string]$PreferredRoot = '') {
     $roots = New-Object System.Collections.Generic.List[string]
     $seenRoots = New-Object System.Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase)
     function Add-Root([string]$p) {
         if (-not $p) { return }
         $clean = $p.Trim().Trim('"').Replace('/', '\').TrimEnd('\')
-        if ($clean -and (Test-Path -LiteralPath $clean) -and $seenRoots.Add($clean)) {
+        if ($clean -and $seenRoots.Add($clean) -and (Test-SteamLocation $clean) -and [IO.Directory]::Exists($clean)) {
             $roots.Add($clean)
         }
     }
 
+    Add-Root $PreferredRoot
     foreach ($k in "HKCU:\Software\Valve\Steam", "HKLM:\SOFTWARE\WOW6432Node\Valve\Steam", "HKLM:\SOFTWARE\Valve\Steam") {
         try {
             $p = Get-ItemProperty -Path $k -ErrorAction Stop
@@ -129,12 +144,14 @@ function Get-SteamLibraries {
     } catch {}
 
     foreach ($drv in [IO.DriveInfo]::GetDrives()) {
-        if ($drv.IsReady -and ($drv.DriveType -eq 'Fixed' -or $drv.DriveType -eq 'Removable')) {
-            $r = $drv.RootDirectory.FullName
-            foreach ($sub in "Program Files (x86)\Steam", "Program Files\Steam", "Steam", "SteamLibrary", "Games\Steam", "Games\SteamLibrary", "Game\Steam", "Game\SteamLibrary") {
-                Add-Root (Join-Path $r $sub)
+        try {
+            if (Test-ScanDrive $drv) {
+                $r = $drv.RootDirectory.FullName
+                foreach ($sub in "Program Files (x86)\Steam", "Program Files\Steam", "Steam", "SteamLibrary", "Games\Steam", "Games\SteamLibrary", "Game\Steam", "Game\SteamLibrary") {
+                    Add-Root (Join-Path $r $sub)
+                }
             }
-        }
+        } catch {}
     }
 
     $libs = New-Object System.Collections.Generic.List[string]
@@ -142,7 +159,7 @@ function Get-SteamLibraries {
     function Add-Lib([string]$p) {
         if (-not $p) { return }
         $clean = $p.Trim().Trim('"').Replace('\\', '\').Replace('/', '\').TrimEnd('\')
-        if ($clean -and (Test-Path -LiteralPath $clean) -and $seenLibs.Add($clean)) {
+        if ($clean -and $seenLibs.Add($clean) -and (Test-SteamLocation $clean) -and [IO.Directory]::Exists($clean)) {
             $libs.Add($clean)
         }
     }
@@ -184,7 +201,6 @@ function Read-ManifestInfo([string]$ManifestPath) {
 
 function Find-DstTargets([string[]]$Libs, [string]$Explicit, [ref]$Only32Out) {
     $entries = New-Object 'System.Collections.Generic.Dictionary[string, object]' ([StringComparer]::OrdinalIgnoreCase)
-    $order = 0
     function Try-Add([string]$cand, [long]$buildId = 0, [int]$hasManifest = 0, [int]$fromRegistry = 0) {
         if (-not $cand) { return }
         $norm = Normalize-DstDir $cand
@@ -217,9 +233,8 @@ function Find-DstTargets([string[]]$Libs, [string]$Explicit, [ref]$Only32Out) {
                     BuildId      = $buildId
                     HasManifest  = $hasManifest
                     FromRegistry = $fromRegistry
-                    Order        = $order
+                    Order        = $entries.Count
                 }
-                $order++
             }
         } elseif (-not $Only32Out.Value) {
             $d = $cand.Trim().Trim('"').Replace('/', '\').TrimEnd('\')
@@ -245,7 +260,7 @@ function Find-DstTargets([string[]]$Libs, [string]$Explicit, [ref]$Only32Out) {
     foreach ($k in $appKeys) {
         try {
             $loc = (Get-ItemProperty -Path $k -ErrorAction Stop).InstallLocation
-            if ($loc) { Try-Add $loc 0 0 1 }
+            if ($loc -and (Test-SteamLocation $loc)) { Try-Add $loc 0 0 1 }
         } catch {}
     }
 
@@ -254,7 +269,7 @@ function Find-DstTargets([string[]]$Libs, [string]$Explicit, [ref]$Only32Out) {
         foreach ($appId in "322330", "343050") {
             $acf = Join-Path $l ("steamapps\appmanifest_{0}.acf" -f $appId)
             $mi = Read-ManifestInfo $acf
-            if ($mi.InstallDir) {
+            if ($mi.InstallDir -and $mi.InstallDir -notmatch '[\\/:]|^\.{1,2}$') {
                 Try-Add (Join-Path $l (Join-Path "steamapps\common" $mi.InstallDir)) $mi.BuildId 1 0
             }
         }
@@ -330,6 +345,17 @@ function Get-ReleaseZipName([string]$ShaText) {
 }
 
 $reportFiles = @('StarveJITReporter.exe','dsn.txt','reporter.version')
+$updaterRuntimeDirs = @('engines','previous','.staging','.trash')
+$updaterStateFiles = @('updater.state','updater.state.lock','updater_status.txt','updates.disabled','.update.lock')
+
+function Get-InstallSourceKind([string]$SourcePath, [string]$PkgPath = '') {
+    foreach ($p in @($SourcePath, $PkgPath)) {
+        if ($p -and $p -match '(^|[\\/])(workshop-)?3853257361([\\/]|$)') {
+            return 'workshop'
+        }
+    }
+    return 'standalone'
+}
 
 function Test-StarveJitReporterFile([string]$File) {
     if (-not $File -or -not [IO.File]::Exists($File)) { return $false }
@@ -408,17 +434,25 @@ function Wait-TargetProcessesIdle([string]$BinDir, [string]$Source) {
 }
 
 function Remove-StaleSetupDirs([string]$BinDir, [string]$ReporterDir) {
-    try {
-        if ([IO.Directory]::Exists($BinDir)) {
-            Get-ChildItem -LiteralPath $BinDir -Directory -Filter '.sj-setup-*' -Force -ErrorAction SilentlyContinue | ForEach-Object {
-                Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    # These are legacy setup paths. Only discard temporary files. Interrupted
+    # transactions may contain the only copy of a user's previous files.
+    $dirs = @(Get-ChildItem -LiteralPath $BinDir -Directory -Filter '.sj-setup-*' -Force |
+              Where-Object { $_.Name -match '^\.sj-setup-[0-9a-f]+$' })
+    $rb = Join-Path $ReporterDir '.sj-rb'
+    if ([IO.Directory]::Exists($rb)) { $dirs += Get-Item -LiteralPath $rb -Force }
+    foreach ($folder in $dirs) {
+        if ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        try {
+            $files = @(Get-ChildItem -LiteralPath $folder.FullName -Force)
+            if ($files | Where-Object { $_.PSIsContainer -or $_.Extension -ne '.tmp' -or $_.Name -like 'old-*' }) {
+                continue
             }
+            foreach ($file in $files) { [IO.File]::Delete($file.FullName) }
+            [IO.Directory]::Delete($folder.FullName)
+        } catch {
+            Write-Warning "Keeping stale setup directory $($folder.FullName). $_"
         }
-        $staleRb = Join-Path $ReporterDir '.sj-rb'
-        if ([IO.Directory]::Exists($staleRb)) {
-            Remove-Item -LiteralPath $staleRb -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    } catch {}
+    }
 }
 
 function Test-Package([string]$Dll) {
@@ -444,7 +478,16 @@ function Test-Package([string]$Dll) {
     $script:installSourceCheck = 'ok'
 }
 
-function Find-LocalWorkshopDll([string[]]$Libs) {
+function Find-LocalWorkshopDll([string[]]$Libs, [string]$DstDir = '') {
+    if ($DstDir) {
+        # -DstDir restricts the install target, not the Workshop download location.
+        $common = [IO.Directory]::GetParent($DstDir)
+        $preferred = ''
+        if ($common -and $common.Name -eq 'common' -and $common.Parent.Name -eq 'steamapps') {
+            $preferred = $common.Parent.Parent.FullName
+        }
+        $Libs = @(Get-SteamLibraries -PreferredRoot $preferred)
+    }
     foreach ($l in $Libs) {
         $dll = Join-Path $l 'steamapps\workshop\content\322330\3853257361\bin64\dbghelp.dll'
         if ([IO.File]::Exists($dll)) {
@@ -454,6 +497,45 @@ function Find-LocalWorkshopDll([string[]]$Libs) {
     }
     $script:installSource = ''
     $script:installSourceCheck = 'not_checked'
+}
+
+# Preserve the sticky revocation bit even when a later record says zero.
+# Never replace an unreadable, truncated or malformed updater state.
+function Read-PrimaryRevoked([string]$Path) {
+    if (-not [IO.File]::Exists($Path)) { return $false }
+    $size = (Get-Item -LiteralPath $Path -Force).Length
+    if ($size -eq 0 -or $size -gt 65536) { throw "Invalid updater state size: $Path" }
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ($bytes -contains 0) {
+        throw "Invalid updater state: $Path"
+    }
+    $text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+    if ($text[0] -eq [char]0xfeff) { $text = $text.Substring(1) }
+    $revoked = $false
+    foreach ($line in ($text -split '\r?\n')) {
+        if ($line -match '^[ \t]*(#|$)') { continue }
+        if ($line -cnotmatch '^[ \t]*([^=\r]{1,63})=([^\r]{0,127})$') { throw "Invalid updater state: $Path" }
+        $key = $Matches[1]
+        $value = $Matches[2]
+        if ($key.Trim() -eq 'primary_revoked') {
+            if ($key -cne 'primary_revoked' -or $value -notmatch '^[01]$') { throw "Invalid primary_revoked in $Path" }
+            if ($value -eq '1') { $revoked = $true }
+        } elseif ($key -match '^(active_version|rejected_(client|server)|(pending|strikes)_(client|server)_ver)$') {
+            if ($value -and $value -notmatch '^(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$') {
+                throw "Invalid updater version in $Path"
+            }
+        } elseif ($key -match '^(pending_(client|server)_pid|strikes_(client|server)|last_remote_check_sec)$') {
+            [uint64]$count = 0
+            if ($value -notmatch '^[0-9]+$' -or -not [uint64]::TryParse($value, [ref]$count) -or
+                ($key.StartsWith('strikes_') -and $count -gt 1000) -or
+                ($key.StartsWith('pending_') -and $count -gt [uint32]::MaxValue)) {
+                throw "Invalid updater counter in $Path"
+            }
+        } elseif ($key -eq 'install_source' -and $value.Length -ge 16) {
+            throw "Invalid install source in $Path"
+        }
+    }
+    return $revoked
 }
 
 function Update-StarveJit([string]$Target, [string]$Source) {
@@ -466,6 +548,17 @@ function Update-StarveJit([string]$Target, [string]$Source) {
     $script:installLogWritten = $false
 
     Wait-TargetProcessesIdle -BinDir $bin -Source $Source
+    foreach ($path in @($dir) + @($updaterRuntimeDirs + $updaterStateFiles | ForEach-Object { Join-Path $dir $_ })) {
+        if (Test-Path -LiteralPath $path) {
+            $item = Get-Item -LiteralPath $path -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Keeping linked updater path: $path"
+            }
+            if ($item.PSIsContainer -ne ($path -eq $dir -or $item.Name -in $updaterRuntimeDirs)) {
+                throw "Unexpected updater path type: $path"
+            }
+        }
+    }
     Remove-StaleSetupDirs -BinDir $bin -ReporterDir $dir
 
     $hasDll = [IO.File]::Exists($dll)
@@ -485,8 +578,24 @@ function Update-StarveJit([string]$Target, [string]$Source) {
         }
     }
     $hasReporter = $hasMarker -or ($ownedReportFiles.Count -gt 0)
+    $ownedUpdaterFiles = @()
+    $hasUpdaterDirs = $false
+    if ([IO.Directory]::Exists($dir)) {
+        foreach ($uname in $updaterStateFiles) {
+            $udest = Join-Path $dir $uname
+            if ([IO.File]::Exists($udest)) {
+                $ownedUpdaterFiles += $uname
+            }
+        }
+        foreach ($dname in $updaterRuntimeDirs) {
+            if ([IO.Directory]::Exists((Join-Path $dir $dname))) {
+                $hasUpdaterDirs = $true
+            }
+        }
+    }
+    $hasUpdater = ($ownedUpdaterFiles.Count -gt 0) -or $hasUpdaterDirs
 
-    if ($Uninstall -and -not $ours -and -not $hasReporter) {
+    if ($Uninstall -and -not $ours -and -not $hasReporter -and -not $hasUpdater) {
         Write-Host "[INFO] No StarveJIT installation at $Target. Existing files kept."
         Write-InstallLog -Result 'noop' -Reason 'not_installed' -Target $bin -Source $Source -SourceCheck 'n/a'
         return
@@ -504,8 +613,9 @@ function Update-StarveJit([string]$Target, [string]$Source) {
     if ($Uninstall -and $hasDll -and -not $ours) {
         Write-Warning "Keeping unrelated DLL and any backup in $bin"
     }
-    $work = Join-Path $bin ('.sj-setup-' + [guid]::NewGuid().ToString('N'))
+    $work = Join-Path $bin ('.sj-txn-' + [guid]::NewGuid().ToString('N'))
     $undo = New-Object System.Collections.Generic.List[object]
+    $locks = @()
     $cleanup = $true
     $createdDir = $false
     try {
@@ -519,28 +629,46 @@ function Update-StarveJit([string]$Target, [string]$Source) {
         throw
     }
     try {
+        # Deny readers/writers while retaining delete sharing for journal renames.
+        # Match the native staging -> state lock order and fail if either is busy.
+        foreach ($name in '.update.lock', 'updater.state.lock') {
+            $path = Join-Path $dir $name
+            if ([IO.File]::Exists($path)) {
+                $locks += [IO.File]::Open($path, 'Open', 'ReadWrite', 'Delete')
+            }
+        }
         $files = @()
+        $copiedReporter = $false
         if (-not $Uninstall) {
             if ($reportSrc -and [IO.Directory]::Exists($reportSrc)) {
                 foreach ($name in $reportFiles) {
                     [IO.File]::Copy((Join-Path $reportSrc $name), (Join-Path $work $name))
                     $files += $name
                 }
-                if (-not [IO.Directory]::Exists($dir)) {
-                    [void][IO.Directory]::CreateDirectory($dir)
-                    $createdDir = $true
-                }
+                $copiedReporter = $true
+            }
+            $srcKind = Get-InstallSourceKind -SourcePath $Source -PkgPath $LocalPackage
+            $stateDest = Join-Path $dir 'updater.state'
+            $stateText = if (Read-PrimaryRevoked $stateDest) { "primary_revoked=1`n" } else { '' }
+            $stateText += "install_source=$srcKind`n"
+            [IO.File]::WriteAllText((Join-Path $work 'updater.state'), $stateText, (New-Object Text.UTF8Encoding($false)))
+            $files += 'updater.state'
+            if (-not [IO.Directory]::Exists($dir)) {
+                [void][IO.Directory]::CreateDirectory($dir)
+                $createdDir = $true
             }
             [IO.File]::Copy($Source, (Join-Path $work 'dbghelp.dll'))
-        } elseif ($hasReporter) {
-            $files = $ownedReportFiles
+        } else {
+            if ($hasReporter) { $files += $ownedReportFiles }
+            if ($ownedUpdaterFiles.Count -gt 0) { $files += $ownedUpdaterFiles }
         }
 
         # Journal renames on the same volume. Move dbghelp.dll FIRST so a locked
         # game DLL aborts before touching StarveJIT\*, preventing half-updated dirs.
-        function Move-SetupFile([string]$From, [string]$To) {
-            [IO.File]::Move($From, $To)
-            $undo.Add(@{From=$To; To=$From})
+        function Move-SetupFile([string]$From, [string]$To, [switch]$Directory) {
+            if ($Directory) { [IO.Directory]::Move($From, $To) }
+            else { [IO.File]::Move($From, $To) }
+            $undo.Add(@{From=$To; To=$From; Directory=$Directory.IsPresent})
         }
         if ($ours) { Move-SetupFile $dll (Join-Path $work 'old-dbghelp.dll') }
         if (-not $Uninstall) {
@@ -554,14 +682,30 @@ function Update-StarveJit([string]$Target, [string]$Source) {
             if ([IO.File]::Exists($dest)) { Move-SetupFile $dest (Join-Path $work ("old-" + $name)) }
             if (-not $Uninstall) { Move-SetupFile (Join-Path $work $name) $dest }
         }
+        # Invalidate stale status only when committing an install/removal.
+        # Retain the user's updates.disabled preference across reinstalls.
+        $status = Join-Path $dir 'updater_status.txt'
+        if (-not $Uninstall -and [IO.File]::Exists($status)) {
+            Move-SetupFile $status (Join-Path $work 'old-updater_status.txt')
+        }
+        foreach ($dname in $updaterRuntimeDirs) {
+            $subDir = Join-Path $dir $dname
+            if ([IO.Directory]::Exists($subDir)) {
+                Move-SetupFile $subDir (Join-Path $work ("old-" + $dname)) -Directory
+            }
+        }
+        $badge = Join-Path $Target 'data\unsafedata\starvejit_updater_status.txt'
+        if ([IO.File]::Exists($badge)) {
+            Move-SetupFile $badge (Join-Path $work 'old-badge.txt')
+        }
         if ($Uninstall) {
-            if ($hasReporter -and [IO.Directory]::Exists($dir) -and -not (Get-ChildItem -LiteralPath $dir -Force)) {
+            if (($hasReporter -or $hasUpdater) -and [IO.Directory]::Exists($dir) -and -not (Get-ChildItem -LiteralPath $dir -Force)) {
                 [IO.Directory]::Delete($dir)
             }
             Write-Host "[OK] Removed StarveJIT from $Target / $($zh.Removed)"
             Write-InstallLog -Result 'ok' -Target $bin -Source $Source -SourceCheck 'n/a'
         } else {
-            if ($files.Count) {
+            if ($copiedReporter) {
                 Write-Host "Crash reports include logs, Lua locals, runtime data and minidumps by default."
                 Write-Host "$($zh.Reports) / Disable: bin64\StarveJIT\StarveJITReporter.exe --disable or STARVEJIT_REPORTS=0"
             }
@@ -576,7 +720,10 @@ function Update-StarveJit([string]$Target, [string]$Source) {
     } catch {
         $failure = $_
         for ($i=$undo.Count-1; $i -ge 0; --$i) {
-            try { [IO.File]::Move($undo[$i].From,$undo[$i].To) }
+            try {
+                if ($undo[$i].Directory) { [IO.Directory]::Move($undo[$i].From,$undo[$i].To) }
+                else { [IO.File]::Move($undo[$i].From,$undo[$i].To) }
+            }
             catch { $cleanup = $false; Write-Warning "Recovery files kept in $work. $_" }
         }
         if ($createdDir -and [IO.Directory]::Exists($dir) -and -not (Get-ChildItem -LiteralPath $dir -Force)) {
@@ -589,7 +736,11 @@ function Update-StarveJit([string]$Target, [string]$Source) {
         }
         throw "Close DST and the reporter, then retry. $($zh.CloseGame) $failure"
     } finally {
-        if ($cleanup) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+        foreach ($lock in $locks) { $lock.Dispose() }
+        if ($cleanup) {
+            try { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction Stop }
+            catch { Write-Warning "Could not remove setup files in $work. $_" }
+        }
     }
 }
 
@@ -613,7 +764,7 @@ if ($LocalPackage) {
     }
 }
 $libs = @()
-if (-not $DstDir -or (-not $LocalPackage -and -not $Uninstall)) {
+if (-not $DstDir) {
     $discovered = @(Get-SteamLibraries)
     if ($wsLibHint) {
         $libs = @($wsLibHint) + @($discovered | Where-Object { $_ -ine $wsLibHint })
@@ -682,7 +833,8 @@ $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("starvejit_install_" + [g
 New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
 
 try {
-    $srcDll = Find-LocalWorkshopDll -Libs $libs
+    $explicitTarget = if ($DstDir) { $targets[0] } else { '' }
+    $srcDll = Find-LocalWorkshopDll -Libs $libs -DstDir $explicitTarget
     if ($srcDll) {
         Write-Host "[INFO] Found local Steam Workshop StarveJIT DLL: $srcDll" -ForegroundColor Cyan
     } else {
@@ -691,7 +843,7 @@ try {
         # an hour for everyone behind the same address.
         $base = "https://github.com/$Repo/releases/latest/download"
         $headers = @{ "User-Agent" = "StarveJIT-Installer" }
-        try { $shaText = (Invoke-WebRequest -Uri "$base/SHA256SUMS.txt" -Headers $headers -UseBasicParsing).Content }
+        try { $shaText = (Invoke-WebRequest -Uri "$base/SHA256SUMS.txt" -Headers $headers -TimeoutSec 60 -UseBasicParsing).Content }
         catch {
             $script:installSourceCheck = 'missing_sha256sums'
             throw "Missing SHA256SUMS.txt in latest GitHub release. $_"
@@ -703,26 +855,38 @@ try {
             throw "Could not find *-win64-dst.zip in latest GitHub release."
         }
         $zipPath = Join-Path $tmpDir $zipName
-        Invoke-WebRequest -Uri "$base/$zipName" -Headers $headers -OutFile $zipPath -UseBasicParsing
+        Invoke-WebRequest -Uri "$base/$zipName" -Headers $headers -OutFile $zipPath -TimeoutSec 60 -UseBasicParsing
         $want = Get-ExpectedSha256 -ShaText $shaText -FileName $zipName
         if (-not $want) {
             $script:installSourceCheck = 'missing_sha256_entry'
             throw "No valid SHA-256 for $zipName in SHA256SUMS.txt"
         }
-        $got = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
+        $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
         if ($got -ne $want) {
             $script:installSourceCheck = 'sha256_mismatch'
             throw "SHA-256 mismatch for $zipName (expected $want, got $got)"
         }
         Write-Host "[OK] SHA-256 verified ($got)" -ForegroundColor Green
 
-        Expand-Archive -LiteralPath $zipPath -DestinationPath $tmpDir -Force
-        $found = Get-ChildItem -LiteralPath $tmpDir -Recurse -Filter "dbghelp.dll" | Select-Object -First 1
-        if (-not $found) {
-            $script:installSourceCheck = 'missing_dll'
-            throw "dbghelp.dll not found inside archive."
-        }
-        $srcDll = $found.FullName
+        # Extract just the known runtime payloads to fixed local destinations.
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        if ((Get-Item -LiteralPath $zipPath).Length -gt 32MB) { throw "Oversized release archive." }
+        $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
+        try {
+            $prefix = [IO.Path]::GetFileNameWithoutExtension($zipName)
+            $srcDll = Join-Path $tmpDir 'dbghelp.dll'
+            [void][IO.Directory]::CreateDirectory((Join-Path $tmpDir 'StarveJIT'))
+            $total = 0L
+            foreach ($rel in @('dbghelp.dll') + @($reportFiles | ForEach-Object { "StarveJIT/$_" })) {
+                $members = @($archive.Entries | Where-Object { $_.FullName -ceq "$prefix/$rel" })
+                if ($members.Count -ne 1 -or $members[0].Length -le 0 -or $members[0].Length -gt 32MB) {
+                    throw "Missing, duplicate or invalid release entry: $rel"
+                }
+                $total += $members[0].Length
+                if ($total -gt 64MB) { throw "Oversized release payload." }
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($members[0], (Join-Path $tmpDir $rel))
+            }
+        } finally { $archive.Dispose() }
     }
 
     Test-Package $srcDll

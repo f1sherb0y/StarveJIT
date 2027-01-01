@@ -7,11 +7,11 @@ StarveJIT v1.3.2 —— 《饥荒联机版》（Build 770015 / 768999 / 768736 /
 
 - 显著降低大后期与多模组场景下的卡顿与掉帧
 - 兼容加密与混淆模组及大型内容模组，世界生成与存档和原版一致
-- 单次安装同时作用于客户端与自建房（地上 + 洞穴），游戏更新后自动回退原版
+- 单次安装同时作用于客户端与自建房（地上 + 洞穴），遇到不支持的游戏版本时自动回退原版
 
 安装步骤：
 1. 退出游戏，打开 Steam 库下的 steamapps/workshop/content/322330/3853257361，或完整解压 GitHub 发布页的 win64-dst 压缩包。
-2. 运行 install_windows.bat（Proton 用 ./install_proton.sh）。更新后需再运行一次，无需先卸载。
+2. 运行一次 install_windows.bat（Proton 用 ./install_proton.sh）。后续签名引擎更新将在后台自动准备并在下次重启生效。自动更新与故障上报相互独立。设置 STARVEJIT_AUTO_UPDATE=0 或创建 bin64/StarveJIT/updates.disabled 可关闭自动更新。
 3. 启动 64 位游戏，启用本模组查看引擎版本。
 
 开源地址：https://github.com/f1sherb0y/StarveJIT

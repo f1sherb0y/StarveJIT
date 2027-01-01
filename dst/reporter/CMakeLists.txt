@@ -4,6 +4,8 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "
   message(FATAL_ERROR "A Windows or Linux x64 toolchain is required")
 endif()
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 file(STRINGS "../../workshop/modinfo.lua" sj_version REGEX "^version = ")
@@ -30,8 +32,14 @@ endif()
 if(NOT MSVC)
   add_compile_options(-Wall -Wextra)
 endif()
-add_executable(${reporter} monitor.cpp ${platform} report.cpp transport.cpp log.cpp)
-target_compile_definitions(${reporter} PRIVATE SJ_RELEASE="${sj_version}")
+add_executable(${reporter}
+  monitor.cpp ${platform} report.cpp transport.cpp log.cpp
+  ../updater/sj_updater_worker.cpp
+  ../updater/sj_minisign.c
+  ../updater/sj_archive_min.c
+  ../updater/sj_updater.c)
+target_include_directories(${reporter} PRIVATE ../updater)
+target_compile_definitions(${reporter} PRIVATE SJ_RELEASE="${sj_version}" SJ_ENGINE_VERSION="${sj_version}")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
   set(sj_glibc_compat_src "${CMAKE_CURRENT_SOURCE_DIR}/../../vm/src/sj_glibc_compat.c")
   target_sources(${reporter} PRIVATE "${sj_glibc_compat_src}")

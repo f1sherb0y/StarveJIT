@@ -4,25 +4,27 @@
 # one-click install/uninstall scripts.
 #
 # Usage:
-#   tools/release/package_workshop.sh [--pgo-dir DIR] [--out DIR]
+#   tools/release/package_workshop.sh [--pgo-dir DIR] [--out DIR] [--release-dir DIR]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 VERSION="$(awk -F'"' '/^version = / {print $2; exit}' "$ROOT_DIR/workshop/modinfo.lua")"
-if [[ -z "$VERSION" ]]; then
+if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$ ]]; then
     echo "Error: failed to parse version from $ROOT_DIR/workshop/modinfo.lua" >&2
     exit 1
 fi
 
 PGO_DIR=""
+RELEASE_DIR="$ROOT_DIR/dist/release/v$VERSION"
 OUT_DIR="$ROOT_DIR/dist/workshop/v${VERSION}/StarveJIT"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --pgo-dir) PGO_DIR="$2"; shift 2 ;;
         --out)     OUT_DIR="$2"; shift 2 ;;
+        --release-dir) RELEASE_DIR="$2"; shift 2 ;;
         -h|--help)
             sed -n '2,8p' "$0"
             exit 0
@@ -64,13 +66,8 @@ for req in "$WIN64_DLL" "$LINUX_VM_SO" "$LINUX_DST_SO"; do
     fi
 done
 
-STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/starvejit_workshop_XXXXXX")"
-trap 'rm -rf "$STAGE_DIR"' EXIT
-stage_runtime "$STAGE_DIR/bin64" "$STAGE_DIR/linux64" "$VERSION"
-
-rm -rf "$OUT_DIR"
-mkdir -p "$OUT_DIR"
-mv "$STAGE_DIR"/{bin64,linux64} "$OUT_DIR/"
+begin_package workshop
+stage_runtime "$OUT_DIR/bin64" "$OUT_DIR/linux64" "$VERSION"
 
 # Mod Lua entrypoints & metadata
 cp -f "$ROOT_DIR/workshop/modinfo.lua" "$OUT_DIR/modinfo.lua"
@@ -102,19 +99,20 @@ chmod +x "$OUT_DIR/install_proton.sh" "$OUT_DIR/uninstall_proton.sh"
 cp -f "$ROOT_DIR/dst/scripts/starvejit-dst-launch" "$OUT_DIR/linux64/starvejit-dst-launch"
 chmod +x "$OUT_DIR/linux64/starvejit-dst-launch"
 
-# Record binary checksums so subscribers can verify against GitHub Releases
-(
-    cd "$OUT_DIR"
-    sha256sum \
-        install.ps1 install_windows.bat uninstall_windows.bat diagnose_windows.bat \
-        install_linux.sh install_proton.sh uninstall_proton.sh linux64/starvejit-dst-launch \
-        bin64/dbghelp.dll \
-        linux64/libstarvejit.so \
-        linux64/libstarvejit_dst.so > SHA256SUMS.txt
-    if [[ -d bin64/StarveJIT ]]; then
-        sha256sum bin64/StarveJIT/* linux64/StarveJIT/* >> SHA256SUMS.txt
-    fi
+# Signed Auto-Updater manifest.json (+ manifest.json.minisig, reusing dist/release/v$VERSION archive hashes when present)
+MANIFEST_ARGS=(
+    generate
+    --version "$VERSION"
+    --workshop-dir "$OUT_DIR"
+    --out "$OUT_DIR/manifest.json"
 )
+MANIFEST_ARGS+=(--optional-release-dir "$RELEASE_DIR")
+python3 "$SCRIPT_DIR/updater_manifest.py" "${MANIFEST_ARGS[@]}"
+VERIFY_ARGS=()
+if [[ ! -f "$OUT_DIR/manifest.json.minisig" ]]; then VERIFY_ARGS+=(--unsigned); fi
+python3 "$SCRIPT_DIR/updater_manifest.py" verify "$OUT_DIR/manifest.json" --workshop-dir "$OUT_DIR" "${VERIFY_ARGS[@]}"
+workshop_checksums "$OUT_DIR"
+publish_package
 
 echo "[package_workshop] Workshop mod staged at $OUT_DIR:"
 find "$OUT_DIR" -maxdepth 2 -type f | sort

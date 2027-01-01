@@ -12,10 +12,10 @@
 **
 ** Safety guarantees:
 **   1. Verifies PE TimeDateStamp + SizeOfImage + AddressOfEntryPoint of the
-**      host executable before touching anything (no-ops cleanly in any other
-**      process or unmatched DST build).
+**      host executable before installing Lua hooks. The temporary entry-point
+**      bootstrap also runs on unknown builds to check for updates.
 **   2. Verifies the exact 4-byte machine-code prologue of every single one of
-**      the 111 hooked functions before patching a single byte.
+**      the 114 hooked functions before patching a single byte.
 **   3. Allocates a near trampoline island within +/-1.5GB of .text and patches
 **      each 16-byte-aligned target with a 5-byte `jmp rel32` to a 16-byte
 **      `jmp qword ptr [rip+0]; <abs64>` stub.
@@ -54,13 +54,24 @@
 #include "win64_client/sj_fps_tween_kernels.h"
 #include "sj_dst_opt_win64_server.h"
 #include "sj_dst_win64_rvas.h"
+extern HMODULE sj_dst_win64_module;
+
+/* The shared launcher derives its reporter directory from the image name.
+   Use this engine's sibling StarveJIT directory, including for staged engines.
+   Keep explicit crash-module queries and the host's updater state unchanged. */
+static DWORD sj_report_image_path(HMODULE image, wchar_t *path, DWORD count)
+{
+  return GetModuleFileNameW(image ? image : sj_dst_win64_module, path, count);
+}
+#define GetModuleFileNameW sj_report_image_path
 #include "sj_reporter_win64.h"
+#undef GetModuleFileNameW
+#include "sj_updater.h"
 #ifdef STARVEJIT_ORACLE_TRACE
 #include "sj_dst_oracle_sj.h"
 #endif
 #include "../builds/active_win64_hooks.inc"
 
-extern HMODULE sj_dst_win64_module;
 
 /* --- Target binary profiles (Windows x86-64) ---------------------------- */
 
@@ -88,7 +99,6 @@ static uintptr_t g_tramp_base = 0;
 static size_t g_tramp_size = 0;
 static const DstProfile *g_profile = NULL;
 static const SjWin64EngineRvas *g_rvas = NULL;
-static int g_dst_hooked = 0;
 static int g_dst_debug = 0;
 static lua_CFunction g_orig_panic = NULL;
 static float g_dst_gc_budget_sec = 0.001f;
@@ -251,6 +261,78 @@ static void sj_build_win64_patches(int is_client, char *buf, size_t sz)
   }
 }
 
+#ifdef SJ_DST_VARIANT
+extern void sj_win64_updater_on_newstate(lua_State *L);
+extern void sj_win64_updater_on_gc_tick(int is_client);
+extern void sj_win64_updater_on_lua_close(lua_State *L, int is_client);
+#else
+static lua_State * volatile g_sj_win64_main_state = NULL;
+static volatile LONG g_sj_win64_boot_gc_ticks = 0;
+static volatile LONG g_sj_win64_boot_healthy_marked = 0;
+
+static int sj_win64_host_bin_dir_utf8(char *out, size_t out_cap)
+{
+  wchar_t wpath[1024];
+  wchar_t *sep;
+  int n;
+  DWORD len = GetModuleFileNameW(NULL, wpath, 1024);
+  if (!len || len >= 1024) return 0;
+  wpath[len] = L'\0';
+  sep = wcsrchr(wpath, L'\\');
+  if (!sep) sep = wcsrchr(wpath, L'/');
+  if (!sep) return 0;
+  *sep = L'\0';
+  n = WideCharToMultiByte(CP_UTF8, 0, wpath, -1, out, (int)out_cap, NULL, NULL);
+  if (n <= 0 || (size_t)n > out_cap) {
+    out[0] = '\0';
+    return 0;
+  }
+  return 1;
+}
+
+void sj_win64_updater_on_newstate(lua_State *L)
+{
+  if (!L) return;
+  InterlockedCompareExchangePointer(
+      (PVOID volatile *)&g_sj_win64_main_state, (PVOID)L, NULL);
+}
+
+void sj_win64_updater_on_gc_tick(int is_client)
+{
+  if (g_sj_win64_boot_healthy_marked)
+    return;
+  {
+    LONG ticks = InterlockedIncrement(&g_sj_win64_boot_gc_ticks);
+    uint64_t telem_ticks = g_sj_telem ? g_sj_telem->tick_count : 0;
+    if ((uint64_t)ticks >= SJ_UPDATER_HEALTHY_TICKS ||
+        telem_ticks >= SJ_UPDATER_HEALTHY_TICKS) {
+      if (InterlockedCompareExchange(&g_sj_win64_boot_healthy_marked, 1, 0) == 0) {
+        char bin_dir[4096];
+        if (sj_win64_host_bin_dir_utf8(bin_dir, sizeof(bin_dir))) {
+          sj_updater_mark_boot_healthy_utf8(
+              bin_dir, SJ_ENGINE_VERSION, is_client,
+              (uint32_t)GetCurrentProcessId());
+        }
+      }
+    }
+  }
+}
+
+void sj_win64_updater_on_lua_close(lua_State *L, int is_client)
+{
+  if (!L) return;
+  if (InterlockedCompareExchangePointer(
+          (PVOID volatile *)&g_sj_win64_main_state, NULL, (PVOID)L) == (PVOID)L) {
+    char bin_dir[4096];
+    if (sj_win64_host_bin_dir_utf8(bin_dir, sizeof(bin_dir))) {
+      sj_updater_mark_clean_close_utf8(
+          bin_dir, SJ_ENGINE_VERSION, is_client,
+          (uint32_t)GetCurrentProcessId());
+    }
+  }
+}
+#endif
+
 static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
 {
   lua_State *L = NULL;
@@ -310,6 +392,8 @@ static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
 #ifdef STARVEJIT_ORACLE_TRACE
   sj_trace_on_newstate(L);
 #endif
+  if (L)
+    sj_win64_updater_on_newstate(L);
   if (g_dst_debug)
     sj_log("sj_dst_newstate -> L=%p", (void *)L);
   return L;
@@ -774,6 +858,7 @@ static void sj_dst_lua_close(lua_State *L)
   sj_oracle_flush();
 #endif
   if (g_profile) {
+    sj_win64_updater_on_lua_close(L, g_profile->is_client);
     if (g_profile->is_client)
       sj_dst_opt_win64_on_lua_close(L);
     else
@@ -802,8 +887,11 @@ static __attribute__((noinline)) int sj_dst_gc(lua_State *L, int what, int data)
 {
   uintptr_t ret_addr = (uintptr_t)__builtin_return_address(0);
   int rc;
-  if (what == LUA_GCSTEP || what == LUA_GCCOLLECT)
+  if (what == LUA_GCSTEP || what == LUA_GCCOLLECT) {
     sj_telemetry_on_gc_tick(L);
+    if (g_profile)
+      sj_win64_updater_on_gc_tick(g_profile->is_client);
+  }
   /* Klei extension: what == 8 toggles persistent automatic GC gate (L+0xc0). */
   if (what == 8) {
     starvejit_gc_set_auto(L, data ? 1 : 0);
@@ -948,7 +1036,7 @@ static uint8_t *alloc_near_trampoline(uintptr_t near_addr, size_t sz)
   return NULL;
 }
 
-static void sj_start_profile(uintptr_t exe_base, const DstProfile *prof)
+static int sj_start_profile(uintptr_t exe_base, const DstProfile *prof)
 {
   size_t nhooks = sizeof(g_hooks_active) / sizeof(g_hooks_active[0]);
   uint8_t *tramp;
@@ -957,10 +1045,9 @@ static void sj_start_profile(uintptr_t exe_base, const DstProfile *prof)
 
   if (sj_env_is_true("STARVEJIT_DST_DISABLE")) {
     sj_log("Bypassed (STARVEJIT_DST_DISABLE)");
-    return;
+    return 0;
   }
 
-  g_pcall_depth_tls = TlsAlloc();
   g_exe_base = exe_base;
   g_profile = prof;
   g_rvas = sj_dst_win64_rvas_for_pe(prof->timestamp, prof->size_of_image,
@@ -968,7 +1055,7 @@ static void sj_start_profile(uintptr_t exe_base, const DstProfile *prof)
   if (!g_rvas) {
     sj_log("Abort inject (%s): missing Win64 RVA profile", prof->name);
     g_exe_base = 0; g_profile = NULL;
-    return;
+    return 0;
   }
 
   /* 1. Verify exact machine-code prologues for Klei stdlib/VFS entrypoints and
@@ -995,7 +1082,7 @@ static void sj_start_profile(uintptr_t exe_base, const DstProfile *prof)
                prof->name, checks[i].name, (unsigned long long)checks[i].rva,
                p[0], p[1], p[2], p[3]);
         g_exe_base = 0; g_profile = NULL; g_rvas = NULL;
-        return;
+        return 0;
       }
     }
   }
@@ -1008,7 +1095,7 @@ static void sj_start_profile(uintptr_t exe_base, const DstProfile *prof)
              prof->name, g_hooks_active[i].name, (unsigned long long)rva,
              p[0], p[1], p[2], p[3]);
       g_exe_base = 0; g_profile = NULL; g_rvas = NULL;
-      return;
+      return 0;
     }
   }
 
@@ -1016,7 +1103,7 @@ static void sj_start_profile(uintptr_t exe_base, const DstProfile *prof)
   tramp = alloc_near_trampoline(g_exe_base + 0x420000UL, nhooks * 16);
   if (!tramp) {
     sj_log("Abort inject (%s): failed to VirtualAlloc near trampoline", prof->name);
-    return;
+    return 0;
   }
 
   /* 2b. Verify every rel32 displacement is in range and build trampoline stubs
@@ -1027,12 +1114,12 @@ static void sj_start_profile(uintptr_t exe_base, const DstProfile *prof)
     uint8_t *site = (uint8_t *)(g_exe_base + rva);
     uint8_t *stub = tramp + i * 16;
     uintptr_t target = (uintptr_t)g_hooks_active[i].target;
-    intptr_t rel = (intptr_t)(stub - (site + 5));
+    intptr_t rel = (intptr_t)stub - (intptr_t)(site + 5);
 
     if (rel < INT32_MIN || rel > INT32_MAX) {
       sj_log("Abort inject (%s): rel32 out of range for %s", prof->name, g_hooks_active[i].name);
       VirtualFree(tramp, 0, MEM_RELEASE);
-      return;
+      return 0;
     }
 
     /* Trampoline stub: jmp qword ptr [rip+0]; <uint64_t target>; nop; nop */
@@ -1047,47 +1134,46 @@ static void sj_start_profile(uintptr_t exe_base, const DstProfile *prof)
     stub[15] = 0x90;
   }
 
-  /* 3. Patch every hook site with a 5-byte `jmp rel32` -> 16-byte abs64 stub.
-        Save original 5 bytes so any mid-loop VirtualProtect failure rolls back cleanly. */
+  /* Acquire every writable range before committing any jump. Restore in
+     reverse order because multiple sites may share a protection page. */
+  if (!VirtualProtect(tramp, nhooks * 16, PAGE_EXECUTE_READ, &old_prot) ||
+      !FlushInstructionCache(GetCurrentProcess(), tramp, nhooks * 16)) {
+    sj_log("Abort inject (%s): cannot finalize trampoline", prof->name);
+    VirtualFree(tramp, 0, MEM_RELEASE);
+    return 0;
+  }
   {
-    uint8_t saved[sizeof(g_hooks_active) / sizeof(g_hooks_active[0])][5];
+    DWORD saved[sizeof(g_hooks_active) / sizeof(g_hooks_active[0])];
+    uint8_t *sites[sizeof(g_hooks_active) / sizeof(g_hooks_active[0])];
     for (i = 0; i < nhooks; i++) {
       uintptr_t rva = prof->is_client ? g_hooks_active[i].client_rva
                                       : g_hooks_active[i].server_rva;
-      uint8_t *site = (uint8_t *)(g_exe_base + rva);
-      uint8_t *stub = tramp + i * 16;
-      int32_t rel32 = (int32_t)((intptr_t)(stub - (site + 5)));
-
-      memcpy(saved[i], site, 5);
-      if (!VirtualProtect(site, 16, PAGE_EXECUTE_READWRITE, &old_prot)) {
-        size_t j;
-        sj_log("Abort inject (%s): VirtualProtect RWX failed at %s (err=%lu), rolling back %zu hooks",
-               prof->name, g_hooks_active[i].name, (unsigned long)GetLastError(), i);
-        for (j = 0; j < i; j++) {
-          uintptr_t jrva = prof->is_client ? g_hooks_active[j].client_rva
-                                           : g_hooks_active[j].server_rva;
-          uint8_t *jsite = (uint8_t *)(g_exe_base + jrva);
-          DWORD jprot = 0;
-          if (VirtualProtect(jsite, 16, PAGE_EXECUTE_READWRITE, &jprot)) {
-            memcpy(jsite, saved[j], 5);
-            FlushInstructionCache(GetCurrentProcess(), jsite, 16);
-            VirtualProtect(jsite, 16, jprot, &jprot);
-          }
+      sites[i] = (uint8_t *)(g_exe_base + rva);
+      if (!VirtualProtect(sites[i], 5, PAGE_EXECUTE_READWRITE, &saved[i])) {
+        sj_log("Abort inject (%s): VirtualProtect failed at %s (err=%lu)",
+               prof->name, g_hooks_active[i].name, (unsigned long)GetLastError());
+        while (i) {
+          --i;
+          if (!VirtualProtect(sites[i], 5, saved[i], &old_prot))
+            sj_log("Cannot restore protection at %s", g_hooks_active[i].name);
         }
         VirtualFree(tramp, 0, MEM_RELEASE);
-        return;
+        return 0;
       }
-
-      site[0] = 0xe9;
-      memcpy(site + 1, &rel32, sizeof(rel32));
-
-      FlushInstructionCache(GetCurrentProcess(), site, 16);
-      VirtualProtect(site, 16, old_prot, &old_prot);
+    }
+    for (i = 0; i < nhooks; i++) {
+      int32_t rel32 = (int32_t)((intptr_t)(tramp + i * 16) - (intptr_t)(sites[i] + 5));
+      sites[i][0] = 0xe9;
+      memcpy(sites[i] + 1, &rel32, sizeof(rel32));
+    }
+    while (i) {
+      --i;
+      if (!VirtualProtect(sites[i], 5, saved[i], &old_prot))
+        sj_log("Cannot restore protection at %s", g_hooks_active[i].name);
+      if (!FlushInstructionCache(GetCurrentProcess(), sites[i], 5))
+        sj_log("Cannot flush instruction cache at %s", g_hooks_active[i].name);
     }
   }
-
-  VirtualProtect(tramp, nhooks * 16, PAGE_EXECUTE_READ, &old_prot);
-  FlushInstructionCache(GetCurrentProcess(), tramp, nhooks * 16);
   g_tramp_base = (uintptr_t)tramp;
   g_tramp_size = nhooks * 16;
 
@@ -1102,7 +1188,6 @@ static void sj_start_profile(uintptr_t exe_base, const DstProfile *prof)
     g_dst_debug = 1;
   }
 
-  g_dst_hooked = 1;
   {
     const uint8_t *call_site = (const uint8_t *)(g_exe_base + prof->off_updategc_collect_ret - 5);
     if (call_site[0] == 0xe8) {
@@ -1218,6 +1303,7 @@ static void sj_start_profile(uintptr_t exe_base, const DstProfile *prof)
            g_sj_oracle.mask, sj_oracle_hook_enabled() ? "ON" : "OFF", g_sj_oracle.ring_cap);
   }
 #endif
+  return 1;
 }
 
 static void sj_stop_profile(void)

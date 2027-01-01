@@ -7,7 +7,7 @@ Look up a subsystem, optimization, verifier or tool by its source file. The [rel
 | Path | Role |
 |---|---|
 | `vm/src/` | LuaJIT 2.1 VM (`-DSTARVEJIT=1`) + StarveJIT unity slices in `mjit/`, `profiler/`, `luac51/` and verifiers `sj_*_verify.h`. |
-| `dst/` | DST integration: `builds/` (authoritative per-build `build.json` + `bindings.json` + generated `*.inc` slices), `inject/`, `opt/` (`linux/`, `win64_engine/`, `win64_client/`), `plugins/`, `telemetry/`, `reporter/`, `oracle/`, `scripts/`. Build artifacts go to `build/dst/`. |
+| `dst/` | DST integration: `builds/` (authoritative per-build `build.json` + `bindings.json` + generated `*.inc` slices), `inject/`, `opt/` (`linux/`, `win64_engine/`, `win64_client/`), `plugins/`, `telemetry/`, `reporter/`, `updater/`, `oracle/`, `scripts/`. Build artifacts go to `build/dst/`. |
 | `tests/` | Domain-grouped tests (`tests/README.md`): `conformance/{core,gc,jit,mjit,rounds}/`, `c_api/{vm,dst_linux,dst_win64,plugins}/`, `dst/`, `fuzz/`, `reporter/`, `upstream/luajit/`, `dst_gameplay/` (incl. `stress/{scripts,analysis}/`). |
 | `tools/` | 14 root entries: CLIs (`sjprof.py`, `sjcode.py`, `verify_bin_cfg.py`, `verify_win64_rvas.py`, `check_repo_invariants.py`, `oracle_{diff,run}.py`, `install.{sh,ps1}`, `starvejit-prof`) + packages `dst_build/`, `bin_cfg/`, `sjprof_lib/`, `release/`. |
 | `docs/` | Architecture, ops & institutional knowledge base (`knowledge_base/README.md` + `01..05_*.md`, `env-vars.md`, `updating-dst-build.md`, `windows-crash-reporting.md`, `machine-code-765779.md`, `oracle-tracing.md`, `encrypted-mods.md`, `stress-765779.md`). |
@@ -94,13 +94,13 @@ Client-Exclusive Hooks: `dst/opt/sj_dst_opt_win64.c` (`dst/opt/sj_dst_opt_win64.
 | **Injectors & Win64 `dbghelp` Proxy** | `dst/inject/sj_dst_inject.c` (Linux `LD_PRELOAD`), `dst/inject/sj_dst_inject_win64.c` + `dbghelp_proxy.{S,h}` + `dbghelp.def`, `sj_dst_bindings.{c,h}`, `sj_dst_guid.h` |
 | **DST Lua Plugin Host (3.6.x compat)** | `dst/plugins/sj_dst_plugins.{h,c}` → `01_fs_discovery.inc`, `02_json.inc`, `03_io2.inc`, `04_sandbox.inc`, `05_loader.inc` |
 | **Telemetry & Crash Recorders** | `dst/telemetry/sj_telemetry{,_vm}.h`, `sj_{linux,win}_crash.h`, `sj_reporter_{linux,win64}.h` |
-| **Out-of-Process Crash Reporter** | `dst/reporter/` (`CMakeLists.txt`, `dsn.txt`, `monitor*.{hpp,cpp}`, `report.{hpp,cpp}`, `log.cpp`, `transport.{hpp,cpp}`) |
+| **Out-of-Process Crash Reporter & Auto-Updater** | `dst/reporter/` (`CMakeLists.txt`, `dsn.txt`, `monitor*.{hpp,cpp}`, `report.{hpp,cpp}`, `log.cpp`, `transport.{hpp,cpp}`) + `dst/updater/` (`sj_minisign.{h,c}`, `sj_archive_min.{h,c}`, `sj_updater.{h,c}`, `sj_updater_keys.h`, `sj_updater_worker.{hpp,cpp}`) |
 | **Real-DST Differential Oracle Tracer** | `dst/oracle/sj_dst_oracle_{linux,win64}.c`, `sj_dst_oracle_{sj,trace}.h` + `tools/oracle_{diff,run}.py` |
 | **User Scripts & Installers** | `dst/scripts/starvejit-dst-{launch,win64-install,win64-uninstall}` & `starvejit-dst-win64-{install,uninstall,diagnose}.bat`; `tools/install.{sh,ps1}` |
 | **Build profiles, porter & dispatch** | `tools/dst_build/{cli,port,solver,extract,prologues,codegen,verify_all}.py`, `dst/builds/{active_build.json,compat.inc,variant.h}`, `dst/Makefile`, `dst/inject/sj_win64_entry.inc` and Linux profile constructors. See [updating DST](updating-dst-build.md). |
 | **Static CFG, RVA & Repo Invariants** | `tools/verify_bin_cfg.py` → `tools/bin_cfg/{c_parser,rva_specs,binary_disasm,check_a_abi,check_b_nofpr,check_c_reentry,runner}.py`; `tools/verify_win64_rvas.py`; `tools/check_repo_invariants.py` (versions, `.bat`/`.ps1` encodings, Workshop BBCode, modularity budgets) |
 | **Profiler & Codegen Tooling** | `tools/sjprof.py` (`tools/starvejit-prof`) → `tools/sjprof_lib/{models,parser,analytics,report,cli}.py` + `exporters/`; `tools/sjcode.py` |
-| **Release, PGO & Workshop Tooling** | `tools/release/` (`build_pgo.sh`, `build_reporter.ps1`, `stage_reporter.sh`, `package_release.sh`, `package_workshop.sh`, `publish_workshop.py`, `reporter_symbols.py`) |
+| **Release, PGO, Updater Manifest & Workshop Tooling** | `tools/release/` (`build_pgo.sh`, `build_reporter.ps1`, `stage_reporter.sh`, `package_release.sh`, `package_workshop.sh`, `updater_manifest.py`, `updater_{primary,spare}.pub`, `publish_workshop.py`, `reporter_symbols.py`) |
 | **Community Feedback CLI (Zero Browser)** | `tools/community/fetch_feedback.py` (Steam Workshop `3853257361` discussions/comments + Bilibili WBI video comments/sub-replies & whisper DMs + silent RSA-OAEP cookie refresh via `~/.config/starvejit/bilibili_auth.json`) |
 
 ## 6. Test Suite Hierarchy (`tests/`)
@@ -112,7 +112,7 @@ Client-Exclusive Hooks: `dst/opt/sj_dst_opt_win64.c` (`dst/opt/sj_dst_opt_win64.
 | `c_api/dst_linux/` | Linux DST Build 765779 engine optimization unit suites `r4`–`r36` (`make test-dst-opt`) |
 | `c_api/dst_win64/` | Win64 engine/client/SEH/gather C suites (`server/01..06_*.inc` slices included by `test_dst_opt_win64_server.c`) |
 | `c_api/plugins/` | DST Lua plugin host (`test_dst_plugins.c`) & shared GUID lookup (`test_guid_lookup.c`) |
-| `dst/` | Linux/Win64 installer tests (`test_linux_setup.py`, `test_win64_setup.ps1`), Win64 RVA tests (`test_win64_rvas.py`), DST bindings C test |
+| `dst/` | Linux/Win64 installer & manifest tests (`test_linux_setup.py`, `test_win64_setup.ps1`, `test_updater_manifest.py`), Win64 RVA tests (`test_win64_rvas.py`), DST bindings C test |
 | `dst_gameplay/` | Live DST E2E suite (`run_gameplay_suite.py`, `scenes/`) + `stress/` (`run.py`, `scripts/*.lua`, `analysis/*.py`, `test_analysis.py`) |
-| `fuzz/` · `reporter/` · `upstream/luajit/` | Lua 5.1/FFI diff fuzzer (`diff_fuzz.py`), crash reporter loopback tests (`test_reporter.py`), vendored LuaJIT suite (`run_upstream.py`) |
+| `fuzz/` · `reporter/` · `upstream/luajit/` | Lua 5.1/FFI diff fuzzer (`diff_fuzz.py`), crash reporter & updater tests (`test_reporter.py`, `test_updater_core.c`), vendored LuaJIT suite (`run_upstream.py`) |
 | Top-level runners & tool tests | `run_tests.py`, `run_tests_win64.py`, `run_diff.py`, `run_upstream.py`, `test_sjprof_cli.py`, `test_sjcode.py` |

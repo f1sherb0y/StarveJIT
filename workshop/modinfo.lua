@@ -50,11 +50,11 @@ Crash reporting is on by default. Sentry receives unfiltered logs, Lua locals, m
 
 - Reduces late-game and heavy-modpack stutters and frame drops
 - Compatible with encrypted/obfuscated mods and large content mods; full save parity with Vanilla
-- Single install accelerates both the Client and Self-Hosted worlds (Master + Caves); safely falls back to Vanilla after game updates
+- Single install accelerates both the Client and Self-Hosted worlds (Master + Caves); falls back to Vanilla on unsupported game builds
 
 Setup:
 1. Quit DST. Open steamapps/workshop/content/322330/3853257361 in your Steam library or extract the full win64-dst ZIP from GitHub Releases.
-2. Run install_windows.bat (Proton: ./install_proton.sh). Run it again after updates. No need to uninstall first.
+2. Run install_windows.bat once (Proton: ./install_proton.sh). Signed engine updates are prepared in the background and take effect on restart. To disable updates independently of crash reports, set STARVEJIT_AUTO_UPDATE=0 or create bin64/StarveJIT/updates.disabled.
 3. Start 64-bit DST and enable this client mod to see the engine version.
 
 Source: https://github.com/f1sherb0y/StarveJIT
@@ -65,11 +65,11 @@ StarveJIT v1.3.2 —— 《饥荒联机版》（Build 770015 / 768999 / 768736 /
 
 - 显著降低大后期与多模组场景下的卡顿与掉帧
 - 兼容加密与混淆模组及大型内容模组，世界生成与存档和原版一致
-- 单次安装同时作用于客户端与自建房（地上 + 洞穴），游戏更新后自动回退原版
+- 单次安装同时作用于客户端与自建房（地上 + 洞穴），遇到不支持的游戏版本时自动回退原版
 
 安装步骤：
 1. 退出游戏，打开 Steam 库下的 steamapps/workshop/content/322330/3853257361，或完整解压 GitHub 发布页的 win64-dst 压缩包。
-2. 运行 install_windows.bat（Proton 用 ./install_proton.sh）。更新后需再运行一次，无需先卸载。
+2. 运行一次 install_windows.bat（Proton 用 ./install_proton.sh）。后续签名引擎更新将在后台自动准备并在下次重启生效。自动更新与故障上报相互独立。设置 STARVEJIT_AUTO_UPDATE=0 或创建 bin64/StarveJIT/updates.disabled 可关闭自动更新。
 3. 启动 64 位游戏，启用本模组查看引擎版本。
 
 开源地址：https://github.com/f1sherb0y/StarveJIT
@@ -80,11 +80,11 @@ StarveJIT v1.3.2 —— 《饑荒聯機版》（Build 770015 / 768999 / 768736 /
 
 - 顯著降低大後期與多模組場景下的卡頓與掉幀
 - 相容加密與混淆模組及大型內容模組，世界生成與存檔和原版一致
-- 單次安裝同時作用於用戶端與自建房（地上 + 洞穴），遊戲更新後自動回退原版
+- 單次安裝同時作用於用戶端與自建房（地上 + 洞穴），遇到不支援的遊戲版本時自動回退原版
 
 安裝步驟：
 1. 結束遊戲，開啟 Steam 收藏庫中的 steamapps/workshop/content/322330/3853257361，或完整解壓縮 GitHub 發布頁的 win64-dst 壓縮檔。
-2. 執行 install_windows.bat（Proton 用 ./install_proton.sh）。更新後請再執行一次，無需先移除。
+2. 執行一次 install_windows.bat（Proton 用 ./install_proton.sh）。後續簽章引擎更新將於背景自動準備並於下次重啟生效。自動更新與故障上報可分別設定。設定 STARVEJIT_AUTO_UPDATE=0 或建立 bin64/StarveJIT/updates.disabled 可關閉自動更新。
 3. 啟動 64 位元遊戲，啟用本模組查看引擎版本。
 
 開源位址：https://github.com/f1sherb0y/StarveJIT
@@ -95,11 +95,11 @@ StarveJIT v1.3.2 — Don't Starve Together (Build 770015 / 768999 / 768736 / 768
 
 - 후반부 및 대형 모드팩 환경의 끊김과 프레임 저하를 줄여 줍니다
 - 암호화/난독화 모드 및 대형 콘텐츠 모드와 호환되며 원판과 동일한 세이브 형식을 유지합니다
-- 한 번의 설치로 클라이언트와 로컬 호스트(지상 + 동굴)에 모두 적용되며, 게임 업데이트 시 자동으로 원판으로 복귀합니다
+- 한 번의 설치로 클라이언트와 로컬 호스트(지상 + 동굴)에 모두 적용되며, 지원하지 않는 게임 버전에서는 자동으로 원판으로 복귀합니다
 
 설치 방법:
 1. DST를 종료하고 Steam 라이브러리에서 steamapps/workshop/content/322330/3853257361 폴더를 열거나 GitHub에서 받은 win64-dst ZIP 파일의 압축을 푸세요.
-2. install_windows.bat (Proton: ./install_proton.sh)을 실행하세요. 업데이트 후에도 제거할 필요 없이 다시 실행하세요.
+2. install_windows.bat (Proton: ./install_proton.sh)을 한 번 실행하세요. 이후 서명된 엔진 업데이트는 백그라운드에서 자동으로 준비되어 재시작 시 적용됩니다. 자동 업데이트와 오류 보고는 별도로 설정할 수 있습니다. 자동 업데이트를 끄려면 STARVEJIT_AUTO_UPDATE=0을 설정하거나 bin64/StarveJIT/updates.disabled 파일을 만드세요.
 3. 64비트 DST에서 이 모드를 켜고 엔진 버전을 확인하세요.
 
 소스 코드: https://github.com/f1sherb0y/StarveJIT

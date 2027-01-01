@@ -2,7 +2,7 @@
 
 This document catalogs the supported runtime, VM, engine, crash-reporter, diagnostic, and build/test environment variables in StarveJIT.
 
-Boolean toggles generally treat `"0"` (or case-insensitive `0`/`false`/`off`/`no` for `STARVEJIT_REPORTS`) as disabled and `"1"` as enabled.
+Boolean toggles generally treat `"0"` (or case-insensitive `0`/`false`/`off`/`no` for `STARVEJIT_REPORTS` and `STARVEJIT_AUTO_UPDATE`) as disabled and `"1"` as enabled.
 
 ---
 
@@ -12,6 +12,7 @@ Boolean toggles generally treat `"0"` (or case-insensitive `0`/`false`/`off`/`no
 |---|---|---|---|
 | `STARVEJIT_DST_DISABLE` | unset (`0`) | Injectors | Set to `1` to completely bypass StarveJIT injection and run Vanilla DST without uninstalling. |
 | `STARVEJIT_DST_JIT` | `1` (ON) | Injectors | Set to `0` to run StarveJIT in interpreter-only mode (disables Trace JIT and MJIT). |
+| `STARVEJIT_AUTO_UPDATE` | `1` (ON) | Launchers, injectors & updater | Allows signed native engine updates from Steam Workshop (`3853257361`) and GitHub Releases. Set `0`, `false`, `off` or `no` to disable automatic checks and staging. The per-install `updates.disabled` marker also disables them. |
 | `STARVEJIT_REPORTS` | `1` (ON) | Injectors & Reporter | Controls automatic Sentry crash reporting (`0`/`false`/`off`/`no` disables; `1`/`true`/`on`/`yes` forces on). Overrides per-user `reporting.disabled` marker. **Always set `STARVEJIT_REPORTS=0` during local dev/live testing.** |
 | `STARVEJIT_DST_ENGINE_OPT` | `1` (ON) | Injectors & Engine Opts | Master switch for all native C++ DST engine hooks (`0` disables all C++ engine opts while keeping the StarveJIT Lua VM active). |
 | `STARVEJIT_DST_DIRECT_BRIDGE` | `1` (ON) | Injectors & Engine Opts | Set to `0` to disable Direct-to-Native C++ JIT leaf intrinsics (271 Linux / 251 Win64). |
@@ -22,6 +23,18 @@ Boolean toggles generally treat `"0"` (or case-insensitive `0`/`false`/`off`/`no
 | `STARVEJIT_DST_DEBUG` | `0` (OFF) | Injectors | Set to `1` for verbose panic/pcall and hook diagnostics in the StarveJIT log. |
 | `STARVEJIT_DST_LOG` | platform default | Injectors, Reporter, Diagnose | Override log file path (default on Win64: `<bin64>\starvejit_dst.log` or `%TEMP%`; on Linux: stderr / temp log). |
 | `STARVEJIT_NO_MALLOPT` | `0` (OFF) | Linux Injector | Set to `1` to skip glibc `mallopt()` arena/trim tuning on Linux dedicated servers. |
+
+### Automatic engine updates and recovery
+
+`STARVEJIT_AUTO_UPDATE` and `STARVEJIT_REPORTS` are independent. With `STARVEJIT_REPORTS=0` the updater can still run and contact GitHub. With `STARVEJIT_AUTO_UPDATE=0` crash reporting keeps its own setting. Set both to `0` to disable both features.
+
+For a persistent opt-out, create an empty `<DST>/bin64/StarveJIT/updates.disabled` on Windows or Proton. On a Linux dedicated server, use `StarveJIT/updates.disabled` beside `starvejit-dst-launch` in the server tools directory. The marker takes precedence even with `STARVEJIT_AUTO_UPDATE=1`. Reinstalling keeps it. Remove it and clear any disabling environment setting to resume updates. Disabling checks leaves previously staged engines on disk. Windows and Proton can still select a compatible staged engine at startup. Use `STARVEJIT_DST_DISABLE=1` to bypass injection entirely.
+
+The updater checks the manifest signature and payload hashes before staging an engine. Only after it commits the update to the installation directory does it write a single `ready_version=X.Y.Z` line to `StarveJIT/updater_status.txt`. For client updates with `--unsafedata`, it also writes `starvejit_updater_status.txt` in the supplied directory (normally `<DST>/data/unsafedata` on Windows and Proton). The Workshop companion reads that copy only to display a restart prompt. It ignores missing, malformed or oversized records and versions at or below the active engine.
+
+Restart DST to pick up a compatible staged engine. Linux servers should restart through `starvejit-dst-launch` so a local update can be applied before the server loads.
+
+If no engine matches the installed DST build, the game runs Vanilla without StarveJIT hooks. Enabled update checks can still look for a compatible release. A status file alone cannot activate an engine or override the build check.
 
 ---
 

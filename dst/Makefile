@@ -6,7 +6,7 @@ LIB_DIR := $(ROOT)/lib
 BUILD_DIR := $(ROOT)/build/dst
 LINUX_DIR := $(BUILD_DIR)/linux
 WIN64_DIR := $(BUILD_DIR)/win64
-DST_INC := -I. -Iopt -Iinject -Iplugins -Itelemetry -Ioracle
+DST_INC := -I. -Iopt -Iinject -Iplugins -Itelemetry -Ioracle -Iupdater
 DST_LINUX_INC := -I$(VM_LINUX_INC) -I$(VM_INC) $(DST_INC)
 DST_WIN64_INC := -I$(VM_WIN64_INC) -I$(VM_INC) $(DST_INC)
 SJ_VERSION := $(shell awk -F'"' '/^version = / {print $$2; exit}' $(ROOT)/workshop/modinfo.lua)
@@ -46,13 +46,13 @@ profile_objects = $(1)/$(2).o $(foreach id,$(COMPAT_BUILDS),$(1)/$(id)/$(2).o)
 profile_flags = $(if $(filter $(COMPAT_BUILDS),$(notdir $(@D))),-DSJ_DST_VARIANT=$(notdir $(@D)) -include builds/variant.h)
 LINUX_ENGINE := $(call profile_objects,$(LINUX_DIR),sj_dst_opt_linux)
 LINUX_ENTRY := $(call profile_objects,$(LINUX_DIR),sj_dst_inject)
-LINUX_SHARED := $(LINUX_DIR)/sj_dst_bindings.o $(LINUX_DIR)/sj_dst_plugins.o
+LINUX_SHARED := $(LINUX_DIR)/sj_dst_bindings.o $(LINUX_DIR)/sj_dst_plugins.o $(LINUX_DIR)/sj_minisign.o $(LINUX_DIR)/sj_archive_min.o $(LINUX_DIR)/sj_updater.o
 WIN64_CLIENT := $(call profile_objects,$(WIN64_DIR),sj_dst_opt_win64)
 WIN64_ENGINE := $(call profile_objects,$(WIN64_DIR),sj_dst_opt_win64_server)
 WIN64_ENTRY := $(call profile_objects,$(WIN64_DIR),sj_dst_inject_win64)
-WIN64_SHARED := $(WIN64_DIR)/sj_dst_bindings_win64.o $(WIN64_DIR)/sj_dst_plugins_win64.o
+WIN64_SHARED := $(WIN64_DIR)/sj_dst_bindings_win64.o $(WIN64_DIR)/sj_dst_plugins_win64.o $(WIN64_DIR)/sj_minisign_win64.o $(WIN64_DIR)/sj_archive_min_win64.o $(WIN64_DIR)/sj_updater_win64.o
 WIN64_LINK := $(WIN64_CLIENT) $(WIN64_ENGINE) $(WIN64_SHARED) $(WIN64_DIR)/dbghelp_proxy_win64.o inject/dbghelp.def $(WIN64_LIB_A)
-WIN64_LDFLAGS := -static -static-libgcc -Wl,--enable-stdcall-fixup,--build-id -luser32 -lshell32 -lm
+WIN64_LDFLAGS := -static -static-libgcc -Wl,--enable-stdcall-fixup,--build-id -luser32 -lshell32 -ladvapi32 -lm
 DEPS := $(patsubst %.o,%.d,$(LINUX_ENGINE) $(LINUX_ENTRY) $(LINUX_SHARED) $(WIN64_CLIENT) $(WIN64_ENGINE) $(WIN64_ENTRY) $(WIN64_SHARED))
 
 .PHONY: all win64 clean dst-oracle dst-oracle-win64 dst-trace dst-trace-win64
@@ -66,6 +66,15 @@ $(LINUX_DIR)/sj_dst_bindings.o: inject/sj_dst_bindings.c inject/sj_dst_bindings.
 	$(CC) $(CFLAGS) $(DST_LINUX_INC) $(DEPFLAGS) -c -o $@ $<
 
 $(LINUX_DIR)/sj_dst_plugins.o: plugins/sj_dst_plugins.c plugins/sj_dst_plugins.h $(ROOT)/workshop/modinfo.lua | $(LINUX_DIR)
+	$(CC) $(CFLAGS) $(DST_LINUX_INC) $(DEPFLAGS) $(VERSION_FLAGS) -c -o $@ $<
+
+$(LINUX_DIR)/sj_minisign.o: updater/sj_minisign.c updater/sj_minisign.h | $(LINUX_DIR)
+	$(CC) $(CFLAGS) $(DST_LINUX_INC) $(DEPFLAGS) $(VERSION_FLAGS) -c -o $@ $<
+
+$(LINUX_DIR)/sj_archive_min.o: updater/sj_archive_min.c updater/sj_archive_min.h | $(LINUX_DIR)
+	$(CC) $(CFLAGS) $(DST_LINUX_INC) $(DEPFLAGS) $(VERSION_FLAGS) -c -o $@ $<
+
+$(LINUX_DIR)/sj_updater.o: updater/sj_updater.c updater/sj_updater.h updater/sj_updater_keys.h updater/sj_minisign.h updater/sj_archive_min.h $(ROOT)/workshop/modinfo.lua | $(LINUX_DIR)
 	$(CC) $(CFLAGS) $(DST_LINUX_INC) $(DEPFLAGS) $(VERSION_FLAGS) -c -o $@ $<
 
 $(LINUX_ENGINE): opt/sj_dst_opt_linux.c builds/variant.h
@@ -98,6 +107,15 @@ $(WIN64_DIR)/sj_dst_bindings_win64.o: inject/sj_dst_bindings.c inject/sj_dst_bin
 	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_WIN64_INC) $(DEPFLAGS) -c -o $@ $<
 
 $(WIN64_DIR)/sj_dst_plugins_win64.o: plugins/sj_dst_plugins.c plugins/sj_dst_plugins.h $(ROOT)/workshop/modinfo.lua | $(WIN64_DIR)
+	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_WIN64_INC) $(DEPFLAGS) $(VERSION_FLAGS) -c -o $@ $<
+
+$(WIN64_DIR)/sj_minisign_win64.o: updater/sj_minisign.c updater/sj_minisign.h | $(WIN64_DIR)
+	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_WIN64_INC) $(DEPFLAGS) $(VERSION_FLAGS) -c -o $@ $<
+
+$(WIN64_DIR)/sj_archive_min_win64.o: updater/sj_archive_min.c updater/sj_archive_min.h | $(WIN64_DIR)
+	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_WIN64_INC) $(DEPFLAGS) $(VERSION_FLAGS) -c -o $@ $<
+
+$(WIN64_DIR)/sj_updater_win64.o: updater/sj_updater.c updater/sj_updater.h updater/sj_updater_keys.h updater/sj_minisign.h updater/sj_archive_min.h $(ROOT)/workshop/modinfo.lua | $(WIN64_DIR)
 	$(WIN64_CC) $(WIN64_CFLAGS) $(DST_WIN64_INC) $(DEPFLAGS) $(VERSION_FLAGS) -c -o $@ $<
 
 $(WIN64_ENTRY): inject/sj_dst_inject_win64.c builds/variant.h $(ROOT)/workshop/modinfo.lua
@@ -187,20 +205,33 @@ $(WIN64_BUILD_DIR)/dbghelp_trace.dll: $(TRACE_WIN64) $(WIN64_LINK) builds/compat
 CXX ?= g++
 WIN64_CXX ?= x86_64-w64-mingw32-g++
 REPORT_DIR := $(ROOT)/build/reporter
-REPORT_COMMON := reporter/monitor.cpp reporter/report.cpp reporter/log.cpp reporter/transport.cpp
-REPORT_DEPS := Makefile reporter/report.hpp reporter/monitor.hpp reporter/transport.hpp telemetry/sj_telemetry.h $(ROOT)/workshop/modinfo.lua
-REPORT_FLAGS := -std=c++17 -Os -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -DSJ_RELEASE=\"$(SJ_VERSION)\"
-REPORT_WIN_FLAGS := -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN -static -static-libgcc -static-libstdc++
+REPORT_COMMON := reporter/monitor.cpp reporter/report.cpp reporter/log.cpp reporter/transport.cpp updater/sj_updater_worker.cpp
+REPORT_UPDATER_HDRS := updater/sj_updater.h updater/sj_updater_keys.h updater/sj_minisign.h updater/sj_archive_min.h updater/sj_updater_worker.hpp
+REPORT_DEPS := Makefile reporter/report.hpp reporter/monitor.hpp reporter/transport.hpp telemetry/sj_telemetry.h $(REPORT_UPDATER_HDRS) $(ROOT)/workshop/modinfo.lua
+REPORT_C_COMMON_FLAGS := -Os -ffunction-sections -fdata-sections -Wall -Wextra -Iupdater -DSJ_RELEASE=\"$(SJ_VERSION)\" -DSJ_ENGINE_VERSION=\"$(SJ_VERSION)\"
+REPORT_FLAGS := -std=c++17 -Os -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Iupdater -DSJ_RELEASE=\"$(SJ_VERSION)\" -DSJ_ENGINE_VERSION=\"$(SJ_VERSION)\"
+REPORT_WIN_DEFS := -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN
+REPORT_WIN_FLAGS := $(REPORT_WIN_DEFS) -static -static-libgcc -static-libstdc++
 REPORT_WIN_LIBS := -lwinhttp -lole32 -lpsapi -luser32 -ladvapi32
+REPORT_LINUX_C_OBJS := $(REPORT_DIR)/linux/sj_minisign.o $(REPORT_DIR)/linux/sj_archive_min.o $(REPORT_DIR)/linux/sj_updater.o
+REPORT_WIN64_C_OBJS := $(REPORT_DIR)/win64/sj_minisign.o $(REPORT_DIR)/win64/sj_archive_min.o $(REPORT_DIR)/win64/sj_updater.o
+
+$(REPORT_DIR)/linux/sj_%.o: updater/sj_%.c $(REPORT_UPDATER_HDRS) $(ROOT)/workshop/modinfo.lua
+	@mkdir -p $(@D)
+	$(CC) $(REPORT_C_COMMON_FLAGS) -c -o $@.tmp.$$$$ $< && mv -f $@.tmp.$$$$ $@
+
+$(REPORT_DIR)/win64/sj_%.o: updater/sj_%.c $(REPORT_UPDATER_HDRS) $(ROOT)/workshop/modinfo.lua
+	@mkdir -p $(@D)
+	$(WIN64_CC) $(REPORT_C_COMMON_FLAGS) $(REPORT_WIN_DEFS) -c -o $@.tmp.$$$$ $< && mv -f $@.tmp.$$$$ $@
 
 .PHONY: reporter-linux reporter-win64
-$(REPORT_DIR)/starvejit-reporter: $(REPORT_COMMON) reporter/monitor_linux.cpp $(LINUX_COMPAT_A) $(REPORT_DEPS)
+$(REPORT_DIR)/starvejit-reporter: $(REPORT_COMMON) reporter/monitor_linux.cpp $(REPORT_LINUX_C_OBJS) $(LINUX_COMPAT_A) $(REPORT_DEPS)
 	@mkdir -p $(@D)
-	$(CXX) $(REPORT_FLAGS) $(filter %.cpp,$^) -o $@ $(LINUX_COMPAT_REPORT_LINK)
+	$(CXX) $(REPORT_FLAGS) $(filter %.cpp %.o,$^) -o $@.tmp.$$$$ $(LINUX_COMPAT_REPORT_LINK) && mv -f $@.tmp.$$$$ $@
 
-$(REPORT_DIR)/StarveJITReporter.exe: $(REPORT_COMMON) reporter/monitor_win.cpp $(REPORT_DEPS)
+$(REPORT_DIR)/StarveJITReporter.exe: $(REPORT_COMMON) reporter/monitor_win.cpp $(REPORT_WIN64_C_OBJS) $(REPORT_DEPS)
 	@mkdir -p $(@D)
-	$(WIN64_CXX) $(REPORT_FLAGS) $(REPORT_WIN_FLAGS) -municode $(filter %.cpp,$^) -o $@ $(REPORT_WIN_LIBS)
+	$(WIN64_CXX) $(REPORT_FLAGS) $(REPORT_WIN_FLAGS) -municode $(filter %.cpp %.o,$^) -o $@.tmp.$$$$ $(REPORT_WIN_LIBS) && mv -f $@.tmp.$$$$ $@
 
 define stage_helper
 	@mkdir -p $(1)

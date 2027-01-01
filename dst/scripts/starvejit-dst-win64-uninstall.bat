@@ -10,12 +10,18 @@ set "SJ_SETUP=%~dp0install.ps1"
 if not exist "%SJ_SETUP%" set "SJ_SETUP=%~dp0..\tools\install.ps1"
 if not exist "%SJ_SETUP%" if exist "%~dp0..\..\tools\install.ps1" set "SJ_ROOT=%~dp0..\.."
 if not exist "%SJ_SETUP%" set "SJ_SETUP=%~dp0..\..\tools\install.ps1"
-if not exist "%SJ_SETUP%" goto :basic
 set "SJ_PS=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
 if not exist "%SJ_PS%" set "SJ_PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
-if exist "%SJ_PS%" goto :run
-where pwsh.exe >nul 2>&1 || goto :basic
-set "SJ_PS=pwsh.exe"
+set "SJ_HAS_PS="
+if exist "%SJ_PS%" set "SJ_HAS_PS=1"
+if not defined SJ_HAS_PS (
+    where pwsh.exe >nul 2>&1 && (
+        set "SJ_PS=pwsh.exe"
+        set "SJ_HAS_PS=1"
+    )
+)
+if not exist "%SJ_SETUP%" goto :basic
+if not defined SJ_HAS_PS goto :basic
 :run
 "%SJ_PS%" -NoProfile -STA -ExecutionPolicy Bypass -Command "[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false); $ErrorActionPreference='Stop'; try { & $env:SJ_SETUP -LocalPackage $env:SJ_ROOT -DstDir $env:SJ_GAME -Uninstall } catch { Write-Host $_.Exception.Message -ForegroundColor Red; exit 1 }"
 if errorlevel 1 goto :fail
@@ -54,22 +60,7 @@ if not defined DST_DIR (
     for /f "tokens=2,*" %%A in ('reg query "HKCU\Software\Valve\Steam" /v SteamPath 2^>nul ^| findstr /i "SteamPath"') do call :consider_steam_root "%%B"
     for /f "tokens=2,*" %%A in ('reg query "HKLM\SOFTWARE\WOW6432Node\Valve\Steam" /v InstallPath 2^>nul ^| findstr /i "InstallPath"') do call :consider_steam_root "%%B"
     for /f "tokens=2,*" %%A in ('reg query "HKLM\SOFTWARE\Valve\Steam" /v InstallPath 2^>nul ^| findstr /i "InstallPath"') do call :consider_steam_root "%%B"
-    for %%L in (C D E F G H I J K L M N O P Q R S T U V W X Y Z) do (
-        if exist "%%L:\" (
-            for %%P in (
-                "%%L:\Program Files (x86)\Steam"
-                "%%L:\Program Files\Steam"
-                "%%L:\Steam"
-                "%%L:\SteamLibrary"
-                "%%L:\Games\Steam"
-                "%%L:\Games\SteamLibrary"
-                "%%L:\Game\Steam"
-                "%%L:\Game\SteamLibrary"
-            ) do (
-                if exist "%%~P\steamapps\" call :consider_lib "%%~P"
-            )
-        )
-    )
+    call :scan_fixed_drives
 )
 
 if defined DST_DIR goto :target
@@ -88,67 +79,116 @@ goto :fail
 set "BIN64_DIR=%DST_DIR%\bin64"
 set "TARGET_DLL=%BIN64_DIR%\dbghelp.dll"
 set "SJ_REPORT_DEST=%BIN64_DIR%\StarveJIT"
+if exist "%TARGET_DLL%\" goto :fail
+if exist "%TARGET_DLL%.bak\" goto :fail
+if exist "%SJ_REPORT_DEST%" if not exist "%SJ_REPORT_DEST%\" goto :fail
+if exist "%SJ_REPORT_DEST%\" (
+    for %%A in ("%SJ_REPORT_DEST%") do set "SJ_ATTR=%%~aA"
+    call :check_report_dir
+    if errorlevel 1 goto :fail
+)
 echo Target: "%BIN64_DIR%"
+set "SJ_REPORT_EXE="
+set "SJ_REPORT_DSN="
+set "SJ_WORK=%BIN64_DIR%\.sj-txn-%RANDOM%-%RANDOM%"
+set "SJ_BADGE=%DST_DIR%\data\unsafedata\starvejit_updater_status.txt"
+set "SJ_RECOVERY="
+set "SJ_RESTORED="
+set "SJ_REMOVED="
+set "SJ_FILES=updater.state updater.state.lock updates.disabled .update.lock"
+mkdir "%SJ_WORK%" >nul 2>&1 || goto :fail
 if exist "%TARGET_DLL%" (
     call :owned
     if errorlevel 1 (
         echo Keeping unrelated dbghelp.dll and any backup.
     ) else (
-        del /f /q "%TARGET_DLL%" >nul 2>&1
-        if exist "%TARGET_DLL%" (
-            call :log failed dll_delete_failed
-            goto :fail
-        )
+        move /y "%TARGET_DLL%" "%SJ_WORK%\old-dbghelp.dll" >nul || goto :rollback
+        set "SJ_REMOVED=1"
         if exist "%TARGET_DLL%.bak" (
-            move /y "%TARGET_DLL%.bak" "%TARGET_DLL%" >nul 2>&1
-            if errorlevel 1 (
-                call :log failed backup_restore_failed
-                goto :fail
-            )
+            move /y "%TARGET_DLL%.bak" "%TARGET_DLL%" >nul || goto :rollback
+            set "SJ_RESTORED=1"
         )
     )
 )
-for /d %%S in ("%BIN64_DIR%\.sj-setup-*") do rd /s /q "%%~fS" >nul 2>&1
-if exist "%SJ_REPORT_DEST%\.sj-rb\" rd /s /q "%SJ_REPORT_DEST%\.sj-rb" >nul 2>&1
-set "UN_HAS_MARKER="
-if exist "%SJ_REPORT_DEST%\reporter.version" set "UN_HAS_MARKER=1"
-if defined UN_HAS_MARKER (
-    for %%F in (StarveJITReporter.exe dsn.txt reporter.version) do (
-        if exist "%SJ_REPORT_DEST%\%%F" del /f /q "%SJ_REPORT_DEST%\%%F" >nul 2>&1
-        if exist "%SJ_REPORT_DEST%\%%F" (
-            call :log failed reporter_delete_failed_%%F
-            goto :fail
-        )
-    )
-    rd "%SJ_REPORT_DEST%" 2>nul
-) else if exist "%SJ_REPORT_DEST%\" (
-    set "UN_REMOVED_ANY="
+if exist "%SJ_REPORT_DEST%\reporter.version" (
+    set "SJ_FILES=%SJ_FILES% StarveJITReporter.exe dsn.txt reporter.version"
+) else (
     if exist "%SJ_REPORT_DEST%\StarveJITReporter.exe" (
         call :owned_reporter_exe
-        if not errorlevel 1 (
-            del /f /q "%SJ_REPORT_DEST%\StarveJITReporter.exe" >nul 2>&1
-            if exist "%SJ_REPORT_DEST%\StarveJITReporter.exe" (
-                call :log failed reporter_delete_failed_StarveJITReporter.exe
-                goto :fail
-            )
-            set "UN_REMOVED_ANY=1"
-        )
+        if not errorlevel 1 set "SJ_REPORT_EXE=StarveJITReporter.exe"
     )
     if exist "%SJ_REPORT_DEST%\dsn.txt" (
         call :owned_reporter_dsn
-        if not errorlevel 1 (
-            del /f /q "%SJ_REPORT_DEST%\dsn.txt" >nul 2>&1
-            if exist "%SJ_REPORT_DEST%\dsn.txt" (
-                call :log failed reporter_delete_failed_dsn.txt
-                goto :fail
-            )
-            set "UN_REMOVED_ANY=1"
-        )
+        if not errorlevel 1 set "SJ_REPORT_DSN=dsn.txt"
     )
-    if defined UN_REMOVED_ANY rd "%SJ_REPORT_DEST%" 2>nul
 )
+for %%F in (%SJ_FILES% %SJ_REPORT_EXE% %SJ_REPORT_DSN%) do (
+    if exist "%SJ_REPORT_DEST%\%%F\" goto :rollback
+    if exist "%SJ_REPORT_DEST%\%%F" (
+        move /y "%SJ_REPORT_DEST%\%%F" "%SJ_WORK%\old-%%F" >nul || goto :rollback
+        set "SJ_REMOVED=1"
+    )
+)
+for %%D in (engines previous .staging .trash) do (
+    if exist "%SJ_REPORT_DEST%\%%D\" (
+        move /y "%SJ_REPORT_DEST%\%%D" "%SJ_WORK%\old-%%D" >nul || goto :rollback
+        set "SJ_REMOVED=1"
+    )
+)
+rem A lone updater status also identifies a managed installation.
+if exist "%SJ_REPORT_DEST%\updater_status.txt" set "SJ_REMOVED=1"
+if defined SJ_REMOVED if exist "%SJ_BADGE%" if not exist "%SJ_BADGE%\" (
+    move /y "%SJ_BADGE%" "%SJ_WORK%\old-badge.txt" >nul || goto :rollback
+)
+if exist "%SJ_REPORT_DEST%\updater_status.txt" (
+    move /y "%SJ_REPORT_DEST%\updater_status.txt" "%SJ_WORK%\old-updater_status.txt" >nul || goto :rollback
+)
+rd /s /q "%SJ_WORK%" >nul 2>&1
+if exist "%SJ_WORK%\" echo [WARN] Close the reporter and remove "%SJ_WORK%".
+if defined SJ_REMOVED rd "%SJ_REPORT_DEST%" 2>nul
 call :log ok ""
 goto :ok
+
+:rollback
+if exist "%SJ_WORK%\old-badge.txt" (
+    move /y "%SJ_WORK%\old-badge.txt" "%SJ_BADGE%" >nul || set "SJ_RECOVERY=1"
+)
+for %%F in (StarveJITReporter.exe dsn.txt reporter.version updater.state updater.state.lock updater_status.txt updates.disabled .update.lock engines previous .staging .trash) do (
+    if exist "%SJ_WORK%\old-%%F" (
+        move /y "%SJ_WORK%\old-%%F" "%SJ_REPORT_DEST%\%%F" >nul || set "SJ_RECOVERY=1"
+    )
+)
+if defined SJ_RESTORED (
+    move /y "%TARGET_DLL%" "%TARGET_DLL%.bak" >nul || set "SJ_RECOVERY=1"
+)
+if exist "%SJ_WORK%\old-dbghelp.dll" (
+    move /y "%SJ_WORK%\old-dbghelp.dll" "%TARGET_DLL%" >nul || set "SJ_RECOVERY=1"
+)
+if defined SJ_RECOVERY (
+    echo [ERROR] Recovery files kept in "%SJ_WORK%".
+) else (
+    rd /s /q "%SJ_WORK%" >nul 2>&1
+)
+call :log rolled_back uninstall_failed
+goto :fail
+
+:check_report_dir
+if not defined SJ_ATTR exit /b 1
+if not "%SJ_ATTR:l=%"=="%SJ_ATTR%" exit /b 1
+rem Never move a file in place of a staged directory, or the reverse.
+for %%D in (engines previous .staging .trash) do (
+    if exist "%SJ_REPORT_DEST%\%%D" if not exist "%SJ_REPORT_DEST%\%%D\" exit /b 1
+)
+for %%F in (StarveJITReporter.exe dsn.txt reporter.version updater.state updater.state.lock updater_status.txt updates.disabled .update.lock) do (
+    if exist "%SJ_REPORT_DEST%\%%F\" exit /b 1
+)
+rem Opening for append without writing detects busy, read-shared lock files.
+for %%F in (.update.lock updater.state.lock) do (
+    if exist "%SJ_REPORT_DEST%\%%F" (
+        type nul >>"%SJ_REPORT_DEST%\%%F" || exit /b 1
+    )
+)
+exit /b 0
 
 :owned
 rem FINDSTR cannot open some Unicode paths. Pass an ASCII relative filename.
@@ -183,16 +223,55 @@ set "CSR=%CSR:/=\%"
 call :consider_lib "%CSR%"
 for %%V in ("%CSR%\steamapps\libraryfolders.vdf" "%CSR%\config\libraryfolders.vdf") do (
     if exist "%%~V" (
-        for /f "usebackq tokens=1,2*" %%P in ("%%~V") do (
-            if /i "%%~P"=="path" call :consider_vdf_lib "%%~Q"
+        for /f "usebackq tokens=1,*" %%P in ("%%~V") do (
+            if /i "%%~P"=="path" (
+                call :consider_vdf_lib "%%~Q"
+            ) else (
+                rem Legacy libraryfolders.vdf uses a numeric key and quoted path.
+                if not "%%~Q"=="" call :consider_vdf_lib "%%~Q"
+            )
         )
     )
+)
+exit /b 0
+
+:scan_fixed_drives
+rem Subst mappings can be absent from the physical-drive inventory.
+for /f "tokens=1 delims=\:" %%L in ('subst 2^>nul') do call :scan_drive_letter "%%L"
+if defined SJ_HAS_PS (
+    for /f "delims=" %%L in ('call "%SJ_PS%" -NoProfile -NonInteractive -Command "foreach ($d in [IO.DriveInfo]::GetDrives()) { try { if (([int]$d.DriveType -in 2,3,6) -and $d.IsReady) { $d.Name.Substring(0,1) } } catch {} }" 2^>nul') do (
+        call :scan_drive_letter "%%L"
+    )
+    exit /b 0
+)
+if defined SystemDrive call :scan_drive_letter "%SystemDrive:~0,1%"
+rem Older Windows without PowerShell: query actual local volumes, never A..Z.
+for /f "tokens=1 delims=:" %%L in ('wmic logicaldisk where "DriveType=3 or DriveType=2" get DeviceID 2^>nul ^| findstr /r "^[A-Za-z]:"') do call :scan_drive_letter "%%L"
+exit /b 0
+
+:scan_drive_letter
+set "SJ_DRV=%~1"
+if not defined SJ_DRV exit /b 0
+set "SJ_DRV=%SJ_DRV:~0,1%"
+if not exist "%SJ_DRV%:\" exit /b 0
+for %%P in (
+    "%SJ_DRV%:\Program Files (x86)\Steam"
+    "%SJ_DRV%:\Program Files\Steam"
+    "%SJ_DRV%:\Steam"
+    "%SJ_DRV%:\SteamLibrary"
+    "%SJ_DRV%:\Games\Steam"
+    "%SJ_DRV%:\Games\SteamLibrary"
+    "%SJ_DRV%:\Game\Steam"
+    "%SJ_DRV%:\Game\SteamLibrary"
+) do (
+    if exist "%%~P\steamapps\" call :consider_steam_root "%%~P"
 )
 exit /b 0
 
 :consider_vdf_lib
 set "CVL=%~1"
 if not defined CVL exit /b 0
+if not "%CVL:~1,1%"==":" exit /b 0
 set "CVL=%CVL:\\=\%"
 if exist "%CVL%\steamapps\" call :consider_lib "%CVL%"
 exit /b 0
@@ -206,7 +285,7 @@ if exist "%CL_ROOT%\steamapps\appmanifest_322330.acf" (
         if /i "%%~A"=="installdir" set "CL_DIR=%%~B"
     )
 )
-if defined CL_DIR call :consider_dir "%CL_ROOT%\steamapps\common\%CL_DIR%"
+call :try_cl_dir
 if exist "%CL_ROOT%\steamapps\common\Don't Starve Together\" call :consider_dir "%CL_ROOT%\steamapps\common\Don't Starve Together"
 set "CL_DIR="
 if exist "%CL_ROOT%\steamapps\appmanifest_343050.acf" (
@@ -214,8 +293,18 @@ if exist "%CL_ROOT%\steamapps\appmanifest_343050.acf" (
         if /i "%%~A"=="installdir" set "CL_DIR=%%~B"
     )
 )
-if defined CL_DIR call :consider_dir "%CL_ROOT%\steamapps\common\%CL_DIR%"
+call :try_cl_dir
 if exist "%CL_ROOT%\steamapps\common\Don't Starve Together Dedicated Server\" call :consider_dir "%CL_ROOT%\steamapps\common\Don't Starve Together Dedicated Server"
+exit /b 0
+
+:try_cl_dir
+if not defined CL_DIR exit /b 0
+if "%CL_DIR%"==".." exit /b 0
+if "%CL_DIR%"=="." exit /b 0
+if not "%CL_DIR:\=%"=="%CL_DIR%" exit /b 0
+if not "%CL_DIR:/=%"=="%CL_DIR%" exit /b 0
+if not "%CL_DIR::=%"=="%CL_DIR%" exit /b 0
+call :consider_dir "%CL_ROOT%\steamapps\common\%CL_DIR%"
 exit /b 0
 
 :consider_dir
@@ -236,7 +325,8 @@ if exist "%CD_NORM%\bin64\dontstarve_steam_x64.exe" (
 )
 set "CD_BUILD=0"
 for %%N in ("%CD_NORM%") do set "CD_LEAF=%%~nxN"
-for %%P in ("%CD_NORM%\..") do (
+for %%P in ("%CD_NORM%\..") do set "CD_COMMON=%%~fP"
+for %%P in ("%CD_COMMON%") do (
     set "CD_PARENT=%%~nxP"
     set "CD_STEAMAPPS=%%~dpP"
 )
