@@ -60,7 +60,7 @@ constexpr long CURLPROTO_HTTPS = (1L << 1);
 #endif
 
 #ifndef SJ_RELEASE
-#define SJ_RELEASE "1.3.3"
+#define SJ_RELEASE "1.3.4"
 #endif
 
 #ifndef _WIN32

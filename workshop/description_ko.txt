@@ -1,7 +1,7 @@
 [h1]StarveJIT[/h1]
 
 [i]Don't Starve Together[/i]를 위한 고성능 최적화 엔진 — 프레임 레이트와 안정성을 크게 높이고, 암호화/대형 콘텐츠 모드 및 주요 LuaJIT 플러그인과 폭넓게 호환됩니다.
-지원 빌드: [b]DST Build 770015 / 768999 / 768736 / 768513 / 765779 (64-bit)[/b] (Windows 클라이언트 및 로컬 호스트 / Linux & Steam Deck / Linux 전용 서버) | 현재 버전: [b]v1.3.3[/b]
+지원 빌드: [b]DST Build 770015 / 768999 / 768736 / 768513 / 765779 (64-bit)[/b] (Windows 클라이언트 및 로컬 호스트 / Linux & Steam Deck / Linux 전용 서버) | 현재 버전: [b]v1.3.4[/b]
 
 [h2]성능 비교[/h2]
 지속 부하 테스트: 화면 내 상시 활성 엔티티 1,504개 (무적 다진영 전투 생물 781마리, 연속 발사 하운디우스 슈티우스 50기, 동력 공급 투석기 38기, 이동 생물 375마리, 용파리 화로 50기 및 수풀/꽃 — 소화·빙결·사망 없음). 10초 워밍업 후 동일 스크립트로 20초 정상 상태 측정 (3회 중앙값):
@@ -94,8 +94,8 @@
 오류 보고는 기본적으로 활성화됩니다. 오류 발생 시 필터링되지 않은 로그, Lua 지역 변수, 모드, 하드웨어, 텔레메트리 및 Windows / Proton 미니덤프 또는 Linux 호출 스택이 Sentry로 전송되며 채팅이나 개인정보가 포함될 수 있습니다. 비활성화하려면 [b]STARVEJIT_REPORTS=0[/b] (Proton 시작 옵션: [b]STARVEJIT_REPORTS=0 %command%[/b])을 설정하세요. 자세한 안내: [url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
 
 [h2]최근 업데이트[/h2]
-[b]v1.3.3[/b] — 2027-01-02
-Windows, Proton, Linux 서버용 [b]서명 기반 네이티브 자동 업데이트[/b] 추가: 로컬 창작마당 파일 재사용 및 GitHub 폴백(Ed25519 [b]minisign[/b] 및 SHA-512 검증), 메인 메뉴 [b]재시작 시 적용[/b] 알림, 2회 부팅 실패 시 자동 롤백([b]STARVEJIT_AUTO_UPDATE=0[/b] 또는 [b]bin64/StarveJIT/updates.disabled[/b]로 비활성화). [b]기존 버전 사용자는 게임 종료 후 설치 스크립트를 마지막으로 한 번만 실행하세요![/b]
+[b]v1.3.4[/b] — 2027-01-02
+[b]Craft Pot[/b] [b]table.sort[/b] 정렬 호환성, 중첩 스트리밍 파서 및 암호화 모드 [b]setfenv[/b]/가변인자 디버그 호환성 수정; CVM/MJIT 프레임 링크 보존, TraceJIT 스냅샷 및 [b]io.file[/b] 메타테이블 가드, 트랜잭션 GC64 테이블 리사이즈, Windows 전용 서버 종료 시 [b]crashhandler64.dll[/b] 고정 및 오류 보고 필터링 강화 ([b]v1.3.3[/b]은 재시작 시 자동 적용, [b]v1.3.2[/b] 이하는 설치 스크립트 1회 실행).
 전체 변경 내역: [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url] | 소스 코드 및 문의: [url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]
 
 [h2]감사의 글[/h2]

@@ -1,7 +1,7 @@
 [h1]StarveJIT[/h1]
 
 面向《饑荒聯機版》的高效能最佳化引擎——顯著提升幀率與穩定性，相容主流加密模組、超大型模組與常見 LuaJIT 外掛生態。
-適配版本：[b]DST Build 770015 / 768999 / 768736 / 768513 / 765779（64位元）[/b]（Windows 用戶端及自建房 / Linux & Steam Deck / Linux 專用伺服器）｜目前版本：[b]v1.3.3[/b]
+適配版本：[b]DST Build 770015 / 768999 / 768736 / 768513 / 765779（64位元）[/b]（Windows 用戶端及自建房 / Linux & Steam Deck / Linux 專用伺服器）｜目前版本：[b]v1.3.4[/b]
 
 [h2]效能對比[/h2]
 測試場景：同畫面常駐 1,504 個持續活躍實體（781 隻多陣營無敵混戰生物、50 座持續開火的眼球砲塔、38 台供電運作的投石機、375 隻高頻移動生物、50 座龍蠅火爐及漿果叢/花叢；無滅火、無冰凍、零減員）。生成後預熱 10 秒，連續採集 20 秒純穩態資料，同腳本各測 3 輪取中位數：
@@ -95,8 +95,8 @@
 詳細說明與關閉方法：[url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
 
 [h2]更新日誌[/h2]
-[b]v1.3.3[/b] — 2027-01-02
-新增跨平台[b]原生無感簽章自動更新[/b]（Windows / Proton / Linux 專服）：優先複用工作坊本機檔、未同步時自動從 GitHub 取得（Ed25519 [b]minisign[/b] 簽章與 SHA-512 校驗），主選單金色提示「重啟生效」，支援 2 次異常自動回滾（可設 [b]STARVEJIT_AUTO_UPDATE=0[/b] 或建 [b]bin64/StarveJIT/updates.disabled[/b] 關閉）。[b]舊版玩家請結束遊戲最後執行一次安裝指令碼升級至 v1.3.3！[/b]
+[b]v1.3.4[/b] — 2027-01-02
+修復《Craft Pot》料理預測器 [b]table.sort[/b] 排序相容、串流巢狀函式剖析與加密模組 [b]setfenv[/b]/可變參數除錯相容；強化 CVM/MJIT 負索引 C 呼叫頁框保護、TraceJIT 快照槽位清理與 [b]io.file[/b] 元表守衛、GC64 形狀表交易式擴容，以及 Windows 專服結束時固定 [b]crashhandler64.dll[/b] 防崩潰與上報過濾。（已裝 [b]v1.3.3[/b] 將於背景自動準備、重啟即生效；[b]v1.3.2[/b] 及舊版請結束遊戲執行一次安裝指令碼。）
 歷史版本記錄請查看 [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url]｜專案原始碼與回報：[url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]
 
 [h2]致謝[/h2]

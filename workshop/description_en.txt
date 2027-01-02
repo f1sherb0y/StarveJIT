@@ -1,7 +1,7 @@
 [h1]StarveJIT[/h1]
 
 A high-performance engine replacement for [i]Don't Starve Together[/i] — dramatically higher frame rates, lower frame spikes, broad encrypted/giant mod compatibility, and drop-in LuaJIT plugin support.
-Supported builds: [b]DST Build 770015 / 768999 / 768736 / 768513 / 765779 (64-bit)[/b] (Windows Client & Self-Hosted / Linux & Steam Deck / Linux Dedicated Server) | Current version: [b]v1.3.3[/b]
+Supported builds: [b]DST Build 770015 / 768999 / 768736 / 768513 / 765779 (64-bit)[/b] (Windows Client & Self-Hosted / Linux & Steam Deck / Linux Dedicated Server) | Current version: [b]v1.3.4[/b]
 
 [h2]Performance Comparison[/h2]
 Sustained stress test: 1,504 persistent active entities on screen (781 invincible multi-faction fighting mobs, 50 continuously firing Houndius Shootius turrets, 38 powered Winona's Catapults, 375 active critters, and 50 Scaled Furnaces plus bushes/flowers — zero extinguishing, zero freezing, zero deaths). 10s warmup followed by 20s pure steady-state recording using the same probe script (median of 3 runs):
@@ -96,8 +96,8 @@ Crash reporting is on by default. Sentry receives unfiltered logs, Lua locals, m
 Details & opt-out guide: [url=https://github.com/f1sherb0y/StarveJIT/blob/main/docs/windows-crash-reporting.md]docs/windows-crash-reporting.md[/url]
 
 [h2]Recent Updates[/h2]
-[b]v1.3.3[/b] — 2027-01-02
-Added [b]Signed Native Auto-Updater[/b] across Windows, Proton, and Linux Servers: reuses synced Workshop files or fetches from GitHub Releases (Ed25519 [b]minisign[/b] + SHA-512 verified), highlights [b]Restart to activate[/b] on the Main Menu, and rolls back automatically after 2 failed boots (opt out via [b]STARVEJIT_AUTO_UPDATE=0[/b] or [b]bin64/StarveJIT/updates.disabled[/b]). [b]v1.3.2 and older users: quit DST and run the installer one last time![/b]
+[b]v1.3.4[/b] — 2027-01-02
+Fixed [b]Craft Pot[/b] [b]table.sort[/b] comparator parity, nested streaming parser & Chilla-VM [b]setfenv[/b]/vararg parity, CVM/MJIT off-stack [b]CallInfo[/b] frame-link preservation, TraceJIT snapshot & [b]io.file[/b] metatable guards, transactional GC64 shaped-table resize, and Win64 Dedicated Server Steamworks exit pinning & crash-reporter filtering. ([b]v1.3.3[/b] installs stage [b]v1.3.4[/b] automatically on restart; [b]v1.3.2[/b] and older: run the installer once.)
 For earlier releases and full technical details, see [url=https://github.com/f1sherb0y/StarveJIT/blob/main/CHANGELOG.md]CHANGELOG.md[/url].
 
 Source & issues: [url=https://github.com/f1sherb0y/StarveJIT]https://github.com/f1sherb0y/StarveJIT[/url]
