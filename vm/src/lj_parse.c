@@ -169,6 +169,19 @@ typedef struct SJWideJmpList {
   BCLine *tmp_lines;
   uint32_t *tmp_map;
 } SJWideJmpList;
+
+typedef struct SJKPinEntry {
+  TValue tv;
+  uint16_t slot;
+  uint8_t is_num;
+} SJKPinEntry;
+
+typedef struct SJKPinList {
+  struct SJKPinList *prev;
+  uint32_t count;
+  uint32_t cap;
+  SJKPinEntry *items;
+} SJKPinList;
 #endif
 
 /* Per-function state. */
@@ -190,9 +203,7 @@ typedef struct FuncState {
   BCReg call_holes;          /* Reserved LuaJIT frame links, not 5.1 slots. */
   BCReg list_slots;          /* 5.1 SETLIST values our TSETB code already stored. */
   uint32_t nkext;		/* Number of extended constants (>65,535). */
-  uint32_t nkpinned;		/* Count of constants pinned to low 16-bit k. */
-  uint32_t capkpinned;
-  struct { TValue tv; uint16_t slot; uint8_t is_num; } *kpinned;
+  SJKPinList *sj_kpinned;	/* Lazily allocated ONLY if >61k constants pin low 16-bit k. */
   SJWideJmpList *sj_wide_jmps;	/* Lazily allocated ONLY if a jump overflows BCMAX_D. */
 #endif
   BCLine minline, maxline;	/* Min/max line number. */
@@ -236,41 +247,18 @@ LJ_STATIC_ASSERT((int)BC_MODVV-(int)BC_ADDVV == (int)OPR_MOD-(int)OPR_ADD);
 
 /* -- Error handling ------------------------------------------------------ */
 
-#ifdef STARVEJIT
-static void fs_cleanup_kpinned(LexState *ls)
-{
-  FuncState *fs;
-  for (fs = ls->fs; fs != NULL; fs = fs->prev) {
-    if (fs->kpinned) {
-      lj_mem_free(G(fs->L), fs->kpinned, fs->capkpinned * sizeof(*fs->kpinned));
-      fs->kpinned = NULL;
-      fs->nkpinned = fs->capkpinned = 0;
-    }
-  }
-}
-#endif
-
 LJ_NORET LJ_NOINLINE static void err_syntax(LexState *ls, ErrMsg em)
 {
-#ifdef STARVEJIT
-  fs_cleanup_kpinned(ls);
-#endif
   lj_lex_error(ls, ls->tok, em);
 }
 
 LJ_NORET LJ_NOINLINE static void err_token(LexState *ls, LexToken tok)
 {
-#ifdef STARVEJIT
-  fs_cleanup_kpinned(ls);
-#endif
   lj_lex_error(ls, ls->tok, LJ_ERR_XTOKEN, lj_lex_token2str(ls, tok));
 }
 
 LJ_NORET static void err_limit(FuncState *fs, uint32_t limit, const char *what)
 {
-#ifdef STARVEJIT
-  fs_cleanup_kpinned(fs->ls);
-#endif
   if (fs->minline == 0)
     lj_lex_error(fs->ls, 0, LJ_ERR_XLIMM, limit, what);
   else
@@ -338,6 +326,66 @@ static uint32_t const_str_ext(FuncState *fs, ExpDesc *e)
 }
 #endif
 
+#ifdef STARVEJIT
+static void sj_kpin_free_one(global_State *g, SJKPinList *kp)
+{
+  if (kp->items)
+    lj_mem_free(g, kp->items, kp->cap * sizeof(SJKPinEntry));
+  lj_mem_freet(g, kp);
+}
+
+void sj_parse_cleanup_kpinned(LexState *ls)
+{
+  global_State *g = G(ls->L);
+  SJKPinList *kp = (SJKPinList *)ls->sj_kpinned;
+  ls->sj_kpinned = NULL;
+  while (kp) {
+    SJKPinList *prev = kp->prev;
+    sj_kpin_free_one(g, kp);
+    kp = prev;
+  }
+}
+
+static void sj_kpin_unlink_and_free(LexState *ls, FuncState *fs)
+{
+  SJKPinList *target = fs->sj_kpinned;
+  SJKPinList **pp;
+  if (!target) return;
+  fs->sj_kpinned = NULL;
+  pp = (SJKPinList **)&ls->sj_kpinned;
+  while (*pp) {
+    if (*pp == target) {
+      *pp = target->prev;
+      break;
+    }
+    pp = &(*pp)->prev;
+  }
+  sj_kpin_free_one(G(ls->L), target);
+}
+
+static SJKPinList *sj_kpin_ensure(FuncState *fs)
+{
+  lua_State *L = fs->L;
+  SJKPinList *kp = fs->sj_kpinned;
+  if (!kp) {
+    kp = lj_mem_newt(L, sizeof(SJKPinList), SJKPinList);
+    kp->count = 0;
+    kp->cap = 0;
+    kp->items = NULL;
+    kp->prev = (SJKPinList *)fs->ls->sj_kpinned;
+    fs->ls->sj_kpinned = kp;
+    fs->sj_kpinned = kp;
+  }
+  if (kp->count >= kp->cap) {
+    uint32_t ncap = kp->cap ? kp->cap * 2u : 16u;
+    kp->items = (SJKPinEntry *)lj_mem_realloc(L, kp->items,
+      kp->cap * sizeof(SJKPinEntry), ncap * sizeof(SJKPinEntry));
+    kp->cap = ncap;
+  }
+  return kp;
+}
+#endif
+
 /* Add a number constant. */
 static BCReg const_num(FuncState *fs, ExpDesc *e)
 {
@@ -348,22 +396,19 @@ static BCReg const_num(FuncState *fs, ExpDesc *e)
   if (tvhaskslot(o)) {
 #ifdef STARVEJIT
     if ((tvkslot(o) & SJ_KEXT_FLAG)) {
+      SJKPinList *kp = fs->sj_kpinned;
       uint32_t i;
-      for (i = 0; i < fs->nkpinned; i++)
-	if (fs->kpinned[i].is_num && fs->kpinned[i].tv.u64 == e->u.nval.u64)
-	  return fs->kpinned[i].slot;
-      checklimit(fs, fs->nkn, BCMAX_D+1, "constants");
-      if (fs->nkpinned >= fs->capkpinned) {
-	uint32_t ncap = fs->capkpinned ? fs->capkpinned * 2 : 16;
-	fs->kpinned = lj_mem_realloc(L, fs->kpinned,
-	  fs->capkpinned * sizeof(*fs->kpinned),
-	  ncap * sizeof(*fs->kpinned));
-	fs->capkpinned = ncap;
+      if (kp) {
+	for (i = 0; i < kp->count; i++)
+	  if (kp->items[i].is_num && kp->items[i].tv.u64 == e->u.nval.u64)
+	    return kp->items[i].slot;
       }
-      fs->kpinned[fs->nkpinned].tv = e->u.nval;
-      fs->kpinned[fs->nkpinned].slot = (uint16_t)fs->nkn;
-      fs->kpinned[fs->nkpinned].is_num = 1;
-      fs->nkpinned++;
+      checklimit(fs, fs->nkn, BCMAX_D+1, "constants");
+      kp = sj_kpin_ensure(fs);
+      kp->items[kp->count].tv = e->u.nval;
+      kp->items[kp->count].slot = (uint16_t)fs->nkn;
+      kp->items[kp->count].is_num = 1;
+      kp->count++;
       return fs->nkn++;
     }
 #endif
@@ -387,22 +432,19 @@ static BCReg const_gc(FuncState *fs, GCobj *gc, uint32_t itype)
   if (tvhaskslot(o)) {
 #ifdef STARVEJIT
     if ((tvkslot(o) & SJ_KEXT_FLAG)) {
+      SJKPinList *kp = fs->sj_kpinned;
       uint32_t i;
-      for (i = 0; i < fs->nkpinned; i++)
-	if (!fs->kpinned[i].is_num && gcV(&fs->kpinned[i].tv) == gc)
-	  return fs->kpinned[i].slot;
-      checklimit(fs, fs->nkgc, BCMAX_D+1, "constants");
-      if (fs->nkpinned >= fs->capkpinned) {
-	uint32_t ncap = fs->capkpinned ? fs->capkpinned * 2 : 16;
-	fs->kpinned = lj_mem_realloc(L, fs->kpinned,
-	  fs->capkpinned * sizeof(*fs->kpinned),
-	  ncap * sizeof(*fs->kpinned));
-	fs->capkpinned = ncap;
+      if (kp) {
+	for (i = 0; i < kp->count; i++)
+	  if (!kp->items[i].is_num && gcV(&kp->items[i].tv) == gc)
+	    return kp->items[i].slot;
       }
-      fs->kpinned[fs->nkpinned].tv = key;
-      fs->kpinned[fs->nkpinned].slot = (uint16_t)fs->nkgc;
-      fs->kpinned[fs->nkpinned].is_num = 0;
-      fs->nkpinned++;
+      checklimit(fs, fs->nkgc, BCMAX_D+1, "constants");
+      kp = sj_kpin_ensure(fs);
+      kp->items[kp->count].tv = key;
+      kp->items[kp->count].slot = (uint16_t)fs->nkgc;
+      kp->items[kp->count].is_num = 0;
+      kp->count++;
       return fs->nkgc++;
     }
 #endif
@@ -2253,29 +2295,28 @@ static void fs_fixup_k(FuncState *fs, GCproto *pt, void *kptr)
     }
   }
 #ifdef STARVEJIT
-  if (fs->kpinned) {
-    for (i = 0; i < fs->nkpinned; i++) {
-      if (fs->kpinned[i].is_num) {
-	TValue *tv = &((TValue *)kptr)[fs->kpinned[i].slot];
+  if (fs->sj_kpinned) {
+    SJKPinList *kp = fs->sj_kpinned;
+    for (i = 0; i < kp->count; i++) {
+      if (kp->items[i].is_num) {
+	TValue *tv = &((TValue *)kptr)[kp->items[i].slot];
 	if (LJ_DUALNUM) {
 	  int64_t i64;
 	  int32_t k;
-	  if (lj_num2int_check(numV(&fs->kpinned[i].tv), i64, k))
+	  if (lj_num2int_check(numV(&kp->items[i].tv), i64, k))
 	    setintV(tv, k);
 	  else
-	    *tv = fs->kpinned[i].tv;
+	    *tv = kp->items[i].tv;
 	} else {
-	  *tv = fs->kpinned[i].tv;
+	  *tv = kp->items[i].tv;
 	}
       } else {
-	GCobj *o = gcV(&fs->kpinned[i].tv);
-	setgcref(((GCRef *)kptr)[~(ptrdiff_t)fs->kpinned[i].slot], o);
+	GCobj *o = gcV(&kp->items[i].tv);
+	setgcref(((GCRef *)kptr)[~(ptrdiff_t)kp->items[i].slot], o);
 	lj_gc_objbarrier(fs->L, pt, o);
       }
     }
-    lj_mem_free(G(fs->L), fs->kpinned, fs->capkpinned * sizeof(*fs->kpinned));
-    fs->kpinned = NULL;
-    fs->nkpinned = fs->capkpinned = 0;
+    sj_kpin_unlink_and_free(fs->ls, fs);
   }
 #endif
 }
@@ -3268,9 +3309,7 @@ static void fs_init(LexState *ls, FuncState *fs)
 #ifdef STARVEJIT
   fs->call_holes = fs->list_slots = 0;
   fs->nkext = 0;
-  fs->nkpinned = 0;
-  fs->capkpinned = 0;
-  fs->kpinned = NULL;
+  fs->sj_kpinned = NULL;
   fs->sj_wide_jmps = NULL;
 #endif
   fs->nactvar = 0;
@@ -3612,8 +3651,9 @@ static void parse_chunk(LexState *ls);
 static void parse_return(LexState *ls, int eflags);
 
 /* Begin a new function prototype. */
-static void proto_begin(FuncState *fs, BCLine line, BCReg nparams)
+static void proto_begin(LexState *ls, BCLine line, BCReg nparams)
 {
+  FuncState *fs = ls->fs;
   FuncState *pfs = fs->prev;
   fs->maxline = fs->minline = line;
   fs->numparams = (uint8_t)nparams;
@@ -3622,8 +3662,8 @@ static void proto_begin(FuncState *fs, BCLine line, BCReg nparams)
   bcemit_AD(fs, BC_FUNCF, 0, 0);  /* Placeholder. */
 #ifdef STARVEJIT
   if ((fs->sj_flags & SJ_PROTO_HASARG)) {
-    var_new_lit(fs->ls, 0, "arg");
-    var_add(fs->ls, 1);
+    var_new_lit(ls, 0, "arg");
+    var_add(ls, 1);
     bcreg_reserve(fs, 1);
   }
 #endif
@@ -3639,6 +3679,7 @@ static void proto_finish(LexState *ls, ExpDesc *e, ptrdiff_t oldbase)
   bcemit_update_line(ls->fs, ls->lastline);
   pt = fs_finish(ls);
   pfs = ls->fs;
+  lj_assertLS(pfs != NULL, "missing parent prototype");
   pfs->bcbase = ls->bcstack + oldbase;  /* May have been reallocated. */
   pfs->bclim = (BCPos)(ls->sizebcstack - oldbase);
   /* Store new prototype in the constant array of the parent. */
@@ -3658,10 +3699,12 @@ static void parse_body(LexState *ls, ExpDesc *e, int needself, BCLine line)
   ptrdiff_t oldbase = ls->fs->bcbase - ls->bcstack;
   FuncState fs;
   FuncScope bl;
+  BCReg nparams;
   fs_init(ls, &fs);
   fs.maxline = fs.minline = line;
   fscope_begin(&fs, &bl, 0);
-  proto_begin(&fs, line, parse_params(ls, needself, '(', ')'));
+  nparams = parse_params(ls, needself, '(', ')');
+  proto_begin(ls, line, nparams);
   parse_chunk(ls);
   if (ls->tok != TK_end) lex_match(ls, TK_end, TK_function, line);
   proto_finish(ls, e, oldbase);
@@ -3688,7 +3731,7 @@ static void parse_shortfunc(LexState *ls, ExpDesc *e, GCstr *name,
     nparams = parse_params(ls, 0, '|', '|');
   }
   lex_check(ls, TK_arrow);
-  proto_begin(&fs, line, nparams);
+  proto_begin(ls, line, nparams);
   if (lex_opt(ls, TK_do)) {
     parse_chunk(ls);
     if (!lex_opt(ls, TK_end)) lex_match(ls, TK_end, TK_do, line);

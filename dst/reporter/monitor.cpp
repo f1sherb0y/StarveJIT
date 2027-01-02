@@ -53,12 +53,113 @@ int set_enabled(bool enabled)
     return 0;
 }
 
+static string decode_base64_token(string_view in)
+{
+    if (in.empty() || in.size() > 8192 || (in.size() % 4) != 0) return {};
+    string out;
+    out.reserve((in.size() / 4) * 3);
+    auto sextet = [](unsigned char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    for (size_t i = 0; i < in.size(); i += 4) {
+        int a = sextet(static_cast<unsigned char>(in[i]));
+        int b = sextet(static_cast<unsigned char>(in[i + 1]));
+        bool pad2 = (in[i + 2] == '=');
+        bool pad3 = (in[i + 3] == '=');
+        if (a < 0 || b < 0) return {};
+        if (pad2 && (!pad3 || i + 4 != in.size())) return {};
+        if (pad3 && i + 4 != in.size()) return {};
+        int c = pad2 ? 0 : sextet(static_cast<unsigned char>(in[i + 2]));
+        int d = pad3 ? 0 : sextet(static_cast<unsigned char>(in[i + 3]));
+        // The discarded bits in the last sextet must be zero (RFC 4648).
+        if (c < 0 || d < 0 || (pad2 && (b & 15)) || (pad3 && (c & 3))) return {};
+        uint32_t triple = (uint32_t(a) << 18) | (uint32_t(b) << 12) | (uint32_t(c) << 6) | uint32_t(d);
+        out.push_back(static_cast<char>((triple >> 16) & 0xffu));
+        if (!pad2) out.push_back(static_cast<char>((triple >> 8) & 0xffu));
+        if (!pad3) out.push_back(static_cast<char>(triple & 0xffu));
+    }
+    if (out.find('\0') != string::npos) return {};
+    return out;
+}
+
+// Reject malformed hints before treating the log line as crash evidence,
+// even on hosts where filesystem paths are arbitrary byte strings.
+static bool valid_utf8(string_view text)
+{
+    for (size_t i = 0; i < text.size();) {
+        unsigned char lead = text[i++];
+        if (lead < 0x80) continue;
+        if (lead < 0xc2 || lead > 0xf4) return false;
+        size_t count = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+        if (text.size() - i < count) return false;
+        unsigned char next = text[i];
+        if ((lead == 0xe0 && next < 0xa0) || (lead == 0xed && next >= 0xa0) ||
+            (lead == 0xf0 && next < 0x90) || (lead == 0xf4 && next >= 0x90)) return false;
+        for (size_t j = 0; j < count; ++j)
+            if ((text[i++] & 0xc0) != 0x80) return false;
+    }
+    return true;
+}
+
+string sj_extract_crash_reporter_dump_path(string_view text)
+{
+    string found;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        auto cr = text.find("CrashReporter launched:", pos);
+        if (cr == string_view::npos) break;
+        size_t line_end = text.find('\n', cr);
+        if (line_end == string_view::npos) line_end = text.size();
+        string_view line = text.substr(cr, line_end - cr);
+        auto d = line.find(" -d ");
+        if (d != string_view::npos) {
+            d += 4;
+            while (d < line.size() && (line[d] == ' ' || line[d] == '\t')) ++d;
+            size_t tok_end = d;
+            while (tok_end < line.size() && line[tok_end] != ' ' && line[tok_end] != '\t' &&
+                   line[tok_end] != '\r' && line[tok_end] != '\n')
+                ++tok_end;
+            string decoded = decode_base64_token(line.substr(d, tok_end - d));
+            if (decoded.size() >= 5 && valid_utf8(decoded) &&
+                decoded[decoded.size()-5] != '/' && decoded[decoded.size()-5] != '\\') {
+                string_view ext(decoded.data() + decoded.size() - 4, 4);
+                if (ext[0] == '.' &&
+                    tolower(static_cast<unsigned char>(ext[1])) == 'd' &&
+                    tolower(static_cast<unsigned char>(ext[2])) == 'm' &&
+                    tolower(static_cast<unsigned char>(ext[3])) == 'p') {
+                    found = move(decoded);
+                }
+            }
+        }
+        pos = line_end < text.size() ? line_end + 1 : text.size();
+    }
+    return found;
+}
+
+static void note_crash_reporter_dump(Diagnostics &s, string_view line)
+{
+    if (line.find("CrashReporter launched:") == string_view::npos) return;
+    string cr_dump = sj_extract_crash_reporter_dump_path(line);
+    if (!cr_dump.empty()) {
+        s.dump_written = true;
+        if (s.dump_path.empty()) s.dump_path = move(cr_dump);
+    }
+}
+
 void LogTail::consume(Diagnostics &s, const char *buf, size_t size)
 {
     offset += size;
     for (size_t i=0; i<size; ++i) {
         if (buf[i] == '\n') {
-            if (!discard_line) s.parse(partial);
+            if (!discard_line) {
+                s.parse(partial);
+                note_crash_reporter_dump(s, partial);
+            }
             partial.clear();
             discard_line = false;
         } else if (!discard_line && buf[i] != '\r') {
@@ -76,7 +177,10 @@ void LogTail::consume(Diagnostics &s, const char *buf, size_t size)
 
 void LogTail::end(Diagnostics &s)
 {
-    if (!partial.empty()) s.parse(partial);
+    if (!partial.empty()) {
+        s.parse(partial);
+        note_crash_reporter_dump(s, partial);
+    }
     partial.clear();
 }
 
@@ -165,9 +269,18 @@ void Process::snapshot(Diagnostics &s) const
         const uint32_t n = snap.num_ranges;
         t.ranges.assign(snap.ranges, snap.ranges + min(n, SJ_TELEMETRY_MAX_RANGES));
     }
+#ifdef _WIN32
+    uint32_t eff_exit = exit_code();
+#ifdef SJ_TEST_FIXTURES
+    if (eff_exit == 1u) {
+        if (const char *forced = getenv("SJ_TEST_EXIT_CODE"))
+            eff_exit = static_cast<uint32_t>(strtoul(forced, nullptr, 0));
+    }
+#endif
+#endif
     if (snap.crash_recorded
 #ifdef _WIN32
-        && exit_code() && snap.crash_signal == exit_code()
+        && eff_exit && snap.crash_signal == eff_exit
 #endif
     ) {
         t.crash_recorded = true;
@@ -239,6 +352,7 @@ static uint64_t now_ms()
 static string exit_fingerprint_token(uint32_t code)
 {
     switch (code) {
+    case 0x80000003u: return "STATUS_BREAKPOINT";
     case 0xc0000005u: return "STATUS_ACCESS_VIOLATION";
     case 0xc0000006u: return "STATUS_IN_PAGE_ERROR";
     case 0xc000001du: return "STATUS_ILLEGAL_INSTRUCTION";
@@ -247,12 +361,92 @@ static string exit_fingerprint_token(uint32_t code)
     case 0xc00000fdu: return "STATUS_STACK_OVERFLOW";
     case 0xc0000374u: return "STATUS_HEAP_CORRUPTION";
     case 0xc0000409u: return "STATUS_STACK_BUFFER_OVERRUN";
+    case 0xc0000417u: return "STATUS_INVALID_CRUNTIME_PARAMETER";
     case 0xcfffffffu: return "STATUS_APPLICATION_HANG";
+    case 0xe04f4f4du: return "KLEI_OUT_OF_MEMORY";
+    case 0xe24c4a04u: return "LUA_ERRMEM";
     default: break;
     }
     char out[24];
     snprintf(out, sizeof(out), "exit-%08x", unsigned(code));
     return out;
+}
+
+static bool is_external_termination_code(uint32_t code)
+{
+    return code == 0xc000013au || // STATUS_CONTROL_C_EXIT
+           code == 0xffffffffu || // External TerminateProcess(h, -1)
+           code == 0x40010004u || // DBG_TERMINATE_PROCESS
+           code == 0x40010005u || // DBG_CONTROL_C
+           code == 0x40010008u;   // DBG_CONTROL_BREAK
+}
+
+static bool is_fatal_native_exit_code(uint32_t code)
+{
+    return (((code & 0xc0000000u) == 0xc0000000u) || code == 0x80000003u) &&
+           code != 0xc000013au && code != 0xcfffffffu && code != 0xffffffffu;
+}
+
+static bool is_starvejit_region(const string &region)
+{
+    return region == "starvejit" ||
+           region == "jit_trace_mcode" ||
+           region == "jit_mjit" ||
+           region == "jit_estub" ||
+           region == "trampoline";
+}
+
+static bool has_starvejit_crash(const Diagnostics &s)
+{
+    const auto &site = s.native;
+    if (is_starvejit_region(site.region)) return true;
+    for (const auto &f : site.frames) {
+        if (is_starvejit_region(f.region)) return true;
+    }
+    // A minidump can describe only a secondary exception. Keep the matching
+    // VEH observation independent of the dump's stack and exception PC.
+    const auto &t = s.telemetry;
+    if (!t.crash_recorded) return false;
+    auto in_starvejit = [&](uint64_t pc) {
+        string region, label, range;
+        uint64_t offset;
+        if (t.classify_code_addr(pc, region, label, range, offset)) return true;
+        auto in_self = [&](const DebugImage &img) {
+            return t.self_base && img.image_addr == t.self_base &&
+                   pc >= img.image_addr && pc - img.image_addr < img.image_size;
+        };
+        return any_of(t.crash_images.begin(), t.crash_images.end(), in_self) ||
+               any_of(site.images.begin(), site.images.end(), in_self);
+    };
+    return in_starvejit(t.crash_rip) || any_of(t.crash_bt.begin(), t.crash_bt.end(), in_starvejit);
+}
+
+static bool is_suppressed_host_oom(uint32_t code, const Diagnostics &s)
+{
+    const auto &site = s.native;
+    if (has_starvejit_crash(s)) return false;
+    const bool klei_oom =
+        code == 0xe04f4f4du ||
+        site.reason == "0xe04f4f4d" ||
+        (s.telemetry.crash_recorded && s.telemetry.crash_signal == 0xe04f4f4du);
+    if (klei_oom) return true;
+    const bool lua_errmem =
+        code == 0xe24c4a04u ||
+        site.reason == "0xe24c4a04" ||
+        (s.telemetry.crash_recorded && s.telemetry.crash_signal == 0xe24c4a04u);
+    if (!lua_errmem) return false;
+    const bool low_lua_gc =
+        s.telemetry.valid && s.telemetry.gc_total_bytes > 0 &&
+        s.telemetry.gc_total_bytes < (1024ULL << 20);
+    if (low_lua_gc) return true;
+    if (!s.log.empty()) {
+        const string recent = s.log.render(32768);
+        if (recent.find("SaveDataBuffer::InitSaveString - malloc") != string::npos ||
+            recent.find("Out of memory") != string::npos ||
+            recent.find("GL_OUT_OF_MEMORY") != string::npos)
+            return true;
+    }
+    return false;
 }
 
 static string native_key(const NativeSite &site, const TelemetrySnapshot &t,
@@ -315,7 +509,7 @@ static int monitor(Process &process, const fs::path &telemetry)
     Delivery delivery;
     const auto begin = now_ms();
     const unsigned grace = process.fixture ? 800 : 3000;
-    uint64_t lua_since = 0, terminal_since = 0, stalled_since = 0, last_log_offset = 0;
+    uint64_t lua_since = 0, last_lua_flush_ms = 0, terminal_since = 0, stalled_since = 0, last_log_offset = 0;
     set<pair<string,string>> sent;
     auto emit = [&](const string &kind, const string &msg, const string &key, const LuaFault *lua=nullptr) {
         if ((lua && s.sent_lua_keys.size() >= 6) || sent.size() >= 8 ||
@@ -326,8 +520,9 @@ static int monitor(Process &process, const fs::path &telemetry)
         sent.emplace(kind,key);
         if (lua) s.sent_lua_keys.insert(key);
     };
-    auto flush_lua = [&] {
+    auto flush_lua = [&]() -> bool {
         s.finish_trace();
+        const size_t before = s.sent_lua_keys.size();
         for (const auto &fault : s.pending)
             emit("LuaError", fault.reason(), fault.fingerprint_key(), &fault);
         // Keep quota overflow for a later terminal event. It has never
@@ -336,6 +531,9 @@ static int monitor(Process &process, const fs::path &telemetry)
             return s.sent_lua_keys.count(fault.fingerprint_key());
         }),s.pending.end());
         lua_since = 0;
+        const bool sent_any = s.sent_lua_keys.size() > before;
+        if (sent_any) last_lua_flush_ms = now_ms();
+        return sent_any;
     };
 
     for (;;) {
@@ -378,30 +576,50 @@ static int monitor(Process &process, const fs::path &telemetry)
             const bool server_exit_six = !process.client && code == 6u &&
                 site.dump.empty() && site.pc == 0 && !s.telemetry.crash_recorded &&
                 (site.reason.empty() || site.reason == "0x00000006" || site.reason == "0x00000000");
+            const bool is_hang_exit = code == 0xcfffffffu && site.dump.empty() &&
+                !s.dump_written && !s.telemetry.crash_recorded;
+            const bool is_native_crash = !is_hang_exit &&
+                ((!site.reason.empty() && !server_exit_six) ||
+                 (s.dump_written && !server_exit_six) ||
+                 s.telemetry.crash_recorded ||
+                 is_fatal_native_exit_code(code));
             if (!s.assertion.empty()) {
                 string key = s.assertion_site == "unknown" ? normalize_for_fingerprint(s.assertion) : s.assertion_site;
                 if (!s.last_asset.empty()) key += " " + s.last_asset;
                 emit("DSTAssertion",s.assertion,key);
-            } else if (code == 0xcfffffffu && site.dump.empty() && !s.dump_written && !s.telemetry.crash_recorded) {
+            } else if (is_hang_exit) {
                 emit("GameHang","Application hang terminated (0xcfffffff)",s.role+":STATUS_APPLICATION_HANG");
-            } else if ((!site.reason.empty() && !server_exit_six) || (s.dump_written && !server_exit_six) ||
-                       s.telemetry.crash_recorded ||
-                       ((code & 0xc0000000u)==0xc0000000u && code!=0xc000013au && code!=0xcfffffffu && code!=0xffffffffu)) {
-                string msg = !site.reason.empty() ? site.reason : code ? s.exit_code : "DST crash dump";
-                emit("NativeCrash",msg,native_key(site,s.telemetry,s.role,code,msg));
-            } else if (!s.pending.empty() && s.sent_lua_keys.size()<6) {
-                if (server_exit_six) site = {};
-                flush_lua();
-            } else if (!s.shutting_down && !(s.teardown_done && code == 1u) &&
-                     !(!process.client && code == 6u && (!s.sent_lua_keys.empty() || !s.pending.empty())) &&
-                     code && code!=0xc000013au) {
-                if (server_exit_six) site = {};
-                bool active = s.ready ||
-                    (s.log.empty() && s.telemetry.valid &&
-                     (s.telemetry.tick_count > 10 || s.telemetry.traces_compiled > 100));
-                string msg = string(active ? "In game " : "At startup ") + s.exit_code;
-                string key = s.role + ":" + (active ? "in-game:" : "startup:") + exit_fingerprint_token(code);
-                emit("UnexpectedExit",msg,key);
+            } else {
+                const bool had_pending_lua = !s.pending.empty() && s.sent_lua_keys.size() < 6;
+                bool flushed_pending_lua = false;
+                if (had_pending_lua) {
+                    NativeSite saved_site = move(site);
+                    site = {};
+                    flushed_pending_lua = flush_lua();
+                    if (!server_exit_six) site = move(saved_site);
+                }
+                const bool recent_server_lua = !process.client &&
+                    (flushed_pending_lua ||
+                     (last_lua_flush_ms && now >= last_lua_flush_ms &&
+                      now - last_lua_flush_ms <= (process.fixture ? 2500u : 10000u)));
+                const bool suppress_server_teardown_crash =
+                    recent_server_lua && site.dump.empty() && !has_starvejit_crash(s);
+                if (is_native_crash) {
+                    if (!suppress_server_teardown_crash && !is_suppressed_host_oom(code, s)) {
+                        string msg = !site.reason.empty() ? site.reason : code ? s.exit_code : "DST crash dump";
+                        emit("NativeCrash",msg,native_key(site,s.telemetry,s.role,code,msg));
+                    }
+                } else if (!had_pending_lua && !s.shutting_down && !(s.teardown_done && code == 1u) &&
+                           !(!process.client && code == 6u && (!s.sent_lua_keys.empty() || !s.pending.empty())) &&
+                           code && !is_external_termination_code(code) && !is_suppressed_host_oom(code, s)) {
+                    if (server_exit_six) site = {};
+                    bool active = s.ready ||
+                        (s.log.empty() && s.telemetry.valid &&
+                         (s.telemetry.tick_count > 10 || s.telemetry.traces_compiled > 100));
+                    string msg = string(active ? "In game " : "At startup ") + s.exit_code;
+                    string key = s.role + ":" + (active ? "in-game:" : "startup:") + exit_fingerprint_token(code);
+                    emit("UnexpectedExit",msg,key);
+                }
             }
             if (!exited) while (!process.wait(1000)) {}
             break;

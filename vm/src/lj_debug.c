@@ -1112,7 +1112,8 @@ int lj_debug_getinfo(lua_State *L, const char *what, lj_Debug *ar, int ext)
       }
     } else if (*what == 'n') {
 #ifdef STARVEJIT
-      if (frame && sj_tailcall_count(L, frame) > 0) {
+      if (frame &&
+          sj_tailcall_count(L, frame_isvarg(frame) ? frame_prevd(frame) : frame) > 0) {
         ar->namewhat = "";
         ar->name = NULL;
       } else

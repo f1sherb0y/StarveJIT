@@ -676,6 +676,20 @@ LUA_API void lua_insert(lua_State *L, int idx)
   copyTV(L, p, top);
 }
 
+/* Global lookups expect a regular hash part, including for chunks loaded
+** later into a thread whose environment was replaced. */
+static GCtab *api_env_table(lua_State *L, cTValue *o)
+{
+  GCtab *t = tabV(o);
+#if defined(STARVEJIT) && LJ_GC64
+  if (sj_tab_is_shaped(t))
+    sj_tab_unshape(L, t);
+#else
+  UNUSED(L);
+#endif
+  return t;
+}
+
 static void copy_slot(lua_State *L, TValue *f, int idx)
 {
   if (idx <= LUA_REGISTRYINDEX)
@@ -683,13 +697,13 @@ static void copy_slot(lua_State *L, TValue *f, int idx)
   if (idx == LUA_GLOBALSINDEX) {
     lj_checkapi(tvistab(f), "stack slot %d is not a table", idx);
     /* NOBARRIER: A thread (i.e. L) is never black. */
-    setgcref(L->env, obj2gco(tabV(f)));
+    setgcref(L->env, obj2gco(api_env_table(L, f)));
   } else if (idx == LUA_ENVIRONINDEX) {
     GCfunc *fn = curr_func(L);
     if (fn->c.gct != ~LJ_TFUNC)
       lj_err_msg(L, LJ_ERR_NOENV);
     lj_checkapi(tvistab(f), "stack slot %d is not a table", idx);
-    setgcref(fn->c.env, obj2gco(tabV(f)));
+    setgcref(fn->c.env, obj2gco(api_env_table(L, f)));
     lj_gc_barrier(L, fn, f);
   } else {
     TValue *o = index2adr_check(L, idx);
@@ -1872,12 +1886,14 @@ LUA_API int lua_setfenv(lua_State *L, int idx)
   lj_checkapi_slot(1);
   lj_gc_mark_fin_dirty(G(L));
   lj_checkapi(tvistab(L->top-1), "top stack slot is not a table");
-  t = tabV(L->top-1);
   if (tvisfunc(o)) {
+    t = api_env_table(L, L->top-1);
     setgcref(funcV(o)->c.env, obj2gco(t));
   } else if (tvisudata(o)) {
+    t = tabV(L->top-1);
     setgcref(udataV(o)->env, obj2gco(t));
   } else if (tvisthread(o)) {
+    t = api_env_table(L, L->top-1);
     setgcref(threadV(o)->env, obj2gco(t));
   } else {
     L->top--;

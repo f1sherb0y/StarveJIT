@@ -874,7 +874,7 @@ static size_t sj_gc_obj_size(GCobj *o)
     GCtab *t = gco2tab(o);
 #if LJ_GC64
     if (t->colo & SJ_TAB_COLO_SHAPE) {
-      size_t sz = sizetabcoloshape((uint32_t)t->colo & 0x1fu);
+      size_t sz = sizetabcoloshape((uint32_t)t->colo & SJ_TAB_COLO_VAL_MASK);
       if (sj_tab_is_shaped(t)) {
         if (t->colo < 0)
           sz += (size_t)sj_shape_caps[sj_tab_shape_capcls(t)] * sizeof(TValue);
@@ -888,10 +888,12 @@ static size_t sj_gc_obj_size(GCobj *o)
     }
     if (sj_tab_is_shaped(t)) {
       return sizeof(GCtab) +
-             (size_t)sj_shape_caps[sj_tab_shape_capcls(t)] * sizeof(TValue);
+             (tvref(t->array) != NULL
+               ? (size_t)sj_shape_caps[sj_tab_shape_capcls(t)] * sizeof(TValue)
+               : 0u);
     }
     if (t->colo & SJ_TAB_COLO_HASH) {
-      size_t sz = sizetabcolohash((uint32_t)t->colo & 0x3fu);
+      size_t sz = sizetabcolohash((uint32_t)t->colo & SJ_TAB_COLO_VAL_MASK);
       if (t->asize > 0)
         sz += (size_t)t->asize * sizeof(TValue);
       if (t->hmask > 0 && t->colo < 0)
@@ -900,7 +902,8 @@ static size_t sj_gc_obj_size(GCobj *o)
     }
 #endif
     size_t sz = (LJ_MAX_COLOSIZE != 0 && t->colo)
-                  ? sizetabcolo((uint32_t)t->colo & 0x7fu) : sizeof(GCtab);
+                  ? sizetabcolo((uint32_t)t->colo & SJ_TAB_COLO_VAL_MASK)
+                  : sizeof(GCtab);
     if (t->asize > 0 && (LJ_MAX_COLOSIZE == 0 || t->colo <= 0))
       sz += (size_t)t->asize * sizeof(TValue);
     if (t->hmask > 0)
@@ -908,7 +911,7 @@ static size_t sj_gc_obj_size(GCobj *o)
     return sz;
   } else if (gct == ~LJ_TFUNC) {
     GCfunc *fn = gco2func(o);
-    return isluafunc(fn) ? sizeLfunc((MSize)fn->l.nupvalues)
+    return isluafunc(fn) ? sizeLfunc((MSize)funcproto(fn)->sizeuv)
                          : sizeCfunc((MSize)fn->c.nupvalues);
   } else if (gct == ~LJ_TSTR) {
     return lj_str_size(gco2str(o)->len);
@@ -2726,48 +2729,35 @@ static LJ_AINLINE void *mem_realloc_core(lua_State *L, void *p,
     int o_slab = ((GCSize)(osz - 1u) < (GCSize)SJ_SLAB_MAX_SIZE);
     int n_slab = ((GCSize)(nsz - 1u) < (GCSize)SJ_SLAB_MAX_SIZE);
     if (o_slab) {
-      uint32_t ocls = sj_slab_sz2cls[(osz + 7u) >> 3];
-      if (n_slab) {
-        uint32_t ncls = sj_slab_sz2cls[(nsz + 7u) >> 3];
-        if (ocls != ncls) {
-          void *np = sj_slab_alloc_fast(g, nsz);
-          SJSlabBin *obin = &g->sj_slab.bins[ocls];
+      if (!n_slab || sj_slab_sz2cls[sj_slab_size_idx(osz)] !=
+                     sj_slab_sz2cls[sj_slab_size_idx(nsz)]) {
+        void *np = NULL;
+        if (nsz) {
+          np = n_slab ? sj_slab_alloc_fast(g, nsz) :
+                        g->allocf(g->allocd, NULL, 0, nsz);
           if (LJ_UNLIKELY(np == NULL))
             lj_err_mem(L);
           memcpy(np, p, (size_t)(osz < nsz ? osz : nsz));
-          *(void **)p = obin->freelist;
-          obin->freelist = p;
-          obin->free_cnt++;
-          p = np;
         }
-      } else if (nsz == 0) {
-        SJSlabBin *obin = &g->sj_slab.bins[ocls];
-        *(void **)p = obin->freelist;
-        obin->freelist = p;
-        obin->free_cnt++;
-        p = NULL;
-      } else {
-        void *np = g->allocf(g->allocd, NULL, 0, nsz);
-        SJSlabBin *obin = &g->sj_slab.bins[ocls];
-        if (LJ_UNLIKELY(np == NULL))
-          lj_err_mem(L);
-        memcpy(np, p, (size_t)osz);
-        *(void **)p = obin->freelist;
-        obin->freelist = p;
-        obin->free_cnt++;
+        sj_slab_free_raw(g, p, osz);
         p = np;
       }
-    } else if (n_slab) {
-      void *np = sj_slab_alloc_fast(g, nsz);
-      if (LJ_UNLIKELY(np == NULL))
-        lj_err_mem(L);
-      memcpy(np, p, (size_t)nsz);
-      g->allocf(g->allocd, p, osz, 0);
-      p = np;
     } else {
-      p = g->allocf(g->allocd, p, osz, nsz);
-      if (LJ_UNLIKELY(p == NULL && nsz > 0))
-        lj_err_mem(L);
+#ifdef SJ_VERIFIER
+      sj_slab_verify_non_slab_ptr(g, p, (size_t)osz);
+#endif
+      if (n_slab) {
+        void *np = sj_slab_alloc_fast(g, nsz);
+        if (LJ_UNLIKELY(np == NULL))
+          lj_err_mem(L);
+        memcpy(np, p, (size_t)nsz);
+        g->allocf(g->allocd, p, osz, 0);
+        p = np;
+      } else {
+        p = g->allocf(g->allocd, p, osz, nsz);
+        if (LJ_UNLIKELY(p == NULL && nsz > 0))
+          lj_err_mem(L);
+      }
     }
   }
 #else
@@ -2868,12 +2858,15 @@ void * LJ_FASTCALL lj_mem_newgco(lua_State *L, GCSize size)
 /* Resize growable vector. */
 void *lj_mem_grow(lua_State *L, void *p, MSize *szp, MSize lim, MSize esz)
 {
-  MSize sz = (*szp) << 1;
+  MSize oldsz = *szp;
+  MSize sz;
+  if (LJ_UNLIKELY(oldsz >= lim))
+    lj_err_mem(L);
+  sz = (oldsz > (lim >> 1)) ? lim : (oldsz << 1);
   if (sz < LJ_MIN_VECSZ)
-    sz = LJ_MIN_VECSZ;
-  if (sz > lim)
-    sz = lim;
-  p = lj_mem_realloc(L, p, (*szp)*esz, sz*esz);
+    sz = (lim < LJ_MIN_VECSZ) ? lim : LJ_MIN_VECSZ;
+  p = lj_mem_realloc(L, p, (GCSize)oldsz * (GCSize)esz,
+                     (GCSize)sz * (GCSize)esz);
   *szp = sz;
   return p;
 }

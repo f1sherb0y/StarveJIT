@@ -560,6 +560,7 @@ int lj_lex_setup(lua_State *L, LexState *ls)
   ls->sj_l51_root = NULL;
   ls->sj_l51_tr = NULL;
   ls->sj_wide_jmps = NULL;
+  ls->sj_kpinned = NULL;
 #endif
   lex_next(ls);  /* Read-ahead first char. */
   if (!lj_lex_51(ls) && ls->c == 0xef && ls->pe - ls->p >= 2 && (uint8_t)ls->p[0] == 0xbb &&
@@ -617,11 +618,14 @@ int lj_lex_setup(lua_State *L, LexState *ls)
 void lj_lex_cleanup(lua_State *L, LexState *ls)
 {
   global_State *g = G(L);
+  ls->fs = NULL;
 #ifdef STARVEJIT
   if (ls->sj_l51_tr || ls->sj_l51_root)
     sj_luac51_cleanup(ls);
   if (ls->sj_wide_jmps)
     sj_parse_cleanup_wide_jmps(ls);
+  if (ls->sj_kpinned)
+    sj_parse_cleanup_kpinned(ls);
 #endif
   lj_mem_freevec(g, ls->bcstack, ls->sizebcstack, BCInsLine);
   lj_mem_freevec(g, ls->vstack, ls->sizevstack, VarInfo);

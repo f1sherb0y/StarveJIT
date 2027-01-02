@@ -183,6 +183,14 @@ verify-vm: verify-vm-build
 		STARVEJIT_MJIT=1 "$$td/test_upvaluejoin_and_direct_grow" >/dev/null; \
 		STARVEJIT_MJIT=0 "$$td/test_upvaluejoin_and_direct_grow" >/dev/null; \
 		echo "[OK] verify-vm test_upvaluejoin_and_direct_grow (MJIT=1,0) passed"; \
+		for sctest in test_sentry_mjit_callm_c test_sentry_slab_alloc_c; do \
+			gcc -O2 -g -Wall -Wextra -Werror -DSTARVEJIT=1 -DSJ_VERIFIER=1 -DLUA_USE_ASSERT -DLUAJIT_USE_SYSMALLOC \
+				-I"$(VERIFIER_DIR)/vm" -I"$(VM_DIR)" \
+				"$(ROOT)/tests/c_api/vm/$$sctest.c" "$(VERIFIER_A)" -lm -ldl -o "$$td/$$sctest"; \
+			STARVEJIT_MJIT=1 "$$td/$$sctest" >/dev/null; \
+			STARVEJIT_MJIT=0 "$$td/$$sctest" >/dev/null; \
+			echo "[OK] verify-vm $$sctest (MJIT=1,0) passed"; \
+		done; \
 		gcc -O2 -g -DSTARVEJIT=1 -I"$(VERIFIER_DIR)/vm" -I"$(VM_DIR)" -I"$(DST_SRC_DIR)/plugins" \
 			"$(DST_SRC_DIR)/plugins/sj_dst_plugins.c" "$(ROOT)/tests/c_api/plugins/test_dst_plugins.c" "$(VERIFIER_A)" -lm -ldl -o "$$td/test_dst_plugins"; \
 		STARVEJIT_MJIT=1 "$$td/test_dst_plugins" >/dev/null; \
@@ -209,10 +217,12 @@ verify-san: verify-san-build
 		export UBSAN_OPTIONS="$${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=1}"; \
 		cnt=0; \
 		for f in core/test_edge_cases.lua core/test_encrypted_mod_quirks.lua core/test_lua51_core.lua \
-		         core/test_dst_quirks.lua core/test_dst_engine_quirks.lua gc/test_gc_track_a.lua \
-		         gc/test_gc_generational.lua gc/test_tab_bitmasks_and_slab_invariants.lua \
+		         core/test_dst_quirks.lua core/test_dst_engine_quirks.lua \
+		         core/test_sentry_stdlib_parse_parity.lua mjit/test_sentry_callm_frame_links.lua \
+		         gc/test_gc_track_a.lua gc/test_gc_generational.lua \
+		         gc/test_tab_bitmasks_and_slab_invariants.lua gc/test_sentry_slab_48b_and_alloc.lua \
 		         jit/test_closure_audit_bugs.lua jit/test_dce_gfail_and_prop_setfenv.lua \
-		         rounds/test_r34_vm_opt.lua; do \
+		         jit/test_sentry_snap_and_chilla.lua rounds/test_r34_vm_opt.lua; do \
 			"$(SAN_BIN)" -joff "$(ROOT)/tests/conformance/$$f" >/dev/null; \
 			cnt=$$((cnt+1)); \
 		done; \
@@ -231,8 +241,8 @@ verify-san: verify-san-build
 			"$(ROOT)/tests/c_api/vm/test_embed.c" "$(SAN_A)" -lm -ldl -o "$$td/test_embed"; \
 		"$$td/test_embed" "$$td/sum10.luac" >/dev/null; \
 		c_cnt=1; \
-		for ctest in test_gc_track_a_c test_r1_vm_c test_r13_core_fast_c test_vm_direct_reentry test_vm_r6_audit test_r28_bridge_c test_r32_vm_c test_upvaluejoin_and_direct_grow; do \
-			gcc $(SAN_C_CFLAGS) -DSTARVEJIT=1 -I"$(SAN_DIR)/vm" -I"$(VM_DIR)" \
+		for ctest in test_gc_track_a_c test_r1_vm_c test_r13_core_fast_c test_vm_direct_reentry test_vm_r6_audit test_r28_bridge_c test_r32_vm_c test_upvaluejoin_and_direct_grow test_sentry_mjit_callm_c test_sentry_slab_alloc_c; do \
+			gcc $(SAN_C_CFLAGS) -DSTARVEJIT=1 -DLUA_USE_ASSERT -DLUAJIT_USE_SYSMALLOC -I"$(SAN_DIR)/vm" -I"$(VM_DIR)" \
 				"$(ROOT)/tests/c_api/vm/$$ctest.c" "$(SAN_A)" -lm -ldl -o "$$td/$$ctest"; \
 			"$$td/$$ctest" >/dev/null; \
 			c_cnt=$$((c_cnt+1)); \
@@ -262,6 +272,8 @@ test-reporter:
 		STARVEJIT_REPORTS=0 "$$td/test_updater_core"; \
 	'
 	@STARVEJIT_REPORTS=0 python3 $(ROOT)/tests/reporter/test_reporter.py
+	@STARVEJIT_REPORTS=0 python3 $(ROOT)/tests/reporter/test_reporter_monitor_sentry.py
+	@STARVEJIT_REPORTS=0 python3 $(ROOT)/tests/reporter/test_reporter_log_sentry.py
 
 test-dst-opt: vm
 	@bash -euo pipefail -c ' \

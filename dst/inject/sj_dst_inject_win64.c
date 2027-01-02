@@ -70,6 +70,8 @@ static DWORD sj_report_image_path(HMODULE image, wchar_t *path, DWORD count)
 #ifdef STARVEJIT_ORACLE_TRACE
 #include "sj_dst_oracle_sj.h"
 #endif
+
+#ifndef STARVEJIT_WIN64_INJECT_UNIT_TEST
 #include "../builds/active_win64_hooks.inc"
 
 
@@ -104,6 +106,7 @@ static lua_CFunction g_orig_panic = NULL;
 static float g_dst_gc_budget_sec = 0.001f;
 static int g_dst_gc_budget_armed = 0;
 static uintptr_t g_updategc_collect_ret = 0;
+#endif /* !STARVEJIT_WIN64_INJECT_UNIT_TEST */
 
 /* --- Logging ------------------------------------------------------------- */
 
@@ -134,6 +137,178 @@ static void sj_log(const char *fmt, ...)
     }
   }
 }
+
+/* --- Dedicated Server SteamGameServer Exit Teardown (STARVEJIT-2N / 1PP) ---
+**
+** Windows servers can leave Steam's file writer alive until DLL teardown, where
+** Steam aborts the process with 0xc0000409 (STARVEJIT-2N). A Lua close can be a
+** world reset, and even the final close precedes DST's last use of Steam, so we
+** subscribe sj_finish_steam_server onto the host executable's msvcr90.dll
+** _onexit list rather than the proxy's atexit or DllMain.
+**
+** STARVEJIT-1PP / STARVEJIT-S2 / STARVEJIT-QQ hardening:
+**   1. If DST aborts mid-session (e.g. DisplayError() calling exit(6) after a
+**      3rd-party mod LuaError while the simulation lua_State is still open, an
+**      unprotected Lua panic, or a recent hardware fault), skip
+**      SteamGameServer_Shutdown() altogether so Steam's live wait thread is not
+**      torn down under an active abort.
+**   2. Before calling SteamGameServer_Shutdown(), pin crashhandler64.dll and
+**      steamclient64.dll (plus tier0_s64.dll / vstdlib_s64.dll) if loaded via
+**      GET_MODULE_HANDLE_EX_FLAG_PIN so SteamGameServer_Shutdown() deregisters
+**      the game server cleanly without FreeLibrary unmapping crashhandler64.dll
+**      code pages out from under Steam's background wait thread.
+*/
+#ifdef SJ_DST_VARIANT
+extern void sj_win64_on_vm_open(lua_State *L, const SJSharedTelemetry *telem,
+                                const volatile ULONGLONG *fault_tick_ptr);
+extern void sj_win64_on_vm_close(lua_State *L);
+extern void sj_win64_on_vm_panic(void);
+extern void sj_win64_register_steam_cleanup(void);
+#else
+#ifndef GET_MODULE_HANDLE_EX_FLAG_PIN
+#define GET_MODULE_HANDLE_EX_FLAG_PIN 0x00000001u
+#endif
+
+/* The newstate and close hooks run once per successful VM lifetime. */
+static volatile LONG g_sj_win64_tracked_vm_count;
+static volatile LONG g_sj_win64_vm_panicked = 0;
+static const SJSharedTelemetry * volatile g_sj_win64_active_telem = NULL;
+static const volatile ULONGLONG * volatile g_sj_win64_active_fault_tick = NULL;
+
+void sj_win64_on_vm_open(lua_State *L, const SJSharedTelemetry *telem,
+                         const volatile ULONGLONG *fault_tick_ptr)
+{
+  if (telem) {
+    InterlockedExchangePointer((PVOID volatile *)&g_sj_win64_active_telem,
+                               (PVOID)telem);
+  }
+  if (fault_tick_ptr) {
+    InterlockedExchangePointer((PVOID volatile *)&g_sj_win64_active_fault_tick,
+                               (PVOID)fault_tick_ptr);
+  }
+  if (L) InterlockedIncrement(&g_sj_win64_tracked_vm_count);
+}
+
+void sj_win64_on_vm_close(lua_State *L)
+{
+  if (L) InterlockedDecrement(&g_sj_win64_tracked_vm_count);
+}
+
+void sj_win64_on_vm_panic(void)
+{
+  InterlockedExchange(&g_sj_win64_vm_panicked, 1);
+}
+
+#ifdef STARVEJIT_WIN64_INJECT_UNIT_TEST
+static void sj_win64_reset_vm_tracking_for_test(void)
+{
+  InterlockedExchange(&g_sj_win64_tracked_vm_count, 0);
+  InterlockedExchange(&g_sj_win64_vm_panicked, 0);
+  InterlockedExchangePointer((PVOID volatile *)&g_sj_win64_active_telem, NULL);
+  InterlockedExchangePointer((PVOID volatile *)&g_sj_win64_active_fault_tick, NULL);
+}
+#endif
+
+static int sj_win64_should_bypass_steam_shutdown(void)
+{
+  const SJSharedTelemetry *t;
+  if (InterlockedCompareExchange(&g_sj_win64_vm_panicked, 0, 0) != 0)
+    return 1;
+  if (InterlockedCompareExchange(&g_sj_win64_tracked_vm_count, 0, 0) > 0)
+    return 1;
+  t = (const SJSharedTelemetry *)g_sj_win64_active_telem;
+  /* A first-chance DebugBreak can return to normal play and clean exit. */
+  if (t && sj_telem_load_acquire_u32(&t->crash_recorded) != 0 &&
+      t->crash_signal != EXCEPTION_BREAKPOINT) {
+    const volatile ULONGLONG *ft =
+        (const volatile ULONGLONG *)g_sj_win64_active_fault_tick;
+    ULONGLONG tick = ft ? *ft : 0;
+    if (tick != 0 && (GetTickCount64() - tick) < 5000ULL)
+      return 1;
+  }
+  return 0;
+}
+
+static unsigned sj_pin_steam_teardown_modules(void)
+{
+  static const wchar_t * const k_steam_mods[] = {
+    L"crashhandler64.dll",
+    L"steamclient64.dll",
+    L"tier0_s64.dll",
+    L"vstdlib_s64.dll"
+  };
+  unsigned pinned_mask = 0;
+  size_t i;
+  for (i = 0; i < sizeof(k_steam_mods) / sizeof(k_steam_mods[0]); i++) {
+    HMODULE h = NULL;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, k_steam_mods[i], &h) &&
+        h != NULL) {
+      pinned_mask |= (1u << i);
+    }
+  }
+  return pinned_mask;
+}
+
+typedef int32_t (__cdecl *SjSteamGetPipeFn)(void);
+typedef void (__cdecl *SjSteamShutdownFn)(void);
+
+static int sj_finish_steam_server_with(SjSteamGetPipeFn pipe,
+                                       SjSteamShutdownFn shutdown,
+                                       unsigned *out_pinned_mask)
+{
+  if (out_pinned_mask) *out_pinned_mask = 0;
+  if (sj_win64_should_bypass_steam_shutdown()) {
+    sj_log("Steam game server at exit: bypassed shutdown (unclosed VM or fatal abort)");
+    return 0;
+  }
+  if (!pipe || !shutdown) {
+    sj_log("Steam game server cleanup failed: SDK exports unavailable");
+  } else if (pipe() == 0) {
+    sj_log("Steam game server at exit: already closed");
+  } else {
+    unsigned pinned = sj_pin_steam_teardown_modules();
+    if (out_pinned_mask) *out_pinned_mask = pinned;
+    shutdown();
+    if (pipe() == 0)
+      sj_log("Steam game server at exit: closed remaining connection");
+    else
+      sj_log("Steam game server cleanup failed: connection still open");
+  }
+  return 0;
+}
+
+static int __cdecl sj_finish_steam_server(void)
+{
+  HMODULE sdk = GetModuleHandleW(L"steam_api64.dll");
+  SjSteamGetPipeFn pipe = sdk
+    ? (SjSteamGetPipeFn)(void *)GetProcAddress(sdk, "SteamGameServer_GetHSteamPipe")
+    : NULL;
+  SjSteamShutdownFn shutdown = sdk
+    ? (SjSteamShutdownFn)(void *)GetProcAddress(sdk, "SteamGameServer_Shutdown")
+    : NULL;
+  return sj_finish_steam_server_with(pipe, shutdown, NULL);
+}
+
+static BOOL CALLBACK sj_register_host_exit(PINIT_ONCE once, PVOID arg, PVOID *context)
+{
+  /* Only subscribe to the host's normal exit. No Lua semantics run in its CRT. */
+  typedef int (__cdecl *ExitCallback)(void);
+  typedef ExitCallback (__cdecl *OnExit)(ExitCallback);
+  HMODULE crt = GetModuleHandleW(L"msvcr90.dll");
+  OnExit on_exit = crt ? (OnExit)(void *)GetProcAddress(crt, "_onexit") : NULL;
+  (void)once; (void)arg; (void)context;
+  return on_exit && on_exit(sj_finish_steam_server) != NULL;
+}
+
+void sj_win64_register_steam_cleanup(void)
+{
+  static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+  if (!InitOnceExecuteOnce(&once, sj_register_host_exit, NULL, NULL))
+    sj_log("Steam game server cleanup failed: cannot register host exit callback");
+}
+#endif
+
+#ifndef STARVEJIT_WIN64_INJECT_UNIT_TEST
 
 static void sj_plugin_log_cb(const char *msg)
 {
@@ -392,8 +567,10 @@ static lua_State *sj_dst_newstate(lua_Alloc f, void *ud)
 #ifdef STARVEJIT_ORACLE_TRACE
   sj_trace_on_newstate(L);
 #endif
-  if (L)
+  if (L) {
     sj_win64_updater_on_newstate(L);
+    sj_win64_on_vm_open(L, g_sj_telem, &g_sj_last_fault_tick);
+  }
   if (g_dst_debug)
     sj_log("sj_dst_newstate -> L=%p", (void *)L);
   return L;
@@ -846,6 +1023,7 @@ static int sj_dst_panic_wrap(lua_State *L)
   int top = lua_gettop(L);
   const char *msg = (top > 0 && lua_type(L, -1) == LUA_TSTRING)
                       ? lua_tostring(L, -1) : NULL;
+  sj_win64_on_vm_panic();
   sj_telemetry_record_panic(L, msg);
   if (g_dst_debug) {
     sj_log("PANIC: %s (top=%d)", msg ? msg : "(non-string)", top);
@@ -875,60 +1053,12 @@ static int sj_dst_pcall_hook(lua_State *L, int nargs, int nresults, int errfunc)
   return rc;
 }
 
-/* STARVEJIT-2N. Windows servers can leave Steam's file writer alive until
-** DLL teardown, where Steam aborts the process. A Lua close can be a world
-** reset, and even the final close precedes DST's last use of Steam. Use the
-** executable's exit list, not the proxy's atexit list or DllMain. All three
-** modules are normal imports of the supported dedicated server executables. */
-#ifdef SJ_DST_VARIANT
-extern void sj_win64_register_steam_cleanup(void);
-#else
-static int __cdecl sj_finish_steam_server(void)
-{
-  typedef int32_t (__cdecl *GetPipe)(void);
-  typedef void (__cdecl *Shutdown)(void);
-  HMODULE sdk = GetModuleHandleW(L"steam_api64.dll");
-  GetPipe pipe = sdk ? (GetPipe)(void *)GetProcAddress(sdk, "SteamGameServer_GetHSteamPipe") : NULL;
-  Shutdown shutdown = sdk ? (Shutdown)(void *)GetProcAddress(sdk, "SteamGameServer_Shutdown") : NULL;
-
-  if (!pipe || !shutdown) {
-    sj_log("Steam game server cleanup failed: SDK exports unavailable");
-  } else if (pipe() == 0) {
-    sj_log("Steam game server at exit: already closed");
-  } else {
-    shutdown();
-    if (pipe() == 0)
-      sj_log("Steam game server at exit: closed remaining connection");
-    else
-      sj_log("Steam game server cleanup failed: connection still open");
-  }
-  return 0;
-}
-
-static BOOL CALLBACK sj_register_host_exit(PINIT_ONCE once, PVOID arg, PVOID *context)
-{
-  /* Only subscribe to the host's normal exit. No Lua semantics run in its CRT. */
-  typedef int (__cdecl *ExitCallback)(void);
-  typedef ExitCallback (__cdecl *OnExit)(ExitCallback);
-  HMODULE crt = GetModuleHandleW(L"msvcr90.dll");
-  OnExit on_exit = crt ? (OnExit)(void *)GetProcAddress(crt, "_onexit") : NULL;
-  (void)once; (void)arg; (void)context;
-  return on_exit && on_exit(sj_finish_steam_server) != NULL;
-}
-
-void sj_win64_register_steam_cleanup(void)
-{
-  static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
-  if (!InitOnceExecuteOnce(&once, sj_register_host_exit, NULL, NULL))
-    sj_log("Steam game server cleanup failed: cannot register host exit callback");
-}
-#endif
-
 static void sj_dst_lua_close(lua_State *L)
 {
 #ifdef STARVEJIT_ORACLE_TRACE
   sj_oracle_flush();
 #endif
+  sj_win64_on_vm_close(L);
   if (g_profile) {
     sj_win64_updater_on_lua_close(L, g_profile->is_client);
     if (g_profile->is_client)
@@ -1392,3 +1522,4 @@ static void sj_stop_profile(void)
 }
 
 #include "sj_win64_entry.inc"
+#endif /* !STARVEJIT_WIN64_INJECT_UNIT_TEST */

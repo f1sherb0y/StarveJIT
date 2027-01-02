@@ -134,7 +134,8 @@ LJ_FUNC TValue *lj_tab_setstr(lua_State *L, GCtab *t, const GCstr *key);
 LJ_FUNC TValue *lj_tab_set(lua_State *L, GCtab *t, cTValue *key);
 
 #ifdef STARVEJIT
-#define inarray(t, key)		((MSize)(key) > 0u && (MSize)(key) < (MSize)(t)->asize)
+#define inarray_size(asize, key) ((MSize)(key) > 0u && (MSize)(key) < (MSize)(asize))
+#define inarray(t, key)		inarray_size((t)->asize, key)
 #else
 #define inarray(t, key)		((MSize)(key) < (MSize)(t)->asize)
 #endif

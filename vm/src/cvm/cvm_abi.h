@@ -204,10 +204,21 @@ static LJ_AINLINE void sj_cvm_save_state(lua_State *L, TValue *base,
     setcframe_pc(cframe_raw(L->cframe), pc);
 }
 
+/* MULTRES counts the results plus one. A trace exit with no live results
+** may leave zero, which must not underflow a count or a slot index. */
+static LJ_AINLINE uint32_t sj_cvm_multres(lua_State *L)
+{
+  uint32_t mr = cframe_multres_n(cframe_raw(L->cframe));
+  return mr ? mr : 1u;
+}
+
 static LJ_AINLINE const TValue *sj_base_kbase(TValue *base)
 {
-  GCfunc *fn = frame_func(base - 1);
-  return isluafunc(fn) ? mref(funcproto(fn)->k, const TValue) : NULL;
+  if (LJ_LIKELY(tvisfunc(base - 2))) {
+    GCfunc *fn = funcV(base - 2);
+    return isluafunc(fn) ? mref(funcproto(fn)->k, const TValue) : NULL;
+  }
+  return NULL;
 }
 
 /* Fast kbase recovery when caller frame type is known to be FRAME_LUA
@@ -216,6 +227,48 @@ static LJ_AINLINE const TValue *sj_lua_base_kbase(TValue *base)
 {
   return mref(funcproto(frame_func(base - 1))->k, const TValue);
 }
+
+#ifdef SJ_VERIFIER
+/* Validate LJ_FR2 2-slot frame link `ret_pc` for frame `base` (ensures
+** untagged frame metadata rather than a GC64 TValue). */
+static LJ_AINLINE void sj_cvm_verify_frame_link(lua_State *L, TValue *base,
+						const BCIns *ret_pc)
+{
+  TValue *bot = tvref(L->stack);
+  intptr_t ft = (intptr_t)ret_pc;
+  lj_assertL(base >= bot + 1 + LJ_FR2 &&
+	     base <= tvref(L->maxstack) + LJ_STACK_EXTRA,
+	     "CVM frame base out of stack bounds");
+  lj_assertL(((uint64_t)(uintptr_t)ret_pc & ~LJ_GCVMASK) == 0,
+	     "CVM LJ_FR2 frame link holds unexpected tagged TValue");
+  if ((ft & FRAME_TYPE) == FRAME_LUA) {
+    TValue *caller_base;
+    GCproto *caller_pt;
+    ptrdiff_t slots;
+    lj_assertL(ret_pc != NULL && ((uintptr_t)ret_pc & 3u) == 0,
+	       "CVM FRAME_LUA ret_pc misaligned or NULL");
+    slots = 1 + LJ_FR2 + SJ_RA(ret_pc[-1]);
+    lj_assertL(base - bot >= slots + 1 + LJ_FR2,
+	       "CVM FRAME_LUA caller_base out of stack bounds");
+    caller_base = base - slots;
+    lj_assertL(tvisfunc(caller_base - 2) && isluafunc(funcV(caller_base - 2)),
+	       "CVM FRAME_LUA caller slot is not GCfuncL");
+    caller_pt = funcproto(funcV(caller_base - 2));
+    lj_assertL(ret_pc > proto_bc(caller_pt) &&
+	       ret_pc <= proto_bc(caller_pt) + caller_pt->sizebc,
+	       "CVM FRAME_LUA ret_pc outside caller GCproto");
+  } else {
+    ptrdiff_t delta = ft & ~(intptr_t)FRAME_TYPEP;
+    lj_assertL(delta >= (ptrdiff_t)((1 + LJ_FR2) * sizeof(TValue)) &&
+	       delta <= savestack(L, base),
+	       "CVM delta frame link out of stack bounds");
+  }
+}
+#define SJ_CVM_VERIFY_FRAME_LINK(L, base, ret_pc) \
+  sj_cvm_verify_frame_link((L), (base), (ret_pc))
+#else
+#define SJ_CVM_VERIFY_FRAME_LINK(L, base, ret_pc) ((void)0)
+#endif
 
 /* -- StarveJIT Lua 5.1 Tail-Call Stack & LUAI_MAXCALLS Parity ------------ */
 

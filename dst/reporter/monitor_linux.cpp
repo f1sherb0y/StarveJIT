@@ -206,7 +206,7 @@ struct LinuxProcess final : Process {
                 result = static_cast<uint32_t>(WEXITSTATUS(status));
             } else if (WIFSIGNALED(status)) {
                 int sig = WTERMSIG(status);
-                if (sig != SIGINT && sig != SIGTERM)
+                if (sig != SIGINT && sig != SIGTERM && sig != SIGHUP)
                     result = 128u + static_cast<uint32_t>(sig);
             }
             return true;

@@ -1,4 +1,6 @@
 #ifdef SJ_USE_SLAB
+#include <stdio.h>
+
 /* 25-class segregated slab allocator with intrusive freelists (<= 1600B).
 ** Includes exact 448B (hbits=4), 832B (hbits=5), and 1600B (hbits=6) colocated bins. */
 enum {
@@ -344,8 +346,20 @@ static void *sj_slab_sort_list(void *head)
   void *bins[32];
   uint32_t maxb = 0, i;
   void *p = head;
-  if (!head || !*(void **)head)
-    return head;
+  void *slow = head, *fast = head;
+  /* A repeated slot in an intrusive list is a cycle. Detect it before
+  ** rewriting any links, or two merge runs can share the same nodes. */
+  while (fast) {
+    void *next = *(void **)fast;
+    if (!next) break;
+    slow = *(void **)slow;
+    fast = *(void **)next;
+    if (LJ_UNLIKELY(fast == slow)) {
+      fputs("StarveJIT: cyclic slab freelist during trim\n", stderr);
+      fflush(stderr);
+      abort();
+    }
+  }
   while (p != NULL) {
     void *next = *(void **)p;
     void *cur = p;
@@ -402,6 +416,150 @@ static void *sj_slab_sort_list(void *head)
   }
 }
 
+#ifdef SJ_VERIFIER
+#define SJ_SLAB_FREE_CANARY_MAGIC U64x(534a534c, 41424652)
+LJ_STATIC_ASSERT(SJ_SLAB_SZ_CLS0 >= 2u * sizeof(uint64_t));
+
+static void sj_slab_verify_abort(const char *kind, const void *p,
+                                 uint32_t cls, uint32_t other_cls,
+                                 size_t osize)
+{
+  g_sj_gcv_stats.failures++;
+  fprintf(stderr,
+          "[SJ-SLAB-VERIFY FAIL] kind=%s ptr=%p cls=%u other_cls=%u osize=%llu\n",
+          kind, p, (unsigned)cls, (unsigned)other_cls,
+          (unsigned long long)osize);
+  fflush(stderr);
+  abort();
+}
+
+void sj_slab_verify_free_ptr(global_State *g, void *p, uint32_t cls)
+{
+  GG_State *GG;
+  SJSlabBin *bin;
+  uint32_t slot_sz;
+  uintptr_t addr = (uintptr_t)p;
+  SJSlabChunk *ch;
+  uint64_t max_slots = 0;
+  int found = 0;
+  uint64_t canary;
+
+  sj_gcv_init_once();
+  if (!g_sj_gcv_enabled)
+    return;
+  if (LJ_UNLIKELY(p == NULL || cls >= SJ_SLAB_NCLASSES || !checkptrGC(p))) {
+    sj_slab_verify_abort("SLAB_FREE_BAD_ARG", p, cls, 0xffu, 0);
+    return;
+  }
+  GG = G2GG(g);
+  bin = &g->sj_slab.bins[cls];
+  slot_sz = sj_slab_cls2sz[cls];
+  /* Word zero belongs to the intrusive list, word one to the canary.
+  ** Even requests of 1..8 bytes must use a full two-word slot. */
+  if (LJ_UNLIKELY(slot_sz < 2u * sizeof(uint64_t)))
+    sj_slab_verify_abort("SLAB_SLOT_TOO_SMALL", p, cls, cls, slot_sz);
+  for (ch = GG->sj_slab_chunks[cls]; ch != NULL; ch = ch->next) {
+    uintptr_t lo = (uintptr_t)((char *)ch + sizeof(SJSlabChunk));
+    uintptr_t hi = lo + (uintptr_t)ch->total_slots * slot_sz;
+    max_slots += ch->total_slots;
+    if (addr >= lo && addr < hi) {
+      if (LJ_UNLIKELY(((addr - lo) % slot_sz) != 0)) {
+        sj_slab_verify_abort("SLAB_FREE_MISALIGNED_PTR", p, cls, cls, slot_sz);
+        return;
+      }
+      if (bin->bump != bin->bump_end) {
+        uintptr_t ba = (uintptr_t)bin->bump;
+        if (ba >= lo && ba < hi && LJ_UNLIKELY(addr >= ba)) {
+          sj_slab_verify_abort("SLAB_FREE_UNBUMPED_SLOT", p, cls, cls, slot_sz);
+          return;
+        }
+      }
+      found = 1;
+    }
+  }
+  if (LJ_UNLIKELY(!found)) {
+    uint32_t ocls;
+    for (ocls = 0; ocls < SJ_SLAB_NCLASSES; ocls++) {
+      uint32_t osz;
+      if (ocls == cls) continue;
+      osz = sj_slab_cls2sz[ocls];
+      for (ch = GG->sj_slab_chunks[ocls]; ch != NULL; ch = ch->next) {
+        uintptr_t lo = (uintptr_t)((char *)ch + sizeof(SJSlabChunk));
+        uintptr_t hi = lo + (uintptr_t)ch->total_slots * osz;
+        if (addr >= (uintptr_t)ch && addr < hi) {
+          sj_slab_verify_abort("SLAB_FREE_WRONG_CLASS", p, cls, ocls, slot_sz);
+          return;
+        }
+      }
+    }
+    sj_slab_verify_abort("SLAB_FREE_FOREIGN_NON_SLAB_PTR", p, cls, 0xffu, slot_sz);
+    return;
+  }
+  canary = ((uint64_t)addr ^ SJ_SLAB_FREE_CANARY_MAGIC ^ ((uint64_t)cls << 56));
+  if (((uint64_t *)p)[1] == canary) {
+    void *q;
+    uint64_t seen = 0;
+    for (q = bin->freelist; q != NULL; q = *(void **)q) {
+      if (LJ_UNLIKELY(q == p)) {
+        sj_slab_verify_abort("SLAB_DOUBLE_FREE", p, cls, cls, slot_sz);
+        return;
+      }
+      if (LJ_UNLIKELY(++seen > max_slots + 1u)) {
+        sj_slab_verify_abort("SLAB_FREELIST_CYCLE", q, cls, cls, slot_sz);
+        return;
+      }
+    }
+  }
+  ((uint64_t *)p)[1] = canary;
+  if (slot_sz > 16u)
+    memset((char *)p + 16, 0xdd, slot_sz - 16u);
+}
+
+void sj_slab_verify_non_slab_ptr(global_State *g, void *p, size_t osize)
+{
+  GG_State *GG;
+  uintptr_t addr;
+  uint32_t cls;
+
+  if (p == NULL)
+    return;
+  sj_gcv_init_once();
+  if (!g_sj_gcv_enabled)
+    return;
+  if (LJ_UNLIKELY(osize <= SJ_SLAB_MAX_SIZE)) {
+    sj_slab_verify_abort("NON_SLAB_FREE_SMALL_OSIZE", p, 0xffu, 0xffu, osize);
+    return;
+  }
+  GG = G2GG(g);
+  addr = (uintptr_t)p;
+  for (cls = 0; cls < SJ_SLAB_NCLASSES; cls++) {
+    SJSlabChunk *ch;
+    for (ch = GG->sj_slab_chunks[cls]; ch != NULL; ch = ch->next) {
+      uintptr_t lo = (uintptr_t)ch;
+      uintptr_t hi = lo + (uintptr_t)(ch->chunk_size & ~SJ_SLAB_CHUNK_RESERVE);
+      if (LJ_UNLIKELY(addr >= lo && addr < hi)) {
+        sj_slab_verify_abort("DLMALLOC_FREE_OF_SLAB_PTR", p, 0xffu, cls, osize);
+        return;
+      }
+    }
+  }
+#if LJ_TARGET_LINUX || LJ_TARGET_WINDOWS
+  {
+    SJSlabSuper *sb;
+    for (sb = GG->sj_slab_res_supers; sb != NULL; sb = sb->next) {
+      uintptr_t lo = (uintptr_t)sb->base;
+      uintptr_t hi = lo + sb->size;
+      if (LJ_UNLIKELY(addr >= lo && addr < hi)) {
+        sj_slab_verify_abort("DLMALLOC_FREE_OF_SLAB_RESERVE_PTR",
+                             p, 0xffu, 0xffu, osize);
+        return;
+      }
+    }
+  }
+#endif
+}
+#endif
+
 /* Cold slab trim: return 100%-empty chunks back to g->allocf, keeping >= 1 warm chunk,
 ** and sort surviving freelists in ascending address order. */
 void sj_slab_trim(global_State *g)
@@ -418,19 +576,26 @@ void sj_slab_trim(global_State *g)
     uint32_t cap;
     SJSlabChunk *ch;
     uint32_t n = 0, i, j, gap, n_empty = 0;
-    uintptr_t bump_addr = (bin->bump < bin->bump_end) ? (uintptr_t)bin->bump : 0;
-    void *p, *new_head;
-    uint32_t new_free;
+    uintptr_t bump_addr;
+    void *p, *new_head = NULL, **new_tail = &new_head;
+    uint32_t new_free = 0;
     SJSlabChunk **pp;
 #ifdef LUA_USE_ASSERT
     uint32_t expected_dropped = 0;
-    uint32_t old_free_cnt = bin->free_cnt;
 #endif
+    /* Clear exhausted bump cursors so they never dangle into trimmed chunks. */
+    if (bin->bump == bin->bump_end) {
+      bin->bump = NULL;
+      bin->bump_end = NULL;
+    }
+    bump_addr = (uintptr_t)bin->bump;
     if (bin->nchunks <= 1u || bin->free_cnt < trig) {
       if (bin->free_cnt >= 32u)
         bin->freelist = sj_slab_sort_list(bin->freelist);
       continue;
     }
+    /* Sort once and preserve address order when unlinking empty chunks. */
+    bin->freelist = sj_slab_sort_list(bin->freelist);
     if (bin->nchunks <= SJ_SLAB_TRIM_STACK) {
       ents = stack_ents;
       cap = SJ_SLAB_TRIM_STACK;
@@ -478,13 +643,16 @@ void sj_slab_trim(global_State *g)
         ents[j] = tmp;
       }
     }
-    /* Pass 1: count aligned free slots per chunk. */
+    /* Pass 1: count distinct aligned free slots per chunk. */
     for (p = bin->freelist; p != NULL; p = *(void **)p) {
       uintptr_t addr = (uintptr_t)p;
       int32_t idx = sj_slab_trim_find(ents, n, addr);
       if (LJ_LIKELY(idx >= 0 && ((addr - ents[idx].lo) % slot_sz) == 0 &&
-                    (!ents[idx].is_bump || addr < bump_addr)))
+                    (!ents[idx].is_bump || addr < bump_addr))) {
         ents[idx].free_seen++;
+        lj_assertG(ents[idx].free_seen <= ents[idx].chunk->total_slots,
+                   "slab class %u chunk free_seen overflow", cls);
+      }
     }
     for (i = 0; i < n; i++) {
       if (!ents[i].is_bump && ents[i].free_seen == ents[i].chunk->total_slots) {
@@ -492,11 +660,8 @@ void sj_slab_trim(global_State *g)
         n_empty++;
       }
     }
-    if (n_empty == 0) {
-      if (bin->free_cnt >= 32u)
-        bin->freelist = sj_slab_sort_list(bin->freelist);
+    if (n_empty == 0)
       continue;
-    }
     /* Always keep at least 1 warm chunk in this size class. */
     if (n_empty >= bin->nchunks) {
       uint32_t keep = 0;
@@ -510,11 +675,8 @@ void sj_slab_trim(global_State *g)
       }
       ents[keep].empty = 0;
       n_empty--;
-      if (n_empty == 0) {
-        if (bin->free_cnt >= 32u)
-          bin->freelist = sj_slab_sort_list(bin->freelist);
+      if (n_empty == 0)
         continue;
-      }
     }
 #ifdef LUA_USE_ASSERT
     for (i = 0; i < n; i++) {
@@ -522,25 +684,22 @@ void sj_slab_trim(global_State *g)
         expected_dropped += ents[i].chunk->total_slots;
     }
 #endif
-    /* Pass 2: rebuild freelist dropping all slots in empty chunks. */
-    new_head = NULL;
-    new_free = 0;
+    /* Pass 2: rebuild sorted freelist in-order, dropping slots in empty chunks. */
     p = bin->freelist;
     while (p != NULL) {
       void *next = *(void **)p;
       int32_t idx = sj_slab_trim_find(ents, n, (uintptr_t)p);
-      if (idx >= 0 && ents[idx].empty) {
-        /* Drop slot: its owning chunk is about to be freed. */
-      } else {
-        *(void **)p = new_head;
-        new_head = p;
+      if (idx < 0 || !ents[idx].empty) {
+        *new_tail = p;
+        new_tail = (void **)p;
         new_free++;
       }
       p = next;
     }
-    lj_assertG(old_free_cnt - new_free == expected_dropped,
+    *new_tail = NULL;
+    lj_assertG(bin->free_cnt - new_free == expected_dropped,
                "slab trim slot count mismatch");
-    bin->freelist = (new_free >= 32u) ? sj_slab_sort_list(new_head) : new_head;
+    bin->freelist = new_head;
     bin->free_cnt = new_free;
     /* Mark empty chunks with total_slots = 0 for O(N) unlink & free. */
     for (i = 0; i < n; i++) {
@@ -561,7 +720,7 @@ void sj_slab_trim(global_State *g)
         } else
 #endif
         {
-          g->allocf(g->allocd, ch, ch->chunk_size, 0);
+          g->allocf(g->allocd, ch, ch->chunk_size & ~SJ_SLAB_CHUNK_RESERVE, 0);
         }
       } else {
         pp = &ch->next;
@@ -614,7 +773,7 @@ void sj_slab_destroy(global_State *g)
     while (ch != NULL) {
       SJSlabChunk *next = ch->next;
       if (!(ch->chunk_size & SJ_SLAB_CHUNK_RESERVE))
-        g->allocf(g->allocd, ch, ch->chunk_size, 0);
+        g->allocf(g->allocd, ch, ch->chunk_size & ~SJ_SLAB_CHUNK_RESERVE, 0);
       ch = next;
     }
     G2GG(g)->sj_slab_chunks[cls] = NULL;

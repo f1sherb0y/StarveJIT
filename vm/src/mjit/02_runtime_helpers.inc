@@ -43,7 +43,20 @@ static TValue *mjit_h_growstack(lua_State *L, TValue *base, uint32_t nargs1,
 {
   uintptr_t cf_sp = (uintptr_t)cframe_raw(L->cframe);
   uintptr_t cur_sp = (uintptr_t)&cf_sp;
-  uint32_t nargs = nargs1 > 0 ? nargs1 - 1u : 0u;
+  uint32_t nargs = nargs1 ? nargs1 - 1u : 0u;
+  TValue *stk_end = tvref(L->stack) + L->stacksize;
+#ifdef SJ_VERIFIER
+  lj_assertL(base >= tvref(L->stack) + 1 + LJ_FR2 && base < stk_end &&
+             tvisfunc(base - 2) && isluafunc(funcV(base - 2)),
+             "mjit_h_growstack: [base - 2] is not GCfuncL");
+  lj_assertL(nargs1 && nargs <= (uint32_t)(stk_end - base),
+             "mjit_h_growstack: arguments outside the stack");
+  lj_assertL(!frame_isvarg(base - 1) ||
+             nargs == funcproto(funcV(base - 2))->numparams,
+             "mjit_h_growstack: expected the prepared fixed parameters");
+#endif
+  if (LJ_UNLIKELY(nargs > (uint32_t)(stk_end - base)))
+    nargs = (uint32_t)(stk_end - base);
   L->base = base;
   L->top = base + nargs;
   setcframe_pc(cframe_raw(L->cframe), pc_first);
@@ -51,7 +64,7 @@ static TValue *mjit_h_growstack(lua_State *L, TValue *base, uint32_t nargs1,
     L->sj_call_budget--;
   if (LJ_UNLIKELY(L->sj_call_budget < 0))
     sj_refill_call_budget(L);
-  if (L->base + framesize > tvref(L->maxstack))
+  if (tvref(L->maxstack) - L->base < (ptrdiff_t)framesize)
     lj_state_growstack(L, (int)framesize);
   /* Cap native Tier-1 C-stack consumption at 256 KiB from `L->cframe` so deep
   ** 20,000-frame Lua recursion never overflows 1-2 MiB Windows PE64 thread stacks! */
@@ -578,12 +591,13 @@ static LJ_AINLINE void mjit_store_res(lua_State *L, TValue *base, TValue *dst,
                                       uint32_t nres1, const TValue *src, uint32_t nret)
 {
   uint32_t i;
+  /* Leave the callee before its frame header becomes result slots. */
+  L->base = base;
   if (nres1 == 0) {
     void *cf = cframe_raw(L->cframe);
     cframe_multres(cf) = nret + 1u;
     for (i = 0; i < nret; i++)
       copyTV(L, dst + i, src + i);
-    L->base = base;
     L->top = curr_topL(L);
     if (dst + nret > L->top) L->top = dst + nret;
   } else {
@@ -593,7 +607,6 @@ static LJ_AINLINE void mjit_store_res(lua_State *L, TValue *base, TValue *dst,
       copyTV(L, dst + i, src + i);
     for (; i < want; i++)
       setnilV(dst + i);
-    L->base = base;
   }
 }
 
@@ -1350,6 +1363,7 @@ static const BCIns *mjit_h_call(lua_State *L, TValue *base, uint32_t ra_nres1,
   if (cframe_canyield(L->cframe)) {
     L->base = base;
     L->top = curr_topL(L);
+    if (new_base + nargs > L->top) L->top = new_base + nargs;
     return pc_next - 1;
   }
 
@@ -1380,11 +1394,12 @@ static const BCIns *mjit_h_call(lua_State *L, TValue *base, uint32_t ra_nres1,
       if (fpc == &g->bc_cfunc_int ||
           (fpc == &g->bc_cfunc_ext && bc_op(g->bc_cfunc_ext) == BC_FUNCC)) {
         int nres;
-        ptrdiff_t base_ofs = (char *)base - (char *)tvref(L->stack);
+        ptrdiff_t base_ofs = savestack(L, base);
+        TValue saved_fn;
         if (fpc == &g->bc_cfunc_ext && LJ_UNLIKELY(g->sj_direct_count > 0)) {
           if (mjit_try_direct_call(L, base, fn, new_base, nargs, base + ra, nres1, pc_next, ic))
             return g->sj_mjit_active ? NULL : pc_next;
-          base = (TValue *)((char *)tvref(L->stack) + base_ofs);
+          base = restorestack(L, base_ofs);
           new_base = base + ra + 2;
           fn = funcV(base + ra);
         }
@@ -1394,18 +1409,39 @@ static const BCIns *mjit_h_call(lua_State *L, TValue *base, uint32_t ra_nres1,
         setcframe_pc(cf, pc_next);
         if (LJ_UNLIKELY(L->top + LUA_MINSTACK > tvref(L->maxstack))) {
           lj_state_growstack(L, LUA_MINSTACK);
-          base = (TValue *)((char *)tvref(L->stack) + base_ofs);
-          new_base = base + ra + 2;
-          fn = funcV(base + ra);
+          new_base = L->base;
         }
+        saved_fn = new_base[-2];
         setvmstate(g, C);
         nres = fn->c.f(L);
         setgcref(g->cur_L, obj2gco(L));
         setvmstate(g, INTERP);
-        new_base = L->base;
-        base = new_base - (ra + 2);
+        /* A C callback may move the stack, including during nested lua_pcall. */
+        base = restorestack(L, base_ofs);
+        new_base = base + ra + 2;
+        /* Yieldable calls exited before invoking C. A negative result here
+        ** cannot be a valid result count on this C-call boundary. */
+        if (LJ_UNLIKELY(nres < 0)) lj_err_msg(L, LJ_ERR_CYIELD);
+#ifdef SJ_VERIFIER
+        lj_assertL(tvisfunc(base - 2) && isluafunc(funcV(base - 2)),
+                   "mjit_h_call: caller [base - 2] is not GCfuncL");
+#endif
+#if LJ_HASFFI
+        if (LJ_UNLIKELY(L->base != new_base)) {
+          /* lj_meta_tailcall replaced the callee and pushed a continuation
+          ** above its arguments. Invoke that replacement exactly once. */
+          TValue *cont = L->base - 1;
+          lj_assertL(frame_iscont(cont) && frame_contv(cont) == LJ_CONT_TAILCALL &&
+                     frame_prevd(cont) == new_base - 1, "unexpected C continuation");
+          /* [args ...][continuation, PC][dummy, frame link] */
+          nargs = (uint32_t)((cont + 1) - new_base) - 2u * (1u + LJ_FR2);
+          goto call_vm;
+        }
+#endif
+        new_base[-2] = saved_fn;
+        setframe_pc(new_base - 1, pc_next);
         {
-          uint32_t nret = (nres > 0) ? (uint32_t)nres : 0u;
+          uint32_t nret = (uint32_t)nres;
           mjit_store_res(L, base, base + ra, nres1, L->top - nret, nret);
           if (nres1 != 0) L->top = curr_topL(L);
         }
@@ -1418,8 +1454,9 @@ static const BCIns *mjit_h_call(lua_State *L, TValue *base, uint32_t ra_nres1,
           !cpt->sj_mjit_entry &&
           !(cpt->sj_mjit_flags & SJ_MJIT_F_NO_COMPILE)) {
         if (++cpt->sj_mjit_calls >= g->sj_mjit_hotfunc) {
-          TValue *ctop = curr_topL(L);
+          TValue *ctop;
           L->base = base;
+          ctop = curr_topL(L);
           L->top = (new_base + nargs > ctop) ? (new_base + nargs) : ctop;
           setcframe_pc(cf, pc_next);
           (void)lj_mjit_compile(L, cpt);
@@ -1429,6 +1466,9 @@ static const BCIns *mjit_h_call(lua_State *L, TValue *base, uint32_t ra_nres1,
   }
 
   /* Generic Path: Tier-2 BC_JFUNCF traces, vararg/uncompiled Lua, pcall/xpcall, __call. */
+#if LJ_HASFFI
+call_vm:
+#endif
   L->base = base;
   L->top = new_base + nargs;
   setcframe_pc(cf, pc_next);

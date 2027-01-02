@@ -555,7 +555,8 @@ static const BCIns *mjit_h_call_fast(lua_State *L, TValue *base, uint32_t ra_nre
             setnilV(&varg_base[nfix]);
           L->base = varg_base;
           packed = ((sj_mjit_int_fn)((uint8_t *)cpt->sj_mjit_entry + 16u))(
-              L, mref(cpt->k, const TValue), G2GG(g)->dispatch, varg_base, 256u);
+              L, mref(cpt->k, const TValue), G2GG(g)->dispatch, varg_base,
+              nfix + 1u);
           c_base = L->base;	/* `stencil_ret_varg` stripped `FRAME_VARG` -> `orig_base`! */
           base = c_base - (ra + 2);
           L->base = base;
@@ -594,7 +595,8 @@ static const BCIns *mjit_h_call_fast(lua_State *L, TValue *base, uint32_t ra_nre
                 setframe_pc(ra_slot + 1, pc_next);
                 L->base = new_base;
                 packed = ((sj_mjit_int_fn)((uint8_t *)cpt->sj_mjit_entry + 16u))(
-                    L, mref(cpt->k, const TValue), G2GG(g)->dispatch, new_base, nargs1 + 1u);
+                    L, mref(cpt->k, const TValue), G2GG(g)->dispatch, new_base,
+                    nargs + 2u);
                 c_base = L->base;
                 base = c_base - (ra + 2);
                 L->base = base;
@@ -619,7 +621,8 @@ static const BCIns *mjit_h_call_fast(lua_State *L, TValue *base, uint32_t ra_nre
 static const BCIns *mjit_h_callm_fast(lua_State *L, TValue *base, uint32_t ra_nres1,
                                       uint32_t extra_nargs, const BCIns *pc_next)
 {
-  uint32_t nargs1 = extra_nargs + cframe_multres_n(cframe_raw(L->cframe));
+  uint32_t mr = cframe_multres_n(cframe_raw(L->cframe));
+  uint32_t nargs1 = extra_nargs + (mr > 0u ? mr : 1u);
   return mjit_h_call_fast(L, base, ra_nres1, nargs1, pc_next, NULL);
 }
 

@@ -1481,20 +1481,29 @@ static int sj_record_direct_ccall(jit_State *J, const SJDirectEntry *de)
     emitir(IRTGI(IR_GE), res, lj_ir_kint(J, 0));
 
   /* 5. Pop C frame back to Lua caller at retpc. */
-  J->framedepth--;
-  while (J->sj_tc_rec_len > 0 && J->sj_tc_rec_slot[J->sj_tc_rec_len - 1] >= J->baseslot)
-    J->sj_tc_rec_len--;
-  J->baseslot -= cbase + 1 + LJ_FR2;
-  J->base -= cbase + 1 + LJ_FR2;
-  for (i = 0; i < nwant; i++)
-    J->base[cbase + i] = TREF_NIL;
-  if (nwant == 0)
-    J->base[cbase] = 0;
+  {
+    BCReg old_nslots = J->baseslot + J->maxslot;
+    BCReg new_nslots;
+    if (J->baseslot + (BCReg)J->sj_ccall_nargs > old_nslots)
+      old_nslots = J->baseslot + (BCReg)J->sj_ccall_nargs;
+    J->framedepth--;
+    while (J->sj_tc_rec_len > 0 && J->sj_tc_rec_slot[J->sj_tc_rec_len - 1] >= J->baseslot)
+      J->sj_tc_rec_len--;
+    J->baseslot -= cbase + 1 + LJ_FR2;
+    J->base -= cbase + 1 + LJ_FR2;
+    for (i = 0; i < nwant; i++)
+      J->base[cbase + i] = TREF_NIL;
+    if (nwant == 0)
+      J->base[cbase] = 0;
 #if LJ_FR2
-  if (nwant <= 1)
-    J->base[cbase + 1] = 0;
+    if (nwant <= 1)
+      J->base[cbase + 1] = 0;
 #endif
-  J->maxslot = cbase + (BCReg)nwant;
+    J->maxslot = cbase + (BCReg)nwant;
+    new_nslots = J->baseslot + J->maxslot;
+    if (old_nslots > new_nslots)
+      memset(&J->slot[new_nslots], 0, (old_nslots - new_nslots) * sizeof(TRef));
+  }
 
   /* 6. Post-pop hot side-traceable result guards & result TRefs. */
   switch (de->ret_kind) {
@@ -1987,20 +1996,29 @@ void lj_ffrecord_post_ccall(jit_State *J)
   emitir(IRTGI(IR_NE), status, lj_ir_kint(J, -1));
 
   /* Pop C frame back to Lua caller at retpc. */
-  J->framedepth--;
-  while (J->sj_tc_rec_len > 0 && J->sj_tc_rec_slot[J->sj_tc_rec_len - 1] >= J->baseslot)
-    J->sj_tc_rec_len--;
-  J->baseslot -= cbase + 1 + LJ_FR2;
-  J->base -= cbase + 1 + LJ_FR2;
-  for (i = 0; i < nwant; i++)
-    J->base[cbase + i] = TREF_NIL;
-  if (nwant == 0)
-    J->base[cbase] = 0;
+  {
+    BCReg old_nslots = J->baseslot + J->maxslot;
+    BCReg new_nslots;
+    if (J->baseslot + nargs > old_nslots)
+      old_nslots = J->baseslot + nargs;
+    J->framedepth--;
+    while (J->sj_tc_rec_len > 0 && J->sj_tc_rec_slot[J->sj_tc_rec_len - 1] >= J->baseslot)
+      J->sj_tc_rec_len--;
+    J->baseslot -= cbase + 1 + LJ_FR2;
+    J->base -= cbase + 1 + LJ_FR2;
+    for (i = 0; i < nwant; i++)
+      J->base[cbase + i] = TREF_NIL;
+    if (nwant == 0)
+      J->base[cbase] = 0;
 #if LJ_FR2
-  if (nwant <= 1)
-    J->base[cbase + 1] = 0;
+    if (nwant <= 1)
+      J->base[cbase + 1] = 0;
 #endif
-  J->maxslot = cbase + (BCReg)nwant;
+    J->maxslot = cbase + (BCReg)nwant;
+    new_nslots = J->baseslot + J->maxslot;
+    if (old_nslots > new_nslots)
+      memset(&J->slot[new_nslots], 0, (old_nslots - new_nslots) * sizeof(TRef));
+  }
 
   /* Snapshot A: post-call at retpc (SNAPCOUNT_DONE — never side-traced). */
   J->mergesnap = 0;

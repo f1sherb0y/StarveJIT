@@ -169,9 +169,21 @@ typedef struct SJMjitOutcome {
   uint32_t is_osr;
 } SJMjitOutcome;
 
-SJ_USED static SJMjitSlot *sj_cvm_get_mjit_slot(lua_State *L)
+SJ_USED static SJMjitSlot *sj_cvm_get_mjit_slot(
+  lua_State *L, TValue *base, const BCIns *osr_pc)
 {
   SJCFrame *cf = (SJCFrame *)cframe_raw(L->cframe);
+#ifdef SJ_VERIFIER
+  GCproto *pt;
+  lj_assertL(tvisfunc(base - 2) && isluafunc(funcV(base - 2)),
+	     "lj_vm_mjit_osr_exit: [base - 2] is not GCfuncL");
+  pt = funcproto(funcV(base - 2));
+  lj_assertL(osr_pc >= proto_bc(pt) && osr_pc < proto_bc(pt) + pt->sizebc,
+	     "lj_vm_mjit_osr_exit: osr_pc outside active GCproto");
+  SJ_CVM_VERIFY_FRAME_LINK(L, base, frame_pc(base - 1));
+#else
+  UNUSED(base); UNUSED(osr_pc);
+#endif
   return (SJMjitSlot *)cf->mjit_sp;
 }
 
@@ -188,6 +200,8 @@ __asm__(
   "andq $-16, %rsp\n\t"
   "subq $32, %rsp\n\t"
   "movq %r15, %rcx\n\t"
+  "movq %rbx, %rdx\n\t"
+  "movq %r12, %r8\n\t"
   "callq sj_cvm_get_mjit_slot\n\t"
   "movq 8(%rax), %r8\n\t"
   "movq 0(%rax), %rsp\n\t"
@@ -205,6 +219,8 @@ __asm__(
   "movq %rax, %r12\n\t"
   "andq $-16, %rsp\n\t"
   "movq %r15, %rdi\n\t"
+  "movq %rbx, %rsi\n\t"
+  "movq %r12, %rdx\n\t"
   "callq sj_cvm_get_mjit_slot\n\t"
   "movq 8(%rax), %r8\n\t"
   "movq 0(%rax), %rsp\n\t"
@@ -273,7 +289,8 @@ static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_cvm_enter_mjit_interp(
     SJ_DISPATCH_NEXT(L, kbase, dispatch, pc, base);
   }
 
-  sj_cvm_mjit_invoke(L, dispatch, base, 256u, pt->sj_mjit_entry, &out);
+  sj_cvm_mjit_invoke(L, dispatch, base, (uint32_t)pt->numparams + 1u,
+		     pt->sj_mjit_entry, &out);
   setgcref(g->cur_L, obj2gco(L));
 
   if (out.is_osr) {
@@ -342,7 +359,7 @@ static int sj_mjit_direct_common(lua_State *L, TValue *base, int nres1,
     setframe_ftsz(base - 1, ((char *)base - (char *)L->base) + FRAME_CP);
     dctx.nargs1 = (uint32_t)(L->top - base) + 1u;
   } else {
-    dctx.nargs1 = 256u;
+    dctx.nargs1 = (uint32_t)funcproto(funcV(base - 2))->numparams + 1u;
   }
   dctx.entry = entry;
 
@@ -664,7 +681,8 @@ static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_cvm_enter_trace(
   SJCFrame *cf = (SJCFrame *)cframe_raw(L->cframe);
   uintptr_t prev_sp = cf->mjit_sp;
   SJTraceSlot slot;
-  int32_t rc;
+  BCIns startins;
+  int32_t rc, multres;
   UNUSED(kbase); UNUSED(pc);
 
   T->sj_epoch = J->sj_epoch;
@@ -687,7 +705,25 @@ static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_cvm_enter_trace(
     lj_err_trace(L, -rc);
   }
 
-  cframe_multres(cframe_raw(L->cframe)) = (uint32_t)rc;
+#ifdef SJ_VERIFIER
+  /* Both exit bridges arrive here. A failed restore has no resumable PC. */
+  lj_assertL(tvisfunc(base - 2) &&
+	     (isluafunc(funcV(base - 2)) || bc_op(*pc) >= BC_FUNCC),
+	     "trace exit: unexpected function at [base - 2]");
+  SJ_CVM_VERIFY_FRAME_LINK(L, base, frame_pc(base - 1));
+#endif
+  multres = rc;
+  if (LJ_UNLIKELY(rc == -17)) {
+    /* Copy the original instruction before a deferred flush can unpatch
+    ** BC_JLOOP and release its trace. The dispatch sentinel is not MULTRES. */
+    startins = traceref(J, SJ_RD(*pc))->startins;
+    multres = 0;
+    if (SJ_OP(startins) == BC_RETM) {
+      ptrdiff_t extra = L->top - base - SJ_RA(startins) - SJ_RD(startins);
+      multres = extra > 0 ? (int32_t)extra + 1 : 1;
+    }
+  }
+  cframe_multres(cframe_raw(L->cframe)) = (uint32_t)multres;
   L->base = base;
   setmref(g->jit_base, NULL);
   setvmstate(g, INTERP);
@@ -695,7 +731,7 @@ static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_cvm_enter_trace(
 #ifdef STARVEJIT
   if (LJ_UNLIKELY(g->sj_ccall_need_flush != 0)) {
     setcframe_pc(cframe_raw(L->cframe), pc);
-    sj_trace_flush_deferred(L, rc);
+    sj_trace_flush_deferred(L, multres);
     base = L->base;
   }
 #endif
@@ -704,9 +740,7 @@ static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_cvm_enter_trace(
     uint32_t next_ins = *pc++;
     BCOp op;
     if (LJ_UNLIKELY(rc == -17)) {
-      /* Static dispatch of original instruction replaced by BC_JLOOP! */
-      GCtrace *T2 = traceref(J, SJ_RD(next_ins));
-      SJ_DISPATCH_STATIC(L, sj_base_kbase(base), dispatch, pc, base, T2->startins);
+      SJ_DISPATCH_STATIC(L, sj_base_kbase(base), dispatch, pc, base, startins);
     }
     op = SJ_OP(next_ins);
     if (op >= BC_FUNCF) {

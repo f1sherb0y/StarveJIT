@@ -295,6 +295,47 @@ def test_win64_gather():
     print("  [PASS] Win64 ordered GUID gathers, rebinding and Lua method identity")
 
 
+def test_win64_dedi_teardown_and_veh():
+    inc_flags = (
+        [f"-I{VM_WIN64_BUILD_INC}"] if os.path.isdir(VM_WIN64_BUILD_INC) else []
+    ) + [
+        "-I" + os.path.join(ROOT, "vm", "src"),
+        "-I" + os.path.join(ROOT, "dst"),
+        "-I" + os.path.join(ROOT, "dst", "opt"),
+        "-I" + os.path.join(ROOT, "dst", "inject"),
+        "-I" + os.path.join(ROOT, "dst", "plugins"),
+        "-I" + os.path.join(ROOT, "dst", "telemetry"),
+        "-I" + os.path.join(ROOT, "dst", "oracle"),
+        "-I" + os.path.join(ROOT, "dst", "updater"),
+    ]
+    shared_objs = [
+        os.path.join(ROOT, "build", "dst", "win64", o)
+        for o in (
+            "sj_dst_bindings_win64.o",
+            "sj_dst_plugins_win64.o",
+            "sj_minisign_win64.o",
+            "sj_archive_min_win64.o",
+            "sj_updater_win64.o",
+        )
+    ]
+    with tempfile.TemporaryDirectory() as td:
+        exe = os.path.join(td, "test_win64_dedi_teardown_and_veh.exe")
+        run([
+            WIN64_CC, "-O2", "-Wall", "-Wextra", "-Werror", "-DSTARVEJIT=1",
+            *inc_flags,
+            os.path.join(ROOT, "tests", "c_api", "dst_win64", "test_win64_dedi_teardown_and_veh.c"),
+            *shared_objs,
+            os.path.join(ROOT, "lib", "libstarvejit_win64.a"),
+            "-static", "-static-libgcc", "-luser32", "-lshell32", "-ladvapi32", "-lm",
+            "-o", exe,
+        ])
+        out = run([WINE, exe], env=wine_env(), timeout=60)
+        assert "(0 failed)" in out and "WIN64_DEDI_TEARDOWN_AND_VEH:" in out, (
+            f"Unexpected Win64 teardown/VEH test output: {out!r}"
+        )
+    print("  [PASS] Win64 Dedicated Server Steam teardown pinning/bypass, VEH First=1 priority & server_log discovery")
+
+
 def test_cvm_unwind_win64():
     with tempfile.TemporaryDirectory() as td:
         exe = os.path.join(td, "test_cvm_unwind_c.exe")
@@ -902,6 +943,7 @@ def main():
     test_jit_speedup()
     test_win64_gather()
     test_cvm_unwind_win64()
+    test_win64_dedi_teardown_and_veh()
     test_dbghelp_proxy()
     test_install_uninstall_scripts()
     print("=== ALL WIN64 CONFORMANCE TESTS PASSED! ===")

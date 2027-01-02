@@ -131,6 +131,10 @@ static void recff_stitch(jit_State *J)
   int errcode;
 
   /* Move func + args up in IR slots and insert continuation. */
+#ifdef STARVEJIT
+  if (J->baseslot + J->maxslot + 2 + LJ_FR2 >= LJ_MAX_JSLOTS)
+    lj_trace_err(J, LJ_TRERR_STACKOV);
+#endif
   lj_assertJ(J->baseslot >= 1+LJ_FR2, "bad baseslot in recff_stitch");
   lj_assertJ(J->base[-1-LJ_FR2] == 0 || tref_isfunc(J->base[-1-LJ_FR2]),
 	     "non-func frame slot in recff_stitch");
@@ -192,7 +196,11 @@ static void LJ_FASTCALL recff_nyi(jit_State *J, RecordFFData *rd)
       BCOp op = bc_op(*frame_pc(J->L->base-1));
       /* Stitched trace cannot start with *M op with variable # of args. */
       if (!(op == BC_CALLM || op == BC_CALLMT ||
-	    op == BC_RETM || op == BC_TSETM)) {
+	    op == BC_RETM || op == BC_TSETM
+#ifdef STARVEJIT
+	    || op == BC_FR2
+#endif
+	   )) {
 	switch (J->fn->c.ffid) {
 	case FF_error:
 	case FF_debug_sethook:
@@ -957,7 +965,8 @@ static void LJ_FASTCALL recff_next(jit_State *J, RecordFFData *rd)
     ix.mobj = 0;  /* We don't need the next index. */
     rd->nres = lj_record_next(J, &ix);
     J->base[0] = ix.key;
-    J->base[1] = ix.val;
+    /* With a single argument and result, slot 1 is already above top. */
+    if (rd->nres == 2) J->base[1] = ix.val;
   }  /* else: Interpreter will throw. */
 #endif
 }

@@ -2320,6 +2320,12 @@ static void asm_tail_link(ASMState *as)
   SnapShot *snap = &as->T->snap[snapno];
   int gotframe = 0;
   BCReg baseslot = asm_baseslot(as, snap, &gotframe);
+#if defined(STARVEJIT) && LJ_FR2
+  lj_assertA(baseslot == (BCReg)(as->T->snapmap[snap->mapofs + snap->nent + LJ_BE] & 0xff),
+             "tail-link baseslot %d != framelink %d",
+             (int)baseslot,
+             (int)(as->T->snapmap[snap->mapofs + snap->nent + LJ_BE] & 0xff));
+#endif
 
   as->topslot = snap->topslot;
   checkmclim(as);

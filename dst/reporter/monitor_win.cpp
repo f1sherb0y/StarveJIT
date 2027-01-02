@@ -12,6 +12,22 @@
 
 using namespace std;
 
+extern string sj_extract_crash_reporter_dump_path(string_view text);
+
+// Match sj_select_win64_server_log_w's 5s coarse-filesystem tolerance.
+static constexpr uint64_t kCoarseFsTolerance100ns = 50000000ULL;
+
+static uint64_t filetime_ticks(FILETIME ft)
+{
+    return (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+}
+
+static bool filetime_not_before_start(FILETIME written, FILETIME start)
+{
+    const auto created = filetime_ticks(start);
+    return created <= kCoarseFsTolerance100ns || filetime_ticks(written) >= created - kCoarseFsTolerance100ns;
+}
+
 struct Handle {
     HANDLE h = nullptr;
     ~Handle() { if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h); }
@@ -254,7 +270,7 @@ static void dump_site(const fs::path &path, FILETIME start, DWORD pid,
     LARGE_INTEGER length{};
     if (file.h==INVALID_HANDLE_VALUE || !GetFileInformationByHandle(file.h,&info) ||
         (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
-        CompareFileTime(&info.ftLastWriteTime,&start)<0 || !GetFileSizeEx(file.h,&length)) return;
+        !filetime_not_before_start(info.ftLastWriteTime,start) || !GetFileSizeEx(file.h,&length)) return;
     if (length.QuadPart<static_cast<LONGLONG>(sizeof(MINIDUMP_HEADER))) return;
     Handle map{CreateFileMappingW(file.h,nullptr,PAGE_READONLY,0,0,nullptr)};
     if (!map.h) return;
@@ -362,25 +378,74 @@ static void dump_site(const fs::path &path, FILETIME start, DWORD pid,
     if (site.pc) site.frames.push_back({site.pc,site.image,site.offset,{},site.region});
 }
 
-// Never open an arbitrary location from a log line. A full path has to
-// name this log's directory. Even then, open only the leaf under that directory.
-static fs::path logged_dump(const fs::path &dir, const string &hint)
+static wstring normalize_win32_dir(const fs::path &dir);
+
+static bool is_klei_storage_root(const fs::path &dir)
 {
-    if (hint.empty() || hint.size()>32767 || hint.find('\0')!=string::npos) return {};
+    auto name = dir.filename().wstring();
+    if (!_wcsnicmp(name.c_str(), L"DoNotStarveTogether", 19)) return true;
+    auto parent_name = dir.parent_path().filename().wstring();
+    if (!_wcsicmp(parent_name.c_str(), L"Klei")) return true;
+    return !_wcsicmp(name.c_str(), L"remote") && (parent_name == L"322330" || parent_name == L"343050");
+}
+
+static vector<fs::path> allowed_dump_dirs(const fs::path &log_dir, bool client)
+{
+    vector<fs::path> dirs;
+    error_code ec;
+    auto norm_log_dir = fs::absolute(log_dir, ec).lexically_normal();
+    if (ec || norm_log_dir.empty()) return dirs;
+    dirs.push_back(norm_log_dir);
+    if (client || is_klei_storage_root(norm_log_dir)) return dirs;
+
+    // A custom log directory alone proves nothing about its ancestors. Walk
+    // up at most <userid>/CloudSaves/<cluster>/<shard> to the nearest known
+    // configuration or Steam RemoteStorage root, never past it.
+    auto cur = norm_log_dir;
+    for (int depth = 1; depth <= 4; ++depth) {
+        cur = cur.parent_path();
+        if (cur.empty() || cur == cur.root_path()) break;
+        if (is_klei_storage_root(cur)) {
+            dirs.push_back(cur);
+            break;
+        }
+    }
+    return dirs;
+}
+
+// Never open an arbitrary location from a log line. A full path has to
+// name an allowed log/storage directory for this role, and only the validated
+// .dmp leaf inside that trusted directory is returned.
+static fs::path logged_dump(const vector<fs::path> &allowed_dirs, const string &hint)
+{
+    if (allowed_dirs.empty() || hint.empty() || hint.size()>32767 || hint.find('\0')!=string::npos) return {};
     wstring wide(hint.size(),L'\0');
     int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,hint.data(),int(hint.size()),
                               wide.data(),int(wide.size()));
     if (!n) return {};
     wide.resize(n);
-    fs::path path(wide);
+    for (wchar_t &ch : wide) {
+        if (ch == L'/') ch = L'\\';
+    }
+    wstring collapsed;
+    collapsed.reserve(wide.size());
+    for (size_t i = 0; i < wide.size(); ++i) {
+        if (i >= 2 && wide[i] == L'\\' && collapsed.back() == L'\\') continue;
+        collapsed.push_back(wide[i]);
+    }
+    fs::path path(collapsed);
     auto leaf=path.filename();
-    if (leaf.native().find(L':')!=wstring::npos || _wcsicmp(leaf.extension().c_str(),L".dmp")) return {};
+    if (leaf.empty() || leaf.native().find(L':')!=wstring::npos ||
+        _wcsicmp(leaf.extension().c_str(),L".dmp")) return {};
     auto parent=path.parent_path();
     if (!parent.empty() && parent!=L".") {
-        error_code ec;
-        auto root=fs::absolute(dir,ec).lexically_normal();
-        if (ec || !parent.is_absolute() ||
-            _wcsicmp(parent.lexically_normal().c_str(),root.c_str())) return {};
+        if (!parent.is_absolute()) return {};
+        wstring norm_parent = normalize_win32_dir(parent);
+        for (const auto &allowed : allowed_dirs) {
+            if (!_wcsicmp(norm_parent.c_str(), normalize_win32_dir(allowed).c_str()))
+                return allowed / leaf;
+        }
+        return {};
     }
     return leaf;
 }
@@ -757,7 +822,7 @@ struct WinProcess final : Process {
         set<uint64_t> used;
         for (const auto &img : site.images) used.insert(img.image_addr);
         site.pc=s.telemetry.crash_rip;
-        site.reason=hexadecimal(code,8);
+        site.reason = !s.exit_code.empty() ? s.exit_code : hexadecimal(code,8);
         auto addresses=s.telemetry.crash_bt;
         if (site.pc && (addresses.empty() || addresses.front()!=site.pc))
             addresses.insert(addresses.begin(),site.pc);
@@ -766,8 +831,10 @@ struct WinProcess final : Process {
             NativeFrame frame;
             frame.addr=addr;
             string desc;
+            // A JIT allocation can reuse the address of a retained unloaded DLL.
             auto it=images.upper_bound(addr);
-            if (it!=images.begin()) {
+            if (!s.telemetry.classify_code_addr(addr,frame.region,frame.module,desc,frame.offset) &&
+                it!=images.begin()) {
                 const auto &img=(--it)->second;
                 if (addr-img.image_addr<img.image_size) {
                     frame.module=img.code_file;
@@ -776,8 +843,6 @@ struct WinProcess final : Process {
                     if (used.insert(img.image_addr).second) site.images.push_back(img);
                 }
             }
-            if (frame.module.empty())
-                s.telemetry.classify_code_addr(addr,frame.region,frame.module,desc,frame.offset);
             if ((site.region.empty() || site.region=="unknown") &&
                 !frame.region.empty() && frame.region!="unknown") {
                 site.region=frame.region;
@@ -923,7 +988,7 @@ struct WinProcess final : Process {
         FILETIME written{};
         LARGE_INTEGER length{},pos{};
         if (f.h==INVALID_HANDLE_VALUE || !GetFileTime(f.h,nullptr,nullptr,&written) ||
-            CompareFileTime(&written,&started)<0 || !GetFileSizeEx(f.h,&length)) return;
+            !filetime_not_before_start(written,started) || !GetFileSizeEx(f.h,&length)) return;
         if (uint64_t(length.QuadPart)<tail.offset) tail={};
         pos.QuadPart=static_cast<LONGLONG>(tail.offset);
         if (!SetFilePointerEx(f.h,pos,nullptr,FILE_BEGIN)) return;
@@ -936,18 +1001,34 @@ struct WinProcess final : Process {
     uint64_t log_offset() const override { return tail.offset; }
     void diagnose(Diagnostics &s, bool hang, bool exited) override {
         if (!hang) {
-            const auto dir=log.parent_path();
-            const auto hint=logged_dump(dir,s.dump_path);
-            auto probe=[&](const fs::path &name) {
-                if (name.empty() || !s.native.dump.empty()) return;
-                NativeSite candidate;
-                dump_site(dir/name,started,pid,s.telemetry,candidate);
-                if (candidate.status.empty()) return; // Includes mismatched MiscInfoStream PID.
-                if (s.native.status.empty() || !candidate.dump.empty()) s.native=move(candidate);
+            const auto allowed_dirs = allowed_dump_dirs(log.parent_path(), client);
+            auto probe=[&](const fs::path &candidate_path) {
+                if (candidate_path.empty() || !s.native.dump.empty()) return;
+                auto try_one=[&](const fs::path &full) {
+                    if (!s.native.dump.empty()) return;
+                    NativeSite candidate;
+                    dump_site(full,started,pid,s.telemetry,candidate);
+                    if (candidate.status.empty()) return; // Includes mismatched MiscInfoStream PID.
+                    if (s.native.status.empty() || !candidate.dump.empty()) s.native=move(candidate);
+                };
+                if (candidate_path.is_absolute()) {
+                    try_one(candidate_path);
+                } else {
+                    for (const auto &d : allowed_dirs) try_one(d / candidate_path);
+                }
             };
+            const auto hint=logged_dump(allowed_dirs,s.dump_path);
             probe(hint);
+            if (s.native.dump.empty() && !s.log.empty()) {
+                string cr_path = sj_extract_crash_reporter_dump_path(s.log.render(65536));
+                if (!cr_path.empty()) {
+                    const auto cr_hint = logged_dump(allowed_dirs, cr_path);
+                    if (!cr_hint.empty() && _wcsicmp(cr_hint.c_str(), hint.c_str()))
+                        probe(cr_hint);
+                }
+            }
             auto fallback=[&](const wchar_t *name) {
-                if (_wcsicmp(name,hint.c_str())) probe(name);
+                if (hint.is_absolute() || _wcsicmp(name,hint.c_str())) probe(name);
             };
             if (client) fallback(L"donotstarvetogether_client.dmp");
             else {
@@ -984,8 +1065,8 @@ struct WinProcess final : Process {
                 (s.native.reason.empty() || s.native.reason == "0x00000006" || s.native.reason == "0x00000000");
             const bool native_fault = !server_exit_six &&
                 (!s.native.reason.empty() || s.dump_written || s.telemetry.crash_recorded ||
-                 ((eff_code & 0xc0000000u) == 0xc0000000u && eff_code != 0xc000013au &&
-                  eff_code != 0xcfffffffu && eff_code != 0xffffffffu));
+                 ((((eff_code & 0xc0000000u) == 0xc0000000u) || eff_code == 0x80000003u) &&
+                  eff_code != 0xc000013au && eff_code != 0xcfffffffu && eff_code != 0xffffffffu));
             if (native_fault) append_essential_images(s);
         }
     }

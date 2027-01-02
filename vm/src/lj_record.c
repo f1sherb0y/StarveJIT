@@ -122,6 +122,12 @@ static void rec_check_slots(jit_State *J)
       cTValue *tv = &base[s];
       IRRef ref = tref_ref(tr);
       IRIns *ir = NULL;  /* Silence compiler. */
+#ifdef STARVEJIT
+      if (s >= J->baseslot)
+	lj_assertJ(!(tr & (TREF_FRAME | TREF_CONT)),
+		   "slot %d >= baseslot %d has stale frame/cont flag %08x",
+		   s, J->baseslot, tr);
+#endif
       lj_assertJ(tv < J->L->top, "slot %d above top of Lua stack", s);
       if (!LJ_FR2 || ref || !(tr & (TREF_FRAME | TREF_CONT))) {
 	lj_assertJ(ref >= J->cur.nk && ref < J->cur.nins,
@@ -190,6 +196,24 @@ static void rec_check_slots(jit_State *J)
   }
   lj_assertJ(J->framedepth == depth,
 	     "frame depth mismatch %d vs %d", J->framedepth, depth);
+#ifdef STARVEJIT
+  for (s = nslots; s < LJ_MAX_JSLOTS + LJ_STACK_EXTRA; s++)
+    lj_assertJ(J->slot[s] == 0,
+	       "stale non-zero TRef %08x above nslots (%d >= %d)",
+	       J->slot[s], s, nslots);
+#endif
+}
+#endif
+
+#ifdef STARVEJIT
+static LJ_AINLINE void sj_zero_slots_above(jit_State *J, BCReg new_nslots,
+					   BCReg old_hi)
+{
+  if (old_hi > new_nslots) {
+    if (old_hi > LJ_MAX_JSLOTS + LJ_STACK_EXTRA)
+      old_hi = LJ_MAX_JSLOTS + LJ_STACK_EXTRA;
+    memset(&J->slot[new_nslots], 0, (old_hi - new_nslots) * sizeof(TRef));
+  }
 }
 #endif
 
@@ -201,7 +225,15 @@ static void rec_check_slots(jit_State *J)
 static TRef sloadt(jit_State *J, int32_t slot, IRType t, int mode)
 {
   /* Caller may set IRT_GUARD in t. */
-  TRef ref = emitir_raw(IRT(IR_SLOAD, t), (int32_t)J->baseslot+slot, mode);
+  TRef ref;
+#ifdef STARVEJIT
+  if (slot >= (int32_t)J->maxslot) {
+    if (J->baseslot + (BCReg)(slot + 1) >= LJ_MAX_JSLOTS)
+      lj_trace_err(J, LJ_TRERR_STACKOV);
+    J->maxslot = (BCReg)(slot + 1);
+  }
+#endif
+  ref = emitir_raw(IRT(IR_SLOAD, t), (int32_t)J->baseslot+slot, mode);
   J->base[slot] = ref;
   return ref;
 }
@@ -210,8 +242,16 @@ static TRef sloadt(jit_State *J, int32_t slot, IRType t, int mode)
 static TRef sload(jit_State *J, int32_t slot)
 {
   IRType t = itype2irt(&J->L->base[slot]);
-  TRef ref = emitir_raw(IRTG(IR_SLOAD, t), (int32_t)J->baseslot+slot,
-			IRSLOAD_TYPECHECK);
+  TRef ref;
+#ifdef STARVEJIT
+  if (slot >= (int32_t)J->maxslot) {
+    if (J->baseslot + (BCReg)(slot + 1) >= LJ_MAX_JSLOTS)
+      lj_trace_err(J, LJ_TRERR_STACKOV);
+    J->maxslot = (BCReg)(slot + 1);
+  }
+#endif
+  ref = emitir_raw(IRTG(IR_SLOAD, t), (int32_t)J->baseslot+slot,
+		   IRSLOAD_TYPECHECK);
   if (irtype_ispri(t)) ref = TREF_PRI(t);  /* Canonicalize primitive refs. */
   J->base[slot] = ref;
   return ref;
@@ -236,10 +276,18 @@ static TRef getcurrf(jit_State *J)
     lj_assertJ(tref_isfunc(J->base[-1-LJ_FR2]),
 	       "non-func frame slot in getcurrf (type=%d)",
 	       (int)tref_type(J->base[-1-LJ_FR2]));
+#ifdef STARVEJIT
+    if (LJ_UNLIKELY(!tref_isfunc(J->base[-1-LJ_FR2])))
+      lj_trace_err(J, LJ_TRERR_RECERR);
+#endif
     return J->base[-1-LJ_FR2];
   }
   /* Non-base frame functions ought to be loaded already. */
   lj_assertJ(J->baseslot == 1+LJ_FR2, "bad baseslot");
+#ifdef STARVEJIT
+  if (LJ_UNLIKELY(J->baseslot != 1+LJ_FR2))
+    lj_trace_err(J, LJ_TRERR_RECERR);
+#endif
   return sloadt(J, -1-LJ_FR2, IRT_FUNC, IRSLOAD_READONLY);
 }
 
@@ -587,6 +635,9 @@ static void rec_for_loop(jit_State *J, const BCIns *fori, ScEvEntry *scev,
 static LoopEvent rec_for(jit_State *J, const BCIns *fori, int isforl)
 {
   BCReg ra = bc_a(*fori);
+#ifdef STARVEJIT
+  BCReg old_maxslot = J->maxslot;
+#endif
   TValue *tv = &J->L->base[ra];
   TRef *tr = &J->base[ra];
   IROp op;
@@ -650,6 +701,13 @@ static LoopEvent rec_for(jit_State *J, const BCIns *fori, int isforl)
     J->maxslot = ra+FORL_EXT+1;
     J->pc = fori+1;
   }
+#ifdef STARVEJIT
+  {
+    BCReg hi = ra + FORL_EXT + 1;
+    if (old_maxslot > hi) hi = old_maxslot;
+    sj_zero_slots_above(J, J->baseslot + J->maxslot, J->baseslot + hi);
+  }
+#endif
   J->needsnap = 1;
   return ev;
 }
@@ -658,13 +716,23 @@ static LoopEvent rec_for(jit_State *J, const BCIns *fori, int isforl)
 static LoopEvent rec_iterl(jit_State *J, const BCIns iterins)
 {
   BCReg ra = bc_a(iterins);
+#ifdef STARVEJIT
+  BCReg old_maxslot = J->maxslot;
+  if (ra + 1 > old_maxslot) old_maxslot = ra + 1;
+#endif
   if (!tref_isnil(getslot(J, ra))) {  /* Looping back? */
     J->base[ra-1] = J->base[ra];  /* Copy result of ITERC to control var. */
     J->maxslot = ra-1+bc_b(J->pc[-1]);
+#ifdef STARVEJIT
+    sj_zero_slots_above(J, J->baseslot + J->maxslot, J->baseslot + old_maxslot);
+#endif
     J->pc += bc_j(iterins)+1;
     return LOOPEV_ENTER;
   } else {
     J->maxslot = ra-3;
+#ifdef STARVEJIT
+    sj_zero_slots_above(J, J->baseslot + J->maxslot, J->baseslot + old_maxslot);
+#endif
     J->pc++;
     return LOOPEV_LEAVE;
   }
@@ -673,7 +741,12 @@ static LoopEvent rec_iterl(jit_State *J, const BCIns iterins)
 /* Record LOOP/JLOOP. Now, that was easy. */
 static LoopEvent rec_loop(jit_State *J, BCReg ra, int skip)
 {
-  if (ra < J->maxslot) J->maxslot = ra;
+  if (ra < J->maxslot) {
+#ifdef STARVEJIT
+    sj_zero_slots_above(J, J->baseslot + ra, J->baseslot + J->maxslot);
+#endif
+    J->maxslot = ra;
+  }
   J->pc += skip;
   return LOOPEV_ENTER;
 }
@@ -873,6 +946,12 @@ static LoopEvent rec_itern(jit_State *J, BCReg ra, BCReg rb)
       return LOOPEV_ENTER;
     }
   }
+#ifdef STARVEJIT
+  {
+    BCReg old_maxslot = J->maxslot;
+    BCReg hi = ra + 2;
+    if (old_maxslot > hi) hi = old_maxslot;
+#endif
   J->maxslot = ra;
 #ifdef STARVEJIT
   {
@@ -918,13 +997,22 @@ static LoopEvent rec_itern(jit_State *J, BCReg ra, BCReg rb)
     J->base[ra-1] = ix.mobj | TREF_KEYINDEX;  /* Control var has next index. */
     J->base[ra] = ix.key;
     J->base[ra+1] = ix.val;
+#ifdef STARVEJIT
+    sj_zero_slots_above(J, J->baseslot + J->maxslot, J->baseslot + hi);
+#endif
     J->pc += bc_j(J->pc[1])+2;
     return LOOPEV_ENTER;
   } else {
     J->maxslot = ra-3;
+#ifdef STARVEJIT
+    sj_zero_slots_above(J, J->baseslot + J->maxslot, J->baseslot + hi);
+#endif
     J->pc += 2;
     return LOOPEV_LEAVE;
   }
+#ifdef STARVEJIT
+  }
+#endif
 #endif
 }
 
@@ -934,6 +1022,9 @@ static void rec_isnext(jit_State *J, BCReg ra)
   cTValue *b = &J->L->base[ra-3];
   if (tvisfunc(b) && funcV(b)->c.ffid == FF_next &&
       tvistab(b+1) && tvisnil(b+2)) {
+#ifdef STARVEJIT
+    BCReg old_maxslot = J->maxslot;
+#endif
     /* These checks are folded away for a compiled pairs(). */
     TRef func = getslot(J, ra-3);
     TRef trid = emitir(IRT(IR_FLOAD, IRT_U8), func, IRFL_FUNC_FFID);
@@ -942,6 +1033,9 @@ static void rec_isnext(jit_State *J, BCReg ra)
     (void)getslot(J, ra-1); /* Type check for nil key. */
     J->base[ra-1] = lj_ir_kint(J, 0) | TREF_KEYINDEX;
     J->maxslot = ra;
+#ifdef STARVEJIT
+    sj_zero_slots_above(J, J->baseslot + J->maxslot, J->baseslot + old_maxslot);
+#endif
   } else {  /* Abort trace. Interpreter will despecialize bytecode. */
     lj_trace_err(J, LJ_TRERR_RECERR);
   }
@@ -1132,6 +1226,12 @@ static GCfunc *rec_call_setup(jit_State *J, BCReg func, ptrdiff_t nargs,
 void lj_record_call(jit_State *J, BCReg func, ptrdiff_t nargs)
 {
   int pic_call = 0;
+#ifdef STARVEJIT
+  BCReg old_hi = J->baseslot + J->maxslot;
+  BCReg call_hi = J->baseslot + func + 1 + LJ_FR2 +
+		  (BCReg)(nargs > 0 ? nargs : 0) + 2;
+  if (call_hi > old_hi) old_hi = call_hi;
+#endif
   (void)rec_call_setup(J, func, nargs, &pic_call);
   /* Bump frame. */
   J->framedepth++;
@@ -1141,6 +1241,9 @@ void lj_record_call(jit_State *J, BCReg func, ptrdiff_t nargs)
 #endif
   J->base += func+1+LJ_FR2;
   J->baseslot += func+1+LJ_FR2;
+#ifdef STARVEJIT
+  sj_zero_slots_above(J, J->baseslot + J->maxslot, old_hi);
+#endif
   if (J->baseslot + J->maxslot >= LJ_MAX_JSLOTS)
     lj_trace_err(J, LJ_TRERR_STACKOV);
   if (pic_call)
@@ -1352,11 +1455,13 @@ static void record_tailcall(jit_State *J, BCReg func, ptrdiff_t nargs,
 			    int preserve_c_frame)
 {
   int pic_call = 0;
-#if defined(STARVEJIT) && LJ_FR2
-  BCReg varg_cbase = 0;
-#endif
 #ifdef STARVEJIT
-  GCfunc *fn = rec_call_setup(J, func, nargs, &pic_call);
+  BCReg old_hi = J->baseslot + J->maxslot;
+  BCReg call_hi = J->baseslot + func + 1 + LJ_FR2 +
+		  (BCReg)(nargs > 0 ? nargs : 0) + 2;
+  GCfunc *fn;
+  if (call_hi > old_hi) old_hi = call_hi;
+  fn = rec_call_setup(J, func, nargs, &pic_call);
   if (preserve_c_frame && !isluafunc(fn)) {
     /* Lua 5.1 parity: BC_CALLT/BC_CALLMT to a C/fast function preserves the
     ** Lua caller frame and returns to the paired BC_RETM immediately after
@@ -1369,6 +1474,7 @@ static void record_tailcall(jit_State *J, BCReg func, ptrdiff_t nargs,
       J->cur.sj_max_fdepth = (J->framedepth > 255) ? 255 : (uint8_t)J->framedepth;
     J->base += func+1+LJ_FR2;
     J->baseslot += func+1+LJ_FR2;
+    sj_zero_slots_above(J, J->baseslot + J->maxslot, old_hi);
     if (J->baseslot + J->maxslot >= LJ_MAX_JSLOTS)
       lj_trace_err(J, LJ_TRERR_STACKOV);
     return;
@@ -1394,9 +1500,6 @@ static void record_tailcall(jit_State *J, BCReg func, ptrdiff_t nargs,
 #ifdef STARVEJIT
     if (LJ_UNLIKELY(J->baseslot < cbase + 1 + LJ_FR2))
       lj_trace_err(J, LJ_TRERR_NYIRETL);
-#if LJ_FR2
-    varg_cbase = cbase;
-#endif
 #endif
     J->baseslot -= (BCReg)cbase;
     J->base -= cbase;
@@ -1406,12 +1509,9 @@ static void record_tailcall(jit_State *J, BCReg func, ptrdiff_t nargs,
   if (LJ_FR2 && J->baseslot == 2)
     J->base[func+1] = TREF_FRAME;
   memmove(&J->base[-1-LJ_FR2], &J->base[func], sizeof(TRef)*(J->maxslot+1+LJ_FR2));
-#if defined(STARVEJIT) && LJ_FR2
-  /* Clear stale TREF_FRAME slots above J->maxslot left behind by memmove. */
-  if (func + 1 >= J->maxslot)
-    J->base[func + 1] = 0;
-  if (varg_cbase && varg_cbase - 1 >= J->maxslot)
-    J->base[varg_cbase - 1] = 0;
+#ifdef STARVEJIT
+  /* Clear all vacated caller/vararg/frame slots above J->maxslot. */
+  sj_zero_slots_above(J, J->baseslot + J->maxslot, old_hi);
 #endif
   if (pic_call)
     J->needsnap = 1;  /* Isolate call-target guard from callee guards. */
@@ -1481,8 +1581,17 @@ void lj_record_ret(jit_State *J, BCReg rbase, ptrdiff_t gotresults)
   TValue *frame = J->L->base - 1;
   ptrdiff_t i;
   BCReg baseadj = 0;
+#ifdef STARVEJIT
+  BCReg old_hi = J->baseslot + J->maxslot;
+#endif
   for (i = 0; i < gotresults; i++)
     (void)getslot(J, rbase+i);  /* Ensure all results have a reference. */
+#ifdef STARVEJIT
+  if (J->baseslot + J->maxslot > old_hi)
+    old_hi = J->baseslot + J->maxslot;
+  if (gotresults > 0 && J->baseslot + rbase + (BCReg)gotresults > old_hi)
+    old_hi = J->baseslot + rbase + (BCReg)gotresults;
+#endif
   while (frame_ispcall(frame)) {  /* Immediately resolve pcall() returns. */
     BCReg cbase = (BCReg)frame_delta(frame);
     if (--J->framedepth <= 0)
@@ -1498,6 +1607,10 @@ void lj_record_ret(jit_State *J, BCReg rbase, ptrdiff_t gotresults)
     J->baseslot -= (BCReg)cbase;
     J->base -= cbase;
     J->base[--rbase] = TREF_TRUE;  /* Prepend true to results. */
+#ifdef STARVEJIT
+    if (J->baseslot + rbase + (BCReg)gotresults > old_hi)
+      old_hi = J->baseslot + rbase + (BCReg)gotresults;
+#endif
     frame = frame_prevd(frame);
     J->needsnap = 1;  /* Stop catching on-trace errors. */
   }
@@ -1561,6 +1674,9 @@ void lj_record_ret(jit_State *J, BCReg rbase, ptrdiff_t gotresults)
       for (i = 0; i < (ptrdiff_t)rbase; i++)
         J->base[i] = 0;  /* Purge dead slots. */
       J->maxslot = rbase + (BCReg)gotresults;
+#ifdef STARVEJIT
+      sj_zero_slots_above(J, J->baseslot + J->maxslot, old_hi);
+#endif
       lj_record_stop(J, LJ_TRLINK_RETURN, 0);  /* Return to interpreter. */
       return;
     }
@@ -1590,6 +1706,9 @@ void lj_record_ret(jit_State *J, BCReg rbase, ptrdiff_t gotresults)
     if (J->framedepth == 0 && J->pt && frame == J->L->base - 1) {
       if (!J->cur.root && check_downrec_unroll(J, pt)) {
 	J->maxslot = (BCReg)(rbase + gotresults);
+#ifdef STARVEJIT
+	sj_zero_slots_above(J, J->baseslot + J->maxslot, old_hi);
+#endif
 	lj_snap_purge(J);
 	lj_record_stop(J, LJ_TRLINK_DOWNREC, J->cur.traceno);  /* Down-rec. */
 	return;
@@ -1620,6 +1739,9 @@ void lj_record_ret(jit_State *J, BCReg rbase, ptrdiff_t gotresults)
 #endif
       J->baseslot -= cbase+1+LJ_FR2;
       J->base -= cbase+1+LJ_FR2;
+#ifdef STARVEJIT
+      sj_zero_slots_above(J, J->baseslot + J->maxslot, old_hi);
+#endif
     } else if (J->parent == 0 && J->exitno == 0 &&
 	       !bc_isret(bc_op(J->cur.startins))) {
       /* Return to lower frame would leave the loop in a root trace. */
@@ -1644,10 +1766,16 @@ void lj_record_ret(jit_State *J, BCReg rbase, ptrdiff_t gotresults)
       /* Shift result slots up and clear the slots of the new frame below. */
       memmove(J->base + cbase, J->base-1-LJ_FR2, sizeof(TRef)*nresults);
       memset(J->base-1-LJ_FR2, 0, sizeof(TRef)*(cbase+1+LJ_FR2));
+#ifdef STARVEJIT
+      /* Also clear any dead callee TRefs above cbase + nresults so caller
+      ** locals at higher slots never resurrect stale callee values/frames! */
+      sj_zero_slots_above(J, J->baseslot + J->maxslot, old_hi);
+#endif
     }
   } else if (frame_iscont(frame)) {  /* Return to continuation frame. */
     ASMFunction cont = frame_contf(frame);
     BCReg cbase = (BCReg)frame_delta(frame);
+    TRef cont_res;
     if ((J->framedepth -= 2) < 0)
       lj_trace_err(J, LJ_TRERR_NYIRETL);
 #ifdef STARVEJIT
@@ -1659,7 +1787,13 @@ void lj_record_ret(jit_State *J, BCReg rbase, ptrdiff_t gotresults)
 #endif
     J->baseslot -= (BCReg)cbase;
     J->base -= cbase;
+    cont_res = gotresults ? J->base[cbase+rbase] : TREF_NIL;
     J->maxslot = cbase-(2<<LJ_FR2);
+#ifdef STARVEJIT
+    /* Immediately clear popped [contptr, TREF_CONT, mmfn, TREF_FRAME] and all
+    ** callee slots before storing or chaining continuation results! */
+    sj_zero_slots_above(J, J->baseslot + J->maxslot, old_hi);
+#endif
     if (cont == lj_cont_ra) {
       /* Copy result to destination slot. */
       BCReg dst = bc_a(*(frame_contpc(frame)-1));
@@ -1667,7 +1801,7 @@ void lj_record_ret(jit_State *J, BCReg rbase, ptrdiff_t gotresults)
       if (dst > J->maxslot)
         memset(J->base + J->maxslot, 0, (dst - J->maxslot) * sizeof(TRef));
 #endif
-      J->base[dst] = gotresults ? J->base[cbase+rbase] : TREF_NIL;
+      J->base[dst] = cont_res;
       if (dst >= J->maxslot) {
 	J->maxslot = dst+1;
       }
@@ -1675,7 +1809,7 @@ void lj_record_ret(jit_State *J, BCReg rbase, ptrdiff_t gotresults)
       /* Nothing to do here. */
     } else if (cont == lj_cont_cat) {
       BCReg bslot = bc_b(*(frame_contpc(frame)-1));
-      TRef tr = gotresults ? J->base[cbase+rbase] : TREF_NIL;
+      TRef tr = cont_res;
       if (bslot != J->maxslot) {  /* Concatenate the remainder. */
 	/* Simulate lower frame and result. */
 	TValue *b = J->L->base - baseadj, save;
@@ -1698,10 +1832,17 @@ void lj_record_ret(jit_State *J, BCReg rbase, ptrdiff_t gotresults)
 	lj_err_throw(J->L, -(int32_t)tr);  /* Propagate errors. */
       } else if (tr) {  /* Store final result. */
 	BCReg dst = bc_a(*(frame_contpc(frame)-1));
+#ifdef STARVEJIT
+	if (dst > J->maxslot)
+	  memset(J->base + J->maxslot, 0, (dst - J->maxslot) * sizeof(TRef));
+#endif
 	J->base[dst] = tr;
 	if (dst >= J->maxslot) {
 	  J->maxslot = dst+1;
 	}
+#ifdef STARVEJIT
+	sj_zero_slots_above(J, J->baseslot + J->maxslot, old_hi);
+#endif
       }  /* Otherwise continue with another __concat call. */
     } else {
       /* Result type already specialized. */
@@ -1778,8 +1919,10 @@ int lj_record_mm_lookup(jit_State *J, RecordIndex *ix, MMS mm)
     int udtype = udataV(&ix->tabv)->udtype;
     mt = tabref(udataV(&ix->tabv)->metatable);
     mix.tab = emitir(IRT(IR_FLOAD, IRT_TAB), ix->tab, IRFL_UDATA_META);
-    /* The metatables of special userdata objects are treated as immutable. */
-    if (udtype != UDTYPE_USERDATA) {
+    /* debug.setmetatable can replace or clear a file's metatable. Even for
+    ** specialized userdata, getmetatable needs a guarded lookup of __metatable. */
+    if (mm != MM_metatable &&
+        (udtype == UDTYPE_FFI_CLIB || udtype == UDTYPE_BUFFER)) {
       cTValue *mo;
       if (LJ_HASFFI && udtype == UDTYPE_FFI_CLIB) {
 	/* Specialize to the C library namespace object. */
@@ -3579,6 +3722,10 @@ noconstify:
 	if (val == 0) {
 	  return getslot(J, slot);
 	} else {
+#ifdef STARVEJIT
+	  if (slot > (int32_t)J->maxslot)
+	    memset(J->base + J->maxslot, 0, ((BCReg)slot - J->maxslot) * sizeof(TRef));
+#endif
 	  J->base[slot] = val;
 	  if (slot >= (int32_t)J->maxslot) J->maxslot = (BCReg)(slot+1);
 	  return 0;
@@ -3707,6 +3854,9 @@ static void rec_func_setup(jit_State *J)
 {
   GCproto *pt = J->pt;
   BCReg s, numparams = pt->numparams;
+#ifdef STARVEJIT
+  BCReg old_maxslot = J->maxslot;
+#endif
   if ((pt->flags & PROTO_NOJIT))
     lj_trace_err(J, LJ_TRERR_CJITOFF);
   if (J->baseslot + pt->framesize >= LJ_MAX_JSLOTS)
@@ -3723,6 +3873,9 @@ static void rec_func_setup(jit_State *J)
   } else
 #endif
   J->maxslot = numparams;
+#ifdef STARVEJIT
+  sj_zero_slots_above(J, J->baseslot + J->maxslot, J->baseslot + old_maxslot);
+#endif
 }
 
 /* Record Lua vararg function setup. */
@@ -3740,7 +3893,11 @@ static void rec_func_vararg(jit_State *J)
   lj_assertJ(J->baseslot >= 1+LJ_FR2, "bad baseslot in rec_func_vararg");
   lj_assertJ(J->base[-1-LJ_FR2] == 0 || tref_isfunc(J->base[-1-LJ_FR2]),
 	     "non-func frame slot in rec_func_vararg");
+#ifdef STARVEJIT
+  J->base[vframe-1-LJ_FR2] = getcurrf(J);  /* Copy loaded function up. */
+#else
   J->base[vframe-1-LJ_FR2] = J->base[-1-LJ_FR2];  /* Copy function up. */
+#endif
 #if LJ_FR2
   J->base[vframe-1] = TREF_FRAME;
 #endif
@@ -3824,6 +3981,9 @@ static void rec_varg(jit_State *J, BCReg dst, ptrdiff_t nresults)
 {
   int32_t numparams = J->pt->numparams;
   ptrdiff_t nvararg = frame_delta(J->L->base-1) - numparams - 1 - LJ_FR2;
+#ifdef STARVEJIT
+  BCReg old_maxslot = J->maxslot;
+#endif
   lj_assertJ(frame_isvarg(J->L->base-1), "VARG in non-vararg frame");
   if (LJ_FR2 && dst > J->maxslot) {
 #ifdef STARVEJIT
@@ -3845,6 +4005,9 @@ static void rec_varg(jit_State *J, BCReg dst, ptrdiff_t nresults)
       lj_trace_err(J, LJ_TRERR_STACKOV);
     for (i = 0; i < nresults; i++)
       J->base[dst+i] = i < nvararg ? getslot(J, i - nvararg - 1 - LJ_FR2) : TREF_NIL;
+#ifdef STARVEJIT
+    sj_zero_slots_above(J, J->baseslot + J->maxslot, J->baseslot + old_maxslot);
+#endif
   } else {  /* Unknown number of varargs passed to trace. */
     TRef fr = emitir(IRTI(IR_SLOAD), LJ_FR2, IRSLOAD_READONLY|IRSLOAD_FRAME);
     int32_t frofs = 8*(1+LJ_FR2+numparams)+FRAME_VARG;
@@ -3874,6 +4037,9 @@ static void rec_varg(jit_State *J, BCReg dst, ptrdiff_t nresults)
       if (nresults != 1 || dst >= J->maxslot) {
 	J->maxslot = dst + (BCReg)nresults;
       }
+#ifdef STARVEJIT
+      sj_zero_slots_above(J, J->baseslot + J->maxslot, J->baseslot + old_maxslot);
+#endif
     } else if (select_detect(J)) {  /* y = select(x, ...) */
       TRef tridx = getslot(J, dst-1);
       TRef tr = TREF_NIL;
@@ -3911,6 +4077,10 @@ static void rec_varg(jit_State *J, BCReg dst, ptrdiff_t nresults)
       }
       J->base[dst-2-LJ_FR2] = tr;
       J->maxslot = dst-1-LJ_FR2;
+#ifdef STARVEJIT
+      if (dst > old_maxslot) old_maxslot = dst;
+      sj_zero_slots_above(J, J->baseslot + J->maxslot, J->baseslot + old_maxslot);
+#endif
       J->bcskip = 2;  /* Skip CALLM + select. */
 #ifdef STARVEJIT
     } else if (nresults == -1) {  /* MULTRES vararg expansion at framedepth == 0. */
@@ -3933,6 +4103,7 @@ static void rec_varg(jit_State *J, BCReg dst, ptrdiff_t nresults)
 	}
       }
       J->maxslot = dst + (BCReg)nvararg;
+      sj_zero_slots_above(J, J->baseslot + J->maxslot, J->baseslot + old_maxslot);
 #endif
     } else {
     nyivarg:
@@ -4006,10 +4177,18 @@ static TValue *rec_mm_concat_cp(lua_State *L, lua_CFunction dummy, void *ud)
   TRef *top = &J->base[topslot];
   BCReg s;
   RecordIndex ix;
+#ifdef STARVEJIT
+  BCReg old_cat_hi;
+#endif
   UNUSED(L); UNUSED(dummy);
   lj_assertJ(baseslot < topslot, "bad CAT arg");
   for (s = baseslot; s <= topslot; s++)
     (void)getslot(J, s);  /* Ensure all arguments have a reference. */
+#ifdef STARVEJIT
+  old_cat_hi = J->baseslot + J->maxslot;
+  if (J->baseslot + topslot + 1 > old_cat_hi)
+    old_cat_hi = J->baseslot + topslot + 1;
+#endif
   if (tref_isnumber_str(top[0]) && tref_isnumber_str(top[-1])) {
     TRef tr, hdr, *trp, *xbase, *base = &J->base[baseslot];
     /* First convert numbers to strings. */
@@ -4029,6 +4208,9 @@ static TValue *rec_mm_concat_cp(lua_State *L, lua_CFunction dummy, void *ud)
     tr = emitir(IRTG(IR_BUFSTR, IRT_STR), tr, hdr);
     J->maxslot = (BCReg)(xbase - J->base);
     if (xbase == base) {
+#ifdef STARVEJIT
+      sj_zero_slots_above(J, J->baseslot + J->maxslot, old_cat_hi);
+#endif
       rcd->tr = tr;  /* Return simple concatenation result. */
       return NULL;
     }
@@ -4047,6 +4229,9 @@ static TValue *rec_mm_concat_cp(lua_State *L, lua_CFunction dummy, void *ud)
   ix.tab = top[-1];
   ix.key = top[0];
   rec_mm_arith(J, &ix, MM_concat);  /* Call __concat metamethod. */
+#ifdef STARVEJIT
+  sj_zero_slots_above(J, J->baseslot + J->maxslot, old_cat_hi);
+#endif
   rcd->tr = 0;  /* No result yet. */
   return NULL;
 }
@@ -4103,7 +4288,12 @@ static void rec_comp_fixup(jit_State *J, const BCIns *pc, int cond)
   J->cur.snapmap[snap->mapofs + snap->nent] = SNAP_MKPC(npc);
 #endif
   J->needsnap = 1;
-  if (bc_a(jmpins) < J->maxslot) J->maxslot = bc_a(jmpins);
+  if (bc_a(jmpins) < J->maxslot) {
+#ifdef STARVEJIT
+    sj_zero_slots_above(J, J->baseslot + bc_a(jmpins), J->baseslot + J->maxslot);
+#endif
+    J->maxslot = bc_a(jmpins);
+  }
   lj_snap_shrink(J);  /* Shrink last snapshot if possible. */
 }
 
@@ -4153,8 +4343,13 @@ void lj_record_ins(jit_State *J)
       {
 	BCReg s;
 	TValue *tv = J->L->base;
-	ptrdiff_t delta = J->L->top - tv;
-	if (J->maxslot > (BCReg)delta) J->maxslot = (BCReg)delta;
+	ptrdiff_t delta = J->L->base <= J->L->top ? (J->L->top - tv) : 0;
+	if (J->maxslot > (BCReg)delta) {
+#ifdef STARVEJIT
+	  sj_zero_slots_above(J, J->baseslot + (BCReg)delta, J->baseslot + J->maxslot);
+#endif
+	  J->maxslot = (BCReg)delta;
+	}
 	for (s = 0; s < J->maxslot; s++)  /* Constify stack slots (if any). */
 	  if (J->base[s] == TREF_NIL && !tvisnil(&tv[s]))
 	    J->base[s] = lj_record_constify(J, &tv[s]);
@@ -4343,8 +4538,12 @@ void lj_record_ins(jit_State *J)
       rc = 0;  /* Don't store if condition is not true. */
     /* fallthrough */
   case BC_IST: case BC_ISF:  /* Type specialization suffices. */
-    if (bc_a(pc[1]) < J->maxslot)
+    if (bc_a(pc[1]) < J->maxslot) {
+#ifdef STARVEJIT
+      sj_zero_slots_above(J, J->baseslot + bc_a(pc[1]), J->baseslot + J->maxslot);
+#endif
       J->maxslot = bc_a(pc[1]);  /* Shrink used slots. */
+    }
     break;
 
   case BC_ISTYPE: case BC_ISNUM:
@@ -4586,10 +4785,20 @@ void lj_record_ins(jit_State *J)
     rc = lj_record_idx(J, &ix);
     break;
 
-  case BC_TSETM:
+  case BC_TSETM: {
+#ifdef STARVEJIT
+    BCReg old_maxslot = J->maxslot;
+    BCReg top = (BCReg)(J->L->top - J->L->base);
+    if (top > old_maxslot) old_maxslot = top;
+#endif
     rec_tsetm(J, ra, (BCReg)(J->L->top - J->L->base), (int32_t)rcv->u32.lo);
     J->maxslot = ra;  /* The table slot at ra-1 is the highest used slot. */
+#ifdef STARVEJIT
+    if (J->maxslot > old_maxslot) old_maxslot = J->maxslot;
+    sj_zero_slots_above(J, J->baseslot + ra, J->baseslot + old_maxslot);
+#endif
     break;
+  }
 
   case BC_TNEW:
     rc = rec_tnew(J, rc);
@@ -4623,11 +4832,20 @@ void lj_record_ins(jit_State *J)
     /* The shift is a rename on trace. Materialize lazily loaded slots
     ** before the interpreter shuffles its copy. */
     BCReg top = (BCReg)(J->L->top - J->L->base), i;
+#ifdef STARVEJIT
+    BCReg old_maxslot = J->maxslot;
+#endif
     if (J->baseslot + top + 1 >= LJ_MAX_JSLOTS)
       lj_trace_err(J, LJ_TRERR_STACKOV);
     for (i = top; i > ra; i--) J->base[i] = getslot(J, i-1);
     J->base[ra] = 0;
+#ifdef STARVEJIT
+    if (J->maxslot > old_maxslot) old_maxslot = J->maxslot;
+#endif
     J->maxslot = top+1;
+#ifdef STARVEJIT
+    sj_zero_slots_above(J, J->baseslot + J->maxslot, J->baseslot + old_maxslot);
+#endif
     break;
   }
 
@@ -4722,6 +4940,8 @@ void lj_record_ins(jit_State *J)
   case BC_ITERN:
 #ifdef STARVEJIT
     if (J->parent != 0 && J->retdepth > 0 && J->cur.nins >= REF_FIRST + 350) {
+      if (ra < J->maxslot)
+        sj_zero_slots_above(J, J->baseslot + ra, J->baseslot + J->maxslot);
       J->maxslot = ra;
       lj_record_stop(J, LJ_TRLINK_INTERP, 0);
       return;
@@ -4821,8 +5041,12 @@ void lj_record_ins(jit_State *J)
     break;
 
   case BC_JMP:
-    if (ra < J->maxslot)
+    if (ra < J->maxslot) {
+#ifdef STARVEJIT
+      sj_zero_slots_above(J, J->baseslot + ra, J->baseslot + J->maxslot);
+#endif
       J->maxslot = ra;  /* Shrink used slots. */
+    }
     break;
 
   case BC_ISNEXT:
@@ -5144,6 +5368,8 @@ void lj_record_setup(jit_State *J)
       lj_record_stop(J, LJ_TRLINK_INTERP, 0);
     }
   } else {  /* Root trace. */
+    if (1 + J->pt->framesize >= LJ_MAX_JSLOTS)
+      lj_trace_err(J, LJ_TRERR_STACKOV);
     J->cur.root = 0;
     J->cur.startins = *J->pc;
     J->pc = rec_setup_root(J);
@@ -5156,8 +5382,6 @@ void lj_record_setup(jit_State *J)
       rec_for_loop(J, J->pc-1, &J->scev, 1);
     else if (bc_op(J->cur.startins) == BC_ITERC)
       J->startpc = NULL;
-    if (1 + J->pt->framesize >= LJ_MAX_JSLOTS)
-      lj_trace_err(J, LJ_TRERR_STACKOV);
   }
 #if LJ_HASPROFILE
   J->prev_pt = NULL;

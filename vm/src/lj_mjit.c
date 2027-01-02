@@ -64,10 +64,10 @@
 #include <windows.h>
 #endif
 
-#if defined(SJ_VERIFIER) && LJ_TARGET_X64 && LJ_HASJIT
-/* Minimal forward stub so `sj_mcode_verify.h` (`sj_x64_decode` +
-** `sj_mcv_callee_reads_rax`) compiles cleanly inside `lj_mjit.c`. */
-typedef struct ASMState {
+#if defined(SJ_VERIFIER) && LJ_TARGET_X64 && LJ_HASJIT && !defined(SJ_MCODE_VERIFY_H)
+/* MJIT needs the x64 decoder before lj_asm.c defines ASMState in ljamalg.c.
+** Give the shared verifier a private view of the fields it reads. */
+typedef struct {
   jit_State *J;
   GCtrace *T;
   GCtrace *parent;
@@ -77,11 +77,24 @@ typedef struct ASMState {
   MCode *mcbot;
   MCode *sj_cold_base;
   MCode *sj_cold_cur;
-} ASMState;
-#ifndef exitstub_addr
-#define exitstub_addr(J, exitno) ((MCode *)((J)->exitstubgroup[0]))
-#endif
+} SJMCodeVerifyState;
+#define ASMState SJMCodeVerifyState
 #include "sj_mcode_verify.h"
+#undef ASMState
+
+#ifdef ljamalg_c
+/* The later trace verifier call must read the real assembler's layout. */
+#define sj_mcode_verify_trace(as) do { \
+  const ASMState *src = (as); \
+  SJMCodeVerifyState view = { \
+    .J = src->J, .T = src->T, .parent = src->parent, \
+    .mcp = src->mcp, .mctop = src->mctop, .mctoporig = src->mctoporig, \
+    .mcbot = src->mcbot, .sj_cold_base = src->sj_cold_base, \
+    .sj_cold_cur = src->sj_cold_cur \
+  }; \
+  sj_mcode_verify_trace(&view); \
+} while (0)
+#endif
 #endif
 
 #include "mjit/01_arena_unwind.inc"

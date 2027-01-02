@@ -193,6 +193,91 @@ static int sj_irv_fload_expected_op1(IRFieldID fid)
   }
 }
 
+/* Verify that the object base of a field, upvalue or hash reference
+** (especially IRFL_FUNC_ENV and IRFL_TAB_HMASK)
+** is never IR_NOP/IR_KNULL, comes from a type-guarded or proven typed
+** producer, and (for nullable IRFL_TAB_META / IRFL_UDATA_META loads) is
+** dominated by a non-null guard before being dereferenced. */
+static void sj_irv_check_obj_base(const GCtrace *T, IRRef use_ref,
+                                  IRRef base_ref, int exp_t,
+                                  const char *opname)
+{
+  const IRIns *bir = &T->ir[base_ref];
+  char msg[256];
+  if (bir->o == IR_NOP || bir->o == IR_KNULL) {
+    snprintf(msg, sizeof(msg),
+             "%s dereferences %s base op1=%04d (expected type=%d)",
+             opname, bir->o == IR_NOP ? "IR_NOP" : "IR_KNULL",
+             (int)base_ref - (int)REF_BIAS, exp_t);
+    sj_irv_fail(T, "BAD_OBJ_BASE_NULL_OR_NOP", use_ref, msg);
+    return;
+  }
+  if (base_ref < REF_BIAS) {
+    if ((exp_t == (int)IRT_FUNC || exp_t == (int)IRT_TAB ||
+         exp_t == (int)IRT_STR || exp_t == (int)IRT_UDATA ||
+         exp_t == (int)IRT_THREAD || exp_t == (int)IRT_CDATA) &&
+        bir->o != IR_KGC) {
+      snprintf(msg, sizeof(msg),
+               "%s constant base op1=%04d has op=%u instead of IR_KGC",
+               opname, (int)base_ref - (int)REF_BIAS, (unsigned)bir->o);
+      sj_irv_fail(T, "BAD_OBJ_BASE_CONST", use_ref, msg);
+    }
+    return;
+  }
+  if (exp_t != (int)IRT_FUNC && exp_t != (int)IRT_TAB)
+    return;
+  if (bir->o == IR_SLOAD) {
+    /* asm_sload emits a tag check only for IRSLOAD_TYPECHECK. getcurrf
+    ** knows slot 0 is a function, and asm_head_side imports typed values. */
+    int slot0_fn = (bir->op1 == 0 && exp_t == (int)IRT_FUNC &&
+                    (bir->op2 & IRSLOAD_READONLY));
+    int parent = T->root && (bir->op2 & IRSLOAD_PARENT);
+    int checked = irt_isguard(bir->t) && (bir->op2 & IRSLOAD_TYPECHECK);
+    if (!slot0_fn && !parent && !checked) {
+      snprintf(msg, sizeof(msg),
+               "%s consumes unguarded IR_SLOAD op1=%04d (slot=%u mode=0x%x guard=%d)",
+               opname, (int)base_ref - (int)REF_BIAS,
+               (unsigned)bir->op1, (unsigned)bir->op2, !!irt_isguard(bir->t));
+      sj_irv_fail(T, "UNGUARDED_SLOAD_OBJ_BASE", use_ref, msg);
+    }
+  } else if (bir->o == IR_ALOAD || bir->o == IR_HLOAD ||
+             bir->o == IR_ULOAD || bir->o == IR_VLOAD) {
+    if (!irt_isguard(bir->t)) {
+      snprintf(msg, sizeof(msg),
+               "%s consumes unguarded load op=%u ref=%04d",
+               opname, (unsigned)bir->o, (int)base_ref - (int)REF_BIAS);
+      sj_irv_fail(T, "UNGUARDED_LOAD_OBJ_BASE", use_ref, msg);
+    }
+  } else if (bir->o == IR_FLOAD &&
+             (bir->op2 == IRFL_TAB_META || bir->op2 == IRFL_UDATA_META)) {
+    /* Nullable metatable pointer must be guarded non-null before dereference. */
+    IRRef r;
+    int guarded = 0;
+    for (r = base_ref + 1; r < use_ref; r++) {
+      const IRIns *g = &T->ir[r];
+      if (!irt_isguard(g->t)) continue;
+      if (g->o == IR_NE &&
+          ((g->op1 == base_ref && g->op2 < REF_BIAS && T->ir[g->op2].o == IR_KNULL) ||
+           (g->op2 == base_ref && g->op1 < REF_BIAS && T->ir[g->op1].o == IR_KNULL))) {
+        guarded = 1;
+        break;
+      }
+      if (g->o == IR_EQ &&
+          ((g->op1 == base_ref && g->op2 < REF_BIAS && T->ir[g->op2].o == IR_KGC) ||
+           (g->op2 == base_ref && g->op1 < REF_BIAS && T->ir[g->op1].o == IR_KGC))) {
+        guarded = 1;
+        break;
+      }
+    }
+    if (!guarded) {
+      snprintf(msg, sizeof(msg),
+               "%s dereferences nullable metatable FLOAD ref=%04d without dominating non-null guard",
+               opname, (int)base_ref - (int)REF_BIAS);
+      sj_irv_fail(T, "UNGUARDED_NULLABLE_META_BASE", use_ref, msg);
+    }
+  }
+}
+
 static int sj_irv_is_fresh_tab_alloc(const IRIns *ir)
 {
   if (ir->o == IR_TNEW || ir->o == IR_TDUP) return 1;
@@ -377,6 +462,9 @@ static void sj_ir_verify_trace(jit_State *J)
           sj_irv_fail(T, ir->o == IR_FLOAD ? "BAD_FLOAD_OP1_TYPE"
                                             : "BAD_FREF_OP1_TYPE",
                       ref, msg);
+        } else {
+          sj_irv_check_obj_base(T, ref, ir->op1, exp_t,
+                                ir->o == IR_FLOAD ? "IR_FLOAD" : "IR_FREF");
         }
       }
     } else if ((ir->o == IR_UREFO || ir->o == IR_UREFC) &&
@@ -389,6 +477,9 @@ static void sj_ir_verify_trace(jit_State *J)
                  (int)IRT_FUNC, (int)ir->op1 - (int)REF_BIAS, (int)got_t,
                  (unsigned)T->ir[ir->op1].o);
         sj_irv_fail(T, "BAD_UREF_OP1_TYPE", ref, msg);
+      } else {
+        sj_irv_check_obj_base(T, ref, ir->op1, (int)IRT_FUNC,
+                              ir->o == IR_UREFO ? "IR_UREFO" : "IR_UREFC");
       }
     } else if ((ir->o == IR_HREF || ir->o == IR_NEWREF) &&
                ir->op1 >= T->nk && ir->op1 < ref) {
@@ -400,6 +491,9 @@ static void sj_ir_verify_trace(jit_State *J)
                  (int)IRT_TAB, (int)ir->op1 - (int)REF_BIAS, (int)got_t,
                  (unsigned)T->ir[ir->op1].o);
         sj_irv_fail(T, "BAD_HREF_OP1_TYPE", ref, msg);
+      } else {
+        sj_irv_check_obj_base(T, ref, ir->op1, (int)IRT_TAB,
+                              ir->o == IR_HREF ? "IR_HREF" : "IR_NEWREF");
       }
     } else if (ir->o == IR_HREFK &&
                ir->op1 >= T->nk && ir->op1 < ref) {
@@ -690,6 +784,37 @@ static void sj_ir_verify_trace(jit_State *J)
           sj_irv_fail(T, "BAD_SNAP_ENTRY_REF", snap->ref, msg);
         }
       }
+#if LJ_FR2
+      if (snap->mapofs + snap->nent + 2 <= T->nsnapmap) {
+        uint32_t enc_bs = (uint32_t)(T->snapmap[snap->mapofs + snap->nent + LJ_BE] & 0xffu);
+        uint32_t asm_bs = 0;
+        for (k = snap->nent; k > 0; k--) {
+          SnapEntry sn = T->snapmap[snap->mapofs + k - 1];
+          if ((sn & SNAP_FRAME)) {
+            asm_bs = (uint32_t)(snap_slot(sn) - LJ_FR2);
+            break;
+          }
+        }
+        if (asm_bs != enc_bs) {
+          snprintf(msg, sizeof(msg),
+                   "snap[%u] asm_baseslot=%u != framelink=%u (nslots=%u)",
+                   (unsigned)s, (unsigned)asm_bs, (unsigned)enc_bs,
+                   (unsigned)snap->nslots);
+          sj_irv_fail(T, "SNAP_BASESLOT_MISMATCH", snap->ref, msg);
+        }
+        for (k = 0; k < snap->nent; k++) {
+          SnapEntry sn = T->snapmap[snap->mapofs + k];
+          if ((sn & (SNAP_FRAME | SNAP_CONT)) &&
+              (uint32_t)snap_slot(sn) >= enc_bs + 2u) {
+            snprintf(msg, sizeof(msg),
+                     "snap[%u].ent[%u] stale SNAP_FRAME/CONT at slot=%u >= baseslot=%u",
+                     (unsigned)s, (unsigned)k, (unsigned)snap_slot(sn),
+                     (unsigned)(enc_bs + 2u));
+            sj_irv_fail(T, "STALE_SNAP_FRAME_OR_CONT", snap->ref, msg);
+          }
+        }
+      }
+#endif
     }
   }
 }

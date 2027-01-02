@@ -416,3 +416,13 @@
   4. `\x1bLuaQ` `L51_OP_CLOSURE` (`CL-5`): Crafted `.luac` chunks with OOB `OP_MOVE` (`pb >= maxstacksize`) or `OP_GETUPVAL` (`pb >= nups`) pseudo-ops (rejected by `lua5.1` `luaG_checkcode`) were accepted by `02_transpiler.inc`.
 - **Invariant / Fix**: Restricted `PROTO_UV_PRECLOSE` in `vm/src/lj_parse.c` (`fs_fixup_uv2`) strictly to `sj_slot_unused_after` and cleared `PROTO_UV_IMMUTABLE | PROTO_UV_PRECLOSE` in `lua_setupvalue` (`vm/src/lj_api.c`); emitted `IRFL_FUNC_ENV == env` unconditionally in `vm/src/lj_record.c` and verified `mmfn->l.env == g->sj_prop_env` in `vm/src/mjit/03_fast_ic_helpers.inc`; cleared proto/upval immutability and unconditionally flushed traces in `lua_upvaluejoin` (`vm/src/lj_api.c`); and enforced `OP_MOVE` / `OP_GETUPVAL` pseudo-op bounds in `vm/src/luac51/02_transpiler.inc` and `vm/src/sj_bc_verify.h`.
 - **Verified Regression Test(s)**: `tests/conformance/jit/test_closure_audit_bugs.lua`, `tests/conformance/jit/test_dce_gfail_and_prop_setfenv.lua`, `tests/c_api/vm/test_upvaluejoin_and_direct_grow.c`.
+
+### 34. Craft Pot sorting, parser cleanup and Chilla-VM environments
+1. **ID / Context** — `STARVEJIT-WM` (*Craft Pot*, Workshop `727774324`), `STARVEJIT-1KW` (nested functions in streamed chunks) and `STARVEJIT-142` / `STARVEJIT-143` (Chilla-VM imports and stack probes).
+2. **Exact symptom** — Sorting two `wetgoop` recipes could raise `invalid order function for sorting`. Failed loads leaked pinned constants. A tail-called vararg chunk could inherit the caller’s name in a traceback, and a replacement environment could lose globals.
+3. **Root cause** — The sort rejected valid scan endpoints. Lexer and reader errors bypassed parser cleanup and unwound the C frames holding the active functions. Debug lookup stopped at `FRAME_VARG`, and global lookup expected an ordinary hash table.
+4. **Invariant / Fix**
+   - In `vm/src/lib_table.c`, `auxsort` raises the comparator error only when `i > u` or `j < l`, matching DST Lua 5.1.4.
+   - In `vm/src/lj_parse.c`, `proto_begin` reads the current function from `LexState` after parameter parsing, while `FuncState` stays on the C stack and extended-constant `SJKPinList` nodes link lazily onto `LexState.sj_kpinned` so `fs_fixup_k` and `lj_lex_cleanup` in `vm/src/lj_lex.c` free every pinned array even when `load(reader)` throws.
+   - In `vm/src/lj_debug.c`, unwrap `FRAME_VARG` before calling `sj_tailcall_count`. In `vm/src/lib_base.c`, route `setfenv` through `lua_setfenv` in `vm/src/lj_api.c`, which unshapes function and thread environments before installation.
+5. **Verified regression tests** — `tests/conformance/core/test_sentry_stdlib_parse_parity.lua` and `tests/conformance/jit/test_sentry_snap_and_chilla.lua`.

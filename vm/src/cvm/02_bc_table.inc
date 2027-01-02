@@ -287,7 +287,7 @@ static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_cvm_tsetm_slow(
   uint32_t start_idx = kbase[SJ_RD(ins)].u32.lo;
   uint32_t ra = SJ_RA(ins);
   GCtab *t = tabV(&base[ra - 1]);
-  uint32_t nres = cframe_multres(cframe_raw(L->cframe)) - 1u;
+  uint32_t nres = sj_cvm_multres(L) - 1u;
 
   if (isblack(obj2gco(t)))
     lj_gc_barrierback(g, t);
@@ -295,6 +295,8 @@ static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_cvm_tsetm_slow(
     uint32_t need = start_idx + nres;
     if (need > t->asize) {
       sj_cvm_save_state(L, base, pc);
+      L->top = curr_topL(L);
+      if (base + ra + nres > L->top) L->top = base + ra + nres;
       lj_tab_reasize(L, t, (int32_t)(need - 1u));
       base = L->base;
       t = tabV(&base[ra - 1]);

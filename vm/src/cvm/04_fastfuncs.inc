@@ -70,6 +70,7 @@ static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_fff_fallback(
   const BCIns *pc, TValue *base, uint32_t nargs1)
 {
   const BCIns *ret_pc = frame_pc(base - 1);
+  ptrdiff_t base_ofs = savestack(L, base);
   TValue *top = base + (nargs1 - 1u);
   GCfuncC *fn;
   int rc;
@@ -90,16 +91,20 @@ static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_fff_fallback(
   rc = fn->f(L);
   base = L->base;
 
-  if (rc > 0) {
+  if (rc >= FFH_RES(0)) {
+    /* Results already occupy the frame header. Keep both slots intact. */
     SJ_FFF_RES_PC(L, dispatch, ret_pc, base, (uint32_t)rc);
   }
 
+  if (base == restorestack(L, base_ofs))
+    setframe_pc(base - 1, ret_pc);
+
   nargs1 = (uint32_t)(L->top - base) + 1u;
-  if (rc == 0) {
+  /* FFH_TAILCALL replaces the current frame, preserving its depth and PC. */
+  lj_assertL(rc == FFH_RETRY || rc == FFH_TAILCALL, "invalid fast-function fallback result");
+  if (rc == FFH_RETRY || tvisfunc(base - 2)) {
     SJ_MUSTTAIL return sj_cvm_reenter_func(L, NULL, dispatch, NULL, base, nargs1);
   }
-
-  /* FFH_TAILCALL (-1): tail-call new callable at base[-2]. */
   ret_pc = frame_pc(base - 1);
   {
     TValue *old_base;
@@ -107,10 +112,6 @@ static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_fff_fallback(
       old_base = base - (2 + SJ_RA(ret_pc[-1]));
     else
       old_base = (TValue *)((char *)base - ((intptr_t)ret_pc & ~(intptr_t)FRAME_TYPEP));
-    if (tvisfunc(base - 2)) {
-      SJ_MUSTTAIL return sj_cvm_reenter_func(
-	L, sj_base_kbase(old_base), dispatch, NULL, base, nargs1);
-    }
     SJ_MUSTTAIL return sj_cvm_vmeta_call(
       L, (const TValue *)old_base, dispatch, ret_pc, base, nargs1);
   }

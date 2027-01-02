@@ -201,13 +201,14 @@ LJLIB_CF(getfenv)		LJLIB_REC(.)
 LJLIB_CF(setfenv)
 {
   GCfunc *fn;
-  GCtab *t = lj_lib_checktab(L, 2);
   cTValue *o = L->base;
-  if (!(o < L->top && tvisfunc(o))) {
+  lj_lib_checktab(L, 2);
+  L->top = L->base + 2;
+  if (!tvisfunc(o)) {
     int level = lj_lib_checkint(L, 1);
     if (level == 0) {
-      /* NOBARRIER: A thread (i.e. L) is never black. */
-      setgcref(L->env, obj2gco(t));
+      setthreadV(L, L->base, L);
+      lua_setfenv(L, 1);
       return 0;
     }
     if (level < 0)
@@ -245,9 +246,8 @@ LJLIB_CF(setfenv)
   if (!isluafunc(fn))
 #endif
     lj_err_caller(L, LJ_ERR_SETFENV);
-  setgcref(fn->l.env, obj2gco(t));
-  lj_gc_objbarrier(L, obj2gco(fn), t);
-  setfuncV(L, L->top++, fn);
+  setfuncV(L, L->base, fn);
+  lua_setfenv(L, 1);  /* Leave the function as the result, as in debug.setfenv. */
   return 1;
 }
 

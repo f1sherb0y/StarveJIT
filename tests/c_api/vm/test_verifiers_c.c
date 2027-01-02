@@ -230,7 +230,8 @@ static void test_v6_ir_sink_recall(void)
 
   /* Case A: Missing IR_OBAR on guarded IR_UREFC (exact #318 Bug #1 shape). */
   RESET_IR(REF_BASE + 5);
-  J->cur.ir[REF_BASE + 1].o = IR_SLOAD;  J->cur.ir[REF_BASE + 1].t.irt = IRT_FUNC;
+  J->cur.ir[REF_BASE + 1].o = IR_SLOAD;  J->cur.ir[REF_BASE + 1].t.irt = IRT_FUNC | IRT_GUARD;
+  J->cur.ir[REF_BASE + 1].op1 = 1;       J->cur.ir[REF_BASE + 1].op2 = IRSLOAD_TYPECHECK;
   J->cur.ir[REF_BASE + 2].o = IR_TNEW;   J->cur.ir[REF_BASE + 2].t.irt = IRT_TAB;
   J->cur.ir[REF_BASE + 3].o = IR_UREFC;  J->cur.ir[REF_BASE + 3].t.irt = IRT_PGC | IRT_GUARD;
   J->cur.ir[REF_BASE + 3].op1 = REF_BASE + 1;
@@ -252,7 +253,8 @@ static void test_v6_ir_sink_recall(void)
 
   /* Case B: Missing IR_TBAR on non-fresh table IR_HSTORE. */
   RESET_IR(REF_BASE + 5);
-  J->cur.ir[REF_BASE + 1].o = IR_SLOAD;  J->cur.ir[REF_BASE + 1].t.irt = IRT_TAB;
+  J->cur.ir[REF_BASE + 1].o = IR_SLOAD;  J->cur.ir[REF_BASE + 1].t.irt = IRT_TAB | IRT_GUARD;
+  J->cur.ir[REF_BASE + 1].op1 = 1;       J->cur.ir[REF_BASE + 1].op2 = IRSLOAD_TYPECHECK;
   J->cur.ir[REF_BASE + 2].o = IR_TNEW;   J->cur.ir[REF_BASE + 2].t.irt = IRT_TAB;
   J->cur.ir[REF_BASE + 3].o = IR_HREF;   J->cur.ir[REF_BASE + 3].t.irt = IRT_PGC;
   J->cur.ir[REF_BASE + 3].op1 = REF_BASE + 1;
@@ -297,60 +299,70 @@ static void test_v6_ir_sink_recall(void)
 
   /* Case F: Type-confused IR_FLOAD(<IRT_STR>, IRFL_FUNC_ENV) (exact STARVEJIT-31/5S IR). */
   RESET_IR(REF_BASE + 3);
-  J->cur.ir[REF_BASE + 1].o = IR_SLOAD;  J->cur.ir[REF_BASE + 1].t.irt = IRT_STR;
+  J->cur.ir[REF_BASE + 1].o = IR_SLOAD;  J->cur.ir[REF_BASE + 1].t.irt = IRT_STR | IRT_GUARD;
+  J->cur.ir[REF_BASE + 1].op1 = 1;       J->cur.ir[REF_BASE + 1].op2 = IRSLOAD_TYPECHECK;
   J->cur.ir[REF_BASE + 2].o = IR_FLOAD;  J->cur.ir[REF_BASE + 2].t.irt = IRT_TAB;
   J->cur.ir[REF_BASE + 2].op1 = REF_BASE + 1;
   J->cur.ir[REF_BASE + 2].op2 = IRFL_FUNC_ENV;
   hits = sj_ir_verify_trace_check(J, 1);
   assert(hits >= 1);
-  /* Correcting op1 to IRT_FUNC must pass with 0 hits. */
-  J->cur.ir[REF_BASE + 1].t.irt = IRT_FUNC;
+  /* Correcting op1 to guarded IRT_FUNC must pass with 0 hits. */
+  J->cur.ir[REF_BASE + 1].t.irt = IRT_FUNC | IRT_GUARD;
   hits = sj_ir_verify_trace_check(J, 1);
   assert(hits == 0);
 
-  /* Case G: Type-confused IR_FLOAD(<IRT_STR>, IRFL_TAB_HMASK). */
+  /* Case G: Type-confused & unguarded IR_FLOAD(..., IRFL_TAB_HMASK). */
   RESET_IR(REF_BASE + 3);
-  J->cur.ir[REF_BASE + 1].o = IR_SLOAD;  J->cur.ir[REF_BASE + 1].t.irt = IRT_STR;
+  J->cur.ir[REF_BASE + 1].o = IR_SLOAD;  J->cur.ir[REF_BASE + 1].t.irt = IRT_STR | IRT_GUARD;
+  J->cur.ir[REF_BASE + 1].op1 = 1;       J->cur.ir[REF_BASE + 1].op2 = IRSLOAD_TYPECHECK;
   J->cur.ir[REF_BASE + 2].o = IR_FLOAD;  J->cur.ir[REF_BASE + 2].t.irt = IRT_INT;
   J->cur.ir[REF_BASE + 2].op1 = REF_BASE + 1;
   J->cur.ir[REF_BASE + 2].op2 = IRFL_TAB_HMASK;
   hits = sj_ir_verify_trace_check(J, 1);
   assert(hits >= 1);
+  /* Unguarded IRT_TAB SLOAD (missing IRT_GUARD) must ALSO be caught! */
   J->cur.ir[REF_BASE + 1].t.irt = IRT_TAB;
+  hits = sj_ir_verify_trace_check(J, 1);
+  assert(hits >= 1);
+  /* Guarded IRT_TAB SLOAD passes with 0 hits. */
+  J->cur.ir[REF_BASE + 1].t.irt = IRT_TAB | IRT_GUARD;
   hits = sj_ir_verify_trace_check(J, 1);
   assert(hits == 0);
 
   /* Case H: Type-confused IR_FREF(<IRT_NUM>, IRFL_TAB_META). */
   RESET_IR(REF_BASE + 3);
-  J->cur.ir[REF_BASE + 1].o = IR_SLOAD;  J->cur.ir[REF_BASE + 1].t.irt = IRT_NUM;
+  J->cur.ir[REF_BASE + 1].o = IR_SLOAD;  J->cur.ir[REF_BASE + 1].t.irt = IRT_NUM | IRT_GUARD;
+  J->cur.ir[REF_BASE + 1].op1 = 1;       J->cur.ir[REF_BASE + 1].op2 = IRSLOAD_TYPECHECK;
   J->cur.ir[REF_BASE + 2].o = IR_FREF;   J->cur.ir[REF_BASE + 2].t.irt = IRT_PGC;
   J->cur.ir[REF_BASE + 2].op1 = REF_BASE + 1;
   J->cur.ir[REF_BASE + 2].op2 = IRFL_TAB_META;
   hits = sj_ir_verify_trace_check(J, 1);
   assert(hits >= 1);
-  J->cur.ir[REF_BASE + 1].t.irt = IRT_TAB;
+  J->cur.ir[REF_BASE + 1].t.irt = IRT_TAB | IRT_GUARD;
   hits = sj_ir_verify_trace_check(J, 1);
   assert(hits == 0);
 
   /* Case I: Type-confused IR_UREFO(<IRT_TAB>, 0) and IR_UREFC(<IRT_STR>, 0). */
   RESET_IR(REF_BASE + 3);
-  J->cur.ir[REF_BASE + 1].o = IR_SLOAD;  J->cur.ir[REF_BASE + 1].t.irt = IRT_TAB;
+  J->cur.ir[REF_BASE + 1].o = IR_SLOAD;  J->cur.ir[REF_BASE + 1].t.irt = IRT_TAB | IRT_GUARD;
+  J->cur.ir[REF_BASE + 1].op1 = 1;       J->cur.ir[REF_BASE + 1].op2 = IRSLOAD_TYPECHECK;
   J->cur.ir[REF_BASE + 2].o = IR_UREFO;  J->cur.ir[REF_BASE + 2].t.irt = IRT_PGC;
   J->cur.ir[REF_BASE + 2].op1 = REF_BASE + 1;
   J->cur.ir[REF_BASE + 2].op2 = 0;
   hits = sj_ir_verify_trace_check(J, 1);
   assert(hits >= 1);
-  J->cur.ir[REF_BASE + 1].t.irt = IRT_STR;
+  J->cur.ir[REF_BASE + 1].t.irt = IRT_STR | IRT_GUARD;
   J->cur.ir[REF_BASE + 2].o = IR_UREFC;
   hits = sj_ir_verify_trace_check(J, 1);
   assert(hits >= 1);
-  J->cur.ir[REF_BASE + 1].t.irt = IRT_FUNC;
+  J->cur.ir[REF_BASE + 1].t.irt = IRT_FUNC | IRT_GUARD;
   hits = sj_ir_verify_trace_check(J, 1);
   assert(hits == 0);
 
   /* Case J: Type-confused IR_HREF(<IRT_STR>), IR_NEWREF(<IRT_STR>), IR_HREFK(<IRT_STR>). */
   RESET_IR(REF_BASE + 3);
-  J->cur.ir[REF_BASE + 1].o = IR_SLOAD;  J->cur.ir[REF_BASE + 1].t.irt = IRT_STR;
+  J->cur.ir[REF_BASE + 1].o = IR_SLOAD;  J->cur.ir[REF_BASE + 1].t.irt = IRT_STR | IRT_GUARD;
+  J->cur.ir[REF_BASE + 1].op1 = 1;       J->cur.ir[REF_BASE + 1].op2 = IRSLOAD_TYPECHECK;
   J->cur.ir[REF_BASE + 2].o = IR_HREF;   J->cur.ir[REF_BASE + 2].t.irt = IRT_PGC;
   J->cur.ir[REF_BASE + 2].op1 = REF_BASE + 1;
   J->cur.ir[REF_BASE + 2].op2 = REF_BIAS - 2;
@@ -362,7 +374,7 @@ static void test_v6_ir_sink_recall(void)
   J->cur.ir[REF_BASE + 2].o = IR_HREFK;
   hits = sj_ir_verify_trace_check(J, 1);
   assert(hits >= 1);
-  J->cur.ir[REF_BASE + 1].t.irt = IRT_TAB;
+  J->cur.ir[REF_BASE + 1].t.irt = IRT_TAB | IRT_GUARD;
   J->cur.ir[REF_BASE + 2].o = IR_HREF;
   hits = sj_ir_verify_trace_check(J, 1);
   assert(hits == 0);

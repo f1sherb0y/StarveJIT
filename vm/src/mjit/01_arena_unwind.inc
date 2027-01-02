@@ -144,6 +144,14 @@ static void mjit_c_pop_osr_regs(lua_State *L, uint64_t *out_r12_r13)
   uintptr_t cf = (uintptr_t)cframe_raw(L->cframe);
   uintptr_t cur_sp = (uintptr_t)&cf;
   uint32_t i;
+#ifdef SJ_VERIFIER
+  lj_assertL(L->base >= tvref(L->stack) + 1 + LJ_FR2 &&
+             L->base <= tvref(L->maxstack) + LJ_STACK_EXTRA &&
+             tvisfunc(L->base - 2) && isluafunc(funcV(L->base - 2)),
+             "MJIT OSR exit frame [base - 2] is not GCfuncL");
+  lj_assertL(((uint64_t)(L->base - 1)->u64 & ~LJ_GCVMASK) == 0,
+             "MJIT OSR exit frame [base - 1] holds unexpected tagged TValue");
+#endif
   out_r12_r13[0] = 0;
   out_r12_r13[1] = 0;
   if (LJ_UNLIKELY(!ms)) return;

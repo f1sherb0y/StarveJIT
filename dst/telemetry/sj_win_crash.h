@@ -298,12 +298,45 @@ static void sj_capture_win64_crash_images(SJSharedTelemetry *t)
     sj_record_pe_image(t, (uintptr_t)t->self_base);
 }
 
+#ifndef EXCEPTION_BREAKPOINT
+#define EXCEPTION_BREAKPOINT ((DWORD)0x80000003u)
+#endif
+#ifndef STATUS_HEAP_CORRUPTION
+#define STATUS_HEAP_CORRUPTION ((DWORD)0xC0000374u)
+#endif
+#ifndef STATUS_STACK_BUFFER_OVERRUN
+#define STATUS_STACK_BUFFER_OVERRUN ((DWORD)0xC0000409u)
+#endif
+#ifndef STATUS_INVALID_CRUNTIME_PARAMETER
+#define STATUS_INVALID_CRUNTIME_PARAMETER ((DWORD)0xC0000417u)
+#endif
+
+static volatile LONG g_sj_veh_busy;
+static volatile LONG g_sj_veh_claimed;
+static volatile LONG g_sj_veh_jit_dump_req;
+static volatile DWORD g_sj_veh_last_code;
+static volatile ULONGLONG g_sj_last_fault_tick;
+
+static inline int sj_is_terminal_crt_abort_code(DWORD code)
+{
+  return code == STATUS_INVALID_CRUNTIME_PARAMETER ||
+         code == STATUS_STACK_BUFFER_OVERRUN ||
+         code == STATUS_HEAP_CORRUPTION;
+}
+
+#ifdef STARVEJIT_WIN64_UNIT_TEST
+static inline void sj_win_crash_reset_for_test(void)
+{
+  InterlockedExchange(&g_sj_veh_busy, 0);
+  InterlockedExchange(&g_sj_veh_claimed, 0);
+  InterlockedExchange(&g_sj_veh_jit_dump_req, 0);
+  g_sj_veh_last_code = 0;
+  g_sj_last_fault_tick = 0;
+}
+#endif
+
 static LONG CALLBACK sj_observe_exception(EXCEPTION_POINTERS *ep)
 {
-  static volatile LONG busy;
-  static volatile LONG crash_claimed;
-  static volatile LONG jit_dump_requested;
-  static volatile ULONGLONG first_fault_tick;
   SJSharedTelemetry *t = g_sj_telem;
   DWORD code;
   uint32_t rkind = 0;
@@ -319,25 +352,45 @@ static LONG CALLBACK sj_observe_exception(EXCEPTION_POINTERS *ep)
   case EXCEPTION_INT_DIVIDE_BY_ZERO:
   case EXCEPTION_FLT_DIVIDE_BY_ZERO:
   case EXCEPTION_STACK_OVERFLOW:
+  case EXCEPTION_BREAKPOINT:
+  case STATUS_HEAP_CORRUPTION:
+  case STATUS_STACK_BUFFER_OVERRUN:
+  case STATUS_INVALID_CRUNTIME_PARAMETER:
     break;
   default:
     return EXCEPTION_CONTINUE_SEARCH;
   }
-  if (InterlockedCompareExchange(&busy, 1, 0) != 0)
+  if (InterlockedCompareExchange(&g_sj_veh_busy, 1, 0) != 0)
     return EXCEPTION_CONTINUE_SEARCH;
-  /* Preserve the first fatal exception if a secondary/nested fault fires
-   * during SEH unwind or teardown (e.g. recursive AV). Never clear
-   * t->crash_recorded back to 0 once set. Only allow replacement if an
-   * earlier non-JIT first-chance exception was genuinely recovered and
-   * the process kept running for >5s. */
+  /* Preserve the first fatal hardware fault if a secondary/nested fault fires
+   * during SEH unwind or teardown (e.g. recursive AV or crash-handler
+   * DebugBreak). Never clear t->crash_recorded back to 0 once set.
+   * However, if the previously recorded exception was a first-chance
+   * breakpoint (0x80000003, e.g. debugger attach), always allow a subsequent
+   * real crash (0xc0000005, 0xc0000417, or a later Klei ASSERT 0x80000003) to
+   * overwrite it immediately; likewise allow unrecoverable CRT/security abort
+   * codes (0xc0000417, 0xc0000409, 0xc0000374) or >5s-recovered faults to
+   * replace an earlier recovered first-chance probe. */
   now_tick = GetTickCount64();
-  if (InterlockedCompareExchange(&crash_claimed, 1, 0) != 0) {
-    if (jit_dump_requested || (now_tick - first_fault_tick) < 5000ULL) {
-      InterlockedExchange(&busy, 0);
+  if (InterlockedCompareExchange(&g_sj_veh_claimed, 1, 0) != 0) {
+    DWORD prev_code = g_sj_veh_last_code;
+    int allow_replace = 0;
+    if (!g_sj_veh_jit_dump_req) {
+      if (prev_code == EXCEPTION_BREAKPOINT)
+        allow_replace = 1;
+      else if (sj_is_terminal_crt_abort_code(code) &&
+               !sj_is_terminal_crt_abort_code(prev_code))
+        allow_replace = 1;
+      else if ((now_tick - g_sj_last_fault_tick) >= 5000ULL)
+        allow_replace = 1;
+    }
+    if (!allow_replace) {
+      InterlockedExchange(&g_sj_veh_busy, 0);
       return EXCEPTION_CONTINUE_SEARCH;
     }
   }
-  first_fault_tick = now_tick;
+  g_sj_last_fault_tick = now_tick;
+  g_sj_veh_last_code = code;
   {
     const CONTEXT *c = ep->ContextRecord;
     t->crash_signal = code;
@@ -428,9 +481,10 @@ static LONG CALLBACK sj_observe_exception(EXCEPTION_POINTERS *ep)
     /* JIT/trampoline mcode lacks .pdata unwind info, so Windows x64 SEH often
      * terminates without invoking Klei's SEH handler to write a .dmp. Ask the
      * out-of-process reporter to capture a live minidump before returning
-     * EXCEPTION_CONTINUE_SEARCH (never replacing Klei's SEH handler). */
+     * EXCEPTION_CONTINUE_SEARCH. A handled breakpoint must leave both the
+     * telemetry slot and the one-shot dump available for a real fault. */
     if (rkind != 0 && code != EXCEPTION_STACK_OVERFLOW &&
-        !InterlockedExchange(&jit_dump_requested, 1)) {
+        code != EXCEPTION_BREAKPOINT) {
       wchar_t req_name[64], ack_name[64];
       DWORD pid = GetCurrentProcessId();
       HANDLE req;
@@ -440,16 +494,16 @@ static LONG CALLBACK sj_observe_exception(EXCEPTION_POINTERS *ep)
         HANDLE ack;
         sj_format_event_name(ack_name, L"Local\\StarveJITCrashAck_", pid);
         ack = OpenEventW(SYNCHRONIZE, FALSE, ack_name);
-        SetEvent(req);
-        if (ack) {
-          WaitForSingleObject(ack, 2000);
-          CloseHandle(ack);
+        if (SetEvent(req)) {
+          g_sj_veh_jit_dump_req = 1;  /* Serialized by g_sj_veh_busy. */
+          if (ack) WaitForSingleObject(ack, 2000);
         }
+        if (ack) CloseHandle(ack);
         CloseHandle(req);
       }
     }
   }
-  InterlockedExchange(&busy, 0);
+  InterlockedExchange(&g_sj_veh_busy, 0);
   return EXCEPTION_CONTINUE_SEARCH;
 }
 #endif

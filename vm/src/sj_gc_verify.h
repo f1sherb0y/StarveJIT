@@ -885,6 +885,10 @@ static void sj_gc_verify_graph(global_State *g, int mode)
               SJ_GCV_CLAIM_SLAB(tvref(cth_->stack), \
                 (size_t)cth_->stacksize * sizeof(TValue), \
                 co_, cgct_, cmark_, "thread.stack", 1); \
+            if (cth_->sj_tc != NULL && cth_->sj_tc_cap > 0) \
+              SJ_GCV_CLAIM_SLAB(cth_->sj_tc, \
+                (size_t)cth_->sj_tc_cap * sizeof(SJTailCall), \
+                co_, cgct_, cmark_, "thread.sj_tc", 1); \
           } else if (cgct_ == (uint8_t)~LJ_TPROTO) { \
             GCproto *cpt_ = gco2pt(co_); \
             SJ_GCV_CLAIM_SLAB(cpt_, cpt_->sizept, co_, cgct_, cmark_, "proto", 1); \
@@ -892,6 +896,9 @@ static void sj_gc_verify_graph(global_State *g, int mode)
               SJ_GCV_CLAIM_SLAB(cpt_->kext, \
                 (size_t)cpt_->sizekext * sizeof(TValue), \
                 co_, cgct_, cmark_, "proto.kext", 1); \
+            if (cpt_->sj_luac51 != NULL && cpt_->sj_luac51->bytes > 0) \
+              SJ_GCV_CLAIM_SLAB(cpt_->sj_luac51, cpt_->sj_luac51->bytes, \
+                co_, cgct_, cmark_, "proto.sj_luac51", 0); \
           } else if (cgct_ == (uint8_t)~LJ_TSTR) { \
             SJ_GCV_CLAIM_SLAB(co_, lj_str_size(gco2str(co_)->len), \
                               co_, cgct_, cmark_, "str", 1); \
@@ -917,6 +924,16 @@ static void sj_gc_verify_graph(global_State *g, int mode)
         GCupval *uv;
         for (uv = uvnext(&g->uvhead); uv != &g->uvhead; uv = uvnext(uv))
           SJ_GCV_CLAIM_GCOBJ(obj2gco(uv));
+      }
+      if (g->gcgen.strdirty != NULL && g->gcgen.strdirty_words > 0) {
+        SJ_GCV_CLAIM_SLAB(g->gcgen.strdirty,
+                          (size_t)g->gcgen.strdirty_words * sizeof(uint32_t),
+                          g, 0, 0, "g->gcgen.strdirty", 1);
+      }
+      if (g->sj_ccall_poly_ext != NULL && g->sj_ccall_poly_ext_cap > 0) {
+        SJ_GCV_CLAIM_SLAB(g->sj_ccall_poly_ext,
+                          (size_t)g->sj_ccall_poly_ext_cap * sizeof(TValue),
+                          g, 0, 0, "g->sj_ccall_poly_ext", 1);
       }
       if (g->str.tab != NULL && g->str.mask != ~(MSize)0) {
         MSize si;

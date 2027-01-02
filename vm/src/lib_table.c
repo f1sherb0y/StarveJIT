@@ -233,12 +233,21 @@ static void auxsort(lua_State *L, int l, int u)
     for (;;) {  /* invariant: a[l..i] <= P <= a[j..u] */
       /* repeat ++i until a[i] >= P */
       while (lua_rawgeti(L, 1, ++i), sort_comp(L, -1, -2)) {
+#ifdef STARVEJIT
+	/* Match DST's PUC-Rio Lua 5.1.4 ltablib.c:auxsort bounds (STARVEJIT-WM). */
+	if (i>u) lj_err_caller(L, LJ_ERR_TABSORT);
+#else
 	if (i>=u) lj_err_caller(L, LJ_ERR_TABSORT);
+#endif
 	lua_pop(L, 1);  /* remove a[i] */
       }
       /* repeat --j until a[j] <= P */
       while (lua_rawgeti(L, 1, --j), sort_comp(L, -3, -1)) {
+#ifdef STARVEJIT
+	if (j<l) lj_err_caller(L, LJ_ERR_TABSORT);
+#else
 	if (j<=l) lj_err_caller(L, LJ_ERR_TABSORT);
+#endif
 	lua_pop(L, 1);  /* remove a[j] */
       }
       if (j<i) {

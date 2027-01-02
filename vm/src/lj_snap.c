@@ -25,6 +25,10 @@
 #include "lj_debug.h"
 #include "lj_func.h"
 #include "lj_ircall.h"
+#ifdef SJ_VERIFIER
+#include <stdio.h>
+#include <stdlib.h>
+#endif
 #endif
 #if LJ_HASFFI
 #include "lj_ctype.h"
@@ -119,6 +123,10 @@ static MSize snapshot_framelinks(jit_State *J, SnapEntry *map, uint8_t *topslot)
   GCfunc *fn = frame_func(frame);
   cTValue *ftop = isluafunc(fn) ? (frame+funcproto(fn)->framesize) : J->L->top;
 #if LJ_FR2
+#ifdef STARVEJIT
+  if (LJ_UNLIKELY(J->baseslot < 2 || J->baseslot > 257))
+    lj_trace_err(J, LJ_TRERR_STACKOV);
+#endif
   uint64_t pcbase = (u64ptr(J->pc) << 8) | (J->baseslot - 2);
   lj_assertJ(2 <= J->baseslot && J->baseslot <= 257, "bad baseslot");
   memcpy(map, &pcbase, sizeof(uint64_t));
@@ -152,6 +160,10 @@ static MSize snapshot_framelinks(jit_State *J, SnapEntry *map, uint8_t *topslot)
     if (frame + funcproto(frame_func(frame))->framesize > ftop)
       ftop = frame + funcproto(frame_func(frame))->framesize;
   }
+#ifdef STARVEJIT
+  if (LJ_UNLIKELY(ftop < lim || (MSize)(ftop - lim) > 255u))
+    lj_trace_err(J, LJ_TRERR_STACKOV);
+#endif
   *topslot = (uint8_t)(ftop - lim);
 #if LJ_FR2
   lj_assertJ(sizeof(SnapEntry) * 2 == sizeof(uint64_t), "bad SnapEntry def");
@@ -179,12 +191,56 @@ static void snapshot_stack(jit_State *J, SnapShot *snap, MSize nsnapmap)
   BCReg nslots = J->baseslot + J->maxslot;
   MSize nent;
   SnapEntry *p;
+#ifdef STARVEJIT
+  if (LJ_UNLIKELY(nslots > 255u))
+    lj_trace_err(J, LJ_TRERR_STACKOV);
+#endif
   /* Conservative estimate. */
   lj_snap_grow_map(J, nsnapmap + nslots + (MSize)(LJ_FR2?2:J->framedepth+1));
   p = &J->cur.snapmap[nsnapmap];
   nent = snapshot_slots(J, p, nslots);
   snap->nent = (uint8_t)nent;
   nent += snapshot_framelinks(J, p + nent, &snap->topslot);
+#if defined(STARVEJIT) && defined(SJ_VERIFIER) && LJ_FR2
+  {
+    BCReg s, asm_bs = 0;
+    MSize k;
+    uint32_t enc_bs = (uint32_t)(p[snap->nent + LJ_BE] & 0xffu);
+    if (!(2 <= J->baseslot && J->baseslot <= 257 && nslots <= 255u &&
+          enc_bs == (uint32_t)(J->baseslot - 2u) &&
+          (J->baseslot == 1 + LJ_FR2 || (J->slot[J->baseslot - 1] & TREF_FRAME)))) {
+      fprintf(stderr,
+              "[SJ-SNAP-VERIFY FAIL] snapshot_stack bad baseslot=%u nslots=%u enc=%u\n",
+              (unsigned)J->baseslot, (unsigned)nslots, (unsigned)enc_bs);
+      fflush(stderr);
+      abort();
+    }
+    for (s = J->baseslot; s < nslots; s++) {
+      if (J->slot[s] & (TREF_FRAME | TREF_CONT)) {
+        fprintf(stderr,
+                "[SJ-SNAP-VERIFY FAIL] snapshot_stack stale TREF_FRAME/CONT at slot=%u >= baseslot=%u (tr=0x%08x)\n",
+                (unsigned)s, (unsigned)J->baseslot, (unsigned)J->slot[s]);
+        fflush(stderr);
+        abort();
+      }
+    }
+    for (k = snap->nent; k > 0; k--) {
+      SnapEntry sn = p[k - 1];
+      if ((sn & SNAP_FRAME)) {
+        asm_bs = snap_slot(sn) - LJ_FR2;
+        break;
+      }
+    }
+    if (asm_bs != enc_bs) {
+      fprintf(stderr,
+              "[SJ-SNAP-VERIFY FAIL] snapshot_stack asm_baseslot=%u != framelink=%u (baseslot=%u nent=%u)\n",
+              (unsigned)asm_bs, (unsigned)enc_bs, (unsigned)J->baseslot,
+              (unsigned)snap->nent);
+      fflush(stderr);
+      abort();
+    }
+  }
+#endif
   snap->mapofs = (uint32_t)nsnapmap;
   snap->ref = (IRRef1)J->cur.nins;
   snap->mcofs = 0;
@@ -438,8 +494,9 @@ void lj_snap_shrink(jit_State *J)
   minslot += baseslot;
   snap->nslots = (uint8_t)maxslot;
 #ifdef STARVEJIT
-  if (!J->loopref && J->framedepth > 0 && baseslot > 1 + LJ_FR2) {
-    uint8_t caller_dead[LJ_MAX_JSLOTS];
+  if (!J->loopref && J->framedepth > 0 && baseslot > 1 + LJ_FR2 &&
+      baseslot <= SNAP_USEDEF_SLOTS) {
+    uint8_t caller_dead[SNAP_USEDEF_SLOTS];
     TValue *root_slot0 = J->L->base - baseslot;
     TValue *lim = root_slot0 + LJ_FR2;
     TValue *frame = J->L->base - 1;
@@ -1174,6 +1231,26 @@ static void snap_unsink(jit_State *J, GCtrace *T, ExitState *ex,
   }
 }
 
+#if defined(STARVEJIT) && defined(SJ_VERIFIER)
+static void sj_snap_verify_currf_lua(lua_State *L, jit_State *J,
+                                     SnapNo snapno, int direct,
+                                     const char *site)
+{
+  cTValue *fn_tv = L->base - 1 - LJ_FR2;
+  if (L->base < tvref(L->stack) + 1 + LJ_FR2 ||
+      !tvisfunc(fn_tv) || !isluafunc(funcV(fn_tv))) {
+    fprintf(stderr,
+            "[SJ-SNAP-VERIFY FAIL] %s trace=%u exit=%u direct=%d base_ofs=%td slot[-2]=0x%016llx slot[-1]=0x%016llx\n",
+            site, (unsigned)J->parent, (unsigned)snapno, direct,
+            L->base - tvref(L->stack),
+            (unsigned long long)(L->base >= tvref(L->stack) + 1 + LJ_FR2 ? fn_tv->u64 : 0ULL),
+            (unsigned long long)(L->base >= tvref(L->stack) + 1 ? L->base[-1].u64 : 0ULL));
+    fflush(stderr);
+    abort();
+  }
+}
+#endif
+
 /* Restore interpreter state from exit state with the help of a snapshot. */
 #ifdef STARVEJIT
 const BCIns *lj_snap_restore_ex(jit_State *J, void *exptr, int direct)
@@ -1217,6 +1294,9 @@ const BCIns *lj_snap_restore(jit_State *J, void *exptr)
     setcframe_pc(cframe_raw(cframe_prev(L->cframe)), pc);
     /* Make sure the stack is big enough for the slots from the snapshot. */
     if (LJ_UNLIKELY(L->base + snap->topslot >= tvref(L->maxstack))) {
+#if defined(STARVEJIT) && defined(SJ_VERIFIER)
+      sj_snap_verify_currf_lua(L, J, snapno, direct, "lj_snap_restore_ex(growstack)");
+#endif
       L->top = curr_topL(L);
       lj_state_growstack(L, snap->topslot - curr_proto(L)->framesize);
     }
@@ -1304,6 +1384,9 @@ const BCIns *lj_snap_restore(jit_State *J, void *exptr)
   switch (bc_op(*pc)) {
   default:
     if (bc_op(*pc) < BC_FUNCF) {
+#if defined(STARVEJIT) && defined(SJ_VERIFIER)
+      sj_snap_verify_currf_lua(L, J, snapno, direct, "lj_snap_restore_ex(curr_topL)");
+#endif
       L->top = curr_topL(L);
       break;
     }

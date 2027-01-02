@@ -169,7 +169,8 @@ LJ_FUNC void *lj_mem_realloc_nosample(lua_State *L, void *p,
 				      GCSize osz, GCSize nsz);
 LJ_FUNC int lj_gc_soft_collect(lua_State *L, int opt, int32_t data);
 #define lj_mem_new_t(L, s, at)		lj_mem_realloc_t(L, NULL, 0, (s), (at))
-#define lj_mem_newvec_t(L, n, t, at)	((t *)lj_mem_new_t(L, (GCSize)((n)*sizeof(t)), (at)))
+#define lj_mem_newvec_t(L, n, t, at) \
+  ((t *)lj_mem_new_t(L, (GCSize)(n) * (GCSize)sizeof(t), (at)))
 #define lj_mem_newobj_t(L, t, at)	((t *)lj_mem_newgco_t(L, sizeof(t), (at)))
 #define lj_mem_newt_t(L, s, t, at)	((t *)lj_mem_new_t(L, (s), (at)))
 #else
@@ -200,6 +201,10 @@ enum {
 LJ_DATA const uint8_t sj_slab_sz2cls[(SJ_SLAB_MAX_SIZE >> SJ_SLAB_QUANTUM_SHIFT) + 1];
 LJ_DATA const uint16_t sj_slab_cls2sz[SJ_SLAB_NCLASSES];
 LJ_FUNC void *sj_slab_refill(global_State *g, uint32_t cls);
+#ifdef SJ_VERIFIER
+LJ_FUNC void sj_slab_verify_free_ptr(global_State *g, void *p, uint32_t cls);
+LJ_FUNC void sj_slab_verify_non_slab_ptr(global_State *g, void *p, size_t osize);
+#endif
 static LJ_AINLINE void *sj_slab_alloc_fast(global_State *g, GCSize sz)
 {
   uint32_t cls = sj_slab_sz2cls[sj_slab_size_idx(sz)];
@@ -226,6 +231,9 @@ static LJ_AINLINE void sj_slab_free_raw(global_State *g, void *p, GCSize sz)
   uint32_t cls = sj_slab_sz2cls[sj_slab_size_idx(sz)];
   SJSlabBin *bin = &g->sj_slab.bins[cls];
   lj_assertG(p != NULL && sz > 0 && sz <= SJ_SLAB_MAX_SIZE, "bad slab raw free");
+#ifdef SJ_VERIFIER
+  sj_slab_verify_free_ptr(g, p, cls);
+#endif
   *(void **)p = bin->freelist;
   bin->freelist = p;
   bin->free_cnt++;
@@ -247,24 +255,25 @@ static LJ_AINLINE void lj_mem_free(global_State *g, void *p, size_t osize)
   g->gc.total -= (GCSize)osize;
 #ifdef SJ_USE_SLAB
   if (LJ_LIKELY((GCSize)(osize - 1u) < (GCSize)SJ_SLAB_MAX_SIZE)) {
-    uint32_t cls = sj_slab_sz2cls[sj_slab_size_idx(osize)];
-    SJSlabBin *bin = &g->sj_slab.bins[cls];
-    lj_assertG(p != NULL, "slab free of NULL pointer");
-    *(void **)p = bin->freelist;
-    bin->freelist = p;
-    bin->free_cnt++;
+    sj_slab_free_raw(g, p, osize);
     return;
   }
+#ifdef SJ_VERIFIER
+  sj_slab_verify_non_slab_ptr(g, p, osize);
+#endif
 #endif
   g->allocf(g->allocd, p, osize, 0);
 }
 
-#define lj_mem_newvec(L, n, t)	((t *)lj_mem_new(L, (GCSize)((n)*sizeof(t))))
+#define lj_mem_newvec(L, n, t) \
+  ((t *)lj_mem_new(L, (GCSize)(n) * (GCSize)sizeof(t)))
 #define lj_mem_reallocvec(L, p, on, n, t) \
-  ((p) = (t *)lj_mem_realloc(L, p, (on)*sizeof(t), (GCSize)((n)*sizeof(t))))
+  ((p) = (t *)lj_mem_realloc(L, p, (GCSize)(on) * (GCSize)sizeof(t), \
+			     (GCSize)(n) * (GCSize)sizeof(t)))
 #define lj_mem_growvec(L, p, n, m, t) \
   ((p) = (t *)lj_mem_grow(L, (p), &(n), (m), (MSize)sizeof(t)))
-#define lj_mem_freevec(g, p, n, t)	lj_mem_free(g, (p), (n)*sizeof(t))
+#define lj_mem_freevec(g, p, n, t) \
+  lj_mem_free(g, (p), (size_t)(n) * sizeof(t))
 
 #define lj_mem_newobj(L, t)	((t *)lj_mem_newgco(L, sizeof(t)))
 #define lj_mem_newt(L, s, t)	((t *)lj_mem_new(L, (s)))

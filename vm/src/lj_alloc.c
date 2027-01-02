@@ -32,6 +32,10 @@
 #include "lj_arch.h"
 #include "lj_alloc.h"
 #include "lj_prng.h"
+#ifdef SJ_VERIFIER
+#include <stdio.h>
+#include <stdlib.h>
+#endif
 
 #ifndef LUAJIT_USE_SYSMALLOC
 
@@ -209,13 +213,19 @@ static int CALL_MUNMAP(void *ptr, size_t size)
   MEMORY_BASIC_INFORMATION minfo;
   char *cptr = (char *)ptr;
   while (size) {
-    if (VirtualQuery(cptr, &minfo, sizeof(minfo)) == 0)
+    if (VirtualQuery(cptr, &minfo, sizeof(minfo)) == 0) {
+      SetLastError(olderr);
       return -1;
+    }
     if (minfo.BaseAddress != cptr || minfo.AllocationBase != cptr ||
-	minfo.State != MEM_COMMIT || minfo.RegionSize > size)
+	minfo.State != MEM_COMMIT || minfo.RegionSize > size) {
+      SetLastError(olderr);
       return -1;
-    if (VirtualFree(cptr, 0, MEM_RELEASE) == 0)
+    }
+    if (VirtualFree(cptr, 0, MEM_RELEASE) == 0) {
+      SetLastError(olderr);
       return -1;
+    }
     cptr += minfo.RegionSize;
     size -= minfo.RegionSize;
   }
@@ -244,32 +254,39 @@ static int CALL_MUNMAP(void *ptr, size_t size)
 
 #define LJ_ALLOC_MMAP_PROBE_LOWER	((uintptr_t)0x4000)
 
+static LJ_AINLINE int mmap_in_range(uintptr_t addr, size_t size)
+{
+  const uintptr_t limit = (uintptr_t)1 << LJ_ALLOC_MBITS;
+  return addr >= LJ_ALLOC_MMAP_PROBE_LOWER && addr < limit &&
+         size < limit - addr;
+}
+
 static void *mmap_probe(PRNGState *rs, size_t size)
 {
-  /* Hint for next allocation. Doesn't need to be thread-safe. */
-  static uintptr_t hint_addr = 0;
+  /* Independent states may probe concurrently. Only share successful hints. */
+  static uintptr_t next_hint;
+  uintptr_t hint_addr = __atomic_load_n(&next_hint, __ATOMIC_RELAXED);
   int olderr = errno;
   int retry;
   for (retry = 0; retry < LJ_ALLOC_MMAP_PROBE_MAX; retry++) {
     void *p = mmap((void *)hint_addr, size, MMAP_PROT, MMAP_FLAGS_PROBE, -1, 0);
     uintptr_t addr = (uintptr_t)p;
-    if ((addr >> LJ_ALLOC_MBITS) == 0 && addr >= LJ_ALLOC_MMAP_PROBE_LOWER &&
-	((addr + size) >> LJ_ALLOC_MBITS) == 0) {
+    if (mmap_in_range(addr, size)) {
       /* We got a suitable address. Bump the hint address. */
-      hint_addr = addr + size;
+      __atomic_store_n(&next_hint, addr + size, __ATOMIC_RELAXED);
       errno = olderr;
       return p;
     }
     if (p != MFAIL) {
       munmap(p, size);
     } else if (errno == ENOMEM) {
-      return MFAIL;
+      break;
     }
     if (hint_addr) {
       /* First, try linear probing. */
       if (retry < LJ_ALLOC_MMAP_PROBE_LINEAR) {
 	hint_addr += 0x1000000;
-	if (((hint_addr + size) >> LJ_ALLOC_MBITS) != 0)
+	if (!mmap_in_range(hint_addr, size))
 	  hint_addr = 0;
 	continue;
       } else if (retry == LJ_ALLOC_MMAP_PROBE_LINEAR) {
@@ -379,7 +396,11 @@ static void *CALL_MREMAP_(void *ptr, size_t osz, size_t nsz, int flags)
 #define CALL_MREMAP(addr, osz, nsz, mv) CALL_MREMAP_((addr), (osz), (nsz), (mv))
 #define CALL_MREMAP_NOMOVE	0
 #define CALL_MREMAP_MAYMOVE	1
-#if LJ_64 && (!LJ_GC64 || LJ_TARGET_ARM64)
+/* Never allow mremap(MREMAP_MAYMOVE) on 64-bit: on x86-64 LA57 (57-bit VA) and
+** ARM64 (48-bit VA), relocation could place a direct chunk above 2^47, breaking
+** LJ_GC64 47-bit tagged pointers after unmapping oldp. Falling back to
+** CALL_MREMAP_NOMOVE + mmap_probe guarantees strict 47-bit bounds. */
+#if LJ_64
 #define CALL_MREMAP_MV		CALL_MREMAP_NOMOVE
 #else
 #define CALL_MREMAP_MV		CALL_MREMAP_MAYMOVE
@@ -579,14 +600,14 @@ typedef struct malloc_state *mstate;
 
 /*  True if segment S holds address A */
 #define segment_holds(S, A)\
-  ((char *)(A) >= S->base && (char *)(A) < S->base + S->size)
+  ((uintptr_t)(A) - (uintptr_t)(S)->base < (S)->size)
 
 /* Return segment holding given address */
 static msegmentptr segment_holding(mstate m, char *addr)
 {
   msegmentptr sp = &m->seg;
   for (;;) {
-    if (addr >= sp->base && addr < sp->base + sp->size)
+    if (segment_holds(sp, addr))
       return sp;
     if ((sp = sp->next) == 0)
       return 0;
@@ -869,8 +890,17 @@ static mchunkptr direct_resize(mchunkptr oldp, size_t nb)
     size_t offset = oldp->prev_foot & ~IS_DIRECT_BIT;
     size_t oldmmsize = oldsize + offset + DIRECT_FOOT_PAD;
     size_t newmmsize = mmap_align(nb + SIX_SIZE_T_SIZES + CHUNK_ALIGN_MASK);
-    char *cp = (char *)CALL_MREMAP((char *)oldp - offset,
-				   oldmmsize, newmmsize, CALL_MREMAP_MV);
+    char *cp;
+    if (LJ_UNLIKELY(newmmsize <= nb))
+      return NULL;
+#if LJ_ALLOC_MREMAP && LJ_ALLOC_MMAP_PROBE
+    /* NOMOVE fixes the base, but an in-place extension can cross the
+    ** tagged pointer limit. Check before changing the original mapping. */
+    if (!mmap_in_range((uintptr_t)oldp - offset, newmmsize))
+      return NULL;
+#endif
+    cp = (char *)CALL_MREMAP((char *)oldp - offset,
+                             oldmmsize, newmmsize, CALL_MREMAP_MV);
     if (cp != CMFAIL) {
       mchunkptr newp = (mchunkptr)(cp + offset);
       size_t psize = newmmsize - offset - DIRECT_FOOT_PAD;
@@ -1378,13 +1408,75 @@ static LJ_NOINLINE void *lj_alloc_malloc(void *msp, size_t nsize)
   return alloc_sys(ms, nb);
 }
 
+#ifdef SJ_VERIFIER
+static void sj_alloc_verify_fail(const char *kind, const void *ptr,
+				 size_t prev_foot, size_t head)
+{
+  fprintf(stderr,
+	  "[SJ-ALLOC-VERIFY FAIL] kind=%s ptr=%p prev_foot=0x%llx head=0x%llx\n",
+	  kind, ptr, (unsigned long long)prev_foot, (unsigned long long)head);
+  fflush(stderr);
+  abort();
+}
+
+static void sj_alloc_verify_inuse_chunk(mstate fm, void *ptr)
+{
+  mchunkptr p;
+  size_t psize;
+  msegmentptr sp;
+  if (((uintptr_t)ptr & CHUNK_ALIGN_MASK) != 0)
+    sj_alloc_verify_fail("UNALIGNED_PTR", ptr, 0, 0);
+  p = mem2chunk(ptr);
+  if (!cinuse(p))
+    sj_alloc_verify_fail("NOT_CINUSE_OR_CORRUPT_HEAD", ptr, p->prev_foot, p->head);
+  psize = chunksize(p);
+  if (psize < MIN_CHUNK_SIZE || (psize & CHUNK_ALIGN_MASK) != 0)
+    sj_alloc_verify_fail("BAD_CHUNKSIZE", ptr, p->prev_foot, p->head);
+  /* A segment chunk can have arbitrary user data in prev_foot while its
+  ** predecessor is in use. Never inspect that word as a size in this case. */
+  sp = segment_holding(fm, (char *)p);
+  if (!sp) {
+    size_t offs = p->prev_foot & ~IS_DIRECT_BIT;
+    /* Direct mappings are page-aligned and aren't on the segment list.
+    ** Reject impossible geometry before following a damaged size. */
+    if (!is_direct(p) || offs >= MALLOC_ALIGNMENT ||
+        (((uintptr_t)p - offs) & (LJ_PAGESIZE - 1u)) != 0 ||
+        psize > MAX_SIZE_T - (uintptr_t)p - DIRECT_FOOT_PAD ||
+        ((psize + offs + DIRECT_FOOT_PAD) & (LJ_PAGESIZE - 1u)) != 0 ||
+	chunk_plus_offset(p, psize)->head != FENCEPOST_HEAD)
+      sj_alloc_verify_fail("CORRUPT_DIRECT_CHUNK", ptr, p->prev_foot, p->head);
+  } else {
+    size_t offset = (uintptr_t)p - (uintptr_t)sp->base;
+    size_t remaining = sp->size - offset;
+    if (remaining < TWO_SIZE_T_SIZES || psize > remaining - TWO_SIZE_T_SIZES ||
+        !next_pinuse(p))
+      sj_alloc_verify_fail("FOREIGN_OR_OOB_SEGMENT_CHUNK", ptr, p->prev_foot, p->head);
+    if (!pinuse(p)) {
+      size_t prevsize = p->prev_foot;
+      mchunkptr prev;
+      if (prevsize < MIN_CHUNK_SIZE || (prevsize & CHUNK_ALIGN_MASK) != 0 ||
+	  prevsize > offset)
+	sj_alloc_verify_fail("CORRUPT_PREV_FOOT", ptr, p->prev_foot, p->head);
+      prev = chunk_minus_offset(p, prevsize);
+      if (cinuse(prev) || chunksize(prev) != prevsize)
+	sj_alloc_verify_fail("MISMATCHED_PREV_CHUNK", ptr, p->prev_foot, prev->head);
+    }
+  }
+}
+#endif
+
 static LJ_NOINLINE void *lj_alloc_free(void *msp, void *ptr)
 {
   if (ptr != 0) {
     mchunkptr p = mem2chunk(ptr);
     mstate fm = (mstate)msp;
-    size_t psize = chunksize(p);
-    mchunkptr next = chunk_plus_offset(p, psize);
+    size_t psize;
+    mchunkptr next;
+#ifdef SJ_VERIFIER
+    sj_alloc_verify_inuse_chunk(fm, ptr);
+#endif
+    psize = chunksize(p);
+    next = chunk_plus_offset(p, psize);
     if (!pinuse(p)) {
       size_t prevsize = p->prev_foot;
       if ((prevsize & IS_DIRECT_BIT) != 0) {
@@ -1455,11 +1547,17 @@ static LJ_NOINLINE void *lj_alloc_realloc(void *msp, void *ptr, size_t nsize)
     return NULL;
   } else {
     mstate m = (mstate)msp;
-    mchunkptr oldp = mem2chunk(ptr);
-    size_t oldsize = chunksize(oldp);
-    mchunkptr next = chunk_plus_offset(oldp, oldsize);
+    mchunkptr oldp;
+    size_t oldsize;
+    mchunkptr next;
     mchunkptr newp = 0;
     size_t nb = request2size(nsize);
+#ifdef SJ_VERIFIER
+    sj_alloc_verify_inuse_chunk(m, ptr);
+#endif
+    oldp = mem2chunk(ptr);
+    oldsize = chunksize(oldp);
+    next = chunk_plus_offset(oldp, oldsize);
 
     /* Try to either shrink or extend into top. Else malloc-copy-free */
     if (is_direct(oldp)) {

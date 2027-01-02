@@ -42,8 +42,13 @@ static LJ_AINLINE SJ_CVM_CC int sj_cvm_enter_func(
   const BCIns *link_pc, TValue *callee_base, uint32_t nargs1)
 {
   global_State *g = sj_disp2g(dispatch);
-  GCfunc *fn = funcV(callee_base - 2);
+  GCfunc *fn;
+#ifdef SJ_VERIFIER
+  lj_assertL(tvisfunc(callee_base - 2), "CVM enter_func: [callee_base - 2] is not GCfunc");
+#endif
+  fn = funcV(callee_base - 2);
   setframe_pc(callee_base - 1, link_pc);
+  SJ_CVM_VERIFY_FRAME_LINK(L, callee_base, link_pc);
   if (LJ_UNLIKELY(g->sj_deep_active != 0 && (L->stacksize & ~32767u) != 0)) {
     if (--L->sj_call_budget < 0) {
       SJ_MUSTTAIL return sj_cvm_calldepth_refill(
@@ -63,8 +68,13 @@ static LJ_AINLINE SJ_CVM_CC int sj_cvm_reenter_func(
   lua_State *L, const TValue *caller_kbase, ASMFunction *dispatch,
   const BCIns *unused_pc, TValue *callee_base, uint32_t nargs1)
 {
-  GCfunc *fn = funcV(callee_base - 2);
+  GCfunc *fn;
   UNUSED(unused_pc);
+#ifdef SJ_VERIFIER
+  lj_assertL(tvisfunc(callee_base - 2), "CVM reenter_func: [callee_base - 2] is not GCfunc");
+#endif
+  SJ_CVM_VERIFY_FRAME_LINK(L, callee_base, frame_pc(callee_base - 1));
+  fn = funcV(callee_base - 2);
   SJ_DISPATCH_FUNC(L, caller_kbase, dispatch, mref(fn->c.pc, const BCIns),
 		   callee_base, nargs1);
 }
@@ -297,6 +307,9 @@ static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_cvm_vmeta_call(
   uint32_t nargs1 = packed_nargs & ~SJ_VMETA_ISTAIL_BIT;
   cTValue *fv = callee_base - 2;
 
+  if (LJ_UNLIKELY(nargs1 == 0u))
+    nargs1 = 1u;
+
   /* StarveJIT fast LJ_TTAB.__call probe (avoids C lj_meta_call on callable tables). */
   if (tvistab(fv)) {
     GCtab *mt = tabref(tabV(fv)->metatable);
@@ -334,13 +347,22 @@ static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_cvm_vmeta_call(
   /* Generic C lj_meta_call fallback (lj_err_optype_call expects link_pc in
   ** cframe_pc even when link_pc is delta|FRAME_CP or delta|FRAME_PCALL!). */
   {
-    ptrdiff_t callee_ofs = (char *)callee_base - (char *)old_base;
+    ptrdiff_t callee_ofs = callee_base - old_base;
+    TValue *arg_top = callee_base + (nargs1 - 1u);
+    TValue *min_top = (tvisfunc(old_base - 2) && isluafunc(funcV(old_base - 2)))
+		      ? (old_base + funcproto(funcV(old_base - 2))->framesize)
+		      : old_base;
     L->base = old_base;
+    L->top = (arg_top > min_top) ? arg_top : min_top;
     if (L->cframe)
       setcframe_pc(cframe_raw(L->cframe), link_pc);
+    if (LJ_UNLIKELY(arg_top >= tvref(L->maxstack))) {
+      lj_state_growstack1(L);
+      callee_base = L->base + callee_ofs;
+    }
     lj_meta_call(L, callee_base - 2, callee_base + nargs1 - 1u);
     old_base = L->base;
-    callee_base = (TValue *)((char *)old_base + callee_ofs);
+    callee_base = old_base + callee_ofs;
     nargs1++;
     if (is_tail) {
       SJ_MUSTTAIL return sj_cvm_callt_do(
@@ -452,6 +474,7 @@ SJ_HIDDEN SJ_CVM_CC int sj_cvm_dispatch_return(
     cf = cframe_raw(L->cframe);
     cframe_multres(cf) = nres1;
     ft = (intptr_t)ret_pc;
+    SJ_CVM_VERIFY_FRAME_LINK(L, base, ret_pc);
 
     if (LJ_LIKELY((ft & FRAME_TYPE) == FRAME_LUA)) {
       TValue *src = (TValue *)((char *)base + ra_ofs);
@@ -599,7 +622,7 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_FR2(
   const BCIns *pc, TValue *base, uint32_t ins)
 {
   TValue *p = &base[SJ_RA(ins)];
-  uint32_t n = SJ_RD(ins) + cframe_multres(cframe_raw(L->cframe));
+  uint32_t n = SJ_RD(ins) + sj_cvm_multres(L);
 #pragma clang loop vectorize(disable) unroll(disable)
   while (--n > 0) {
     p[n].u64 = p[n - 1].u64;
@@ -628,7 +651,7 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_CALLM(
   const BCIns *pc, TValue *base, uint32_t ins)
 {
   uint32_t ra = SJ_RA(ins);
-  uint32_t nargs1 = SJ_RC(ins) + cframe_multres(cframe_raw(L->cframe));
+  uint32_t nargs1 = SJ_RC(ins) + sj_cvm_multres(L);
   TValue *callee_base = base + ra + 2;
   if (LJ_LIKELY(tvisfunc(callee_base - 2))) {
     SJ_MUSTTAIL return sj_cvm_enter_func(
@@ -658,7 +681,7 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_CALLMT(
   const BCIns *pc, TValue *base, uint32_t ins)
 {
   TValue *ra_base = base + SJ_RA(ins) + 2;
-  uint32_t nargs1 = SJ_RD(ins) + cframe_multres(cframe_raw(L->cframe));
+  uint32_t nargs1 = SJ_RD(ins) + sj_cvm_multres(L);
   UNUSED(kbase);
   if (LJ_LIKELY(tvisfunc(ra_base - 2))) {
     SJ_MUSTTAIL return sj_cvm_callt_do(
@@ -937,7 +960,7 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_RETM(
   lua_State *L, const TValue *kbase, ASMFunction *dispatch,
   const BCIns *pc, TValue *base, uint32_t ins)
 {
-  uint32_t nres1 = SJ_RD(ins) + cframe_multres(cframe_raw(L->cframe));
+  uint32_t nres1 = SJ_RD(ins) + sj_cvm_multres(L);
   ptrdiff_t ra_ofs = (ptrdiff_t)SJ_RA(ins) * (ptrdiff_t)sizeof(TValue);
   UNUSED(kbase);
   if (LJ_UNLIKELY(gcref(L->openupval) != NULL &&
@@ -957,6 +980,7 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_RET(
   uint32_t nres1 = SJ_RD(ins);
   uint32_t ra = SJ_RA(ins);
   UNUSED(kbase); UNUSED(pc);
+  SJ_CVM_VERIFY_FRAME_LINK(L, base, ret_pc);
   if (LJ_LIKELY(L->sj_tc_len == 0 && ((intptr_t)ret_pc & FRAME_TYPE) == FRAME_LUA)) {
     TValue *src = &base[ra];
     TValue *dst = base - 2;
@@ -986,6 +1010,7 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_RET0(
 {
   const BCIns *ret_pc = frame_pc(base - 1);
   UNUSED(kbase); UNUSED(pc); UNUSED(ins);
+  SJ_CVM_VERIFY_FRAME_LINK(L, base, ret_pc);
   if (LJ_LIKELY(L->sj_tc_len == 0 && ((intptr_t)ret_pc & FRAME_TYPE) == FRAME_LUA)) {
     uint32_t call_ins = ret_pc[-1];
     uint32_t want1 = SJ_RB(call_ins);
@@ -1012,6 +1037,7 @@ static SJ_CVM_HOT_SEC SJ_CVM_CC int sj_bc_RET1(
   const BCIns *ret_pc = frame_pc(base - 1);
   uint32_t ra = SJ_RA(ins);
   UNUSED(kbase); UNUSED(pc);
+  SJ_CVM_VERIFY_FRAME_LINK(L, base, ret_pc);
   if (LJ_LIKELY(L->sj_tc_len == 0 && ((intptr_t)ret_pc & FRAME_TYPE) == FRAME_LUA)) {
     uint32_t call_ins = ret_pc[-1];
     uint32_t want1 = SJ_RB(call_ins);
@@ -1513,6 +1539,9 @@ static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_cvm_funcc_do(
   uint32_t nargs1 = packed_nargs & ~SJ_FUNCC_WRAP_FLAG;
   GCfuncC *fn = &funcV(base - 2)->c;
   TValue *top = base + (nargs1 - 1u);
+  ptrdiff_t base_ofs;
+  TValue saved_fn;
+  int64_t saved_ftsz;
   int nres;
   ptrdiff_t ra_ofs;
   const BCIns *ret_pc;
@@ -1526,19 +1555,39 @@ static SJ_NOINLINE SJ_CVM_CC SJ_CVM_SLOW_SEC int sj_cvm_funcc_do(
     fn = &funcV(base - 2)->c;
   }
 
+  /* Keep the CallInfo equivalent off-stack across C re-entry (STARVEJIT-1GK). */
+  base_ofs = savestack(L, base);
+  saved_fn = base[-2];
+  saved_ftsz = frame_ftsz(base - 1);
+
   g->vmstate = ~LJ_VMST_C;
   nres = is_wrap
     ? ((int (*)(lua_State *, lua_CFunction))(uintptr_t)g->wrapf)(L, fn->f)
     : fn->f(L);
 
-  if (LJ_UNLIKELY((g->hookmask & LUA_MASKRET) != 0))
-    nres = sj_dispatch_creturn(L, nres);
+  base = restorestack(L, base_ofs);
+  if (LJ_LIKELY(base == L->base)) {
+    base[-2] = saved_fn;
+    setframe_ftsz(base - 1, saved_ftsz);
+  } else {
+    /* lj_meta_tailcall installed a new callable and a FRAME_CONT above it. */
+    base = L->base;
+  }
 
-  base = L->base;
+  if (LJ_UNLIKELY(nres < 0)) {
+    /* lua_yield cleared L->cframe. Resume will use the restored frame link. */
+    setgcref(g->cur_L, obj2gco(L));
+    setvmstate(g, INTERP);
+    return LUA_YIELD;
+  }
+  ret_pc = frame_pc(base - 1);
+  if (LJ_UNLIKELY((g->hookmask & LUA_MASKRET) != 0)) {
+    nres = sj_dispatch_creturn(L, nres);
+    base = L->base;  /* The return hook may also have moved the stack. */
+  }
   setgcref(g->cur_L, obj2gco(L));
   setvmstate(g, INTERP);
   ra_ofs = (char *)L->top - (char *)(base + nres);
-  ret_pc = frame_pc(base - 1);
   SJ_MUSTTAIL return sj_cvm_dispatch_return(
     L, (const TValue *)ra_ofs, dispatch, ret_pc, base, (uint32_t)(nres + 1));
 }

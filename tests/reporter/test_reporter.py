@@ -886,7 +886,6 @@ class TestReporter(unittest.TestCase):
         e,_=self.single("LuaError",body=LUA,prefix="")
         self.assertEqual(e["tags"]["dst.build"],ACTIVE_BUILD)
 
-    @unittest.skipIf(WINDOWS,"Linux log timestamps")
     def test_coarse_log_timestamp(self):
         self.single("LuaError",body=LUA,coarse=True)
         self.assertEqual(self.run_case(body=LUA,stale=True),[])
@@ -1660,20 +1659,23 @@ scripts/widgets/widget.lua:364 in (method) Kill (Lua) <352-375>
         self.assertEqual(ev_kill["fingerprint"], ["UnexpectedExit", "server:in-game:exit-00000089"])
 
         self.assertEqual(run_signal_case(signal.SIGTERM), [])
+        self.assertEqual(run_signal_case(signal.SIGHUP), [])
 
     def test_exit_minus_one_is_unexpected_exit(self):
-        # STARVEJIT-50/51: external TerminateProcess(-1) (0xffffffff) with no dump
-        # and no recorded native crash must classify as UnexpectedExit, NOT NativeCrash.
+        # STARVEJIT-66 / K5 / T1 / 1BS: external Windows force-kill exit codes
+        # (0xffffffff TerminateProcess(-1), 0x40010004 DBG_TERMINATE_PROCESS,
+        # 0x40010005 DBG_CONTROL_C, 0x40010008 DBG_CONTROL_BREAK) with no dump,
+        # no VEH fault, no assertion, and no pending LuaError must emit 0 events,
+        # while a real pending LuaError, DSTAssertion, or minidump/VEH crash still reports.
+        for ext_code in ("0xffffffff", "0x40010004", "0x40010005", "0x40010008"):
+            self.env["SJ_TEST_EXIT_CODE"] = ext_code
+            try:
+                self.assertEqual(self.run_case("exit_one", body=""), [])
+            finally:
+                self.env.pop("SJ_TEST_EXIT_CODE", None)
+
         self.env["SJ_TEST_EXIT_CODE"] = "0xffffffff"
         try:
-            e, _ = self.single("UnexpectedExit", "exit_one", body="")
-            self.assertEqual(e["contexts"]["dst"]["exit_code"], "0xffffffff")
-            self.assertEqual(e["fingerprint"], ["UnexpectedExit", f"{ROLE}:in-game:exit-ffffffff"])
-            self.assertNotIn("0x", e["fingerprint"][1])
-
-            # STARVEJIT-66: Klei server startup refusal ("E_INVALID_TOKEN" /
-            # "!!!! Your Server Will Not Start !!!!") followed by exit -1 must NOT
-            # emit UnexpectedExit, while a real LuaError in the same log still reports.
             invalid_token = (
                 "[00:00:09]: [200] Account Failed (6): \"E_INVALID_TOKEN\"\n"
                 "[00:00:09]: !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n"
@@ -1684,6 +1686,16 @@ scripts/widgets/widget.lua:364 in (method) Kill (Lua) <352-375>
             self.assertEqual(self.run_case("exit_one", body=invalid_token, role="server"), [])
             events_lua = self.run_case("exit_one", body=LUA + invalid_token, role="server")
             self.assertEqual([ev["tags"]["fault"] for ev, _ in events_lua], ["LuaError"])
+
+            e_assert, _ = self.single("DSTAssertion", "exit_one", body=ASSERT)
+            self.assertEqual(e_assert["exception"]["values"][0]["value"], EXPR)
+
+            e_dmp, _ = self.single(
+                "NativeCrash",
+                "exit_one",
+                body=f"[00:00:06]: donotstarvetogether_{ROLE}.dmp written\n",
+            )
+            self.assertEqual(e_dmp["tags"]["minidump"], "incomplete" if WINDOWS else "none")
         finally:
             self.env.pop("SJ_TEST_EXIT_CODE", None)
 
@@ -1977,8 +1989,7 @@ scripts/widgets/widget.lua:364 in (method) Kill (Lua) <352-375>
                 t.join(timeout=5)
 
     def test_native(self):
-        e,files=self.single("NativeCrash","av",LUA+LUA)
-        self.assertEqual(e["extra"]["related_lua"][0]["count"],2)
+        e,files=self.single("NativeCrash","av")
         self.assertEqual(e["tags"]["crash.region"],"dst")
         if WINDOWS:
             self.assertEqual(e["tags"]["minidump"],"attached")
@@ -2007,6 +2018,16 @@ scripts/widgets/widget.lua:364 in (method) Kill (Lua) <352-375>
                 with self.subTest(mode=mode):
                     e,_=self.single("NativeCrash",mode)
                     self.assertEqual(e["exception"]["values"][0]["value"],sig)
+
+        events_lua = self.run_case("av", LUA + LUA)
+        if WINDOWS:
+            self.assertEqual([ev["tags"]["fault"] for ev, _ in events_lua], ["LuaError", "NativeCrash"])
+            self.assertEqual(events_lua[0][0]["extra"]["traceback_count"], 2)
+        else:
+            self.assertEqual([ev["tags"]["fault"] for ev, _ in events_lua], ["LuaError"])
+            self.assertEqual(events_lua[0][0]["extra"]["traceback_count"], 2)
+            events_jit = self.run_case("jit1", LUA + LUA)
+            self.assertEqual([ev["tags"]["fault"] for ev, _ in events_jit], ["LuaError", "NativeCrash"])
 
     @unittest.skipUnless(WINDOWS,"Windows server minidumps")
     def test_shard_dumps(self):

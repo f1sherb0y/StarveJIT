@@ -276,6 +276,24 @@ def test_phase2_bridges_c():
     print("  [PASS] Phase 2 Clang C-bridge stencils (High-VA cold retf/calldepth, PIC stub, live Tier-2, MJIT=1/0)")
 
 
+def test_sentry_vm_c_suites():
+    lib_a = os.path.join(ROOT, "lib", "libstarvejit.a")
+    with tempfile.TemporaryDirectory() as td:
+        for name, marker in (
+            ("test_sentry_mjit_callm_c", "SENTRY_MJIT_CALLM_C_OK"),
+            ("test_sentry_slab_alloc_c", "SENTRY_SLAB_ALLOC_C_OK"),
+        ):
+            src = os.path.join(ROOT, "tests", "c_api", "vm", name + ".c")
+            exe = os.path.join(td, name)
+            run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-DSTARVEJIT=1",
+                 *vm_inc_flags(), src, lib_a, "-lm", "-ldl", "-o", exe])
+            for mjit in ("1", "0"):
+                env = dict(os.environ, STARVEJIT_MJIT=mjit)
+                out = run([exe], env=env, timeout=90)
+                assert marker in out, f"Unexpected {name} output (MJIT={mjit}): {out!r}"
+    print("  [PASS] Sentry CVM/MJIT frame-links & GC64 slab/dlmalloc C-API suites (static, MJIT=1/0)")
+
+
 def test_cvm_unwind_c():
     src = os.path.join(ROOT, "tests", "c_api", "vm", "test_cvm_unwind_c.c")
     inc = os.path.join(ROOT, "vm", "src")
@@ -1168,6 +1186,7 @@ def main():
     test_r28_bridge_c()
     test_phase2_bridges_c()
     test_cvm_unwind_c()
+    test_sentry_vm_c_suites()
     test_direct_tab_capi_c()
     test_r32_vm_c()
     test_r13_core_fast_c()
